@@ -1119,6 +1119,9 @@ describe("Upgrade migration from DNS profile zone options", () => {
     const same = migrate([["203.0.113.7"], ["203.0.113.7"]]);
     expect(same.approved).toBe(true);
     expect(same.migrationNote).toBeNull();
+    const spelled = migrate([["2001:db8::1"], ["2001:0DB8:0:0:0:0:0:1"]]);
+    expect(spelled.approved).toBe(true);
+    expect(spelled.defaults.skipFirewallIps).toEqual(["2001:db8::1"]);
     expect(migrate([[], []]).approved).toBe(true);
   });
 

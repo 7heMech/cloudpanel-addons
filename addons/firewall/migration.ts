@@ -14,6 +14,7 @@ import { isTrustedFile } from "../../lib/trusted-file";
 import { log } from "../../lib/log";
 import { ROOT_LOCKS_FILE, ROOT_LOCKS_LOCK, UntrustedLockFile, lockedAddons, writeLockedAddons } from "../../lib/root-locks";
 import { DEFAULT_CLOUDFLARE_ACTION_PATHS } from "./action";
+import { parseCidr } from "./cloud-firewall";
 import { DEFAULT_EDGE_PATHS } from "./edge";
 import { DEFAULT_FIREWALL_PATHS } from "./protocols";
 import { DEFAULT_VISITOR_IP_PATHS, MAPS_MARKER } from "./visitor-ip";
@@ -419,7 +420,8 @@ export function migrateCloudflareEdgeFromDns(
   const acmeFullSsl = zoneObjects.some((zone) => zone.acmeFullSsl === true) || panelHostSet;
   const webmailFullSsl = zoneObjects.some((zone) => zone.webmailFullSsl === true);
   const skipLists = zoneObjects.map((zone) => [...new Set(Array.isArray(zone.skipFirewallIps)
-    ? zone.skipFirewallIps.filter((ip): ip is string => typeof ip === "string" && isIP(ip.trim()) !== 0).map((ip) => ip.trim().toLowerCase())
+    ? zone.skipFirewallIps.filter((ip): ip is string => typeof ip === "string" && isIP(ip.trim()) !== 0)
+      .map((ip) => parseCidr(ip)?.text.split("/")[0] ?? ip.trim().toLowerCase())
     : [])].sort());
   const allSkipIps = [...new Set(skipLists.flat())].sort();
   // Each legacy list applied only to its own zones, so a combined list would exempt IPs where they never were.
