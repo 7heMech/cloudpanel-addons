@@ -641,6 +641,7 @@ class Action {
       return composeProfiles(find(assigned?.http), find(assigned?.mail));
     };
     let changed = false;
+    let server: Parameters<typeof recordsOwnedBy>[4] | undefined;
     for (const domain of this.domainsOf(next)) {
       const entry = managed[domain];
       if (!entry) continue;
@@ -654,7 +655,12 @@ class Action {
       if (!was || (was.http === assigned.http && was.mail === assigned.mail)) continue;
       const profile = composed(next, domain);
       if (!profile) continue;
-      const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records);
+      server ??= {
+        ipv4: next.server.ipv4 || this.addresses().ipv4 || null,
+        ipv6: next.server.ipv6 || this.addresses().ipv6 || null,
+        mailcowHost: next.mailcow.host,
+      };
+      const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records, server);
       if (records.length === entry.records.length) continue;
       if (records.length) managed[domain] = { ...entry, records };
       else delete managed[domain];
