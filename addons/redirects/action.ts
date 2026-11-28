@@ -871,7 +871,8 @@ class Action {
     const afterPlans = run.planAll(pending.domains);
     await this.record(run, afterPlans, pending.domains);
     const failed = pending.domains.filter((domain) => run.failed().includes(domain));
-    const applied = pending.domains.length - failed.length;
+    const held = plans.filter((plan) => plan.held).length;
+    const applied = pending.domains.length - failed.length - held;
     const unfinished = failed.length
       ? ` Could not finish ${failed.join(", ")}; ${failed.length === 1 ? "its row says" : "their rows say"} why, and the next check tries again.`
       : "";

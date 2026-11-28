@@ -830,11 +830,14 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
 
     env.cf.zone("later.example", env.account);
     await env.act("check");
-    const review = (await env.act("set-automatic", { automatic: true })).review!;
+    const turnOn = await env.act("set-automatic", { automatic: true });
+    const review = turnOn.review!;
     const held = review.sites.find((plan) => plan.domain === "later.example")!;
     expect(held.changes.length).toBeGreaterThan(0);
     expect(held.changes.every((change) => change.waits)).toBe(true);
     expect(review.text).toStartWith("0 changes will be made now");
+    const applied = await env.confirmed(turnOn);
+    expect(applied.notice).toStartWith("Applied to 0 redirects.");
   });
 
   test("holds a Cloudflare redirect for review before it falls back to a new stand-in", async () => {
