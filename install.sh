@@ -72,19 +72,32 @@ trap cleanup EXIT
 # The checksum catches a broken download. Provenance protects updates, which
 # the installed binary verifies; it cannot protect this one, because a
 # substituted binary would come with a substituted install.sh.
+# Returns 1 when the source could not answer (unreachable, 403, 429, 5xx, a bad
+# download), and 2 when it answered with something else, such as a 404.
 fetch_from() {
   local base=$1 expected
   # A stalled source gives up after a minute below 1 KB/s.
   local limits=(--connect-timeout 20 --speed-limit 1024 --speed-time 60)
-  curl -fsSL "${limits[@]}" -o "${TMP}/SHA256SUMS" "${base}/SHA256SUMS" || return 1
-  curl -fSL "${limits[@]}" --progress-bar -o "${TMP}/${ARTIFACT}" "${base}/${ARTIFACT}" || return 1
+  local file rc code quiet
+  for file in SHA256SUMS "$ARTIFACT"; do
+    quiet=(--progress-bar)
+    [[ $file != SHA256SUMS ]] || quiet=(-s)
+    rc=0
+    code=$(curl -fSL "${limits[@]}" "${quiet[@]}" -w '%{http_code}' -o "${TMP}/${file}" "${base}/${file}") || rc=$?
+    (( rc == 0 )) && continue
+    [[ $rc == 22 && $code != 403 && $code != 429 && $code != 5* ]] && return 2
+    return 1
+  done
   expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
   [[ -n $expected ]] || { warn "SHA256SUMS does not list ${ARTIFACT}"; return 1; }
   [[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for ${ARTIFACT}"; return 1; }
 }
 
 step "downloading clp-addons ${VERSION}"
-if ! fetch_from "$BASE"; then
+status=0
+fetch_from "$BASE" || status=$?
+[[ $status != 2 ]] || die "download failed: GitHub has no release ${VERSION}"
+if (( status )); then
   warn "GitHub did not answer; downloading from clp.7he.dev"
   tag=$VERSION
   if [[ $tag == "latest" ]]; then

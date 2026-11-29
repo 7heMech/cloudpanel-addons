@@ -206,7 +206,7 @@ export function enabledAddonNames(): string[] {
 export async function dailyCheck(): Promise<void> {
   await runDailyCheck({
     usage: () => usageReport(enabledAddonNames()),
-    onUsageSaved: (sent) => settleActivity(sent.activity),
+    onUsageSaved: (sent) => settleActivity(sent.activity, sent.id),
   });
 }
 

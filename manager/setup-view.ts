@@ -380,8 +380,9 @@ export function compactJson(value: unknown): string {
     .replace(/\{\s+((?:"[^"\n]+": \d+,\s+)*"[^"\n]+": \d+)\s+\}/g, (_all, items: string) => `{ ${items.replace(/,\s+/g, ", ")} }`);
 }
 
-function usagePayloadHtml(sharing: UsageSharing): string {
-  return `<pre class="setup-share-payload">${esc(compactJson(sharing.payload))}</pre>`;
+function usagePayloadHtml(sharing: UsageSharing, withUsage = true): string {
+  const { usage: _usage, ...required } = sharing.payload;
+  return `<pre class="setup-share-payload">${esc(compactJson(withUsage ? sharing.payload : required))}</pre>`;
 }
 
 /** Asked once, above everything else, until root answers. */
@@ -403,7 +404,7 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
   return `<div class="setup-share-line">
     <label class="switch"><input type="checkbox" aria-label="Share addon usage"${sharing.enabled ? " checked" : ""} onchange="setupToggleUsageSharing(this)"><span></span></label>
     <span>Share addon usage with the daily update check</span>
-    <details><summary>What is sent</summary><p>${esc(USAGE_WHY)}</p>${usagePayloadHtml(sharing)}</details>
+    <details><summary>What is sent</summary><p>${esc(USAGE_WHY)}</p>${usagePayloadHtml(sharing, sharing.enabled)}</details>
   </div>`;
 }
 

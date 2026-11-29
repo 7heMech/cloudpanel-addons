@@ -37,35 +37,49 @@ async function get(url: string): Promise<Response | null> {
   }
 }
 
+type Transfer = { bytes: Buffer } | { status: number; statusText: string } | null;
+
+/** null when the connection failed, before or during the body. */
+async function transfer(url: string, onProgress?: OnProgress): Promise<Transfer> {
+  const response = await get(url);
+  if (!response) return null;
+  if (!response.ok) return { status: response.status, statusText: response.statusText };
+  try {
+    if (!onProgress || !response.body) return { bytes: Buffer.from(await response.arrayBuffer()) };
+    const total = Number(response.headers.get("content-length")) || 0;
+    const progress = (received: number) => total
+      ? `${Math.floor((received / total) * 100)}% (${megabytes(received)} of ${megabytes(total)} MB)`
+      : `${megabytes(received)} MB`;
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    let shownAt = Date.now();
+    for await (const chunk of response.body) {
+      chunks.push(chunk);
+      received += chunk.length;
+      if (Date.now() - shownAt >= PROGRESS_EVERY_MS) {
+        shownAt = Date.now();
+        onProgress(progress(received), false);
+      }
+    }
+    onProgress(progress(received), true);
+    return { bytes: Buffer.concat(chunks) };
+  } catch {
+    return null;
+  }
+}
+
 /** A GitHub release file comes from RELEASE_FALLBACK when GitHub cannot answer. */
 async function download(url: string, onProgress?: OnProgress): Promise<Buffer> {
-  let response = await get(url);
-  if ((!response || unanswered(response.status)) && url.startsWith(GITHUB_DOWNLOAD)) {
+  let result = await transfer(url, onProgress);
+  if ((!result || ("status" in result && unanswered(result.status))) && url.startsWith(GITHUB_DOWNLOAD)) {
     const fallback = `${RELEASE_FALLBACK}/${url.slice(GITHUB_DOWNLOAD.length)}`;
     log.warn(`GitHub did not answer; downloading ${fallback}`);
-    response = await get(fallback);
+    result = await transfer(fallback, onProgress);
     url = fallback;
   }
-  if (!response) fatal(`download failed: could not reach ${url}`);
-  if (!response.ok) fatal(`download failed: ${response.status} ${response.statusText} for ${url}`);
-  if (!onProgress || !response.body) return Buffer.from(await response.arrayBuffer());
-  const total = Number(response.headers.get("content-length")) || 0;
-  const progress = (received: number) => total
-    ? `${Math.floor((received / total) * 100)}% (${megabytes(received)} of ${megabytes(total)} MB)`
-    : `${megabytes(received)} MB`;
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  let shownAt = Date.now();
-  for await (const chunk of response.body) {
-    chunks.push(chunk);
-    received += chunk.length;
-    if (Date.now() - shownAt >= PROGRESS_EVERY_MS) {
-      shownAt = Date.now();
-      onProgress(progress(received), false);
-    }
-  }
-  onProgress(progress(received), true);
-  return Buffer.concat(chunks);
+  if (!result) fatal(`download failed: could not reach ${url}`);
+  if ("status" in result) fatal(`download failed: ${result.status} ${result.statusText} for ${url}`);
+  return result.bytes;
 }
 
 /** null when GitHub cannot answer: unreachable, as from an IPv6-only server, rate limited, or failing. */
@@ -85,7 +99,11 @@ async function github(path: string): Promise<unknown | null> {
   }
   if (unanswered(response.status)) return null;
   if (!response.ok) fatal(`GitHub API ${path} returned ${response.status} ${response.statusText}`);
-  return response.json();
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
 }
 
 interface GithubRelease {

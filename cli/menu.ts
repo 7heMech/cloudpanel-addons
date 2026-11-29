@@ -135,6 +135,7 @@ export async function cmdMenu(): Promise<void> {
     state.enabled = readEnabled(state.names);
     state.wanted = new Set(state.enabled);
     state.manager = unitActive(MANAGER_UNIT);
+    state.update = savedUpdate(CLI_VERSION);
     busy = false;
     capture();
     draw();

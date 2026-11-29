@@ -994,6 +994,8 @@ describe("Setup client and route contracts", () => {
       usageSharing: { answered: true, enabled: false, lastSentAt: null, payload },
     });
     expect(answeredOff).toContain('aria-label="Share addon usage" onchange');
+    expect(answeredOff).not.toContain("&quot;usage&quot;");
+    expect(answeredOn).toContain("&quot;usage&quot;");
 
     const fetches: { url: string; body: unknown; csrf: string | undefined }[] = [];
     const notices: { msg: string; kind: string }[] = [];

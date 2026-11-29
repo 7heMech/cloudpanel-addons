@@ -263,6 +263,23 @@ describe("the daily update check", () => {
     expect(await runDailyCheck(opts({ version: "2.2.0", now: new Date("2026-11-29T01:06:00Z"), fetch: fetcher }))).toMatchObject({ day: "2026-11-29", failedAt: null });
   });
 
+  test("a failed first check or first check after an upgrade waits an hour too", async () => {
+    let fail = true;
+    const { calls, fetcher } = recorder(() => fail ? new Response("down", { status: 502 }) : Response.json({ latest: "2.2.0", update: true, urgent: false, usage: "none" }));
+    await runDailyCheck(opts({ version: "2.1.0", now: day1, fetch: fetcher }));
+    const attempts = calls.length;
+    expect(await runDailyCheck(opts({ version: "2.1.0", now: new Date("2026-11-28T00:30:00Z"), fetch: fetcher }))).toBeNull();
+    expect(calls).toHaveLength(attempts);
+    fail = false;
+    await runDailyCheck(opts({ version: "2.1.0", now: new Date("2026-11-28T01:10:00Z"), fetch: fetcher }));
+
+    fail = true;
+    await runDailyCheck(opts({ version: "2.2.0", now: new Date("2026-11-28T02:00:00Z"), fetch: fetcher }));
+    const afterUpgrade = calls.length;
+    expect(await runDailyCheck(opts({ version: "2.2.0", now: new Date("2026-11-28T02:30:00Z"), fetch: fetcher }))).toBeNull();
+    expect(calls).toHaveLength(afterUpgrade);
+  });
+
   test("a pre-release asks on the prerelease channel; urgent is kept while the update is pending", async () => {
     const { calls, fetcher } = recorder(() => Response.json({ latest: "2.2.0-rc.4", update: true, urgent: true, usage: "none" }));
     await runDailyCheck(opts({ version: "v2.2.0-rc.3", now: day1, fetch: fetcher }));

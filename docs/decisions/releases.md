@@ -179,8 +179,8 @@ at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
 GitHub has no IPv6, or answers `403`, `429` or `5xx`. A `404` is an answer and
 is not retried.
 
-- `install.sh` falls back when the checksum or binary download fails or does
-  not match. For `latest` it reads the tag from `/releases/latest`.
+- `install.sh` falls back when the checksum or binary download cannot be
+  answered or does not match; a `404` stops it. For `latest` it reads the tag from `/releases/latest`.
 - `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
   answer. It takes the tag from `/releases/latest` (with
   `?channel=prerelease` when pre-releases are allowed) or `--version`, and
@@ -233,8 +233,9 @@ another version. The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
 directory's group and the menu reads as root. Neither touches the network, so
 a page view never waits on it and each server makes one counted request a day.
-A check that reached nothing keeps the last answer, records `failedAt`, and the
-next try waits an hour. Development builds never ask.
+A check that reached nothing keeps the last answer, records `failedAt` and the
+version that asked, and the next try for that version waits an hour, whatever
+the saved day or version. Development builds never ask.
 
 For the default repository the check is
 `POST https://clp.7he.dev/check` with `User-Agent: clp-addons/<version>` and:

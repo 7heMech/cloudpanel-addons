@@ -122,11 +122,11 @@ export async function countAction(addon: string, verb: string, options: UsagePat
 }
 
 /** Takes what was sent off the counts, keeping what ran while it was sent. */
-export function settleActivity(sent: Activity, now: Date = new Date(), options: UsagePaths = {}): void {
+export function settleActivity(sent: Activity, id: string, now: Date = new Date(), options: UsagePaths = {}): void {
   const { file, activityFile, lockFile, uid } = paths(options);
   withFileLockSync(lockFile, LOCK_WAIT_S, LOCK_BUSY, () => {
     const state = readUsageSharing(options);
-    if (!state.enabled) return;
+    if (!state.enabled || state.id !== id) return;
     const activity = readActivity(options);
     for (const [addon, verbs] of Object.entries(sent)) {
       for (const [verb, count] of Object.entries(verbs)) {

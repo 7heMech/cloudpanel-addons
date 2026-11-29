@@ -8,7 +8,7 @@ const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 
 function bootstrap(
   version: string, checksum: "good" | "bad" = "good", addons = "instatic stager", machine = "x86_64",
-  github: "up" | "down" = "up", fallback: "up" | "down" = "up",
+  github: "up" | "down" | "missing" = "up", fallback: "up" | "down" = "up",
 ): { status: number | null; events: string[]; output: string } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
@@ -50,12 +50,14 @@ curl() {
   while (( $# )); do
     case "$1" in
       -o) output=$2; shift 2 ;;
+      -w) shift 2 ;;
       -*) shift ;;
       *) url=$1; shift ;;
     esac
   done
   printf 'get:%s\\n' "$url" >> "$BOOTSTRAP_LOG"
-  [[ $url != https://github.com/* || $TEST_GITHUB == up ]] || return 7
+  [[ $url != https://github.com/* || $TEST_GITHUB != missing ]] || { printf 404; return 22; }
+  [[ $url != https://github.com/* || $TEST_GITHUB != down ]] || return 7
   [[ $url != https://clp.7he.dev/* || $TEST_FALLBACK == up ]] || return 22
   if [[ -n $output ]]; then command cp "$TEST_ROOT/fixtures/\${url##*/}" "$output"; else command cat "$TEST_ROOT/fixtures/\${url##*/}"; fi
 }
@@ -125,6 +127,13 @@ test("--version downloads that tag, from clp.7he.dev when GitHub cannot, and ref
   expect(candidate.status).not.toBe(0);
   expect(candidate.events).toEqual([]);
   expect(candidate.output).toContain("not a stable release tag");
+});
+
+test("a 404 from GitHub is an answer and is not retried from clp.7he.dev", () => {
+  const result = bootstrap("v1.2.3", "good", "", "x86_64", "missing");
+  expect(result.status).not.toBe(0);
+  expect(result.events).toEqual([`get:${GITHUB}/download/v1.2.3/SHA256SUMS`]);
+  expect(installs(result.events)).toEqual([]);
 });
 
 test("a binary that does not match SHA256SUMS is never run, from either source", () => {

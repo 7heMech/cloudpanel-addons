@@ -77,3 +77,24 @@ test("a GitHub download that fails comes from the Worker, checked against the sa
   serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : new Response("tampered"));
   await expect(fetchVerified(release, ["clp-addons-linux-x64"], () => {}, () => {})).rejects.toThrow("checksum mismatch");
 });
+
+const broken = (): Response => new Response(new ReadableStream({
+  start(controller) { controller.enqueue(new TextEncoder().encode("par")); },
+  pull() { throw new TypeError("terminated"); },
+}));
+
+test("a body that fails after HTTP 200 falls back, dropping the partial data", async () => {
+  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
+  for (const onProgress of [undefined, () => {}]) {
+    const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : broken()) : worker(url));
+    const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], () => {}, onProgress);
+    expect(artifact!.bytes.equals(binary)).toBe(true);
+    expect(requests.at(-1)).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
+  }
+});
+
+test("a release list GitHub cannot finish sending falls back to the Worker", async () => {
+  const requests = serve((url) => url.startsWith(API) ? new Response("{", { status: 200 }) : worker(url));
+  expect((await resolveRelease()).tag).toBe("v2.2.0");
+  expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`]);
+});

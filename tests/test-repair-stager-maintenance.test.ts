@@ -115,7 +115,7 @@ const mockPrelude = String.raw`
   mock.module("./lib/app-http.ts", () => ({ ...appHttp, SECURITY_HEADERS: {}, esc: (v) => v, escJs: (v) => v }));
   mock.module("./lib/app-ui.ts", () => ({ ...appUi, renderLayout: () => "" }));
   const updateCheck = await import("./lib/update-check.ts");
-  mock.module("./lib/update-check.ts", () => ({ ...updateCheck, savedUpdate: () => null }));
+  mock.module("./lib/update-check.ts", () => ({ ...updateCheck, savedUpdate: () => null, runDailyCheck: async () => null }));
 `;
 
 function makeRoot(): { root: string; jobsDir: string; jobDir: string } {

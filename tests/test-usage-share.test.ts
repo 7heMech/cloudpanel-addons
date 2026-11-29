@@ -96,13 +96,27 @@ describe("activity counts", () => {
     expect(report).toEqual({ id: readUsageSharing(paths).id!, cloudpanel: "2.5.4", addons: ["dns", "firewall"], activity: { dns: { list: 3 } } });
     await countAction("dns", "list", paths);
     await countAction("smtp", "test", paths);
-    settleActivity(report.activity, new Date("2026-11-28T00:05:00Z"), paths);
+    settleActivity(report.activity, report.id, new Date("2026-11-28T00:05:00Z"), paths);
     expect(readActivity(paths)).toEqual({ dns: { list: 1 }, smtp: { test: 1 } });
     expect(readUsageSharing(paths).lastSentAt).toBe("2026-11-28T00:05:00.000Z");
 
     saveUsageSharing(false, paths);
     expect(existsSync(`${paths.file}.activity`)).toBe(false);
     expect(usageReport(["dns"], paths)).toBeNull();
+  });
+});
+
+describe("settling a send", () => {
+  test("a report sent under an earlier consent leaves the new one's counts alone", async () => {
+    saveUsageSharing(true, paths);
+    await countAction("dns", "list", paths);
+    const report = usageReport(["dns"], paths)!;
+    saveUsageSharing(false, paths);
+    saveUsageSharing(true, paths);
+    await countAction("dns", "list", paths);
+    settleActivity(report.activity, report.id, new Date("2026-11-28T00:05:00Z"), paths);
+    expect(readActivity(paths)).toEqual({ dns: { list: 1 } });
+    expect(readUsageSharing(paths).lastSentAt).toBeNull();
   });
 });
 

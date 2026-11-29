@@ -60,9 +60,11 @@ export interface SavedAnswer {
   urgent: boolean;
   source: "worker" | "github" | null;
   failedAt: string | null;
+  /** The version that failed to ask at failedAt. */
+  failedVersion: string | null;
 }
 
-const EMPTY: SavedAnswer = { day: null, checkedAt: null, version: null, latest: null, update: false, urgent: false, source: null, failedAt: null };
+const EMPTY: SavedAnswer = { day: null, checkedAt: null, version: null, latest: null, update: false, urgent: false, source: null, failedAt: null, failedVersion: null };
 
 export function isNewerVersion(candidate: string, current: string): boolean {
   return compareSemver(candidate, current) > 0;
@@ -104,6 +106,7 @@ export function readSavedAnswer(file = UPDATE_ANSWER_FILE, uid = 0): SavedAnswer
       urgent: raw.urgent === true,
       source: raw.source === "worker" || raw.source === "github" ? raw.source : null,
       failedAt: str(raw.failedAt),
+      failedVersion: str(raw.failedVersion),
     };
   } catch {
     return { ...EMPTY };
@@ -184,12 +187,12 @@ export interface DailyCheckOptions {
   onUsageSaved?: (sent: UsageReport) => void;
 }
 
-/** A new version, as after an install or update, asks at once; otherwise once a UTC day. */
+/** A new version, as after an install or update, asks at once; otherwise once a UTC day; a failed try waits an hour. */
 export function checkDue(saved: SavedAnswer, version: string, now: Date): boolean {
+  const failed = saved.failedAt && saved.failedVersion === bare(version) ? Date.parse(saved.failedAt) : NaN;
+  if (now.getTime() - failed < RETRY_MS) return false;
   if (saved.version !== bare(version)) return true;
-  if (saved.day === utcDay(now)) return false;
-  const failed = saved.failedAt ? Date.parse(saved.failedAt) : NaN;
-  return !(now.getTime() - failed < RETRY_MS);
+  return saved.day !== utcDay(now);
 }
 
 /**
@@ -220,7 +223,7 @@ export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<Sa
         if (usage && answer.usage === "saved") {
           try { options.onUsageSaved?.(usage); } catch {}
         }
-        next = { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest: answer.latest, update: answer.update, urgent: answer.urgent, source: "worker", failedAt: null };
+        next = { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest: answer.latest, update: answer.update, urgent: answer.urgent, source: "worker", failedAt: null, failedVersion: null };
       } else {
         let latest = await askGithub(repo, version, fetcher);
         let source: SavedAnswer["source"] = "github";
@@ -229,8 +232,8 @@ export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<Sa
           source = "worker";
         }
         next = latest
-          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, source, failedAt: null }
-          : { ...saved, failedAt: now.toISOString() };
+          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, source, failedAt: null, failedVersion: null }
+          : { ...saved, failedAt: now.toISOString(), failedVersion: bare(version) };
       }
       writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644, createParent: true });
       return next;
