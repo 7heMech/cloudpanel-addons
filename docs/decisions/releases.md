@@ -377,14 +377,16 @@ install or update that lands on a cold or evicted colo. A cron every 15 minutes
   answer; only the cron writes it, and requests write nothing to D1 or R2.
 - Every asset of the keep set is copied into R2: the latest stable release, the
   latest pre-release when newer than it, and the stable before the latest, for
-  rollback. Each body streams from GitHub into R2 while a `DigestStream` hashes
-  it. A file counts as stored only when its length equals GitHub's
-  `Content-Length` and the asset size, and, when `SHA256SUMS` lists it, its
-  SHA-256 matches; a mismatched file is deleted. Clients still check
-  `SHA256SUMS` and the attestation themselves.
-- `mirrored` lists releases with `SHA256SUMS`, every file it names and every
-  other allowed asset stored. Only a recorded release is served from R2, so a
-  half-copied one never is, and a release without `SHA256SUMS` never is.
+  rollback. Each body streams from GitHub into an R2 `put` that carries its
+  `SHA256SUMS` hash, so R2 refuses a mismatched file and never stores it. A file
+  counts as stored only when its length equals GitHub's `Content-Length`, the
+  asset size and the stored size. `SHA256SUMS`, `SHA256SUMS.sig` and
+  `attestations.jsonl` cannot be listed in `SHA256SUMS`, so they are checked by
+  length only. Clients still check `SHA256SUMS` and the attestation themselves.
+- `mirrored` lists releases with `SHA256SUMS`, every file it names and the
+  three unlisted assets stored. A release whose `SHA256SUMS` leaves out any
+  other asset is never recorded. Only a recorded release is served from R2, so
+  a half-copied one never is, and a release without `SHA256SUMS` never is.
 - The account is on Workers Paid (1000 subrequests, 30 s CPU), so one run
   copies the whole keep set, capped at 40 files. A run has a 10-minute deadline,
   shared by its GitHub requests, and starts no copy in its last minute.

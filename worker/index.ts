@@ -35,7 +35,7 @@ interface R2Meta { size: number; httpEtag: string }
 export interface R2 {
   get(key: string): Promise<(R2Meta & { body: ReadableStream }) | null>;
   head(key: string): Promise<R2Meta | null>;
-  put(key: string, value: ReadableStream): Promise<{ size: number }>;
+  put(key: string, value: ReadableStream, options?: { sha256?: string }): Promise<{ size: number }>;
   list(options?: { cursor?: string }): Promise<{ objects: { key: string; size: number }[]; truncated: boolean; cursor?: string }>;
   delete(keys: string | string[]): Promise<void>;
 }
@@ -815,11 +815,8 @@ const RUN_MS = 10 * 60_000;
 const LAST_COPY_MS = 60_000;
 const LEASE_MS = RUN_MS + 2 * 60_000;
 
-/** Workers runtime streams the Bun types lack. */
-const runtime = globalThis as unknown as {
-  crypto: { DigestStream: new (algorithm: string) => WritableStream<Uint8Array> & { digest: Promise<ArrayBuffer> } };
-  FixedLengthStream: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
-};
+/** Assets SHA256SUMS cannot list; every other asset needs an entry. */
+const UNSUMMED_RE = /^(?:SHA256SUMS(?:\.sig)?|attestations\.jsonl)$/;
 
 const isStable = (release: Release) => !release.prerelease && !release.tag_name.includes("-");
 
@@ -949,7 +946,7 @@ async function removeReleases(env: Env, stored: Map<string, number>, doomed: (ta
   for (const key of keys) stored.delete(key);
 }
 
-/** True only when SHA256SUMS, every file it names and every other release asset are stored and verified. */
+/** True only when SHA256SUMS lists every asset it can, and it and every asset are stored and verified. */
 async function mirrorRelease(env: Env, deps: Deps, run: Run, tag: string, files: Asset[], stored: Map<string, number>): Promise<boolean> {
   const store = async ({ name, size }: Asset, sha256?: string) => {
     const key = `${tag}/${name}`;
@@ -970,12 +967,13 @@ async function mirrorRelease(env: Env, deps: Deps, run: Run, tag: string, files:
     if (match) sums.set(match[2]!, match[1]!.toLowerCase());
   }
   if (!sums.size || [...sums.keys()].some((name) => !files.some((file) => file.name === name))) return false;
+  if (files.some((file) => !sums.has(file.name) && !UNSUMMED_RE.test(file.name))) return false;
   let whole = true;
   for (const file of files) if (!await store(file, sums.get(file.name))) whole = false;
   return whole;
 }
 
-/** One file streamed into R2 at GitHub's length and, when SHA256SUMS lists it, its SHA-256; anything else is deleted. */
+/** One file streamed into R2 at GitHub's length and, when SHA256SUMS lists it, its SHA-256, which R2 checks before storing. */
 async function copy(env: Env, deps: Deps, signal: AbortSignal, key: string, url: string, size: number, sha256: string | undefined): Promise<boolean> {
   try {
     const upstream = await deps.fetch(url, { redirect: "follow", headers: { "User-Agent": "clp-addons-worker", "Accept-Encoding": "identity" }, signal });
@@ -983,13 +981,10 @@ async function copy(env: Env, deps: Deps, signal: AbortSignal, key: string, url:
       await upstream.body?.cancel().catch(() => {});
       return false;
     }
-    const [body, hashed] = upstream.body.tee();
-    const fixed = new runtime.FixedLengthStream(size);
-    const digest = new runtime.crypto.DigestStream("SHA-256");
-    const [put] = await Promise.all([env.RELEASES.put(key, fixed.readable), body.pipeTo(fixed.writable), hashed.pipeTo(digest)]);
-    if (put.size === size && (!sha256 || hex(await digest.digest) === sha256)) return true;
+    const put = await env.RELEASES.put(key, upstream.body, sha256 ? { sha256 } : {});
+    if (put.size === size) return true;
   } catch {
-    // Removed below; the next run tries again.
+    return false;
   }
   await env.RELEASES.delete(key).catch(() => {});
   return false;

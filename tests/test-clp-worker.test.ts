@@ -45,13 +45,19 @@ function fakeR2() {
   return {
     objects,
     puts: [] as string[],
+    checked: [] as string[],
     deletes: [] as string[],
     async get(key: string) { return objects.has(key) ? { ...meta(key), body: new Response(objects.get(key)).body! } : null; },
     async head(key: string) { return objects.has(key) ? meta(key) : null; },
-    async put(key: string, value: ReadableStream) {
+    async put(key: string, value: ReadableStream, options: { sha256?: string } = {}) {
       this.puts.push(key);
-      objects.set(key, new Uint8Array(await new Response(value).arrayBuffer()));
-      return { size: objects.get(key)!.byteLength };
+      const bytes = new Uint8Array(await new Response(value).arrayBuffer());
+      if (options.sha256) {
+        this.checked.push(key);
+        if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== options.sha256) throw new Error("put: The SHA-256 checksum you specified did not match what we received. (10037)");
+      }
+      objects.set(key, bytes);
+      return { size: bytes.byteLength };
     },
     async list() { return { objects: [...objects].map(([key, bytes]) => ({ key, size: bytes.byteLength })), truncated: false }; },
     async delete(keys: string | string[]) { for (const key of [keys].flat()) { this.deletes.push(key); objects.delete(key); } },
@@ -452,28 +458,6 @@ describe("statistics", () => {
 });
 
 describe("the R2 mirror", () => {
-  class DigestStream extends WritableStream<Uint8Array> {
-    digest: Promise<ArrayBuffer>;
-    constructor(_algorithm: string) {
-      const hasher = new Bun.CryptoHasher("sha256");
-      let done: (value: ArrayBuffer) => void = () => {};
-      const digest = new Promise<ArrayBuffer>((resolve) => { done = resolve; });
-      super({ write: (chunk) => void hasher.update(chunk), close: () => done(new Uint8Array(hasher.digest()).buffer) });
-      this.digest = digest;
-    }
-  }
-  class FixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
-    constructor(length: number) {
-      let seen = 0;
-      super({
-        transform: (chunk, controller) => { seen += chunk.byteLength; controller.enqueue(chunk); },
-        flush: (controller) => { if (seen !== length) controller.error(new Error("length mismatch")); },
-      });
-    }
-  }
-  Object.assign(globalThis.crypto, { DigestStream });
-  Object.assign(globalThis, { FixedLengthStream });
-
   const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
   const FILES = ["SHA256SUMS", "clp-addons-linux-x64"];
   const sha = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
@@ -512,7 +496,7 @@ describe("the R2 mirror", () => {
     expect(r2.puts).toHaveLength(6);
   });
 
-  test("a file whose SHA-256 differs from SHA256SUMS is deleted, never complete, and nothing is pruned", async () => {
+  test("R2 refuses a file whose SHA-256 differs from SHA256SUMS; the release is never complete, and nothing is pruned", async () => {
     let tampered = true;
     const { env, deps, r2, sqlite } = setup({
       upstream: (url) => tampered && url.endsWith("v2.2.0/clp-addons-linux-x64") ? new Response("v2.2.0:clp-addons-linux-XXX", { headers: { "Content-Length": "27" } }) : github()(url),
@@ -520,7 +504,7 @@ describe("the R2 mirror", () => {
     r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
     await mirror(env, deps);
     expect(r2.puts).toContain("v2.2.0/clp-addons-linux-x64");
-    expect(r2.deletes).toEqual(["v2.2.0/clp-addons-linux-x64"]);
+    expect(r2.deletes).toEqual([]);
     expect(r2.objects.has("v2.2.0/clp-addons-linux-x64")).toBe(false);
     expect(complete(sqlite)).toEqual(["v2.1.0", "v2.3.0-rc.1"]);
     expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
@@ -546,10 +530,11 @@ describe("the R2 mirror", () => {
     expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(false);
   });
 
-  test("a release lacking SHA256SUMS, or whose SHA256SUMS names a missing file, is never complete; other assets are part of it", async () => {
+  test("a release lacking SHA256SUMS, or whose SHA256SUMS names a missing file or omits a file it can list, is never complete; unlisted assets are part of it", async () => {
     for (const list of [
       [release("v2.2.0", false, false, ["clp-addons-linux-x64"]), release("v2.1.0")],
       [release("v2.2.0", false, false, FILES, ["clp-addons-linux-x64", "install.sh"]), release("v2.1.0")],
+      [release("v2.2.0", false, false, [...FILES, "install.sh"], ["clp-addons-linux-x64"]), release("v2.1.0")],
     ]) {
       const { env, deps, r2, sqlite } = setup({ upstream: github(list) });
       r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
@@ -564,6 +549,7 @@ describe("the R2 mirror", () => {
     expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0"]);
     expect(r2.objects.has("v2.2.0/SHA256SUMS.sig")).toBe(true);
     expect(r2.objects.has("v2.2.0/attestations.jsonl")).toBe(true);
+    expect(r2.checked.filter((key) => key.startsWith("v2.2.0/"))).toEqual(["v2.2.0/clp-addons-linux-x64"]);
   });
 
   test("no copy starts near the run's deadline, and the next run finishes", async () => {
