@@ -352,9 +352,9 @@ limited, or failing. `/releases/latest` answers from the release list `/check`
 reads, with the same drafts and, for stable, every hyphenated tag left out.
 `/releases/<tag>/<file>` accepts only a tag matching `v1.2.3` or `v1.2.3-rc.4`
 that is a published, non-draft release, and only the asset names a release
-publishes (`SHA256SUMS`, `attestations.jsonl`, `cloudpanel.json`, `install.sh`
-and the two binaries); anything else is a `404` without a request to GitHub, so
-the route is no open proxy. The list holds the newest 100 releases, so when it
+publishes (`SHA256SUMS`, `SHA256SUMS.sig`, `attestations.jsonl`,
+`cloudpanel.json`, `install.sh` and the two binaries); anything else is a `404`
+without a request to GitHub, so the route is no open proxy. The list holds the newest 100 releases, so when it
 is full, a well-formed tag older than all of them is asked of GitHub by name,
 and the answer kept for an hour. A release the cron has marked complete is served
 from R2, with no request to GitHub. Any other release is fetched from this
@@ -377,22 +377,33 @@ install or update that lands on a cold or evicted colo. A cron every 15 minutes
   answer; only the cron writes it, and requests write nothing to D1 or R2.
 - Every asset of the keep set is copied into R2: the latest stable release, the
   latest pre-release when newer than it, and the stable before the latest, for
-  rollback. Each body streams from GitHub into R2 with no hashing in the
-  Worker, since clients already check `SHA256SUMS` and the attestation. A file
-  counts as stored only when its length equals GitHub's `Content-Length` and the
-  release's asset size. At most 12 files are copied per run, which keeps a run
-  inside the free plan's subrequest limit, and a release too big for one run
-  finishes on the next ones.
-- `mirrored` lists releases with every file stored. Only a recorded release is
-  served from R2, so a half-copied one never is.
+  rollback. Each body streams from GitHub into R2 while a `DigestStream` hashes
+  it. A file counts as stored only when its length equals GitHub's
+  `Content-Length` and the asset size, and, when `SHA256SUMS` lists it, its
+  SHA-256 matches; a mismatched file is deleted. Clients still check
+  `SHA256SUMS` and the attestation themselves.
+- `mirrored` lists releases with `SHA256SUMS`, every file it names and every
+  other allowed asset stored. Only a recorded release is served from R2, so a
+  half-copied one never is, and a release without `SHA256SUMS` never is.
+- The account is on Workers Paid (1000 subrequests, 30 s CPU), so one run
+  copies the whole keep set, capped at 40 files. A run has a 10-minute deadline,
+  shared by its GitHub requests, and starts no copy in its last minute.
+- A run first takes a D1 lease (`mirror_lease`) in one upsert that succeeds only
+  when the lease has expired; it expires two minutes after the deadline, and an
+  overlapping run skips. Writes do not rely on it: the list is replaced only if
+  it is still the one read, and a `mirrored` row is added or pruned only while
+  the saved list is still the one the run wrote.
 
 GitHub going away (a repository deleted, an account suspended) must not erase
-this. The cron treats anything but a `200` with at least one usable release as
-GitHub being unavailable, not as there being no releases, and then changes
-nothing. It also leaves everything alone when the list's newest stable release
-is older than the saved list's. It prunes only from such a good list and only
-when every release of the keep set is complete, and then removes just releases
-older than the whole keep set.
+this. A run does nothing when it cannot take the lease, read the saved list
+from D1, or get a `200` with at least one usable release; only a D1 with no
+saved list starts from nothing. A new list is accepted, replacing the saved one
+and allowing pruning, only if it holds every release of the keep set computed
+from the saved list. The one exception is a yank: a list lacking only the saved
+newest stable is accepted, that release leaves `mirrored` and R2 at once, and
+the keep set moves back. Once every keep-set release is complete, the run
+removes every other stored release, `mirrored` row first, including superseded
+pre-releases and keys under no release tag.
 
 **Deciding.** `/check` reads GitHub's latest 100 releases, fresh for five
 minutes and kept in the colo's cache for a day so a GitHub outage serves the

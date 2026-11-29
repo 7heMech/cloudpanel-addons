@@ -452,30 +452,85 @@ describe("statistics", () => {
 });
 
 describe("the R2 mirror", () => {
+  class DigestStream extends WritableStream<Uint8Array> {
+    digest: Promise<ArrayBuffer>;
+    constructor(_algorithm: string) {
+      const hasher = new Bun.CryptoHasher("sha256");
+      let done: (value: ArrayBuffer) => void = () => {};
+      const digest = new Promise<ArrayBuffer>((resolve) => { done = resolve; });
+      super({ write: (chunk) => void hasher.update(chunk), close: () => done(new Uint8Array(hasher.digest()).buffer) });
+      this.digest = digest;
+    }
+  }
+  class FixedLengthStream extends TransformStream<Uint8Array, Uint8Array> {
+    constructor(length: number) {
+      let seen = 0;
+      super({
+        transform: (chunk, controller) => { seen += chunk.byteLength; controller.enqueue(chunk); },
+        flush: (controller) => { if (seen !== length) controller.error(new Error("length mismatch")); },
+      });
+    }
+  }
+  Object.assign(globalThis.crypto, { DigestStream });
+  Object.assign(globalThis, { FixedLengthStream });
+
   const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
   const FILES = ["SHA256SUMS", "clp-addons-linux-x64"];
-  const release = (tag: string, prerelease = false, draft = false) =>
-    ({ tag_name: tag, draft, prerelease, assets: FILES.map((name) => ({ name, size: `${tag}:${name}`.length })) });
-  const LIST = [release("v2.3.0-rc.1", true), release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
-  const bytes = (url: string) => url.slice(GITHUB.length + 1).replace("/", ":");
-  const github = (list: unknown = LIST, status = 200) => (url: string) =>
-    url.startsWith(GITHUB) ? new Response(bytes(url), { headers: { "Content-Length": String(bytes(url).length) } }) : status === 200 ? Response.json(list) : new Response("{}", { status });
+  const sha = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+  const listing = new Map<string, string[]>();
+  const body = (tag: string, name: string): string => name === "SHA256SUMS" ? (listing.get(tag) ?? []).map((file) => `${sha(body(tag, file))}  ${file}\n`).join("") : `${tag}:${name}`;
+  const release = (tag: string, prerelease = false, draft = false, names = FILES, listed = names.filter((name) => name !== "SHA256SUMS")) => {
+    listing.set(tag, listed);
+    return { tag_name: tag, draft, prerelease, assets: names.map((name) => ({ name, size: body(tag, name).length })) };
+  };
+  const LIST = () => [release("v2.3.0-rc.1", true), release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+  const file = (url: string) => {
+    const [tag, name] = url.slice(GITHUB.length + 1).split("/") as [string, string];
+    return new Response(body(tag, name), { headers: { "Content-Length": String(body(tag, name).length) } });
+  };
+  const github = (list: unknown = LIST(), status = 200) => (url: string) =>
+    url.startsWith(GITHUB) ? file(url) : status === 200 ? Response.json(list) : new Response("{}", { status });
   const complete = (sqlite: Database) => (sqlite.query("SELECT tag FROM mirrored ORDER BY tag").all() as { tag: string }[]).map((row) => row.tag);
+  const saved = (sqlite: Database) => (sqlite.query("SELECT list FROM release_list").get() as { list: string } | null)?.list ?? null;
+  const keys = (r2: { objects: Map<string, Uint8Array> }) => [...r2.objects.keys()].sort();
+  const keysOf = (tags: string[]) => tags.flatMap((tag) => FILES.map((name) => `${tag}/${name}`)).sort();
 
-  test("copies the keep set, records it complete, and prunes older releases", async () => {
-    const { env, deps, r2, sqlite } = setup({ upstream: github() });
-    r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
-    sqlite.run("INSERT INTO mirrored VALUES ('v1.0.0', 'x')");
+  test("copies the whole keep set in one run, records it complete, and prunes everything outside it", async () => {
+    let lease: unknown;
+    const { env, deps, r2, sqlite } = setup({ upstream: (url) => { lease ??= sqlite.query("SELECT expires_at FROM mirror_lease").get(); return github()(url); } });
+    for (const key of ["v1.0.0/SHA256SUMS", "v2.2.0-rc.3/SHA256SUMS", "v9.9.9-rc.1/x", "junk/file", "loose"]) r2.objects.set(key, new Uint8Array(1));
+    sqlite.run("INSERT INTO mirrored VALUES ('v1.0.0', 'x'), ('v2.2.0-rc.3', 'x')");
     await mirror(env, deps);
-    await mirror(env, deps);
-    expect([...r2.objects.keys()].sort()).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"].flatMap((tag) => FILES.map((file) => `${tag}/${file}`)).sort());
+    expect(keys(r2)).toEqual(keysOf(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]));
     expect(new TextDecoder().decode(r2.objects.get("v2.2.0/clp-addons-linux-x64"))).toBe("v2.2.0:clp-addons-linux-x64");
     expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
     expect(r2.puts).toHaveLength(6);
-    expect(JSON.parse((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list)).toHaveLength(4);
+    expect(JSON.parse(saved(sqlite)!)).toHaveLength(4);
+    expect(lease).toEqual({ expires_at: "2026-11-28T10:12:00.000Z" });
+    expect(sqlite.query("SELECT * FROM mirror_lease").all()).toEqual([]);
+    await mirror(env, deps);
+    expect(r2.puts).toHaveLength(6);
   });
 
-  test("a release is complete only when every file is stored at GitHub's length, and nothing is pruned before that", async () => {
+  test("a file whose SHA-256 differs from SHA256SUMS is deleted, never complete, and nothing is pruned", async () => {
+    let tampered = true;
+    const { env, deps, r2, sqlite } = setup({
+      upstream: (url) => tampered && url.endsWith("v2.2.0/clp-addons-linux-x64") ? new Response("v2.2.0:clp-addons-linux-XXX", { headers: { "Content-Length": "27" } }) : github()(url),
+    });
+    r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
+    await mirror(env, deps);
+    expect(r2.puts).toContain("v2.2.0/clp-addons-linux-x64");
+    expect(r2.deletes).toEqual(["v2.2.0/clp-addons-linux-x64"]);
+    expect(r2.objects.has("v2.2.0/clp-addons-linux-x64")).toBe(false);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.3.0-rc.1"]);
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
+    tampered = false;
+    await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(false);
+  });
+
+  test("a file at the wrong length is not stored, and nothing is pruned before the keep set is complete", async () => {
     let short = true;
     const { env, deps, r2, sqlite } = setup({
       upstream: (url) => short && url.endsWith("v2.2.0/clp-addons-linux-x64") ? new Response("short", { headers: { "Content-Length": "5" } }) : github()(url),
@@ -491,21 +546,48 @@ describe("the R2 mirror", () => {
     expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(false);
   });
 
-  test("copies at most a dozen files a run and finishes on later runs", async () => {
-    const list = [release("v2.5.0-rc.1", true), release("v2.4.0"), release("v2.3.0"), release("v2.2.0")].map((entry) => ({ ...entry, assets: [...entry.assets, ...["attestations.jsonl", "cloudpanel.json", "install.sh", "clp-addons-linux-arm64"].map((name) => ({ name, size: `${entry.tag_name}:${name}`.length }))] }));
-    const { env, deps, r2, sqlite } = setup({ upstream: github(list) });
+  test("a release lacking SHA256SUMS, or whose SHA256SUMS names a missing file, is never complete; other assets are part of it", async () => {
+    for (const list of [
+      [release("v2.2.0", false, false, ["clp-addons-linux-x64"]), release("v2.1.0")],
+      [release("v2.2.0", false, false, FILES, ["clp-addons-linux-x64", "install.sh"]), release("v2.1.0")],
+    ]) {
+      const { env, deps, r2, sqlite } = setup({ upstream: github(list) });
+      r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
+      await mirror(env, deps);
+      await mirror(env, deps);
+      expect(complete(sqlite)).toEqual(["v2.1.0"]);
+      expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
+    }
+    const all = [...FILES, "attestations.jsonl", "SHA256SUMS.sig"];
+    const { env, deps, r2, sqlite } = setup({ upstream: github([release("v2.2.0", false, false, all, ["clp-addons-linux-x64"]), release("v2.1.0")]) });
     await mirror(env, deps);
-    expect(r2.puts).toHaveLength(12);
-    expect(complete(sqlite)).toEqual(["v2.4.0", "v2.5.0-rc.1"]);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0"]);
+    expect(r2.objects.has("v2.2.0/SHA256SUMS.sig")).toBe(true);
+    expect(r2.objects.has("v2.2.0/attestations.jsonl")).toBe(true);
+  });
+
+  test("no copy starts near the run's deadline, and the next run finishes", async () => {
+    const { env, deps, r2, sqlite, setNow } = setup({
+      upstream: (url) => {
+        if (url.startsWith(GITHUB)) setNow("2026-11-28T10:09:30Z");
+        return github()(url);
+      },
+    });
+    r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
     await mirror(env, deps);
-    expect(complete(sqlite)).toEqual(["v2.3.0", "v2.4.0", "v2.5.0-rc.1"]);
+    expect(r2.puts).toEqual(["v2.2.0/SHA256SUMS"]);
+    expect(complete(sqlite)).toEqual([]);
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
+    deps.now = () => new Date("2026-11-28T10:15:00Z");
+    await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(false);
   });
 
   test("serves a complete release from R2 and falls back to the cache path otherwise", async () => {
     const { call, env, deps, calls, r2 } = setup({ upstream: github() });
     await call("/releases/v2.2.0/SHA256SUMS");
     expect(r2.puts).toHaveLength(0);
-    calls.length = 0;
     await mirror(env, deps);
     calls.length = 0;
     const res = await call("/releases/v2.2.0/clp-addons-linux-x64");
@@ -528,12 +610,16 @@ describe("the R2 mirror", () => {
     expect(await (await call("/check", post(checkRequest("2.1.0", "x64")))).json()).toEqual({ latest: "2.2.0", update: true, urgent: false, usage: "none" });
   });
 
-  test("GitHub disappearing (404, 5xx, empty or short list) changes neither R2 nor the saved list", async () => {
-    let answer: () => Response = () => Response.json(LIST);
+  test("GitHub disappearing, or a 200 list missing part of the saved keep set, changes neither R2 nor the saved list", async () => {
+    let answer: () => Response = () => new Response('{"message":"Not Found"}', { status: 404 });
     const { env, deps, r2, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : answer() });
     await mirror(env, deps);
-    const objects = [...r2.objects.keys()].sort();
-    const saved = (sqlite.query("SELECT list FROM release_list").get() as { list: string }).list;
+    expect(saved(sqlite)).toBeNull();
+    expect(r2.puts).toEqual([]);
+    answer = () => Response.json(LIST());
+    await mirror(env, deps);
+    const objects = keys(r2);
+    const before = saved(sqlite);
     for (const gone of [
       () => new Response('{"message":"Not Found"}', { status: 404 }),
       () => new Response("", { status: 500 }),
@@ -541,24 +627,116 @@ describe("the R2 mirror", () => {
       () => Response.json({ message: "gone" }),
       () => Response.json([release("v2.3.0", false, true), release("v1.0.0")]),
       () => Response.json([release("v2.0.0")]),
+      () => Response.json([release("v2.3.0-rc.1", true)]),
+      () => Response.json([release("v2.3.0-rc.1", true), release("v2.2.0")]),
+      () => Response.json([release("v2.2.0"), release("v2.1.0"), release("v2.0.0")]),
     ]) {
       answer = gone;
       await mirror(env, deps);
-      expect([...r2.objects.keys()].sort()).toEqual(objects);
-      expect((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list).toBe(saved);
+      expect(keys(r2)).toEqual(objects);
+      expect(saved(sqlite)).toBe(before);
       expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
     }
     expect(r2.deletes).toEqual([]);
   });
 
-  test("a stored latest stable that vanishes from a 200 list is kept, and the list is not replaced", async () => {
+  test("a shorter 200 list that still holds the whole saved keep set is accepted", async () => {
+    let list = LIST();
+    const { env, deps, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
+    await mirror(env, deps);
+    list = [release("v2.3.0-rc.1", true), release("v2.2.0"), release("v2.1.0")];
+    await mirror(env, deps);
+    expect(JSON.parse(saved(sqlite)!)).toHaveLength(3);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+  });
+
+  test("a yanked newest stable is accepted, dropped from R2 at once, and the keep set moves back", async () => {
     let list = [release("v2.3.0"), release("v2.2.0"), release("v2.1.0")];
-    const { env, deps, r2, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
+    let down = false;
+    const { call, env, deps, r2, sqlite } = setup({ upstream: (url) => down && url.startsWith(`${GITHUB}/v2.1.0`) ? new Response("", { status: 502 }) : url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
     await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.2.0", "v2.3.0"]);
+    list = [release("v2.3.0"), release("v2.1.0"), release("v2.0.0")];
+    await mirror(env, deps);
+    expect(JSON.parse(saved(sqlite)!)[1].tag_name).toBe("v2.2.0");
     list = [release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+    down = true;
     await mirror(env, deps);
-    expect(r2.objects.has("v2.3.0/SHA256SUMS")).toBe(true);
-    expect(complete(sqlite)).toContain("v2.3.0");
-    expect(JSON.parse((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list)[0].tag_name).toBe("v2.3.0");
+    expect(JSON.parse(saved(sqlite)!)[0].tag_name).toBe("v2.2.0");
+    expect(complete(sqlite)).toEqual(["v2.2.0"]);
+    expect(keys(r2)).toEqual(keysOf(["v2.2.0"]));
+    down = false;
+    await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0"]);
+    expect(keys(r2)).toEqual(keysOf(["v2.1.0", "v2.2.0"]));
+    expect((await call("/releases/v2.3.0/SHA256SUMS")).status).toBe(404);
+
+    const rc = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
+    list = LIST();
+    await mirror(rc.env, rc.deps);
+    list = [release("v2.3.0-rc.1", true), release("v2.1.0"), release("v2.0.0")];
+    await mirror(rc.env, rc.deps);
+    expect(complete(rc.sqlite)).toEqual(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]);
+    expect(keys(rc.r2)).toEqual(keysOf(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]));
+  });
+
+  test("a D1 error reading the saved list or taking the lease makes the run do nothing", async () => {
+    for (const failing of ["FROM release_list", "INTO mirror_lease"]) {
+      const { env, deps, r2, sqlite, calls } = setup({ upstream: github() });
+      await mirror(env, deps);
+      const objects = keys(r2);
+      const before = saved(sqlite);
+      const db = env.DB;
+      env.DB = { ...db, prepare: (sql) => { if (sql.includes(failing)) throw new Error("D1 down"); return db.prepare(sql); } };
+      calls.length = 0;
+      await mirror(env, deps);
+      expect(calls).toEqual([]);
+      expect(keys(r2)).toEqual(objects);
+      expect(saved(sqlite)).toBe(before);
+      expect(r2.deletes).toEqual([]);
+    }
+  });
+
+  test("a run skips while another holds the lease, and runs after it expires", async () => {
+    const { env, deps, r2, sqlite, calls } = setup({ upstream: github() });
+    sqlite.run("INSERT INTO mirror_lease VALUES (1, 'other', '2026-11-28T10:10:00.000Z')");
+    await mirror(env, deps);
+    expect(calls).toEqual([]);
+    expect(sqlite.query("SELECT holder FROM mirror_lease").get()).toEqual({ holder: "other" });
+    sqlite.run("UPDATE mirror_lease SET expires_at = '2026-11-28T09:59:59.000Z'");
+    await mirror(env, deps);
+    expect(r2.puts).toHaveLength(6);
+    expect(sqlite.query("SELECT * FROM mirror_lease").all()).toEqual([]);
+  });
+
+  test("a stale run neither overwrites a newer saved list nor re-records or prunes once the list changed under it", async () => {
+    const newer = JSON.stringify([{ tag_name: "v2.2.0", draft: false, prerelease: false }, { tag_name: "v2.1.0", draft: false, prerelease: false }]);
+    const racing = setup({ upstream: github() });
+    await mirror(racing.env, racing.deps);
+    const puts = racing.r2.puts.length;
+    racing.deps.fetch = (async (url: string) => {
+      racing.sqlite.run("UPDATE release_list SET list = ?", [newer]);
+      return Response.json([...LIST(), release("v2.4.0")]);
+    }) as unknown as typeof fetch;
+    await mirror(racing.env, racing.deps);
+    expect(saved(racing.sqlite)).toBe(newer);
+    expect(racing.r2.puts).toHaveLength(puts);
+
+    const stale: { sqlite?: Database } = {};
+    const run = setup({
+      upstream: (url) => {
+        if (url.startsWith(GITHUB)) {
+          stale.sqlite!.run("UPDATE release_list SET list = ?", [newer]);
+          stale.sqlite!.run("DELETE FROM mirrored");
+        }
+        return github()(url);
+      },
+    });
+    stale.sqlite = run.sqlite;
+    run.r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
+    await mirror(run.env, run.deps);
+    expect(run.r2.puts).toHaveLength(6);
+    expect(complete(run.sqlite)).toEqual([]);
+    expect(run.r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
   });
 });

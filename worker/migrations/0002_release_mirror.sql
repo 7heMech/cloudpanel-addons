@@ -4,8 +4,14 @@ CREATE TABLE release_list (
   list TEXT NOT NULL,
   saved_at TEXT NOT NULL
 );
--- Releases whose every file is in R2 at the length GitHub states.
+-- Releases whose every file is in R2, checked against GitHub's length and SHA256SUMS.
 CREATE TABLE mirrored (
   tag TEXT PRIMARY KEY,
   completed_at TEXT NOT NULL
+);
+-- Held by the running mirror cron until it finishes or the lease expires, so overlapping runs skip.
+CREATE TABLE mirror_lease (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  holder TEXT NOT NULL,
+  expires_at TEXT NOT NULL
 );

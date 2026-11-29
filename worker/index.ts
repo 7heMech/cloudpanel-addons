@@ -87,7 +87,7 @@ const RELEASES_TTL_S = 300;
 const DOWNLOAD_TIMEOUT_MS = 300_000;
 /** Only this repository's release tags and asset names, so the route is no open proxy. */
 export const RELEASE_TAG_RE = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-rc\.[0-9]{1,4})?$/;
-export const RELEASE_FILE_RE = /^(?:SHA256SUMS|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
+export const RELEASE_FILE_RE = /^(?:SHA256SUMS(?:\.sig)?|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
 const RELEASES_STALE_S = 86_400;
 const TAG_LOOKUP_TTL_S = 3600;
 const UPSTREAM_TIMEOUT_MS = 5000;
@@ -808,8 +808,18 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
 // ---- The cron that copies releases into R2 ----
 
 export const MIRROR_CRON = "*/15 * * * *";
-/** Files copied per run, so a run stays well inside the free plan's subrequest limit; the rest follow on later runs. */
-const COPIES_PER_RUN = 12;
+/** The keep set is about 20 files; a copy costs a few of the Paid plan's 1000 subrequests. */
+const COPIES_PER_RUN = 40;
+const RUN_MS = 10 * 60_000;
+/** No copy starts this close to the run's deadline. */
+const LAST_COPY_MS = 60_000;
+const LEASE_MS = RUN_MS + 2 * 60_000;
+
+/** Workers runtime streams the Bun types lack. */
+const runtime = globalThis as unknown as {
+  crypto: { DigestStream: new (algorithm: string) => WritableStream<Uint8Array> & { digest: Promise<ArrayBuffer> } };
+  FixedLengthStream: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+};
 
 const isStable = (release: Release) => !release.prerelease && !release.tag_name.includes("-");
 
@@ -824,8 +834,10 @@ export function keepSet(releases: Release[]): string[] {
   return keep;
 }
 
-function assetsOf(raw: unknown): Map<string, { name: string; size: number }[]> {
-  const assets = new Map<string, { name: string; size: number }[]>();
+type Asset = { name: string; size: number };
+
+function assetsOf(raw: unknown): Map<string, Asset[]> {
+  const assets = new Map<string, Asset[]>();
   for (const entry of Array.isArray(raw) ? raw as Record<string, unknown>[] : []) {
     if (!entry || typeof entry.tag_name !== "string" || !Array.isArray(entry.assets)) continue;
     assets.set(entry.tag_name, (entry.assets as Record<string, unknown>[]).flatMap((asset) =>
@@ -834,19 +846,54 @@ function assetsOf(raw: unknown): Map<string, { name: string; size: number }[]> {
   return assets;
 }
 
+interface Run {
+  signal: AbortSignal;
+  deadline: number;
+  copies: number;
+  now: () => number;
+}
+
+/** Holds only while the saved list is still the one this run wrote. */
+const OURS = "EXISTS (SELECT 1 FROM release_list WHERE id = 1 AND list = ?)";
+
 /**
- * Keeps the last good release list in D1 and the keep set's files in R2. Any
- * answer but a 200 with a usable list leaves everything as it was, since GitHub
- * going away (a 404, a suspended account, an empty list) is not "no releases".
- * A release is recorded complete once every file is stored at GitHub's length;
- * only then are releases older than the whole keep set removed.
+ * Keeps the last good release list in D1 and the keep set's files in R2. A run
+ * that cannot take the lease, read D1 or get a 200 with a usable list changes
+ * nothing, since GitHub going away is not "no releases". A new list is accepted
+ * only if it holds every release of the saved list's keep set, or lacks just the
+ * saved newest stable (a yank, removed at once). Anything outside the keep set
+ * is pruned only once every keep-set release is complete.
  */
 export async function mirror(env: Env, deps: Deps): Promise<void> {
+  const holder = crypto.randomUUID();
+  const now = () => (deps.now?.() ?? new Date()).getTime();
+  const start = now();
+  try {
+    const lease = await env.DB.prepare("INSERT INTO mirror_lease (id, holder, expires_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at WHERE mirror_lease.expires_at < ?")
+      .bind(holder, new Date(start + LEASE_MS).toISOString(), new Date(start).toISOString()).run();
+    if (lease.meta.changes !== 1) return;
+  } catch {
+    return;
+  }
+  try {
+    await mirrorRun(env, deps, { signal: AbortSignal.timeout(RUN_MS), deadline: start + RUN_MS, copies: COPIES_PER_RUN, now });
+  } catch {
+    // The next run starts again from what is stored.
+  } finally {
+    await env.DB.prepare("DELETE FROM mirror_lease WHERE id = 1 AND holder = ?").bind(holder).run().catch(() => {});
+  }
+}
+
+async function mirrorRun(env: Env, deps: Deps, run: Run): Promise<void> {
+  const row = await env.DB.prepare("SELECT list FROM release_list WHERE id = 1").first<{ list: string }>();
+  const saved = row ? trimReleases(JSON.parse(row.list)) : null;
+  if (row && !saved) return;
+
   const headers: Record<string, string> = { Accept: "application/vnd.github+json", "User-Agent": "clp-addons-worker" };
   if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
   let raw: unknown;
   try {
-    const upstream = await deps.fetch(RELEASES_URL, { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+    const upstream = await deps.fetch(RELEASES_URL, { headers, signal: AbortSignal.any([run.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]) });
     if (upstream.status !== 200) return;
     raw = await upstream.json();
   } catch {
@@ -855,15 +902,18 @@ export async function mirror(env: Env, deps: Deps): Promise<void> {
   const list = trimReleases(raw);
   const keep = list ? keepSet(list) : [];
   if (!list || !keep.length) return;
-  const now = (deps.now?.() ?? new Date()).toISOString();
 
-  // A list older than the saved one (a stable release gone missing) is not the new truth.
-  const before = await storedList(env);
-  const savedLatest = before ? latestTag(before, false) : null;
-  const regressed = savedLatest !== null && compareSemver(savedLatest, latestTag(list, false) ?? "v0.0.0") > 0;
-  if (regressed) return;
-  await env.DB.prepare("INSERT INTO release_list (id, list, saved_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET list = excluded.list, saved_at = excluded.saved_at")
-    .bind(JSON.stringify(list), now).run();
+  const present = new Set(list.filter((release) => !release.draft).map((release) => release.tag_name));
+  const missing = (saved ? keepSet(saved) : []).filter((tag) => !present.has(tag));
+  const yanked = missing.length === 1 && missing[0] === latestTag(saved ?? [], false) ? missing[0] : null;
+  if (missing.length && !yanked) return;
+
+  const ours = JSON.stringify(list);
+  const at = new Date(run.now()).toISOString();
+  const written = row
+    ? await env.DB.prepare("UPDATE release_list SET list = ?, saved_at = ? WHERE id = 1 AND list = ?").bind(ours, at, row.list).run()
+    : await env.DB.prepare("INSERT OR IGNORE INTO release_list (id, list, saved_at) VALUES (1, ?, ?)").bind(ours, at).run();
+  if (written.meta.changes !== 1) return;
 
   const stored = new Map<string, number>();
   let cursor: string | undefined;
@@ -873,57 +923,74 @@ export async function mirror(env: Env, deps: Deps): Promise<void> {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
+  if (yanked) {
+    await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(yanked).run();
+    await removeReleases(env, stored, (tag) => tag === yanked);
+  }
+
   const assets = assetsOf(raw);
-  let budget = COPIES_PER_RUN;
-  const complete = new Set<string>();
+  const complete: string[] = [];
+  for (const tag of keep) if (await mirrorRelease(env, deps, run, tag, assets.get(tag) ?? [], stored)) complete.push(tag);
   for (const tag of keep) {
-    const files = assets.get(tag) ?? [];
-    let whole = files.length > 0;
-    for (const { name, size } of files) {
-      const key = `${tag}/${name}`;
-      if (stored.get(key) === size) continue;
-      whole = false;
-      if (budget <= 0) continue;
-      budget--;
-      if (await copy(env, deps, key, `https://github.com/${REPO}/releases/download/${tag}/${name}`, size)) {
-        stored.set(key, size);
-        whole = files.every((file) => stored.get(`${tag}/${file.name}`) === file.size);
-      }
-    }
-    if (whole) complete.add(tag);
+    await (complete.includes(tag)
+      ? env.DB.prepare(`INSERT OR IGNORE INTO mirrored (tag, completed_at) SELECT ?, ? WHERE ${OURS}`).bind(tag, at, ours)
+      : env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(tag)).run();
   }
 
-  const { results } = await env.DB.prepare("SELECT tag FROM mirrored").all<{ tag: string }>();
-  const recorded = new Set(results.map((row) => row.tag));
-  for (const tag of keep) {
-    if (complete.has(tag) && !recorded.has(tag)) {
-      await env.DB.prepare("INSERT OR IGNORE INTO mirrored (tag, completed_at) VALUES (?, ?)").bind(tag, now).run();
-    } else if (!complete.has(tag) && recorded.has(tag)) {
-      await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(tag).run();
-    }
-  }
-
-  if (!keep.every((tag) => complete.has(tag))) return;
-  const oldest = keep.reduce((a, b) => compareSemver(a, b) <= 0 ? a : b);
-  const older = (tag: string) => RELEASE_TAG_RE.test(tag) && !keep.includes(tag) && compareSemver(tag, oldest) < 0;
-  for (const tag of recorded) if (older(tag)) await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(tag).run();
-  const doomed = [...stored.keys()].filter((key) => older(key.split("/")[0] ?? ""));
-  for (let at = 0; at < doomed.length; at += 1000) await env.RELEASES.delete(doomed.slice(at, at + 1000));
+  if (complete.length !== keep.length) return;
+  await env.DB.prepare(`DELETE FROM mirrored WHERE tag NOT IN (SELECT value FROM json_each(?)) AND ${OURS}`).bind(JSON.stringify(keep), ours).run();
+  if (!await env.DB.prepare(`SELECT 1 AS ok WHERE ${OURS}`).bind(ours).first()) return;
+  await removeReleases(env, stored, (tag) => !keep.includes(tag));
 }
 
-/** One file streamed into R2 at the length GitHub states; anything else removes what was stored. */
-async function copy(env: Env, deps: Deps, key: string, url: string, size: number): Promise<boolean> {
+async function removeReleases(env: Env, stored: Map<string, number>, doomed: (tag: string) => boolean): Promise<void> {
+  const keys = [...stored.keys()].filter((key) => doomed(key.split("/")[0] ?? ""));
+  for (let at = 0; at < keys.length; at += 1000) await env.RELEASES.delete(keys.slice(at, at + 1000));
+  for (const key of keys) stored.delete(key);
+}
+
+/** True only when SHA256SUMS, every file it names and every other release asset are stored and verified. */
+async function mirrorRelease(env: Env, deps: Deps, run: Run, tag: string, files: Asset[], stored: Map<string, number>): Promise<boolean> {
+  const store = async ({ name, size }: Asset, sha256?: string) => {
+    const key = `${tag}/${name}`;
+    if (stored.get(key) === size) return true;
+    if (run.copies <= 0 || run.now() > run.deadline - LAST_COPY_MS) return false;
+    run.copies--;
+    if (!await copy(env, deps, run.signal, key, `https://github.com/${REPO}/releases/download/${tag}/${name}`, size, sha256)) return false;
+    stored.set(key, size);
+    return true;
+  };
+  const listing = files.find((file) => file.name === "SHA256SUMS");
+  if (!listing || !await store(listing)) return false;
+  const object = await env.RELEASES.get(`${tag}/SHA256SUMS`);
+  if (!object) return false;
+  const sums = new Map<string, string>();
+  for (const line of (await new Response(object.body).text()).split("\n")) {
+    const match = /^([0-9a-fA-F]{64}) [ *](\S+)$/.exec(line.trim());
+    if (match) sums.set(match[2]!, match[1]!.toLowerCase());
+  }
+  if (!sums.size || [...sums.keys()].some((name) => !files.some((file) => file.name === name))) return false;
+  let whole = true;
+  for (const file of files) if (!await store(file, sums.get(file.name))) whole = false;
+  return whole;
+}
+
+/** One file streamed into R2 at GitHub's length and, when SHA256SUMS lists it, its SHA-256; anything else is deleted. */
+async function copy(env: Env, deps: Deps, signal: AbortSignal, key: string, url: string, size: number, sha256: string | undefined): Promise<boolean> {
   try {
-    const upstream = await deps.fetch(url, { redirect: "follow", headers: { "User-Agent": "clp-addons-worker", "Accept-Encoding": "identity" }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    const upstream = await deps.fetch(url, { redirect: "follow", headers: { "User-Agent": "clp-addons-worker", "Accept-Encoding": "identity" }, signal });
     if (!upstream.ok || !upstream.body || Number(upstream.headers.get("Content-Length")) !== size) {
       await upstream.body?.cancel().catch(() => {});
       return false;
     }
-    const put = await env.RELEASES.put(key, upstream.body);
-    if (put.size === size) return true;
-    await env.RELEASES.delete(key);
+    const [body, hashed] = upstream.body.tee();
+    const fixed = new runtime.FixedLengthStream(size);
+    const digest = new runtime.crypto.DigestStream("SHA-256");
+    const [put] = await Promise.all([env.RELEASES.put(key, fixed.readable), body.pipeTo(fixed.writable), hashed.pipeTo(digest)]);
+    if (put.size === size && (!sha256 || hex(await digest.digest) === sha256)) return true;
   } catch {
-    // The next run tries again.
+    // Removed below; the next run tries again.
   }
+  await env.RELEASES.delete(key).catch(() => {});
   return false;
 }
