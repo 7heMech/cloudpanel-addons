@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TrustedRoot } from "@sigstore/protobuf-specs";
 import { verifyAttestation } from "../cli/release";
+import { checkSums } from "../tools/sign-release";
 import { RELEASE_NAMESPACE, releaseMessage, verifyReleaseSignature } from "../lib/release-signature";
 
 const string = (bytes: Buffer | string) => {
@@ -21,8 +22,8 @@ function newKey() {
   return { privateKey, blob, line: `ssh-ed25519 ${blob.toString("base64")} test` };
 }
 
-function sshsig(key: ReturnType<typeof newKey>, message: Buffer, namespace = RELEASE_NAMESPACE, hash = "sha512"): string {
-  const digest = new Bun.CryptoHasher(hash as "sha512").update(message).digest();
+function sshsig(key: ReturnType<typeof newKey>, message: Buffer, namespace = RELEASE_NAMESPACE, hash = "sha512", digestWith = hash): string {
+  const digest = new Bun.CryptoHasher(digestWith as "sha512").update(message).digest();
   const signed = Buffer.concat([Buffer.from("SSHSIG"), string(namespace), string(""), string(hash), string(digest)]);
   const signature = sign(null, signed, key.privateKey);
   const version = Buffer.alloc(4);
@@ -55,6 +56,7 @@ test("another namespace, an unknown key, or no trusted key is refused", () => {
   expect(() => verifyReleaseSignature(sshsig(key, message), message, [newKey().line])).toThrow("does not trust");
   expect(() => verifyReleaseSignature(sshsig(key, message), message, [])).toThrow("no release signing key");
   expect(() => verifyReleaseSignature(sshsig(key, message, RELEASE_NAMESPACE, "md5"), message, [key.line])).toThrow("unsupported signature hash");
+  expect(() => verifyReleaseSignature(sshsig(key, message, RELEASE_NAMESPACE, "toString", "sha256"), message, [key.line])).toThrow("unsupported signature hash");
   expect(() => verifyReleaseSignature("garbage", message, [key.line])).toThrow("not an SSH signature");
 });
 
@@ -145,6 +147,21 @@ test("ssh-keygen's own signature verifies", async () => {
     const signed = Bun.spawnSync(["ssh-keygen", "-Y", "sign", "-n", RELEASE_NAMESPACE, "-f", keyFile], { stdin: message, stdout: "pipe" });
     expect(signed.exitCode).toBe(0);
     verifyReleaseSignature(signed.stdout.toString(), message, [readFileSync(`${keyFile}.pub`, "utf-8")]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the signing tool refuses files that differ from, are missing from, or repeat in SHA256SUMS", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sign-check-"));
+  try {
+    writeFileSync(join(dir, "a"), "one");
+    const good = new Bun.CryptoHasher("sha256").update("one").digest("hex");
+    expect(checkSums(dir, `${good}  a\n`)).toEqual([{ name: "a", digest: good }]);
+    expect(() => checkSums(dir, `${"0".repeat(64)}  a\n`)).toThrow("does not match");
+    expect(() => checkSums(dir, `${good}  a\n${good}  b\n`)).toThrow("missing");
+    expect(() => checkSums(dir, `${good}  a\n${good}  a\n`)).toThrow("more than once");
+    expect(() => checkSums(dir, "")).toThrow("no files");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

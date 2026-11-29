@@ -70,7 +70,7 @@ export function verifyReleaseSignature(
   const signatureBlob = reader.string();
   reader.end();
   if (namespace !== RELEASE_NAMESPACE) throw new Error(`signature is for namespace '${namespace}'`);
-  if (!(hashName in HASHES)) throw new Error(`unsupported signature hash '${hashName}'`);
+  if (!Object.hasOwn(HASHES, hashName)) throw new Error(`unsupported signature hash '${hashName}'`);
   if (!trusted.some((blob) => blob.equals(publicKey))) throw new Error("signed by a key this build does not trust");
 
   const key = new Reader(publicKey);

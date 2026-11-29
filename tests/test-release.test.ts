@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TrustedRoot } from "@sigstore/protobuf-specs";
-import { verifyAttestation } from "../cli/release";
+import { resolveRelease, verifyAttestation } from "../cli/release";
 import { newestRelease } from "../lib/semver";
 
 // v1.5.2's install.sh and the bundles published with it, checked against a
@@ -94,4 +94,33 @@ test("--allow-prerelease without a version takes the newest published release, p
   expect(newestRelease([release("v1.5.2"), release("v2.0.0-rc.2"), release("v2.0.0-rc.1"), release("v2.1.0-rc.1", true)])?.tag_name).toBe("v2.0.0-rc.2");
   expect(newestRelease([release("v2.0.0-rc.2"), release("v2.0.0"), release("not-a-tag")])?.tag_name).toBe("v2.0.0");
   expect(newestRelease([release("v2.1.0", true)])).toBeUndefined();
+});
+
+function serveRelease(release: object) {
+  globalThis.fetch = (async () => Response.json(release)) as unknown as typeof fetch;
+}
+const published = (tag: string, extra: object = {}) => ({
+  tag_name: tag, draft: false, prerelease: false, assets: [{ name: "SHA256SUMS", browser_download_url: "https://example.invalid/SHA256SUMS" }], ...extra,
+});
+
+test("a release answering for a different tag than the one requested is refused", async () => {
+  serveRelease(published("v1.0.0"));
+  await expect(resolveRelease("v2.0.0")).rejects.toThrow("asked for v2.0.0 but the release data is for v1.0.0");
+});
+
+test("the requested tag is what resolves", async () => {
+  serveRelease(published("v2.0.0"));
+  expect((await resolveRelease("v2.0.0")).tag).toBe("v2.0.0");
+});
+
+test("a pre-release tag is refused whatever the release data claims", async () => {
+  serveRelease(published("v2.0.0-rc.1", { prerelease: false }));
+  await expect(resolveRelease("v2.0.0-rc.1")).rejects.toThrow("is a prerelease");
+  await expect(resolveRelease("latest")).rejects.toThrow("is a prerelease");
+  expect((await resolveRelease("v2.0.0-rc.1", true)).tag).toBe("v2.0.0-rc.1");
+});
+
+test("the prerelease flag in the release data still refuses a plain tag", async () => {
+  serveRelease(published("v2.0.0", { prerelease: true }));
+  await expect(resolveRelease("v2.0.0")).rejects.toThrow("is a prerelease");
 });

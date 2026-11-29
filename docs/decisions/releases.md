@@ -140,6 +140,16 @@ tag. After the signature verifies, every downloaded file must match its
 verifies it with `node:crypto`; it accepts version 1, that namespace, sha256 or
 sha512, and only an embedded key.
 
+The requested tag must equal the release's `tag_name`, and a pre-release is
+decided from the tag string, so unauthenticated JSON cannot swap in another
+signed release or pass off a pre-release as stable.
+
+Signatures do not expire. Every release the key signed stays installable on
+boxes that trust the key, though an update without `--version` never goes below
+the installed version, and removing a key protects only boxes updated past it.
+There is no signed "latest" pointer, so a hostile mirror can withhold newer
+releases. That is accepted, since `clp-addons update` asks GitHub first.
+
 The key can push code to every box, which is why it stays in Bitwarden and is
 never exported. GitHub provenance remains the normal path. The release workflow
 does not sign; the maintainer signs afterwards and uploads the signature

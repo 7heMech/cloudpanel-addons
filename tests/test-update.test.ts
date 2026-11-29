@@ -372,6 +372,15 @@ test("an update hands provisioning to the installed target binary", async () => 
   expect(calls).not.toContain("startUnits");
 });
 
+test("an update names the release tag it installs", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  const steps: string[] = [];
+
+  await cmdUpdate([], { onStep: (step) => steps.push(step) });
+
+  expect(steps).toContain("installing clp-addons v1.3.0");
+});
+
 test("the update handoff pins a latest release to the version it installed", async () => {
   resolvedReleaseTag = "v1.3.0";
 
