@@ -253,8 +253,8 @@ only makes the wait longer. A `user.id` that changed, a demotion, a
 deactivation and a removed factor are forgotten, so they count as new if they
 come back.
 
-Only the first install, or an update from a release before 2.2.0 (any 2.2.0
-pre-release counts as having step-up), seeds a missing ledger, with every
+Only the first install, or an update from a release before 2.2.0-rc.3, the
+first with step-up, seeds a missing ledger, with every
 current factor trusted, so nobody is stuck after updating; a passkey or an
 administrator CloudPanel created in the last day keeps that time instead. A
 `seeded` file is written beside every ledger, so once there has been one, a

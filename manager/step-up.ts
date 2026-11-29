@@ -56,8 +56,8 @@ interface Seen {
 }
 type Ledger = Record<string, Seen>;
 const LEDGER_VERSION = 2;
-/** The release step-up first ships in; every pre-release of it counts as having it. */
-const STEP_UP_SINCE = "2.2.0-0";
+/** The first tag with step-up; 2.2.0-rc.1 and rc.2 shipped without it. */
+const STEP_UP_SINCE = "2.2.0-rc.3";
 
 /** The ledger or a directory above it is not root's alone, or it does not parse; nothing counts until root acts. */
 export class UntrustedLedger extends Error {

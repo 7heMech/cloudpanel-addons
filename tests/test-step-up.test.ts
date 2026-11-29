@@ -299,7 +299,9 @@ test("only a new box or one from before step-up seeds a missing ledger as truste
   expect(seedsTrusted(null)).toBe(true);
   expect(seedsTrusted("2.1.2")).toBe(true);
   expect(seedsTrusted("v2.1.0-rc.5")).toBe(true);
-  expect(seedsTrusted("2.2.0-rc.1")).toBe(false);
+  expect(seedsTrusted("2.2.0-rc.1")).toBe(true);
+  expect(seedsTrusted("v2.2.0-rc.2")).toBe(true);
+  expect(seedsTrusted("2.2.0-rc.3")).toBe(false);
   expect(seedsTrusted("2.2.0")).toBe(false);
   expect(seedsTrusted("2.3.0")).toBe(false);
 });
