@@ -956,6 +956,24 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: [], waiting: [], blocked: ["narrowed.example"] });
   });
 
+  test("reads the token's current policies before treating an absent zone as deleted", async () => {
+    const env = setup();
+    const keep = env.cf.zone("keep.example", env.account);
+    const gone = env.cf.zone("gone.example", env.account);
+    const groups = ["DNS Write", "Single Redirect Write", "Zone Read", "API Tokens Read"];
+    env.cf.token(TOKEN, { owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(), policies: [policy(groups, { "com.cloudflare.api.account.zone.*": "*" })] });
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("gone.example", "https://example.net")));
+    const tracked = () => JSON.parse(readFileSync(join(env.paths.stateDir, "status.json"), "utf8")).redirectRules?.["gone.example"];
+
+    env.cf.tokens.get(TOKEN)!.policies = [policy(groups, { [`com.cloudflare.api.account.zone.${keep.id}`]: "*" })];
+    env.cf.zones = env.cf.zones.filter((zone) => zone.id !== gone.id);
+    const blocked = await env.act("delete-redirect", { source: "gone.example" });
+    expect(blocked.review!.blocked).toBe(true);
+    expect(tracked()).toHaveLength(1);
+  });
+
   test("standInBody renders all redirect combinations and custom hosts", () => {
     const body = (keepPath: boolean, keepQuery: boolean) =>
       standInBody("thepastormax.com", { target: "https://maksimasenov.com", status: 301, keepPath, keepQuery });

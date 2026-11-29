@@ -186,11 +186,14 @@ deleting it no longer wait on that zone.
 Each tracked zone records its `accountId`, so a user-owned token's grant can be
 checked against it; an account-owned token's zone is in the token's account.
 When every token's policies leave the zone out, the token was narrowed and
-Redirects keeps failing closed. When no token can tell (its policies are
+Redirects keeps failing closed. A run that finds a tracked zone absent reads
+the tokens' current policies for this, never a cached grant. When no token
+can tell (its policies are
 unreadable or not understood, or the zone's account is unknown), the redirect
 is held with a note saying so. It then waits for an administrator's review
 (`review-redirect`, turning on Automatic, or deleting it), and the confirmed
-review forgets the zone.
+review forgets the zone. A redirect already in `policy.held` is not cleared by
+turning on Automatic; it still needs its own Review or Delete.
 
 ## Sites replace redirects
 

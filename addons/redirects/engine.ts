@@ -10,7 +10,7 @@
  */
 import { isIP } from "node:net";
 import { grants, targetFor, uncertain, type TokenAccess } from "../../lib/cloudflare/access";
-import { CloudflareApi, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
+import { CloudflareApi, type Verified, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
 import {
   readTokenAccess, type CloudflareConnection, type CloudflareConnectionReport,
 } from "../../lib/cloudflare/store";
@@ -234,6 +234,7 @@ export class RedirectsRun {
   private readonly diffs = new Map<string, PlaceholderDiff>();
   /** The selected zone, for redirects whose last plan found a rule there. */
   private readonly seen = new Map<string, ZoneRef>();
+  private readonly verified = new Map<string, Verified>();
   private hostOwners: Map<string, string[]> | null = null;
   private readonly removals = new Map<string, Removal>();
   private readonly forgotten = new Set<string>();
@@ -273,6 +274,7 @@ export class RedirectsRun {
       try {
         const verified = await api.verify();
         report.status = verified.status;
+        this.verified.set(connection.id, verified);
         if (!verified.active) return { ...report, error: `Cloudflare reports this token as ${verified.status}` };
         const [zones, accounts] = await Promise.all([api.zones(), api.accounts()]);
         const known = new Map(accounts.map((account) => [account.id, account]));
@@ -301,6 +303,23 @@ export class RedirectsRun {
       if (refs) this.zoneRefs.push(...refs);
       this.connections.push(report);
     }
+    if (!readTokens) await this.readTokensForAbsentZones();
+  }
+
+  /** A tracked zone no connection lists is judged by the tokens' current policies, never a cached grant. */
+  private async readTokensForAbsentZones(): Promise<void> {
+    if (this.discoveryFailure()) return;
+    const absent = Object.values(this.context.tracked ?? {}).flat().some((entry) => !this.zoneRefs.some((ref) => ref.zone.id === entry.zoneId));
+    if (!absent) return;
+    await Promise.all(this.connections.map(async (report) => {
+      const api = this.apis.get(report.id);
+      const verified = this.verified.get(report.id);
+      if (!api || !verified || report.token) return;
+      report.token = await readTokenAccess(api, verified, {
+        zones: this.zoneRefs.filter((ref) => ref.connectionId === report.id).map(({ zone }) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })),
+        accounts: report.accounts,
+      });
+    }));
   }
 
   reports(): CloudflareConnectionReport[] {
