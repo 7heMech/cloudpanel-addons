@@ -4,8 +4,9 @@
 //
 //   bun run site [--out <dir>]    (default dist/site)
 //
-// It also writes dist/usage-allowlist.json, the addon and action names the
-// Worker accepts in a usage report.
+// It also copies install.sh, which the Worker serves as a static asset at
+// https://clp.7he.dev/install.sh, and writes dist/usage-allowlist.json, the
+// addon and action names the Worker accepts in a usage report.
 //
 // The screenshots are docs/screenshots/site/*.png: `bun run preview:shot` pages,
 // cropped below the panel header so CloudPanel's logo is not on the page.
@@ -188,6 +189,7 @@ mkdirSync(join(out, "img"), { recursive: true });
 writeFileSync(join(out, "index.html"), html);
 for (const figure of figures) if (!existsSync(join(shots, figure.file))) throw new Error(`missing screenshot ${figure.file}`);
 for (const file of readdirSync(shots)) copyFileSync(join(shots, file), join(out, "img", file));
+copyFileSync(join(repo, "install.sh"), join(out, "install.sh"));
 // The names worker/main.ts bundles: a report may carry only these.
 writeFileSync(join(repo, "dist/usage-allowlist.json"), `${JSON.stringify({ addons: [...ADDON_NAMES], actions: countedActions() }, null, 2)}\n`);
 console.log(join(out, "index.html"));

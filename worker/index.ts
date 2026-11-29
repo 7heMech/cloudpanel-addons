@@ -1,6 +1,7 @@
-// The Worker on clp.7he.dev: the install script's address, the daily update
-// check every server makes, the opt-in usage it can carry, the deletion of that
-// usage, the private /stats dashboard, and the landing page from dist/site. See
+// The Worker on clp.7he.dev: the daily update check every server makes, the
+// opt-in usage it can carry, the deletion of that usage, the private /stats
+// dashboard, and the release files for servers that cannot reach GitHub. The
+// landing page and install.sh are static assets from dist/site. See
 // docs/decisions/releases.md.
 //
 // Self-contained on purpose: wrangler bundles this file, so it imports nothing
@@ -68,10 +69,13 @@ export interface Deps {
 }
 
 export const REPO = "7heMech/cloudpanel-addons";
-export const INSTALL_URL = `https://github.com/${REPO}/releases/latest/download/install.sh`;
 export const DATASET = "clp_addons_usage";
 const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
 const RELEASES_TTL_S = 300;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
+/** Only this repository's release tags and asset names, so the route is no open proxy. */
+export const RELEASE_TAG_RE = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-rc\.[0-9]{1,4})?$/;
+export const RELEASE_FILE_RE = /^(?:SHA256SUMS|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
 const RELEASES_STALE_S = 86_400;
 const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_BODY_BYTES = 8192;
@@ -300,6 +304,58 @@ async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[
     // GitHub is down or rate-limiting: the last list is better than none.
     return cached ? trimReleases(await cached.json()) : null;
   }
+}
+
+/** The newest stable tag, or with `prerelease` the newest of any, for servers whose GitHub API calls fail. */
+export function latestTag(releases: Release[], prerelease: boolean): string | null {
+  return releases
+    .filter((release) => !release.draft && RELEASE_TAG_RE.test(release.tag_name) && (prerelease || !release.prerelease))
+    .map((release) => release.tag_name)
+    .sort((a, b) => compareSemver(b, a))[0] ?? null;
+}
+
+async function latest(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
+  const releases = await releaseList(env, ctx, deps);
+  if (!releases) return text(502, "releases unavailable\n");
+  const tag = latestTag(releases, new URL(request.url).searchParams.get("channel") === "prerelease");
+  return tag ? text(200, `${tag}\n`, { "Cache-Control": "public, max-age=300" }) : text(404, "no release\n");
+}
+
+/**
+ * A release file fetched from GitHub once and kept in this data center's cache
+ * for good, since a tag's files never change. Errors pass through uncached.
+ */
+async function releaseFile(request: Request, env: Env, ctx: Context, deps: Deps, tag: string, file: string): Promise<Response> {
+  const key = new Request(`https://clp.7he.dev/releases/${tag}/${file}`);
+  let hit = await deps.cache.match(key);
+  if (!hit) {
+    const releases = await releaseList(env, ctx, deps);
+    if (releases && !releases.some((release) => !release.draft && release.tag_name === tag)) return text(404, "not found\n");
+    let upstream: Response;
+    try {
+      upstream = await deps.fetch(`https://github.com/${REPO}/releases/download/${tag}/${file}`, {
+        redirect: "follow",
+        headers: { "User-Agent": "clp-addons-worker" },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      });
+    } catch {
+      return text(502, "GitHub unavailable\n");
+    }
+    if (upstream.status === 404) return text(404, "not found\n");
+    if (!upstream.ok || !upstream.body) return text(502, `GitHub answered ${upstream.status}\n`);
+    const headers: Record<string, string> = { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" };
+    const length = upstream.headers.get("Content-Length");
+    if (length) headers["Content-Length"] = length;
+    // Stored first and then read back, so a large file streams into the cache instead of through memory.
+    try {
+      await deps.cache.put(key, new Response(upstream.body, { headers }));
+    } catch {
+      return text(502, "download interrupted\n");
+    }
+    hit = await deps.cache.match(key);
+    if (!hit) return text(502, "cache unavailable\n");
+  }
+  return request.method === "HEAD" ? new Response(null, { headers: hit.headers }) : hit;
 }
 
 // ---- Counting servers without identifying them ----
@@ -666,13 +722,14 @@ async function stats(request: Request, env: Env, deps: Deps): Promise<Response> 
 
 export async function handle(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
+  if (pathname.startsWith("/releases/")) {
+    if (request.method !== "GET" && request.method !== "HEAD") return text(405, "GET only\n", { Allow: "GET, HEAD" });
+    if (pathname === "/releases/latest") return latest(request, env, ctx, deps);
+    const [, , tag = "", file = "", ...rest] = pathname.split("/");
+    if (rest.length || !RELEASE_TAG_RE.test(tag) || !RELEASE_FILE_RE.test(file)) return text(404, "not found\n");
+    return releaseFile(request, env, ctx, deps, tag, file);
+  }
   switch (pathname) {
-    case "/install.sh":
-      if (request.method !== "GET" && request.method !== "HEAD") return text(405, "GET only\n", { Allow: "GET, HEAD" });
-      return new Response(null, {
-        status: 302,
-        headers: { Location: INSTALL_URL, "Cache-Control": "public, max-age=300" },
-      });
     case "/check":
       return check(request, env, ctx, deps);
     case "/forget":

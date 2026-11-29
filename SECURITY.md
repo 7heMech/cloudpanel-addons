@@ -105,7 +105,7 @@ Every tagged release publishes `SHA256SUMS` and GitHub build provenance
 attestations covering the binaries, `install.sh`, and `cloudpanel.json`.
 `install.sh` checks the binary's SHA-256 checksum before installing it. If you
 prefer not to pipe `curl` to `bash`, download `install.sh` first, inspect it,
-optionally verify its attestation with
+optionally verify the copy attached to the release with
 `gh attestation verify install.sh --repo 7heMech/cloudpanel-addons --signer-workflow 7heMech/cloudpanel-addons/.github/workflows/release.yml`,
 and run `bash install.sh` as root. On updates, `clp-addons update` verifies
 both the SHA-256 checksum and the Sigstore build provenance attestation bound

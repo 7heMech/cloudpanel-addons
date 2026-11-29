@@ -12,12 +12,12 @@ Unofficial, not affiliated with or endorsed by CloudPanel.
 Log in to your server as **root** and run:
 
 ```bash
-curl -fsSL https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh | bash
+curl -fsSL https://clp.7he.dev/install.sh | bash
 ```
 
 To inspect the script first, download it with
-`curl -fsSLO https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh`,
-review it, and run `bash install.sh` as root.
+`curl -fsSLO https://clp.7he.dev/install.sh`, review it, and run
+`bash install.sh` as root.
 
 Checks the download's SHA-256 checksum; updates also check build provenance.
 Requires a CloudPanel host that is either x86-64 with AVX2 (Intel 2013+, AMD
@@ -39,7 +39,7 @@ below.
 | Addon | Description |
 | --- | --- |
 | [DNS](docs/dns.md) | Each site's Cloudflare or PowerDNS records kept to a profile, with Mailcow set up for its mail. |
-| Redirects | Domain and subdomain redirects through Cloudflare Single Redirects or local stand-in sites; a site created at a redirect's domain replaces it. |
+| [Redirects](docs/redirects.md) | Domain and subdomain redirects through Cloudflare Single Redirects or local stand-in sites; a site created at a redirect's domain replaces it. |
 | [Firewall](docs/firewall.md) | Cloudflare-only access and visitor IPs for sites, Hetzner Cloud or netcup edge firewalls, a Cloudflare Access gate in front of the panel, and UDP rules on CloudPanel's Firewall page. |
 | [Instatic CMS](https://github.com/CoreBunch/Instatic) | Instatic CMS sites on CloudPanel. |
 | Stager | Staging copies of WordPress, PHP, static and Instatic sites, and promotion back to live. Based on [clp-stager](https://github.com/7heMech/clp-stager). |

@@ -163,12 +163,13 @@ terminal. The addon names and what each addon needs, such as Docker, live only
 in the binary.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
-comes from the same release as the binary, so anyone able to substitute the
-binary could substitute the script and its check with it. The checksum catches
+comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
+able to substitute the binary or the Worker could substitute the script and its
+check with it. The checksum catches
 a damaged download; provenance protects every update, which the installed
-binary verifies. An operator who verifies `install.sh` itself, which is
-attested with the binary, before running it gets the same assurance for the
-first install. `install` takes no `--version`; changing version is `update`.
+binary verifies. An operator who verifies the release's own `install.sh`,
+which is attested with the binary, before running it gets the same assurance for
+the first install. `install` takes no `--version`; changing version is `update`.
 
 ## Default selection
 
@@ -325,18 +326,36 @@ site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
 
 | Path | Answer |
 | --- | --- |
-| `/install.sh` | `302` to `releases/latest/download/install.sh` on GitHub. |
+| `/install.sh` | The repository's `install.sh`, a static asset. |
+| `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
+| `/releases/<tag>/<file>` | That release asset, for servers that cannot reach GitHub. |
 | `/check` | `POST`: the daily update check, with or without opt-in usage. |
 | `/forget` | `POST { id }`: deletes that install ID's rows. |
 | `/stats` | The usage dashboard, behind Cloudflare Access. |
 | anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
 
-`/install.sh` is a redirect, not a copy: GitHub stays the one place the
-installer and binaries are published and verified, and whoever controls the
-Worker (the Cloudflare account) can point `curl | bash` elsewhere, as whoever
-controls the repository can. `README.md` keeps the GitHub URL, which does not
-depend on the Worker; the landing page shows the short one. The installer still
-checks the binary it downloads against its published SHA-256 checksum.
+`bun run site` copies `install.sh` into `dist/site`, so the Worker serves it
+from the edge as a static asset: cached, with no Worker code run and no Worker
+request counted. It is `main`'s copy, which is the newest release's. Whoever
+controls the Cloudflare account can change what `curl | bash` runs, as whoever
+controls the repository can. `README.md` and the landing page show this URL.
+
+**Release files.** Installs and updates download from GitHub first, so GitHub's
+download counts stay whole, and use the Worker only when GitHub cannot answer:
+unreachable (GitHub has no IPv6, so an IPv6-only server never reaches it), rate
+limited, or failing. `/releases/latest` answers from the release list `/check`
+reads, with the same drafts left out. `/releases/<tag>/<file>` accepts only a
+tag matching `v1.2.3` or `v1.2.3-rc.4` that the list has as a published,
+non-draft release, and only the asset names a release publishes (`SHA256SUMS`,
+`attestations.jsonl`, `cloudpanel.json`, `install.sh` and the two binaries);
+anything else is a `404` without a request to GitHub, so the route is no open
+proxy. It fetches the file from this repository's release once and keeps it in
+the data center's cache for a year, since a tag's files never change; a GitHub
+`404` passes through and other failures are a `502`, neither cached. Each file
+is stored in the cache and then read back, so a binary streams into the cache
+rather than through the Worker's memory. Checksums, and for updates provenance,
+are checked exactly as for GitHub, so the Worker can withhold a release from an
+update but cannot change one it accepts.
 
 **Deciding.** `/check` reads GitHub's latest 100 releases, fresh for five
 minutes and kept in the colo's cache for a day so a GitHub outage serves the
@@ -348,7 +367,7 @@ variable, JSON such as
 `{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`, holds a
 version back from everyone, offers it to a percentage of servers by the day's
 hash (so a different share each day), or marks it urgent for servers below it.
-The Worker only decides; servers download and verify from GitHub.
+The Worker only decides; servers download and verify as above.
 
 **Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
 version must be a published, non-draft release, `channel` `stable` or
@@ -403,6 +422,8 @@ Analytics: Read only.
    with an allow policy for the maintainers; copy its AUD tag to `ACCESS_AUD`.
 5. Security → WAF → a rate-limiting rule on `clp.7he.dev/check` and `/forget`,
    such as 20 requests per 10 minutes per IP, blocking.
+6. Workers Builds: import this repository with production branch `main`, build
+   command `bun run site` and deploy command `npx wrangler deploy`.
 
 The old route `7he.dev/cloudpanel-addons*` is gone from `wrangler.jsonc`;
 7he.dev redirects that path to `clp.7he.dev` with a dashboard Redirect Rule, so

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   accessAllowed, addressGroup, type Allowlist, collectStats, type D1, dailyHash, decide, type Deps, type Env, handle,
-  INSTALL_URL, MAX_BODY_BYTES, parseCheck, readCapped, rollUp, statsHtml, trimReleases,
+  latestTag, MAX_BODY_BYTES, parseCheck, readCapped, rollUp, statsHtml, trimReleases,
 } from "../worker/index";
 import { countedActions } from "../lib/usage-actions";
 import { ADDON_NAMES } from "../addons/catalog";
@@ -88,19 +88,66 @@ const checkRequest = (version: string, arch: string, usage?: unknown) =>
   ({ version, channel: version.includes("-") ? "prerelease" : "stable", arch, ...(usage ? { usage } : {}) });
 const usage = { id: ID, cloudpanel: "2.5.4", addons: ["dns", "firewall"], activity: { dns: { list: 3 }, firewall: { set: 1 } } };
 
-test("/install.sh redirects to the latest release's installer", async () => {
-  const { call } = setup();
-  const res = await call("/install.sh");
-  expect(res.status).toBe(302);
-  expect(res.headers.get("Location")).toBe(INSTALL_URL);
-  expect((await call("/install.sh", { method: "POST" })).status).toBe(405);
-});
-
-test("other paths fall through to the landing page, and the weekly /usage and /releases.json are gone", async () => {
+test("other paths fall through to the static assets, and the weekly /usage and /releases.json are gone", async () => {
   const { call } = setup();
   expect(await (await call("/")).text()).toBe("page");
+  expect(await (await call("/install.sh")).text()).toBe("page");
   expect(await (await call("/usage", post({}))).text()).toBe("page");
   expect(await (await call("/releases.json")).text()).toBe("page");
+});
+
+describe("/releases", () => {
+  const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
+
+  test("/releases/latest names the newest stable tag, or with channel=prerelease the newest of any", async () => {
+    const { call } = setup({ upstream: () => Response.json([...RELEASES, { tag_name: "v2.3.0-rc.1", draft: false, prerelease: true }]) });
+    const stable = await call("/releases/latest");
+    expect(stable.status).toBe(200);
+    expect(await stable.text()).toBe("v2.2.0\n");
+    expect(await (await call("/releases/latest?channel=prerelease")).text()).toBe("v2.3.0-rc.1\n");
+    expect(latestTag([{ tag_name: "v2.3.0", draft: true, prerelease: false }], false)).toBeNull();
+    expect((await setup({ upstream: () => new Response("", { status: 500 }) }).call("/releases/latest")).status).toBe(502);
+  });
+
+  test("a release file is fetched from GitHub once, then served from the cache", async () => {
+    const { call, calls, cache } = setup({
+      upstream: (url) => url.startsWith(GITHUB) ? new Response("binary", { headers: { "Content-Length": "6" } }) : Response.json(RELEASES),
+    });
+    const first = await call("/releases/v2.2.0/clp-addons-linux-x64");
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("binary");
+    expect(first.headers.get("Cache-Control")).toContain("immutable");
+    expect(await (await call("/releases/v2.2.0/clp-addons-linux-x64")).text()).toBe("binary");
+    expect(calls.filter((c) => c.url.startsWith(GITHUB)).map((c) => c.url)).toEqual([`${GITHUB}/v2.2.0/clp-addons-linux-x64`]);
+    expect(cache.store.has("https://clp.7he.dev/releases/v2.2.0/clp-addons-linux-x64")).toBe(true);
+    const head = await call("/releases/v2.2.0/clp-addons-linux-x64", { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect((await call("/releases/v2.2.0/SHA256SUMS", { method: "POST" })).status).toBe(405);
+  });
+
+  test("only this repository's tags and asset names are fetched, so it is no open proxy", async () => {
+    const { call, calls } = setup({ upstream: (url) => url.startsWith(GITHUB) ? new Response("x") : Response.json(RELEASES) });
+    for (const path of [
+      "/releases/v2.2.0/other-file",
+      "/releases/v2.2.0/..%2F..%2Fetc",
+      "/releases/main/SHA256SUMS",
+      "/releases/v2.2.0-beta/SHA256SUMS",
+      "/releases/v2.2.0/SHA256SUMS/extra",
+      "/releases/v2.2.0",
+      "/releases/v9.9.9/SHA256SUMS",
+      "/releases/v2.3.0/SHA256SUMS",
+    ]) expect((await call(path)).status, path).toBe(404);
+    expect(calls.some((c) => c.url.startsWith(GITHUB))).toBe(false);
+  });
+
+  test("GitHub's 404 passes through and errors are never cached", async () => {
+    let status = 404;
+    const { call, cache } = setup({ upstream: (url) => url.startsWith(GITHUB) ? new Response("no", { status }) : Response.json(RELEASES) });
+    expect((await call("/releases/v2.2.0/cloudpanel.json")).status).toBe(404);
+    status = 503;
+    expect((await call("/releases/v2.2.0/cloudpanel.json")).status).toBe(502);
+    expect([...cache.store.keys()].some((key) => key.includes("cloudpanel.json"))).toBe(false);
+  });
 });
 
 describe("/check", () => {
