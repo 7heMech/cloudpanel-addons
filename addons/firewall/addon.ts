@@ -82,6 +82,24 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
   return lines.join("; ") || null;
 }
 
+/** After CloudPanel rebuilds ufw: the protocols, then the provider firewalls that keep CloudPanel's rules open. */
+async function firewallRules(): Promise<string | null> {
+  const lines: string[] = [];
+  const failures: string[] = [];
+  try {
+    const changed = syncFirewall("apply");
+    if (changed) lines.push(changed);
+  } catch (error) { failures.push(`protocols: ${errorMessage(error)}`); }
+  for (const sync of [syncHetzner, syncNetcup]) {
+    try {
+      const changed = await sync("rules");
+      if (changed) lines.push(changed);
+    } catch (error) { failures.push(errorMessage(error)); }
+  }
+  if (failures.length) throw new Error([...failures, ...lines].join("; "));
+  return lines.join("; ") || null;
+}
+
 export const FIREWALL_ADDON: AddonDefinition = {
   name: "firewall",
   title: "Firewall",
@@ -94,6 +112,7 @@ export const FIREWALL_ADDON: AddonDefinition = {
     { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, which also sets each firewall rule's protocol: TCP, UDP or both." },
     { in: "2.2.0", note: "On a Hetzner Cloud server, Firewall can attach Hetzner Cloud Firewalls that let only Cloudflare reach the sites (80, 443) and the panel (8443). Both switches are off until you connect a token and turn one on; off keeps those ports open to anyone." },
     { in: "2.2.0", note: "Panel gate, off by default: CloudPanel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in, and no longer at the server's IP on port 8443. It needs DNS's token to hold three more permissions. Disabling Firewall turns the gate off." },
+    { in: "2.2.0", note: "While a Hetzner or netcup switch is on and no firewall or policy of your own is on the server, Firewall adds clp-addons-rules-<server id>, which keeps every rule on CloudPanel's Firewall page open with its protocol (SSH, FTP, WireGuard and the like); 80, 443 and 8443 follow the switches, and HTTP/3 from anyone closes while the sites switch is on. It follows changes on that page and comes off with the last switch. A switch's review names any port that would still close, FTP included, and turning one on is refused while CloudPanel's rules cannot be read." },
     { in: "2.2.0", note: "On a netcup server, Firewall can put netcup firewall policies on it that let only Cloudflare reach the sites (80, 443) and the panel (8443). Both switches are off until you connect netcup and turn one on. While any of its policies is on the server, systemd-timesyncd syncs only with time.cloudflare.com and ptbtime1.ptb.de, the NTP servers whose replies the policies let in." },
   ],
   targets: FIREWALL_TARGETS,
@@ -104,7 +123,7 @@ export const FIREWALL_ADDON: AddonDefinition = {
   newSites: { label: "Cloudflare-only sites", run: protectNewSites },
   // A site whose vhost was not ready when it was created is tried again here.
   repair: { label: "firewall", run: repair },
-  firewall: { label: "firewall protocols", run: () => syncFirewall("apply") },
+  firewall: { label: "firewall rules", run: firewallRules },
   // The anchor watcher sees CloudPanel's daily rewrite of /etc/nginx/cloudflare/ips.
   anchors: [
     { label: "Cloudflare visitor IPs", run: () => keepVisitorIp() },
