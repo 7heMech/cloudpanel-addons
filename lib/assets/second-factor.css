@@ -13,6 +13,7 @@
 .factor-form .factor-error:empty { display: none; }
 .factor-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--muted); font-size: 13px; }
 .factor-or::before, .factor-or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.factor-passkey-only :is(.factor-prompt, .factor-code, [type="submit"], .factor-or) { display: none; }
 .factor-cancel { display: block; margin: 16px auto 0; padding: 4px 8px; border: 0; background: none; color: var(--muted); font-size: 14px; cursor: pointer; }
 .factor-cancel:hover { color: var(--text); text-decoration: underline; }
 .factor-dialog { max-width: 380px; padding: 40px 32px 28px; text-align: center; }

@@ -403,11 +403,40 @@ test("root trusting an account gives back its guess budget, not its last code", 
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
 });
 
+test("verification state that is not an object refuses until root clears it", () => {
+  const now = Date.now();
+  const file = `${paths.factors.dir}/${createHash("sha256").update(USER).digest("hex")}.json`;
+  for (const broken of ["null", "[]", '{"attempts":[],"challenges":{"x":null},"tickets":{}}']) {
+    mkdirSync(paths.factors.dir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, broken, { mode: 0o600 });
+    expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("is not verification state");
+    trustStepUp(USER, paths, now);
+    expect(existsSync(file)).toBe(false);
+    expect(confirm("live", now)).toMatchObject({ until: expect.any(Number) });
+  }
+});
+
 test("signing in again on the same session ends its step-up", () => {
   const now = Date.now();
   confirm("live", now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
   expect(stepUpRefusal(USER, hold("live", SIGNED_IN + 600), "x", paths, now)?.data).toEqual({ stepUp: true });
+  // Nor does a prompt opened before signing in again answer after it.
+  const { challenge } = stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now) as { challenge: string };
+  expect(() => stepUpAuth("verify", USER, { ...hold("live", SIGNED_IN + 600), seen: 1 }, { challenge, code: "123456" }, paths, now)).toThrow("expired");
+});
+
+test("an administrator whose only 2FA is a passkey is told to enable Security Keys, not that it has none", () => {
+  const now = Date.now();
+  change("UPDATE user SET mfa = 0, mfa_secret = NULL");
+  passkeys(["old"]);
+  seedAgain(now);
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toBe(
+    `Switching this off needs 2FA, and ${USER}'s passkeys count only while Security Keys is enabled. Enable Security Keys or set up a 2FA code in Account → Security, or run as root: x`);
+  expect(personalStepUpNotice(USER, paths, now)).toMatchObject({ title: "Enable Security Keys or set up a 2FA code", href: "/addons/" });
+  writeFileSync(paths.factors.securityKeys, "");
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
+  expect(personalStepUpNotice(USER, paths, now)).toBeNull();
 });
 
 test("update carries the root terminal's last used step and failed attempts into the shared state", () => {

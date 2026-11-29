@@ -325,10 +325,10 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
   const override = foreignOverride(ctx, unit);
   if (override) {
     if (php) failAction(`${override} already sets the panel's PHP; remove it to choose the version here`);
-    if (present(ctx.paths.dropInFile)) {
-      install(ctx, null);
-      requireSuccess(ctx.run("systemctl", ["restart", ctx.paths.unit]), `restarting ${ctx.paths.unit} failed`);
-    }
+    if (!present(ctx.paths.dropInFile)) return null;
+    const next = withoutDropIn(ctx, unit);
+    requireSuccess(ctx.run(next.binary, ["-t", ...next.args]), `PHP ${next.version} rejected ${override}'s FPM config`);
+    await switchUnit(ctx, null, next.version, before, runningVersion(ctx) ?? droppedInVersion(before, unit));
     return null;
   }
   const wanted = php && newerPhp(php, unit.stock) ? php : unit.stock;
@@ -345,13 +345,22 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
     if (!existsSync(binary)) failAction(`PHP ${target} is not installed`);
     requireSuccess(ctx.run(binary, ["-t", ...unit.args]), `PHP ${target} rejected CloudPanel's FPM config`);
   }
-  const previous = before === null ? unit.stock : (/php-fpm([0-9]+\.[0-9]+)/.exec(before)?.[1] ?? unit.stock);
+  await switchUnit(ctx, desired, target, before, droppedInVersion(before, unit));
+  if (!missing) return target;
+  failAction(`PHP ${wanted} is no longer installed, so the panel is back on PHP ${unit.stock}`);
+}
+
+function droppedInVersion(dropIn: string | null, unit: BaseUnit): string {
+  return dropIn === null ? unit.stock : (/php-fpm([0-9]+\.[0-9]+)/.exec(dropIn)?.[1] ?? unit.stock);
+}
+
+/** Installs `desired` and proves the panel serves on `target`; a failure puts `before` back, expecting `previous`. */
+async function switchUnit(ctx: Context, desired: string | null, target: string, before: string | null, previous: string): Promise<void> {
   try {
     install(ctx, desired);
     requireSuccess(ctx.run("systemctl", ["restart", ctx.paths.unit]), `restarting ${ctx.paths.unit} failed`);
     const problem = await servesOn(ctx, target);
     if (problem) failAction(`the panel did not come back on PHP ${target}: ${problem}`);
-    if (!missing) return target;
   } catch (error) {
     let restored: string;
     try {
@@ -364,7 +373,6 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
     }
     failAction(`${errorMessage(error)}; ${restored}`);
   }
-  failAction(`PHP ${wanted} is no longer installed, so the panel is back on PHP ${unit.stock}`);
 }
 
 export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {

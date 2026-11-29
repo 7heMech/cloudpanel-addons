@@ -3,7 +3,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
-  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -73,11 +73,11 @@ beforeEach(() => {
 });
 
 const publicKey = (x: string) => ({ alg: -7, jwk: { kty: "EC", crv: "P-256", x, y: "y" } });
-/** Security Keys' store for alice, each key under the public key `keyOf` names, registered when `createdAt` says. */
-function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id, createdAt: (id: string) => string = () => "2026-01-01T00:00:00.000Z"): void {
+/** Security Keys' store for alice, each key under the public key `keyOf` names. */
+function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id): void {
   mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
   writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
-    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)), createdAt: createdAt(id) })) } } }), { mode: 0o600 });
+    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)), createdAt: "2026-01-01T00:00:00.000Z" })) } } }), { mode: 0o600 });
 }
 
 /** What `terminal root allow` writes: the account's id, a digest of its 2FA secret then, and its passkey "alice-key". */
@@ -426,31 +426,23 @@ test("a key registered again under a removed key's credential id opens no root s
   expect(auth("options").keys).toEqual([]);
 });
 
-test("update pins a 2.1 grant's passkeys to the public keys stored under those ids then", () => {
+test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again", () => {
   const panel = db();
   const { mfa_secret } = panel.query<{ mfa_secret: string }, []>("SELECT mfa_secret FROM user WHERE user_name = 'alice'").get()!;
   panel.close();
   const mfa = createHash("sha256").update(`clp-addons terminal root\0${mfa_secret}`).digest("hex");
-  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key", "late", "gone"] }] }), { mode: 0o600 });
-  const allowedAt = new Date("2026-06-01T00:00:00Z");
-  utimesSync(paths.rootAccess.grants, allowedAt, allowedAt);
-  storeKeys(["alice-key", "late"], undefined, (id) => id === "late" ? "2026-06-02T00:00:00.000Z" : "2026-05-01T00:00:00.000Z");
-  // Until then, the old grant's passkeys open nothing; its code still does.
-  expect(access("alice", "passkey:alice-key").problem).toContain("added after root allowed you");
-  expect(access("alice")).toEqual({ granted: true, problem: null });
+  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key"] }, { user: "bob", id: 2, mfa, keys: [] }] }), { mode: 0o600 });
+  storeKeys(["alice-key"]);
   const warnings: string[] = [];
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
-  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [passkeyPin("alice-key", publicKey("alice-key"))] }]);
-  expect(access("alice", "passkey:alice-key")).toEqual({ granted: true, problem: null });
-  // A key registered after root last wrote the list is one root never saw.
-  expect(access("alice", "passkey:late").problem).toContain("added after root allowed you");
-  expect(access("alice", "passkey:late").granted).toBe(true);
-  expect(warnings).toEqual([`alice's passkey "late" was added after root allowed them, so it does not open a root shell; to trust it, run clp-addons terminal root allow alice`]);
-  // Once pinned, a later look changes nothing.
+  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
+  expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
+  expect(access("alice", "passkey:alice-key").problem).toContain("added after root allowed you");
+  expect(access("alice")).toEqual({ granted: true, problem: null });
+  // Once migrated, a later update says nothing.
   migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);
   expect(warnings).toHaveLength(1);
 });
-
 
 test("TOTP matches the RFC 6238 SHA-1 test vector", () => {
   expect(totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1)).toBe("287082");
@@ -613,7 +605,9 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
     const cancel = { onclick: null as any };
     const errorText = { textContent: "" };
     const passkeyRow = { hidden: true };
-    const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key] };
+    const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(name: string): void } };
+    form.classList.toggle = (name, on) => { if (on) form.classList.add(name); else form.classList.delete(name); };
+    form.classList.remove = (name) => { form.classList.delete(name); };
     const elements: Record<string, any> = {
       "root-auth": overlay, "root-auth-form": form, "root-auth-code": code, "root-auth-key": key,
       "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-passkey": passkeyRow,
@@ -697,4 +691,16 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   expect(cancelled.requests[3]!.body).toEqual({ challenge: "chal-3", code: "111222" });
   cancelled.requests[3]!.resolve({ data: { ticket: "tok-3" } });
   expect(await second).toBe("tok-3");
+
+  // 4. When root says no code counts, the code entry is hidden, and a browser without passkeys is told so.
+  const codeless = harness();
+  const codelessPromise = codeless.verifyRoot();
+  codeless.requests[0]!.resolve({ data: { challenge: "chal-4", keys: ["k"], code: false } });
+  await Bun.sleep(0);
+  expect(codeless.form.classList.has("factor-passkey-only")).toBe(true);
+  expect(codeless.errorText.textContent).toContain("Only a passkey can confirm this");
+  codeless.cancel.onclick();
+  await expect(codelessPromise).rejects.toThrow("Verification cancelled.");
+  codeless.verifyRoot().catch(() => {});
+  expect(codeless.form.classList.has("factor-passkey-only")).toBe(false);
 });

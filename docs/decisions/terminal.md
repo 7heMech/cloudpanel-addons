@@ -95,12 +95,10 @@ until root allows the account again. The client chooses a credential id, so a
 key registered later under a removed key's id is not the pinned key. A key
 removed or revoked since opens nothing more, even from the session it signed
 in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
-id alone; update pins each to the public key stored under that id then, and
-until it does, those passkeys open nothing. A key registered after root last
-wrote the list is left out, since root cannot have vouched for it, and update
-says to allow that account again. Only update pins: `allow` or `deny` for
-anyone drops another grant's unpinned passkeys and says so, and the grant still
-opens with the code.
+id alone, and nothing records which key root saw under each id, so none is
+pinned: update drops them and names each account whose passkeys root must
+allow again, and the grant still opens with the code. `allow` or `deny` for
+anyone does the same for a 2.1 grant update has not reached.
 
 Each grant is also pinned to CloudPanel's `user.id`, so a name deleted and
 created again is not the account root allowed. A deactivation, a demotion or

@@ -35,7 +35,7 @@ interface RootGrant {
   passkeys: string[];
 }
 
-/** A grant as 2.1 wrote it, with its passkeys by credential id alone, until update pins them. */
+/** A grant as 2.1 wrote it, with its passkeys by credential id alone, which open nothing until root allows the account again. */
 type StoredGrant = RootGrant & { keys?: string[] };
 
 interface PanelAccount {
@@ -58,17 +58,12 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * a root shell. The file is checked and read through one descriptor.
  */
 export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): StoredGrant[] {
-  return readGrantsFile(file, rootUid).grants;
-}
-
-/** readRootGrants with the file's modification time, the last time root changed it; 0 without a file. */
-function readGrantsFile(file: string, rootUid: number): { grants: StoredGrant[]; changed: number } {
   const dir = dirname(file);
   let dirInfo: Stats;
   try {
     dirInfo = lstatSync(dir);
   } catch (error) {
-    if (errno(error) === "ENOENT") return { grants: [], changed: 0 };
+    if (errno(error) === "ENOENT") return [];
     throw error;
   }
   if (!isTrustedDirectory(dirInfo, rootUid)) throw new UntrustedGrants(`${dir} is not a directory only root can write`);
@@ -76,14 +71,13 @@ function readGrantsFile(file: string, rootUid: number): { grants: StoredGrant[];
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if (errno(error) === "ENOENT") return { grants: [], changed: 0 };
+    if (errno(error) === "ENOENT") return [];
     // O_NOFOLLOW refuses a link with ELOOP.
     if (errno(error) === "ELOOP") throw new UntrustedGrants(`${file} is not a trusted regular file`);
     throw error;
   }
   try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) throw new UntrustedGrants(`${file} is not a trusted regular file`);
+    if (!isTrustedFile(fstatSync(fd), rootUid)) throw new UntrustedGrants(`${file} is not a trusted regular file`);
     let stored: { users?: unknown } | null;
     try {
       stored = JSON.parse(readFileSync(fd, "utf8"));
@@ -92,36 +86,22 @@ function readGrantsFile(file: string, rootUid: number): { grants: StoredGrant[];
     }
     if (!Array.isArray(stored?.users)) throw new UntrustedGrants(`${file} has no users list`);
     const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
-    const grants = stored.users.filter((grant): grant is StoredGrant =>
+    return stored.users.filter((grant): grant is StoredGrant =>
       !!grant && typeof grant === "object"
       && typeof grant.user === "string" && PANEL_USER_NAME_RE.test(grant.user)
       && Number.isSafeInteger(grant.id) && typeof grant.mfa === "string" && /^[0-9a-f]{64}$/.test(grant.mfa))
       .map(({ user, id, mfa, passkeys, keys }) => ({
         user, id, mfa, passkeys: strings(passkeys).filter((pin) => /^[0-9a-f]{64}$/.test(pin)), ...keys === undefined ? {} : { keys: strings(keys) },
       }));
-    return { grants, changed: info.mtimeMs };
   } finally {
     closeSync(fd);
   }
 }
 
-/**
- * Pins a 2.1 grant's passkeys to the public key stored under each id now.
- * A key registered after root last wrote the list is one root cannot have
- * vouched for, so it is left out and root is told to allow the account again.
- */
-function pinLegacy({ keys, ...grant }: StoredGrant, changed: number, securityKeys: string, rootUid: number, warn: (line: string) => void): RootGrant {
-  if (!keys) return grant;
-  const named = accountPasskeys(securityKeys, grant.user, grant.id, rootUid).filter((key) => keys.includes(key.id));
-  const vouched = named.filter((key) => key.createdAt !== null && key.createdAt <= changed);
-  const later = named.filter((key) => !vouched.includes(key));
-  if (later.length) {
-    warn(`${grant.user}'s passkey ${later.map((key) => JSON.stringify(key.name)).join(", ")} was added after root allowed them, so it does not open a root shell; to trust it, run clp-addons terminal root allow ${grant.user}`);
-  }
-  return { ...grant, passkeys: [...new Set([...grant.passkeys, ...vouched.map((key) => key.pin)])] };
-}
+const legacyKeysWarning = (user: string) =>
+  `${user}'s root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow ${user}. The 2FA code still works.`;
 
-/** A 2.1 grant's unpinned passkeys are dropped here; only update's migration pins them. */
+/** A 2.1 grant's passkeys by id are dropped here. */
 function writeRootGrants(grants: RootGrant[], file = ROOT_GRANTS_FILE, rootUid = 0): void {
   // mkdir's mode is masked by root's umask, which could leave a directory
   // readRootGrants refuses, so the mode is set outright.
@@ -242,16 +222,18 @@ function checkAccess(panelUser: string, paths: RootAccessPaths, session: string)
 }
 
 /**
- * Update's half: a grant 2.1 wrote names its passkeys by credential id alone;
- * each is pinned to the public key stored under that id now. Until then those
- * passkeys open nothing.
+ * Update's half: a grant 2.1 wrote names its passkeys by credential id alone,
+ * and nothing records which key root saw under each, so none is pinned. The
+ * grant keeps its 2FA code, and update names each account root must allow
+ * again for its passkeys.
  */
 export function migrateRootGrants(warn: (line: string) => void,
-  paths: Pick<RootAccessPaths, "grants" | "securityKeys" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): void {
+  paths: Pick<RootAccessPaths, "grants" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): void {
   withFileLockSync(lock, 15, "another terminal root change is still running", () => {
-    const { grants, changed } = readGrantsFile(paths.grants, paths.rootUid);
+    const grants = readRootGrants(paths.grants, paths.rootUid);
     if (!grants.some((grant) => grant.keys !== undefined)) return;
-    writeRootGrants(grants.map((grant) => pinLegacy(grant, changed, paths.securityKeys, paths.rootUid, warn)), paths.grants, paths.rootUid);
+    for (const grant of grants) if (grant.keys?.length) warn(legacyKeysWarning(grant.user));
+    writeRootGrants(grants, paths.grants, paths.rootUid);
   });
 }
 
@@ -300,7 +282,7 @@ export function runTerminalRootCommand(argv: string[]): void {
     const current = read();
     const others = current.filter((candidate) => candidate.user !== user);
     for (const other of others) {
-      if (other.keys?.length) log.warn(`${other.user}'s passkeys from 2.1 were never pinned, so they no longer open a root shell; to trust them, run clp-addons terminal root allow ${other.user}`);
+      if (other.keys?.length) log.warn(legacyKeysWarning(other.user));
     }
     if (grant) return writeRootGrants([...others, grant]);
     if (others.length === current.length) fatal(`${user} was not allowed a root shell`);

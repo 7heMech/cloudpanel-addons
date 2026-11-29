@@ -60,13 +60,26 @@ export function totp(secret: string, step: number): string {
   return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, "0");
 }
 
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+/** Null without a file; throws on one that is not factor state. */
 function readState(file: string): FactorState | null {
+  let state: unknown;
   try {
-    return JSON.parse(readFileSync(file, "utf8"));
+    state = JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+  const instant = (value: unknown) => Number.isSafeInteger(value);
+  const expiring = (map: unknown) => record(map) && Object.values(map).every((entry) => record(entry) && instant(entry.expires));
+  if (!record(state) || !Array.isArray(state.attempts) || !state.attempts.every(instant)
+    || !expiring(state.challenges) || !expiring(state.tickets) || (state.openings !== undefined && !expiring(state.openings))
+    || (state.stepUp !== undefined && !(record(state.stepUp) && Object.values(state.stepUp).every(instant)))
+    || (state.usedStep !== undefined && !instant(state.usedStep))) {
+    throw new Error(`${file} is not verification state`);
+  }
+  return state as unknown as FactorState;
 }
 
 /**
@@ -131,12 +144,7 @@ export function withFactorState<T>(user: string, uid: number, now: number, stora
   if (!isTrustedDirectory(lstatSync(storage.dir), uid, 0o077)) failAction("Verification state is not root-only.");
   return withFileLockSync(storage.lock, 15, "Another verification is running.", () => {
     const file = factorFile(storage.dir, user);
-    let state: FactorState;
-    try { state = JSON.parse(readFileSync(file, "utf8")); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      state = { attempts: [], challenges: {}, tickets: {} };
-    }
+    const state = readState(file) ?? { attempts: [], challenges: {}, tickets: {} };
     const live = <V extends { expires: number }>(entries: Record<string, V> | undefined) =>
       Object.fromEntries(Object.entries(entries ?? {}).filter(([, value]) => value.expires > now));
     state.attempts = state.attempts.filter(at => at > now - 86_400_000);
@@ -242,8 +250,8 @@ export function checkProof(state: FactorState, save: () => void, request: ProofR
   let method = "an authenticator code";
   try {
     if (typeof input.code === "string") {
-      // The gateway's sighting is of this sign-in; the challenge is bound only
-      // to the session id, which a later sign-in can keep, so the prompt's
+      // The gateway's sighting is of this sign-in; the root terminal's challenge
+      // is bound only to the session id, which a later sign-in can keep, so the prompt's
       // opening (five minutes before its challenge expires) stands in only
       // without a sighting.
       const opened = pending.opened ?? pending.expires - 300_000;

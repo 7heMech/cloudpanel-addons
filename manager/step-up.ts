@@ -224,7 +224,7 @@ export function seedsTrusted(from: string | null): boolean {
 export function prepareStepUp(warn: (line: string) => void, from: string | null): void {
   const steps: [string, () => void][] = [
     ["carry over the root terminal's verification state", () => migrateLegacyFactorState()],
-    ["pin the root terminal's passkeys", () => migrateRootGrants(warn)],
+    ["carry over the root terminal's grants", () => migrateRootGrants(warn)],
     ["record administrators' 2FA", () => seedsTrusted(from) ? seedLedger() : updateLedger(DEFAULT_STEP_UP_PATHS, Date.now())],
   ];
   for (const [what, step] of steps) {
@@ -257,13 +257,15 @@ interface Standing {
   keys: string[];
   /** Whether the account has any second factor at all, trusted or not. */
   any: boolean;
+  /** It has none but passkeys, which count only while Security Keys is enabled. */
+  keysOff: boolean;
   /** When its first factor counts, while none does. */
   until: number;
 }
 
 function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number): Standing {
   const record = Object.hasOwn(ledger, user) ? ledger[user] : undefined;
-  if (!record) return { record, totp: "none", keys: [], any: false, until: 0 };
+  if (!record) return { record, totp: "none", keys: [], any: false, keysOff: false, until: 0 };
   const keysOn = existsSync(paths.factors.securityKeys);
   const old = (since: number) => now - since >= NEW_FACTOR_MS && now - record.since >= NEW_FACTOR_MS;
   const keySince = keysOn ? Object.values(record.keys) : [];
@@ -273,6 +275,7 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
     totp: record.totp === null ? "none" : old(record.totp.since) ? "trusted" : "new",
     keys: keysOn ? Object.entries(record.keys).filter(([, since]) => old(since)).map(([key]) => key) : [],
     any: sinces.length > 0,
+    keysOff: sinces.length === 0 && Object.keys(record.keys).length > 0,
     until: Math.max(record.since, Math.min(...sinces)) + NEW_FACTOR_MS,
   };
 }
@@ -281,7 +284,10 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
 function problemOf(user: string, found: Standing, rootCommand: string | null, now: number): string | null {
   if (!found.record) return "Only an active administrator can switch protections off.";
   if (!found.any) {
-    return `Switching this off needs 2FA, and ${user} has none. Turn it on in Account → Security, or run as root: ${rootCommand ?? "the same change from a shell"}`;
+    const fix = found.keysOff
+      ? `${user}'s passkeys count only while Security Keys is enabled. Enable Security Keys or set up a 2FA code in Account → Security`
+      : `${user} has none. Turn it on in Account → Security`;
+    return `Switching this off needs 2FA, and ${fix}, or run as root: ${rootCommand ?? "the same change from a shell"}`;
   }
   if (found.totp === "trusted" || found.keys.length) return null;
   const why = now - found.record.since < NEW_FACTOR_MS
@@ -342,6 +348,8 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
   paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): unknown {
   const { binding, seen } = session;
   if (!/^[a-f0-9]{64}$/.test(binding)) failAction("A verified panel session is required.");
+  // A prompt answers only in the sign-in that opened it, as the hold does.
+  const signIn = holdKey(binding, session.signedIn);
   let found: Standing;
   try {
     found = standing(updateLedger(paths, now), user, paths, now);
@@ -353,13 +361,13 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
   if (problem) failAction(problem);
   return withFactorState(user, paths.rootUid, now, paths.factors, (state, save) => {
     if (verb === "options") {
-      const challenge = openChallenge(state, binding, "step-up", now);
+      const challenge = openChallenge(state, signIn, "step-up", now);
       save();
       const offered = found.keys.length ? accountPasskeys(paths.securityKeys, user, found.record!.id, paths.rootUid).filter((key) => found.keys.includes(key.pin)) : [];
       return { challenge, keys: offered.map((key) => key.id), code: found.totp === "trusted" };
     }
     const method = checkProof(state, save, {
-      user, binding, purpose: "step-up", input, seen, panelDb: paths.panelDb, securityKeys: paths.securityKeys, uid: paths.rootUid,
+      user, binding: signIn, purpose: "step-up", input, seen, panelDb: paths.panelDb, securityKeys: paths.securityKeys, uid: paths.rootUid,
       keys: () => found.keys, what: "step-up verification",
       acceptSecret: (secret) => {
         if (found.totp !== "trusted" || totpDigest(secret) !== found.record!.totp?.digest) {
@@ -368,7 +376,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       },
     }, now);
     const until = now + STEP_UP_TTL_MS;
-    state.stepUp![holdKey(binding, session.signedIn)] = until;
+    state.stepUp![signIn] = until;
     save();
     process.stderr.write(`[step-up] ${user} confirmed with ${method}\n`);
     return { until };
@@ -416,10 +424,17 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
   });
 }
 
-/** Setup's notice to an administrator with no 2FA at all. */
+/** Setup's notice to an administrator with no 2FA that counts: none at all, or only passkeys while Security Keys is off. */
 export function personalStepUpNotice(user: string, paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): ActionNeeded | null {
   const found = standing(updateLedger(paths, now), user, paths, now);
   if (!found.record || found.any) return null;
+  if (found.keysOff) {
+    return {
+      title: "Enable Security Keys or set up a 2FA code",
+      reason: "Switching a protection off from the panel needs your 2FA code or a passkey, and your passkeys count only while Security Keys is enabled.",
+      href: "/addons/",
+    };
+  }
   return { title: "Set up 2FA", reason: "Switching a protection off from the panel needs your 2FA code or a passkey, and your account has neither.", href: "/security" };
 }
 

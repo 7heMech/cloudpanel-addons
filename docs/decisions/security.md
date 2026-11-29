@@ -228,13 +228,14 @@ root shell is held to neither.
 The factor is a passkey from Security Keys, while that addon is on, or a
 CloudPanel TOTP code, checked by the root terminal's own code
 (`addons/security-keys/second-factor.ts`): a single-use challenge bound to the
-session, a code from a step after the sign-in's, each step accepted once, and
+session and the sign-in on it, a code from a step after the sign-in's, each step accepted once, and
 a guess budget the account shares with the root terminal. A success holds for
 five minutes for that panel session and the sign-in on it, not the account:
 the hold is keyed by the session's digest and CloudPanel's sign-in stamp, so
 signing in again on the same session id ends it. The refusal carries
 `data.stepUp`, and the page's `call()` opens the prompt, the root terminal's
-markup in a dialog, then sends the request again.
+markup in a dialog, then sends the request again. When no code would count,
+the prompt offers only the passkey.
 
 A code phished and relayed live is out of scope: the proxy that relays it
 holds the session too. A stolen session could still swap the factor: switch
@@ -275,7 +276,8 @@ as not counting while Security Keys is off; `trust` lists what it trusted.
 
 An administrator with no TOTP and no passkey that counts is refused, with the
 command that makes the same change from a root shell. Setup's Action needed
-asks that administrator to set up 2FA, and tells every administrator of an
+asks that administrator to set up 2FA, or to enable Security Keys or set up a
+2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
 administrator or 2FA first seen in the last day, so the real owner notices one
 they did not add.
 

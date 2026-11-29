@@ -4,7 +4,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { CommandResult } from "../lib/command";
 import { fastCgiRequest, parseCgiResponse } from "../lib/fastcgi";
 import {
@@ -51,12 +51,13 @@ function box(): Box {
   setStock("8.1");
   const dropIn = join(dropInDir, "clp-addons-php.conf");
   const exe = join(proc, "4242", "exe");
+  // As systemd reads them: drop-ins by file name, the last ExecStart winning.
   const effective = () => {
-    for (const path of [...extraDropIns, dropIn]) {
-      const found = existsSync(path) ? /ExecStart=(\S*php-fpm[0-9.]+)/.exec(readFileSync(path, "utf8"))?.[1] : undefined;
-      if (found) return found;
+    let binary = /ExecStart=(\S+)/.exec(readFileSync(fragment, "utf8"))![1]!;
+    for (const path of [...new Set([...extraDropIns, dropIn])].filter(existsSync).sort((a, b) => basename(a).localeCompare(basename(b)))) {
+      binary = /ExecStart=(\S*php-fpm[0-9.]+)/.exec(readFileSync(path, "utf8"))?.[1] ?? binary;
     }
-    return /ExecStart=(\S+)/.exec(readFileSync(fragment, "utf8"))![1]!;
+    return binary;
   };
   const start = () => { rmSync(exe, { force: true }); symlinkSync(effective(), exe); };
   start();
@@ -458,6 +459,26 @@ test("a reset is judged by the version it will start, another drop-in's included
   env.addDropIn("override.conf", `[Service]\nExecStart=\nExecStart=${env.options.paths!.fpmBinDir}/php-fpm8.4 ${ARGS}\n`);
   await setPanelPhp("", env.options, refusal);
   expect(existsSync(env.dropIn)).toBe(false);
+});
+
+test("a reset to another drop-in's PHP is config-tested and proven, and put back when the panel stops answering", async () => {
+  const env = box();
+  await setPanelPhp("8.3", env.options);
+  const dropIn = readFileSync(env.dropIn, "utf8");
+  env.addDropIn("00-override.conf", `[Service]\nExecStart=\nExecStart=${env.options.paths!.fpmBinDir}/php-fpm8.4 ${ARGS}\n`);
+  env.rejected.add("8.4");
+  await expect(setPanelPhp("", env.options, () => "needs step-up")).rejects.toThrow("PHP 8.4 rejected");
+  expect(readFileSync(env.dropIn, "utf8")).toBe(dropIn);
+  env.rejected.clear();
+  env.broken.add("8.4");
+  await expect(setPanelPhp("", env.options, () => "needs step-up")).rejects.toThrow(
+    "the panel did not come back on PHP 8.4: the login page answered 500; the panel is back on PHP 8.3");
+  expect(readFileSync(env.dropIn, "utf8")).toBe(dropIn);
+  expect(panelPhpStatus(env.options)).toMatchObject({ wanted: "8.3", running: "8.3" });
+  env.broken.clear();
+  await setPanelPhp("", env.options, () => "needs step-up");
+  expect(existsSync(env.dropIn)).toBe(false);
+  expect(panelPhpStatus(env.options).running).toBe("8.4");
 });
 
 test("under root's lock the page offers only the version chosen and newer ones", () => {
