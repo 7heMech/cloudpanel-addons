@@ -30,10 +30,13 @@ import {
   SESSION_2FA_ENV,
   SESSION_BINDING_ENV,
   SESSION_SEEN_ENV,
+  SESSION_SIGNED_IN_ENV,
+  STEP_UP_ENV,
   TICKET_ENV,
 } from "../lib/gateway-protocol";
 import { getLivePanelInfo } from "../lib/panel-snapshot";
-import { lockDirection, lockRefusal, switchesOnOnly, verbLocked } from "../lib/root-locks";
+import { addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, switchesOnOnly, verbLocked, weakens } from "../lib/root-locks";
+import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
@@ -68,6 +71,8 @@ interface AuthActionOptions {
   sessionConfirmMs?: number;
   /** Test-only; production reads ROOT_LOCKS_FILE, owned by root. */
   locks?: { file: string; rootUid: number };
+  /** Test-only; production keeps step-up state under STATE_DIR, owned by root. */
+  stepUpPaths?: StepUpPaths;
 }
 
 const SOL_SOCKET = 1;
@@ -295,6 +300,7 @@ async function sessionUser(sessionId: string, options: AuthActionOptions, role?:
       [SESSION_BINDING_ENV]: session.binding,
       [SESSION_2FA_ENV]: sessionProof(session, options),
       [SESSION_SEEN_ENV]: session.seen === null ? "" : String(session.seen),
+      [SESSION_SIGNED_IN_ENV]: session.createdAt === null ? "" : String(session.createdAt),
     } };
   } catch {
     return null;
@@ -327,6 +333,7 @@ async function runStreamAction(
   argv: string[],
   options: AuthActionOptions,
   duplex: DuplexInput | null,
+  stepUpEnv: Record<string, string> = {},
 ): Promise<void> {
   let proc: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
@@ -352,7 +359,7 @@ async function runStreamAction(
   try {
     proc = (options.spawn ?? Bun.spawn)(argv, duplex
       ? { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...DUPLEX_WORKER_ENV, ...duplex.env } }
-      : { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "" } });
+      : { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv } });
     if (stopping || socket.destroyed) stop();
 
     if (duplex) {
@@ -537,6 +544,36 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           return true;
         };
 
+        // Step-up holds what a `stepUp` verb's rule calls switching off to a
+        // panel session that passed a fresh second factor in the last five
+        // minutes, on every path the web has. A lock is asked first and wins.
+        // Null when it refused; otherwise what the worker is told.
+        const stepUpGate = async (addon: string, verb: string, args: string[], input: string | undefined, sessionId: string | undefined): Promise<Record<string, string> | null> => {
+          const weak = weakens(addon, verb, args, input);
+          if (weak === "no") return {};
+          // Disabling a locked addon is the lock's to refuse, before any prompt.
+          const locked = addon === "manager" && verb === "disable"
+            ? namedAddons(args).find((name) => isLockable(name) && addonLocked(name, options.locks?.file, options.locks?.rootUid)) : undefined;
+          if (locked) {
+            socket.end(JSON.stringify({ ok: false, error: lockRefusal(locked) }) + "\n");
+            return null;
+          }
+          let verdict: StepUpRefusal | null;
+          if (sessionId === undefined) {
+            verdict = { error: "Switching this off needs the panel session that asks for it." };
+          } else {
+            const account = await adminSessionUser(sessionId, options);
+            verdict = account
+              ? stepUpRefusal(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
+                rootCommandFor(addon, verb, args, input), options.stepUpPaths)
+              : { error: "the panel session is not an active administrator's" };
+          }
+          if (weak === "action") return { [STEP_UP_ENV]: verdict ? JSON.stringify(verdict) : "1" };
+          if (!verdict) return {};
+          socket.end(JSON.stringify({ ok: false, ...verdict }) + "\n");
+          return null;
+        };
+
         if (request.kind === "auth") {
           const reply = await runAuthAction(request.sessionId + "\n", options);
           socket.end(reply);
@@ -580,15 +617,18 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           if (refuseLocked(request.addon, request.verb, request.input)) return;
 
           // An own-account verb is told whose account by the session it was
-          // sent with, which this checks itself, never by the manager.
+          // sent with, which this checks itself, never by the manager. A
+          // step-up verb's session is only ever checked for its step-up.
           const ownAccount = declared.web === "own-account";
-          if (ownAccount !== (request.sessionId !== undefined)) {
+          if (ownAccount ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
             socket.end(JSON.stringify({ ok: false, error: ownAccount ? "a panel session is required" : "invalid verb" }) + "\n");
             return;
           }
           let args = request.args ?? [];
+          const stepUpEnv = await stepUpGate(request.addon, request.verb, args, request.input, request.sessionId);
+          if (!stepUpEnv) return;
           // The gateway's own environment never carries a session's answer.
-          let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "" };
+          let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
           if (ownAccount) {
             if (args.some((arg) => arg.startsWith("--panel-user"))) {
               socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
@@ -672,13 +712,15 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           }
           if (refuseLocked(request.addon, request.verb)) return;
           const duplex = declared.stream === "duplex";
-          if (duplex !== (request.sessionId !== undefined)) {
+          if (duplex ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
             socket.end(JSON.stringify({ ok: false, error: duplex ? "a panel session is required" : "invalid verb" }) + "\n");
             return;
           }
           cleanup();
           if (!duplex) {
-            await runStreamAction(socket, [CLI_BIN, "action", request.addon, request.verb, ...(request.args ?? [])], options, null);
+            const stepUpEnv = await stepUpGate(request.addon, request.verb, request.args ?? [], undefined, request.sessionId);
+            if (!stepUpEnv) return;
+            await runStreamAction(socket, [CLI_BIN, "action", request.addon, request.verb, ...(request.args ?? [])], options, null, stepUpEnv);
             return;
           }
           const pending: Buffer[] = trailing.byteLength > 0 ? [trailing] : [];

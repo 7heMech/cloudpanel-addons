@@ -11,8 +11,8 @@ containment boundary for a compromised manager.
 Most gateway actions rely on the manager's authentication and caller context.
 The root action validates the supplied arguments and any named user's site
 access, but the gateway does not independently require that user's session for
-every action. Terminal and the own-account Security Keys and WordPress Tools
-verbs do require a session, which the gateway checks itself. The executable check identifies an
+every action. Terminal, the own-account verbs and a request that needs
+[step-up](#step-up) do require a session, which the gateway checks itself. The executable check identifies an
 allowed program; it cannot establish that the process has not been compromised.
 
 The addons do not change the Unix identity of CloudPanel's site nginx workers
@@ -61,8 +61,9 @@ site user's process never inherits the gateway's stderr. See
 [Terminal](terminal.md).
 
 The one-shot actions declared `own-account` -- Security Keys' `keys`,
-`register-options`, `register` and `remove`, and WordPress Tools'
-`my-new-site-defaults` and `save-my-new-site-defaults` -- are checked the same
+`register-options`, `register` and `remove`, WordPress Tools'
+`my-new-site-defaults` and `save-my-new-site-defaults`, and the manager's
+`step-up-options` and `step-up-verify` -- are checked the same
 way for any active account rather than an administrator: the request carries the session
 id, the gateway appends the `--panel-user` it found, a manager that names one is
 refused, and every other action refuses a session id instead of ignoring it.
@@ -197,6 +198,88 @@ creates the directory `0755` whatever root's umask. The page leaves a locked
 switch that is on read-only and an off one free to switch on, taking which
 switches from the verbs' `lock` flag, and names the command to run in a root
 terminal, or `clp-addons lock` when the file is damaged.
+
+### Step-up
+
+The threat is a stolen administrator session acting alone, such as a cookie
+lifted from a browser. Without a lock it could switch every protection off.
+So on an unlocked addon, everything the lock would refuse needs a fresh second
+factor from the session that asks: a System Tweaks protection or Firewall's
+Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
+and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
+Cloudflare-only firewall, or the Panel gate, asks too. Each verb declares
+`stepUp` next to `lock` in its `verbs.ts`, and `weakens` in
+`lib/root-locks.ts` reads the request against it; anything it cannot read as
+switching on counts as off. Switching on never asks, and keeps its own checks,
+such as a cloud firewall's review. Step-up never unlocks: only root removes a
+lock, from a shell or the root terminal.
+
+The gateway enforces it on the one-shot and streaming paths, after the lock,
+so a lock still refuses what step-up would let through, disabling a locked
+addon included, before any prompt. The manager sends a
+step-up verb with the request's CloudPanel session (`gatewaySession` in
+`lib/gateway-client.ts`); the gateway checks it is an active administrator's
+and whether it passed step-up in the last five minutes, and refuses a request
+without one. The panel's PHP is the one rule the gateway cannot read, so it
+passes its answer to the action in `CLP_ADDONS_STEP_UP`, and the action
+refuses a move to an older version without it, as it does under a lock. A
+root shell is held to neither.
+
+The factor is a passkey from Security Keys, while that addon is on, or a
+CloudPanel TOTP code, checked by the root terminal's own code
+(`addons/security-keys/second-factor.ts`): a single-use challenge bound to the
+session and the sign-in on it, a code from a step after the sign-in's, each step accepted once, and
+a guess budget the account shares with the root terminal. A success holds for
+five minutes for that panel session and the sign-in on it, not the account:
+the hold is keyed by the session's digest and CloudPanel's sign-in stamp, so
+signing in again on the same session id ends it. The refusal carries
+`data.stepUp`, and the page's `call()` opens the prompt, the root terminal's
+markup in a dialog, then sends the request again. When no code would count,
+the prompt offers only the passkey.
+
+A code phished and relayed live is out of scope: the proxy that relays it
+holds the session too. A stolen session could still swap the factor: switch
+2FA off and set up its own, add a passkey, or create an administrator with 2FA
+of its own and sign in as it. So root records when the addons first saw each
+active administrator, a digest of its TOTP secret (CloudPanel makes a new one
+whenever 2FA is set up again) and a digest of each passkey's credential id and
+public key, in `/var/lib/clp-addons/step-up/factors.json`, root's alone. The
+client chooses a credential id, so a key pair registered under the id of one
+removed is a new passkey; Security Keys also refuses any id it has removed. A factor or an
+administrator first seen less than 24 hours ago does not count: long enough
+for the owner to see Setup's notice and act, short enough not to hold up a real
+new administrator for long. Install, update, repair, Setup and every step-up
+check look, so a change is seen within fifteen minutes; a late first sighting
+only makes the wait longer. A `user.id` that changed, a demotion, a
+deactivation and a removed factor are forgotten, so they count as new if they
+come back.
+
+Only the first install, or an update from a release before 2.2.0-rc.3, the
+first with step-up, seeds a missing ledger, with every
+current factor trusted, so nobody is stuck after updating; a passkey or an
+administrator CloudPanel created in the last day keeps that time instead. A
+`seeded` file is written beside every ledger, so once there has been one, a
+missing ledger stays missing whatever runs next, an update an administrator
+starts from the panel included. Then, and with a ledger of another version,
+every look counts nothing: step-up refuses with the root command, and Setup's
+Action needed asks root to run `clp-addons step-up reset`. That rebuilds the ledger with every administrator
+and factor first seen now, so a factor an intruder added does not count
+either, and replaces a ledger or directory root does not own alone, which
+refuses every step-up the same way, as does one that does not parse.
+`clp-addons step-up trust <user>` then makes an account root vouches for, and
+its current factors, count at once, and gives back its guess budget; the code
+it used last stays used. When `/var/lib/clp-addons` itself is not root's
+alone, the refusal says to make it so. `clp-addons step-up` lists each
+administrator's factors, with when each was first seen and each passkey's name
+and registration time, so root sees what `trust` would approve, and a passkey
+as not counting while Security Keys is off; `trust` lists what it trusted.
+
+An administrator with no TOTP and no passkey that counts is refused, with the
+command that makes the same change from a root shell. Setup's Action needed
+asks that administrator to set up 2FA, or to enable Security Keys or set up a
+2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
+administrator or 2FA first seen in the last day, so the real owner notices one
+they did not add.
 
 ## CloudPanel authentication
 

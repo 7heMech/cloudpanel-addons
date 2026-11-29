@@ -12,7 +12,9 @@ import {
   parseTerminalRequest, resolveTerminalTarget, runTerminalAction, type TerminalActionPaths,
 } from "../addons/terminal/action";
 import { rootAuth, totp } from "../addons/terminal/root-auth";
-import { clearRootAuth, readRootGrants, rootAccess } from "../addons/terminal/root-access";
+import { migrateRootGrants, readRootGrants, rootAccess } from "../addons/terminal/root-access";
+import { clearFactorState } from "../addons/security-keys/second-factor";
+import { passkeyPin } from "../addons/security-keys/sign-ins";
 import { rootShellScript } from "../lib/root-shell";
 import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
 import { renderLayout } from "../lib/app-ui";
@@ -70,12 +72,20 @@ beforeEach(() => {
   writeFileSync(paths.passwd, "root:x:0:0:root:/root:/bin/bash\n");
 });
 
-/** What `terminal root allow` writes: the account's id and a digest of its 2FA secret then. */
+const publicKey = (x: string) => ({ alg: -7, jwk: { kty: "EC", crv: "P-256", x, y: "y" } });
+/** Security Keys' store for alice, each key under the public key `keyOf` names. */
+function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id): void {
+  mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
+  writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
+    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)), createdAt: "2026-01-01T00:00:00.000Z" })) } } }), { mode: 0o600 });
+}
+
+/** What `terminal root allow` writes: the account's id, a digest of its 2FA secret then, and its passkey "alice-key". */
 function allow(...users: string[]): void {
   const panel = db();
   const grants = users.map((user) => {
     const { id, mfa_secret } = panel.query<{ id: number; mfa_secret: string }, [string]>("SELECT id, mfa_secret FROM user WHERE user_name = ?").get(user)!;
-    return { user, id, mfa: createHash("sha256").update(`clp-addons terminal root\0${mfa_secret}`).digest("hex"), keys: ["alice-key"] };
+    return { user, id, mfa: createHash("sha256").update(`clp-addons terminal root\0${mfa_secret}`).digest("hex"), passkeys: [passkeyPin("alice-key", publicKey("alice-key"))] };
   });
   panel.close();
   writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: grants }));
@@ -265,9 +275,9 @@ test("the page's button opens a root shell only for an allowed administrator, an
   const popup = popupPage(null);
   expect(popup).toContain('data-domain=""');
   expect(popup).toContain('<span class="term-user is-root" id="term-user">as root</span>');
-  expect(popup).toContain('<form class="card" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
-  expect(popup).toContain('<label class="root-auth-prompt" for="root-auth-code">');
-  expect(popup).toContain('<input type="text" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
+  expect(popup).toContain('<form class="card factor-form" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
+  expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
+  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
   expect(popup).not.toContain("root-auth-boxes");
   expect(popup).not.toContain(".root-auth-code");
   expect(popup).toContain("code.onchange = normalize;");
@@ -394,11 +404,7 @@ test("signing out forgets the tab's grant, so the next account starts from its o
 
 test("a passkey sign-in opens it with a key the account had when root allowed it, and not with a later one", () => {
   allow("alice");
-  const store = (keys: string[]) => {
-    mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
-    writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
-      JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id })) } } }), { mode: 0o600 });
-  };
+  const store = (keys: string[]) => storeKeys(keys);
   store(["alice-key", "added-later"]);
   expect(access("alice", "passkey:alice-key")).toEqual({ granted: true, problem: null });
   expect(access("alice", "passkey:added-later").problem).toBe("This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.");
@@ -408,6 +414,35 @@ test("a passkey sign-in opens it with a key the account had when root allowed it
   expect(access("alice", "passkey:alice-key").problem).toContain("no longer on your account");
 });
 
+test("a key registered again under a removed key's credential id opens no root shell", () => {
+  allow("alice");
+  writeFileSync(authStorage.securityKeys, "");
+  storeKeys(["alice-key"]);
+  expect(access("alice", "passkey:alice-key")).toEqual({ granted: true, problem: null });
+  expect(auth("options").keys).toEqual(["alice-key"]);
+  // A stolen session removes the pinned key and registers its own key pair under the same id.
+  storeKeys(["alice-key"], () => "intruder");
+  expect(access("alice", "passkey:alice-key").problem).toBe("This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.");
+  expect(auth("options").keys).toEqual([]);
+});
+
+test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again", () => {
+  const panel = db();
+  const { mfa_secret } = panel.query<{ mfa_secret: string }, []>("SELECT mfa_secret FROM user WHERE user_name = 'alice'").get()!;
+  panel.close();
+  const mfa = createHash("sha256").update(`clp-addons terminal root\0${mfa_secret}`).digest("hex");
+  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key"] }, { user: "bob", id: 2, mfa, keys: [] }] }), { mode: 0o600 });
+  storeKeys(["alice-key"]);
+  const warnings: string[] = [];
+  migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
+  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
+  expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
+  expect(access("alice", "passkey:alice-key").problem).toContain("added after root allowed you");
+  expect(access("alice")).toEqual({ granted: true, problem: null });
+  // Once migrated, a later update says nothing.
+  migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);
+  expect(warnings).toHaveLength(1);
+});
 
 test("TOTP matches the RFC 6238 SHA-1 test vector", () => {
   expect(totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1)).toBe("287082");
@@ -437,7 +472,7 @@ test("the code showing counts at once, unless the session signed in with it", ()
   const step = Math.floor(now / 30000);
   // Signed in long ago: the code the app shows now works on a prompt that just opened.
   expect(auth("verify", { ...auth("options", {}, now), code: totp(SECRET, step) }, now).ticket).toBeString();
-  clearRootAuth("alice", authStorage);
+  rmSync(authStorage.dir, { recursive: true });
   // Signed in just now: any code CloudPanel could have taken, up to two steps ahead, is refused, however often.
   for (let i = 0; i < 3; i++) {
     for (const n of [step - 1, step, step + 1]) {
@@ -513,9 +548,12 @@ test("twenty wrong codes in a day throttle the account even when spread out", ()
     expect(() => auth("verify", { ...auth("options", {}, now), code: wrongCode(now) }, now)).toThrow("Invalid code");
   }
   expect(() => auth("options", {}, start + 20 * 100_000)).toThrow("Too many failed verifications");
-  // Root allowing the account again lets its owner back in.
-  clearRootAuth("alice", authStorage);
-  expect(auth("options", {}, start + 20 * 100_000).challenge).toBeString();
+  // Root allowing the account again lets its owner back in, but never with the code it used last.
+  clearFactorState("alice", authStorage, { tickets: true });
+  const next = nextCode(start + 20 * 100_000);
+  expect(auth("verify", { ...auth("options", {}, start + 20 * 100_000), code: next.code }, next.at).ticket).toBeString();
+  clearFactorState("alice", authStorage, { tickets: true });
+  expect(() => auth("verify", { ...auth("options", {}, next.at), code: next.code }, next.at)).toThrow("used already");
 });
 test("only failed proofs spend the attempt budget", () => {
   change("UPDATE user SET mfa_secret = 'JBSWY3DPEHPK3PXP' WHERE user_name = 'alice'");
@@ -529,9 +567,7 @@ test("only failed proofs spend the attempt budget", () => {
 });
 test("passkeys are offered only while Security Keys is on, and only those the account still has", () => {
   allow("alice");
-  mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
-  const store = (keys: string[]) => writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
-    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id })) } } }), { mode: 0o600 });
+  const store = (keys: string[]) => storeKeys(keys);
   store(["alice-key"]);
   expect(auth("options").keys).toEqual([]);
   writeFileSync(authStorage.securityKeys, "");
@@ -558,7 +594,8 @@ test("a root worker refuses a direct request without fresh verification", async 
 
 test("verifyRoot binds handlers before options load, normalizes autofilled codes, and ignores stale completions on cancel or retry", async () => {
   const source = readFileSync(`${import.meta.dir}/../addons/terminal/app/popup.client.js`, "utf8");
-  const body = source.slice(source.indexOf("function verifyRoot()"), source.indexOf("\nasync function createSession()"));
+  const shared = readFileSync(`${import.meta.dir}/../lib/assets/second-factor.client.js`, "utf8");
+  const body = shared + source.slice(source.indexOf("async function verifyRoot()"), source.indexOf("\nasync function createSession()"));
 
   function harness() {
     const overlay = { hidden: true };
@@ -568,7 +605,9 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
     const cancel = { onclick: null as any };
     const errorText = { textContent: "" };
     const passkeyRow = { hidden: true };
-    const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key] };
+    const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(name: string): void } };
+    form.classList.toggle = (name, on) => { if (on) form.classList.add(name); else form.classList.delete(name); };
+    form.classList.remove = (name) => { form.classList.delete(name); };
     const elements: Record<string, any> = {
       "root-auth": overlay, "root-auth-form": form, "root-auth-code": code, "root-auth-key": key,
       "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-passkey": passkeyRow,
@@ -652,4 +691,16 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   expect(cancelled.requests[3]!.body).toEqual({ challenge: "chal-3", code: "111222" });
   cancelled.requests[3]!.resolve({ data: { ticket: "tok-3" } });
   expect(await second).toBe("tok-3");
+
+  // 4. When root says no code counts, the code entry is hidden, and a browser without passkeys is told so.
+  const codeless = harness();
+  const codelessPromise = codeless.verifyRoot();
+  codeless.requests[0]!.resolve({ data: { challenge: "chal-4", keys: ["k"], code: false } });
+  await Bun.sleep(0);
+  expect(codeless.form.classList.has("factor-passkey-only")).toBe(true);
+  expect(codeless.errorText.textContent).toContain("Only a passkey can confirm this");
+  codeless.cancel.onclick();
+  await expect(codelessPromise).rejects.toThrow("Verification cancelled.");
+  codeless.verifyRoot().catch(() => {});
+  expect(codeless.form.classList.has("factor-passkey-only")).toBe(false);
 });

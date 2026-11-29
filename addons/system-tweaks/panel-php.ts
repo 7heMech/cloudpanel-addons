@@ -12,7 +12,7 @@ import {
 } from "../../lib/paths";
 import { existsSync, readdirSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
-import { failAction } from "../../lib/action";
+import { type ActionFailure, failAction } from "../../lib/action";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
@@ -177,6 +177,22 @@ function foreignOverride(ctx: Context, unit: BaseUnit): string | undefined {
     && /^\s*ExecStart\s*=/m.test(trustedText(path, ctx.paths.rootUid) ?? "ExecStart="));
 }
 
+/**
+ * The version the unit starts once this addon's drop-in is gone: CloudPanel's
+ * own, unless another drop-in sets ExecStart. Null when a drop-in cannot be
+ * read or starts something that is not a PHP-FPM version.
+ */
+function versionWithoutDropIn(ctx: Context, unit: BaseUnit): string | null {
+  let binary = join(ctx.paths.fpmBinDir, `php-fpm${unit.stock}`);
+  for (const path of unit.dropIns) {
+    if (path === ctx.paths.dropInFile) continue;
+    const text = trustedText(path, ctx.paths.rootUid);
+    if (text === null) return null;
+    for (const line of text.matchAll(/^[ \t]*ExecStart[ \t]*=[ \t]*[-@:+!]*(\S*)/gm)) binary = line[1]!;
+  }
+  return new RegExp(`^${ctx.paths.fpmBinDir}/php-fpm([0-9]+\\.[0-9]+)$`).exec(binary)?.[1] ?? null;
+}
+
 function installedVersions(ctx: Context): string[] {
   if (!existsSync(ctx.paths.fpmBinDir)) return [];
   return readdirSync(ctx.paths.fpmBinDir)
@@ -309,10 +325,10 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
   const override = foreignOverride(ctx, unit);
   if (override) {
     if (php) failAction(`${override} already sets the panel's PHP; remove it to choose the version here`);
-    if (present(ctx.paths.dropInFile)) {
-      install(ctx, null);
-      requireSuccess(ctx.run("systemctl", ["restart", ctx.paths.unit]), `restarting ${ctx.paths.unit} failed`);
-    }
+    if (!present(ctx.paths.dropInFile)) return null;
+    const next = withoutDropIn(ctx, unit);
+    requireSuccess(ctx.run(next.binary, ["-t", ...next.args]), `PHP ${next.version} rejected ${override}'s FPM config`);
+    await switchUnit(ctx, null, next.version, before, runningVersion(ctx) ?? droppedInVersion(before, unit));
     return null;
   }
   const wanted = php && newerPhp(php, unit.stock) ? php : unit.stock;
@@ -329,13 +345,22 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
     if (!existsSync(binary)) failAction(`PHP ${target} is not installed`);
     requireSuccess(ctx.run(binary, ["-t", ...unit.args]), `PHP ${target} rejected CloudPanel's FPM config`);
   }
-  const previous = before === null ? unit.stock : (/php-fpm([0-9]+\.[0-9]+)/.exec(before)?.[1] ?? unit.stock);
+  await switchUnit(ctx, desired, target, before, droppedInVersion(before, unit));
+  if (!missing) return target;
+  failAction(`PHP ${wanted} is no longer installed, so the panel is back on PHP ${unit.stock}`);
+}
+
+function droppedInVersion(dropIn: string | null, unit: BaseUnit): string {
+  return dropIn === null ? unit.stock : (/php-fpm([0-9]+\.[0-9]+)/.exec(dropIn)?.[1] ?? unit.stock);
+}
+
+/** Installs `desired` and proves the panel serves on `target`; a failure puts `before` back, expecting `previous`. */
+async function switchUnit(ctx: Context, desired: string | null, target: string, before: string | null, previous: string): Promise<void> {
   try {
     install(ctx, desired);
     requireSuccess(ctx.run("systemctl", ["restart", ctx.paths.unit]), `restarting ${ctx.paths.unit} failed`);
     const problem = await servesOn(ctx, target);
     if (problem) failAction(`the panel did not come back on PHP ${target}: ${problem}`);
-    if (!missing) return target;
   } catch (error) {
     let restored: string;
     try {
@@ -348,7 +373,6 @@ async function apply(ctx: Context, php: string): Promise<string | null> {
     }
     failAction(`${errorMessage(error)}; ${restored}`);
   }
-  failAction(`PHP ${wanted} is no longer installed, so the panel is back on PHP ${unit.stock}`);
 }
 
 export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
@@ -373,10 +397,11 @@ export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
 }
 
 /**
- * `lockRefusal` is asked under the lock, and while it answers, root's lock
- * holds the panel to an installed version newer than the one it runs now.
+ * `olderRefusal` is asked under the lock, and while it answers -- root's lock,
+ * or step-up the session has not passed -- the panel only moves to an
+ * installed version newer than the one it runs now.
  */
-export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, lockRefusal?: () => string | null): Promise<PanelPhpStatus> {
+export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, olderRefusal?: () => string | ActionFailure | null): Promise<PanelPhpStatus> {
   const ctx = contextOf(options);
   if (php !== "" && !VERSION_RE.test(php)) failAction("choose a PHP version such as 8.4");
   await withFileLock(ctx.paths.lockFile, 30, "another panel PHP change is still running", async () => {
@@ -384,13 +409,18 @@ export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, lo
     if (readChoice(ctx.paths).withdrawn || !existsSync(ctx.paths.configFile)) {
       failAction("System Tweaks is disabled; enable it to choose the panel's PHP");
     }
-    const refusal = lockRefusal?.();
+    const refusal = olderRefusal?.();
     if (refusal) {
-      // Empty is CloudPanel's own, which can itself be newer than what runs after a fallback.
-      const stock = baseUnit(ctx)?.stock;
-      const target = php || stock;
+      // Empty is what the unit starts without this addon's drop-in: CloudPanel's own, which can
+      // itself be newer than what runs after a fallback, or what another drop-in sets.
+      const unit = baseUnit(ctx);
+      const stock = unit?.stock;
+      const target = php || (unit ? versionWithoutDropIn(ctx, unit) : null);
       const now = runningVersion(ctx) ?? (readChoice(ctx.paths).php || stock);
-      if (!target || !now || !installedVersions(ctx).includes(target) || !newerPhp(target, now)) failAction(refusal);
+      if (!target || !now || !installedVersions(ctx).includes(target) || !newerPhp(target, now)) {
+        if (typeof refusal === "string") failAction(refusal);
+        throw refusal;
+      }
     }
     await apply(ctx, php);
     writeChoice(ctx.paths, { php });
@@ -595,8 +625,8 @@ export const PANEL_PHP_TWEAK = tweak<{}, Options, { panelPhp: PanelPhpStatus | {
     async "set-panel-php"(ctx) {
       const body = await ctx.body();
       if (typeof body.php !== "string") failAction("php must be a version such as 8.4, or empty for CloudPanel's own");
-      // While root's lock holds, the panel's PHP only moves to a newer version.
-      await setPanelPhp(body.php, ctx.options.panelPhp, ctx.lockRefusal);
+      // While root's lock or step-up holds, the panel's PHP only moves to a newer version.
+      await setPanelPhp(body.php, ctx.options.panelPhp, ctx.olderRefusal);
       return ctx.state();
     },
   },

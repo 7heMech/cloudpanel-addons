@@ -6,6 +6,7 @@ import { legacyDnsCloudflarePending } from "../lib/cloudflare/store";
 import { resolveAddon, migrateOldAddonNames } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork } from "./reconcile";
 import { reconcilePhpGuard } from "../lib/php-guard";
+import { observeFactors } from "../manager/step-up";
 import { runAddonRepairs } from "./addon-hooks";
 import { dailyCheck, pruneManagerJobs } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
@@ -124,6 +125,7 @@ async function repairAll(
   if (!reconcilePanelBlocks(quiet, undefined, accept)) log.err(PANEL_BLOCKS_NOT_READY);
   if (!reconcileNginx(quiet, true, accept)) log.err("Nginx proxy is not ready; run repair after checking the master vhost");
   reconcilePhpGuard(true, quiet, { optedOut: phpGuardOptedOut() });
+  observeFactors(log.err);
   // After the master-vhost reconciliation: recovering a carried-over vhost does
   // its own `nginx -t` and skips the reload if that fails, so running this
   // while the master vhost might still be broken would leave a just-restored

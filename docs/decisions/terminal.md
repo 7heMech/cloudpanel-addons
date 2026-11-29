@@ -88,11 +88,17 @@ also records a digest of the account's 2FA secret, and the sign-in counts only
 while the account still has that secret: with 2FA on, a password sign-in in
 the same minute carries the marker, so the unmarked session is the passkey's.
 A password session from while 2FA was off never counts. `allow` pins the
-passkeys the account has then and lists them by name, since an administrator
-signed in as the account could have added one: a key added later does not
-open a root shell until root allows the account again. A key removed or revoked
-since opens nothing more, even from the session it signed in, as 2FA set up
-again does for the code.
+passkeys the account has then, each by a digest of its credential id and
+public key, and lists them by name, since an administrator signed in as the
+account could have added one: a key added later does not open a root shell
+until root allows the account again. The client chooses a credential id, so a
+key registered later under a removed key's id is not the pinned key. A key
+removed or revoked since opens nothing more, even from the session it signed
+in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
+id alone, and nothing records which key root saw under each id, so none is
+pinned: update drops them and names each account whose passkeys root must
+allow again, and the grant still opens with the code. `allow` or `deny` for
+anyone does the same for a 2.1 grant update has not reached.
 
 Each grant is also pinned to CloudPanel's `user.id`, so a name deleted and
 created again is not the account root allowed. A deactivation, a demotion or
@@ -222,16 +228,23 @@ such as CloudPanel holding its database, reaches the popup as a generic message
 and stays in the journal.
 
 Root serializes challenges, attempts, used TOTP steps and tickets in root-only
-state under `/var/lib/clp-addons/terminal/root-auth`. A code that matches no
+state under `/var/lib/clp-addons/second-factor`, which
+[step-up](security.md#step-up) shares, so a code used for one is used for both
+and the budget is one. A code that matches no
 current step, and any passkey response Security Keys rejects (a bad signature,
 wrong origin, no user verification, a counter that went back, or data it cannot
 parse), counts against the account: five in a rolling five minutes, or twenty
 in a day, stop further prompts until the oldest ages out, so a stolen session
 cannot keep guessing unattended. The budget is the account's, so someone
 holding its session can spend it and keep its owner out; root ends that with
-`clp-addons terminal root allow <user>` (or `deny`), which clears the account's
-verification state. Successes, codes that are not six digits, codes refused for
-their step (below) and errors on root's side spend nothing.
+`clp-addons terminal root allow <user>` (or `deny`, or `clp-addons step-up
+trust <user>`), which gives the account its budget back. The last used step
+stays, so the code just used cannot be used again; `allow` and `deny` also
+drop unspent tickets. Successes, codes that are not six digits, codes refused for
+their step (below) and errors on root's side spend nothing. Update carries
+each account's last used step and failed attempts from 2.1's
+`/var/lib/clp-addons/terminal/root-auth` into the shared state, the later step
+and both attempt lists, and removes the old directory.
 Codes use SHA-1 TOTP with thirty-second steps. Root's check allows one step of
 clock tolerance either side, and a step can succeed only once. CloudPanel keeps no record of the code it
 took at sign-in, and stamps the session when the password is accepted rather

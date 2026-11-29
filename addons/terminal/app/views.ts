@@ -1,6 +1,9 @@
 import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
-import { FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, THEME_SWITCH_ICONS } from "../../../lib/app-ui";
+import {
+  FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  secondFactorFormHtml, THEME_SWITCH_ICONS,
+} from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { SanitizedSite } from "../../../lib/gateway-protocol";
 
@@ -9,7 +12,6 @@ import FLEET_JS from "./fleet.client.js" with { type: "text" };
 import FLEET_STYLE from "./fleet.css" with { type: "text" };
 import POPUP_JS from "./popup.client.js" with { type: "text" };
 import POPUP_STYLE from "./popup.css" with { type: "text" };
-import WEBAUTHN_JS from "../../security-keys/inject/webauthn.client.js" with { type: "text" };
 
 export { OPEN_JS };
 
@@ -140,18 +142,7 @@ export function popupPage(domain: string | null): string {
 </div>
 <div class="term-main" id="term-main">
   ${domain === null ? `<div class="term-ended" id="root-auth" hidden>
-    <form class="card" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>
-      <h2 id="root-auth-title">Verify to open root terminal</h2>
-      <label class="root-auth-prompt" for="root-auth-code">Enter the 6-digit code from your authenticator app.</label>
-      <input type="text" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000" spellcheck="false" autocapitalize="off" autocorrect="off">
-      <p id="root-auth-error" role="alert"></p>
-      <button class="btn btn-primary" type="submit">Continue</button>
-      <div id="root-auth-passkey" hidden>
-        <div class="root-auth-or">or</div>
-        <button class="btn" id="root-auth-key" type="button">Use a passkey</button>
-      </div>
-      <button class="root-auth-cancel" id="root-auth-cancel" type="button">Cancel</button>
-    </form>
+    ${secondFactorFormHtml("root-auth", "Verify to open root terminal", "card factor-form")}
   </div>` : ""}
   <div id="terminal" data-domain="${esc(domain ?? "")}"></div>
   <div class="term-select" id="term-select" contenteditable="true" inputmode="none" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Terminal text" hidden></div>
@@ -170,8 +161,8 @@ export function popupPage(domain: string | null): string {
   const assets = Object.keys(XTERM_ASSETS).map((path) => `${BASE}/assets/${path}`);
   return renderToolWindow(`${domain ?? "root"} — Terminal`, content, {
     base: BASE,
-    css: POPUP_STYLE,
-    script: domain === null ? `${WEBAUTHN_JS}\n${POPUP_JS}` : POPUP_JS,
+    css: domain === null ? POPUP_STYLE + SECOND_FACTOR_STYLE : POPUP_STYLE,
+    script: domain === null ? `${SECOND_FACTOR_JS}\n${POPUP_JS}` : POPUP_JS,
     head: `<link rel="stylesheet" href="${assets[1]}">\n`,
     // At the end of the body, so the window and its Connecting badge draw
     // while xterm downloads rather than staying blank.

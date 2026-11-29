@@ -7,15 +7,16 @@ import { errorMessage } from "../../lib/errors";
 import { addonStateDir, CONFIG_DIR, LOCK_DIR, PANEL_DB } from "../../lib/paths";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, type Stats,
+  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type { Database } from "bun:sqlite";
 import { failAction } from "../../lib/action";
 import { withFileLockSync } from "../../lib/file-lock";
 import { openPanelDatabase } from "../../lib/panel-db";
 import { accountPasskeys } from "../security-keys/sign-ins";
 import { fatal, log, requireRoot } from "../../lib/log";
+import { clearFactorState } from "../security-keys/second-factor";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedDirectory, isTrustedFile } from "../../lib/trusted-file";
 import { PANEL_USER_NAME_RE } from "../../lib/panel-users";
@@ -23,18 +24,6 @@ import { PANEL_USER_NAME_RE } from "../../lib/panel-users";
 const ROOT_GRANTS_FILE = `${CONFIG_DIR}/terminal-root.json`;
 const ROOT_GRANTS_LOCK = `${LOCK_DIR}/terminal-root.lock`;
 const SECURITY_KEYS_DIR = addonStateDir("security-keys");
-/** Root verification's per-account state: attempts, used codes, prompts and tickets (root-auth.ts). */
-export const ROOT_AUTH_DIR = `${addonStateDir("terminal")}/root-auth`;
-export const ROOT_AUTH_LOCK = `${LOCK_DIR}/terminal-auth.lock`;
-export const rootAuthFile = (dir: string, user: string) => join(dir, `${createHash("sha256").update(user).digest("hex")}.json`);
-
-/**
- * Root deciding again starts the account's verification afresh: a budget
- * spent by someone holding its session no longer keeps it out.
- */
-export function clearRootAuth(user: string, storage = { dir: ROOT_AUTH_DIR, lock: ROOT_AUTH_LOCK }): void {
-  withFileLockSync(storage.lock, 15, "a terminal verification is still running", () => rmSync(rootAuthFile(storage.dir, user), { force: true }));
-}
 
 interface RootGrant {
   user: string;
@@ -42,9 +31,12 @@ interface RootGrant {
   id: number;
   /** A digest of the account's 2FA secret then: 2FA set up again is not the owner's until root says so. */
   mfa: string;
-  /** The Security Keys passkeys the account had then; one added later does not open a root shell. */
-  keys: string[];
+  /** passkeyPin of each Security Keys passkey the account had then; one added later does not open a root shell. */
+  passkeys: string[];
 }
+
+/** A grant as 2.1 wrote it, with its passkeys by credential id alone, which open nothing until root allows the account again. */
+type StoredGrant = RootGrant & { keys?: string[] };
 
 interface PanelAccount {
   id: number;
@@ -65,7 +57,7 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * UntrustedGrants; other errors are thrown as they are. Either way nobody gets
  * a root shell. The file is checked and read through one descriptor.
  */
-export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): RootGrant[] {
+export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): StoredGrant[] {
   const dir = dirname(file);
   let dirInfo: Stats;
   try {
@@ -85,8 +77,7 @@ export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): RootGrant[
     throw error;
   }
   try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) throw new UntrustedGrants(`${file} is not a trusted regular file`);
+    if (!isTrustedFile(fstatSync(fd), rootUid)) throw new UntrustedGrants(`${file} is not a trusted regular file`);
     let stored: { users?: unknown } | null;
     try {
       stored = JSON.parse(readFileSync(fd, "utf8"));
@@ -94,25 +85,32 @@ export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): RootGrant[
       throw new UntrustedGrants(`${file} is not valid JSON`);
     }
     if (!Array.isArray(stored?.users)) throw new UntrustedGrants(`${file} has no users list`);
-    return stored.users.filter((grant): grant is RootGrant =>
+    const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+    return stored.users.filter((grant): grant is StoredGrant =>
       !!grant && typeof grant === "object"
       && typeof grant.user === "string" && PANEL_USER_NAME_RE.test(grant.user)
       && Number.isSafeInteger(grant.id) && typeof grant.mfa === "string" && /^[0-9a-f]{64}$/.test(grant.mfa))
-      .map(({ user, id, mfa, keys }) => ({ user, id, mfa, keys: Array.isArray(keys) ? keys.filter((key) => typeof key === "string") : [] }));
+      .map(({ user, id, mfa, passkeys, keys }) => ({
+        user, id, mfa, passkeys: strings(passkeys).filter((pin) => /^[0-9a-f]{64}$/.test(pin)), ...keys === undefined ? {} : { keys: strings(keys) },
+      }));
   } finally {
     closeSync(fd);
   }
 }
 
-function writeRootGrants(grants: RootGrant[], file = ROOT_GRANTS_FILE): void {
+const legacyKeysWarning = (user: string) =>
+  `${user}'s root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow ${user}. The 2FA code still works.`;
+
+/** A 2.1 grant's passkeys by id are dropped here. */
+function writeRootGrants(grants: RootGrant[], file = ROOT_GRANTS_FILE, rootUid = 0): void {
   // mkdir's mode is masked by root's umask, which could leave a directory
   // readRootGrants refuses, so the mode is set outright.
   const dir = dirname(file);
   if (mkdirSync(dir, { recursive: true })) chmodSync(dir, 0o755);
   // Written into a directory the reader refuses, the list would lock everyone out.
-  if (!isTrustedDirectory(lstatSync(dir), 0)) fatal(`${dir} must be root's alone to hold the root terminal list: chown root:root and chmod 755 it`);
-  const users = [...grants].sort((a, b) => a.user.localeCompare(b.user)).map(({ user, id, mfa, keys }) => ({ user, id, mfa, keys }));
-  writeFileAtomic(file, `${JSON.stringify({ users }, null, 2)}\n`, { mode: 0o600, owner: { uid: 0, gid: 0 } });
+  if (!isTrustedDirectory(lstatSync(dir), rootUid)) fatal(`${dir} must be root's alone to hold the root terminal list: chown root:root and chmod 755 it`);
+  const users = [...grants].sort((a, b) => a.user.localeCompare(b.user)).map(({ user, id, mfa, passkeys }) => ({ user, id, mfa, passkeys }));
+  writeFileAtomic(file, `${JSON.stringify({ users }, null, 2)}\n`, { mode: 0o600, owner: { uid: rootUid, gid: process.getgid?.() ?? 0 } });
 }
 
 function account(db: Database, user: string): PanelAccount | null {
@@ -153,11 +151,13 @@ function grantProblem(db: Database, grant: RootGrant): string | null {
 function sessionProblem(grant: RootGrant, session: string, paths: RootAccessPaths): string | null {
   if (session === "1") return null;
   if (session.startsWith("passkey:")) {
-    const key = session.slice("passkey:".length);
-    if (!grant.keys.includes(key)) return "This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.";
+    const id = session.slice("passkey:".length);
     // A key removed or revoked since, perhaps because it was lost, opens nothing more.
-    return accountPasskeys(paths.securityKeys, grant.user, grant.id, paths.rootUid).some((found) => found.id === key) ? null
-      : "This passkey is no longer on your account: sign in with your 2FA code or another passkey to open a root terminal.";
+    const key = accountPasskeys(paths.securityKeys, grant.user, grant.id, paths.rootUid).find((found) => found.id === id);
+    if (!key) return "This passkey is no longer on your account: sign in with your 2FA code or another passkey to open a root terminal.";
+    // The same credential id under another public key is another key.
+    if (!grant.passkeys.includes(key.pin)) return "This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.";
+    return null;
   }
   return "This sign-in used neither your 2FA code nor a passkey: sign out and in again with one to open a root terminal.";
 }
@@ -221,12 +221,28 @@ function checkAccess(panelUser: string, paths: RootAccessPaths, session: string)
   }
 }
 
+/**
+ * Update's half: a grant 2.1 wrote names its passkeys by credential id alone,
+ * and nothing records which key root saw under each, so none is pinned. The
+ * grant keeps its 2FA code, and update names each account root must allow
+ * again for its passkeys.
+ */
+export function migrateRootGrants(warn: (line: string) => void,
+  paths: Pick<RootAccessPaths, "grants" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): void {
+  withFileLockSync(lock, 15, "another terminal root change is still running", () => {
+    const grants = readRootGrants(paths.grants, paths.rootUid);
+    if (!grants.some((grant) => grant.keys !== undefined)) return;
+    for (const grant of grants) if (grant.keys?.length) warn(legacyKeysWarning(grant.user));
+    writeRootGrants(grants, paths.grants, paths.rootUid);
+  });
+}
+
 export function runTerminalRootCommand(argv: string[]): void {
   const [scope, verb, user, ...extra] = argv;
   const usage = "usage: clp-addons terminal root [allow|deny <user>]";
   if (scope !== "root" || extra.length || (verb !== undefined && !["allow", "deny"].includes(verb)) || (verb && !user)) fatal(usage);
   requireRoot("terminal root");
-  const read = (): RootGrant[] => {
+  const read = (): StoredGrant[] => {
     try {
       return readRootGrants();
     } catch (error) {
@@ -260,17 +276,20 @@ export function runTerminalRootCommand(argv: string[]): void {
     // The passkeys it has now are the ones root trusts; listed so root sees whose they are.
     const keys = accountPasskeys(SECURITY_KEYS_DIR, user!, found.id);
     if (keys.length) log.plain(`Passkeys that can open it: ${keys.map((key) => key.name).join(", ")}`);
-    grant = { user: user!, id: found.id, mfa, keys: keys.map((key) => key.id) };
+    grant = { user: user!, id: found.id, mfa, passkeys: keys.map((key) => key.pin) };
   }
   withFileLockSync(ROOT_GRANTS_LOCK, 15, "another terminal root change is still running", () => {
     const current = read();
     const others = current.filter((candidate) => candidate.user !== user);
+    for (const other of others) {
+      if (other.keys?.length) log.warn(legacyKeysWarning(other.user));
+    }
     if (grant) return writeRootGrants([...others, grant]);
     if (others.length === current.length) fatal(`${user} was not allowed a root shell`);
     writeRootGrants(others);
   });
-  clearRootAuth(user!);
+  clearFactorState(user!, undefined, { tickets: true });
   log.ok(verb === "allow"
-    ? `${user} can open a root shell from the panel, signed in with their 2FA code${grant?.keys.length ? " or one of those passkeys" : ""}`
+    ? `${user} can open a root shell from the panel, signed in with their 2FA code${grant?.passkeys.length ? " or one of those passkeys" : ""}`
     : `${user} cannot open a root shell; any open one closes within 15 seconds`);
 }

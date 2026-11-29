@@ -11,7 +11,7 @@ import LOGIN_SCRIPT from "./login.client.js" with { type: "text" };
 import LOGIN_STYLE from "./login.css" with { type: "text" };
 import ACCOUNT_SCRIPT from "./account.client.js" with { type: "text" };
 import ACCOUNT_STYLE from "./account.css" with { type: "text" };
-import WEBAUTHN_SCRIPT from "./webauthn.client.js" with { type: "text" };
+import WEBAUTHN_SCRIPT from "../../../lib/assets/webauthn.client.js" with { type: "text" };
 import { TEMPLATES } from "../../../lib/panel-anchors";
 
 function script(source: string, url: string): string {

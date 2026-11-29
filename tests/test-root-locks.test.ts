@@ -60,9 +60,12 @@ test("a locked addon's protections are refused, and its other verbs still run", 
   expect((await ask(file, "system-tweaks", "set-updates")).ran).toBe(true);
 });
 
-test("an unlocked addon's protections run", async () => {
-  expect((await ask(locks([]), "system-tweaks", "set-file-manager-guard")).ran).toBe(true);
-  expect((await ask(`${dir}/missing.json`, "system-tweaks", "set-file-manager-guard")).ran).toBe(true);
+test("an unlocked addon's protections run, and switching one off is left to step-up", async () => {
+  expect((await ask(locks([]), "system-tweaks", "set-file-manager-guard", { enabled: true })).ran).toBe(true);
+  expect((await ask(`${dir}/missing.json`, "system-tweaks", "set-file-manager-guard", { enabled: true })).ran).toBe(true);
+  expect(await ask(locks([]), "system-tweaks", "set-file-manager-guard", { enabled: false })).toEqual({
+    reply: { ok: false, error: "Switching this off needs the panel session that asks for it." }, ran: false,
+  });
 });
 
 test("a lock file others can write counts as locking everything", async () => {

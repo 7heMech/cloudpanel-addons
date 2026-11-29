@@ -22,6 +22,7 @@ import { cmdServe } from "../manager/server";
 import { runAuthActionStdin } from "./auth-action";
 import { enabledAddonNames, runManagerAction, type ManagerOps } from "../manager/action";
 import { switchSetup } from "../manager/setup";
+import { resetStepUp, stepUpListing, trustStepUp } from "../manager/step-up";
 import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
 import { runCertificateWork, runFirewallWork } from "./addon-hooks";
 import { runSyncSites } from "./new-sites";
@@ -70,6 +71,7 @@ function usage(): void {
 ${addonUsage()}
   clp-addons lock [<addon>]
   clp-addons unlock <addon>
+  clp-addons step-up [trust <user>|reset]
   clp-addons self-uninstall --yes
   clp-addons --version
 
@@ -119,6 +121,29 @@ function cmdLock(argv: string[], lock: boolean): void {
   log.ok(lock
     ? `${addon} is locked: the panel can switch its protections on, but not off, and cannot disable the addon`
     : `${addon} is unlocked: administrators can change it from the panel again`);
+}
+
+function cmdStepUp(argv: string[]): void {
+  const [verb, user, ...extra] = argv;
+  if (extra.length || (verb !== undefined && verb !== "trust" && verb !== "reset") || (verb === "trust") !== !!user) {
+    fatal("usage: clp-addons step-up [trust <user>|reset]");
+  }
+  requireRoot("step-up");
+  try {
+    if (!verb) {
+      for (const line of stepUpListing()) log.plain(line);
+      return;
+    }
+    if (verb === "reset") {
+      resetStepUp();
+      return log.ok("Every administrator's current 2FA counts in 24 hours; clp-addons step-up trust <user> makes one count now");
+    }
+    const trusted = trustStepUp(user!);
+    log.ok(`${user}'s current 2FA can confirm switching protections off from now on`);
+    for (const factor of trusted.length ? trusted : ["no 2FA yet"]) log.plain(`  ${factor}`);
+  } catch (error) {
+    fatal(errorMessage(error));
+  }
 }
 
 function cmdSetup(argv: string[]): void {
@@ -214,6 +239,7 @@ async function main(): Promise<number> {
     case "self-uninstall": cmdSelfUninstall(rest); return 0;
     case "lock": cmdLock(rest, true); return 0;
     case "unlock": cmdLock(rest, false); return 0;
+    case "step-up": cmdStepUp(rest); return 0;
     case "action": return await cmdAction(rest);
     case "serve": return await cmdServe();
     case "help":

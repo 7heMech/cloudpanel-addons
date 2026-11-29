@@ -11,7 +11,8 @@
  * A root shell (`--root`) runs the same way as root, for an administrator root
  * allowed from a shell; see root-access.ts.
  */
-import { DEFAULT_ROOT_AUTH_PATHS, rootAuth } from "./root-auth";
+import { rootAuth } from "./root-auth";
+import type { FactorStorage } from "../security-keys/second-factor";
 import { openPanelDatabase } from "../../lib/panel-db";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -48,7 +49,7 @@ export interface TerminalActionPaths {
 interface TerminalActionOptions {
   paths?: Partial<TerminalActionPaths>;
   /** Test-only state paths; production state is root-owned. */
-  rootAuthStorage?: typeof DEFAULT_ROOT_AUTH_PATHS;
+  rootAuthStorage?: FactorStorage;
   processUid?: number;
   /** Test-only; production always guards against the panel's own hostname. */
   domainValidator?: (value: string) => string;

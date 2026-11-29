@@ -44,6 +44,12 @@ interface DuplexGatewayStream extends GatewayStream {
  */
 export const gatewayCaller = new AsyncLocalStorage<{ roles: readonly string[] | null }>();
 
+/**
+ * The CloudPanel session behind the request being answered. A `stepUp` verb
+ * is sent with it, so the gateway can check that session's step-up itself.
+ */
+export const gatewaySession = new AsyncLocalStorage<string | null>();
+
 function refusedForCaller(addon: string, verb: string): string | null {
   const caller = gatewayCaller.getStore();
   if (!caller) return null;
@@ -236,6 +242,7 @@ export async function callGatewayAction<A extends GatewayAddon>(
 
   const direct = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN) || (process.getuid?.() === 0 && !existsSync(socketPath));
   if (direct && options.sessionId !== undefined) return { ok: false, error: "this action needs the root gateway" };
+  const sessionId = options.sessionId ?? (webVerb(addon, verb)?.stepUp ? gatewaySession.getStore() ?? undefined : undefined);
 
   if (process.env.CLP_ADDONS_ACTION_TEST_BIN) {
     return runCommandDirect<never>(
@@ -262,7 +269,7 @@ export async function callGatewayAction<A extends GatewayAddon>(
     args,
     input,
     timeoutMs,
-    ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
   };
 
   const clientTimeoutMs = timeoutMs + 2_500;

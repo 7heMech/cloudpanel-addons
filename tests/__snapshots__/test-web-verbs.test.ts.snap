@@ -31,20 +31,20 @@ firewall:edge-save                 admin
 firewall:edge-zone-choice          admin
 firewall:hetzner-connect           admin
 firewall:hetzner-disconnect        admin
-firewall:hetzner-switch            admin
+firewall:hetzner-switch            admin step-up enabled-no
 firewall:list                      admin
 firewall:netcup-connect            admin
 firewall:netcup-disconnect         admin
 firewall:netcup-poll               admin
-firewall:netcup-switch             admin
+firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
-firewall:panel-gate-switch         admin
+firewall:panel-gate-switch         admin step-up enabled-no
 firewall:policy                    admin
 firewall:protocols                 admin
 firewall:set                       admin
 firewall:set-protocol              admin
 firewall:set-protocols             admin
-firewall:set-visitor-ip            admin
+firewall:set-visitor-ip            admin step-up off
 git:configure                      site-manager
 git:deploy                         site-manager
 git:domains                        site-manager
@@ -93,7 +93,7 @@ manager:cloudflare-check           admin
 manager:cloudflare-list            admin
 manager:cloudflare-remove          admin
 manager:cloudflare-save            admin
-manager:disable                    admin
+manager:disable                    admin step-up disable-lockable
 manager:enable                     admin
 manager:holds                      admin
 manager:job                        admin
@@ -102,6 +102,8 @@ manager:news-seen                  admin
 manager:reconcile                  admin
 manager:setup                      admin
 manager:setup-pref                 admin
+manager:step-up-options            own-account
+manager:step-up-verify             own-account
 manager:update                     admin
 manager:usage-sharing              admin
 manager:watch-job                  admin stream
@@ -163,20 +165,20 @@ system-tweaks:install-fail2ban     admin
 system-tweaks:install-updates      admin
 system-tweaks:lock-settings        admin
 system-tweaks:set-backup-compression admin
-system-tweaks:set-clpctl-guard     admin
-system-tweaks:set-database-loopback admin
-system-tweaks:set-file-manager-guard admin
-system-tweaks:set-login-jails      admin
+system-tweaks:set-clpctl-guard     admin step-up off
+system-tweaks:set-database-loopback admin step-up off
+system-tweaks:set-file-manager-guard admin step-up off
+system-tweaks:set-login-jails      admin step-up off
 system-tweaks:set-motd             admin
-system-tweaks:set-panel-cert       admin
-system-tweaks:set-panel-php        admin
-system-tweaks:set-php-pools        admin
-system-tweaks:set-phpmyadmin       admin
-system-tweaks:set-real-ip          admin
-system-tweaks:set-telemetry        admin
+system-tweaks:set-panel-cert       admin step-up off
+system-tweaks:set-panel-php        admin step-up older
+system-tweaks:set-php-pools        admin step-up off
+system-tweaks:set-phpmyadmin       admin step-up off
+system-tweaks:set-real-ip          admin step-up off
+system-tweaks:set-telemetry        admin step-up off
 system-tweaks:set-updates          admin
-system-tweaks:set-upload-guard     admin
-system-tweaks:set-vhost-guard      admin
+system-tweaks:set-upload-guard     admin step-up off
+system-tweaks:set-vhost-guard      admin step-up off
 system-tweaks:state                admin
 system-tweaks:unban                admin
 terminal:root-access               own-account

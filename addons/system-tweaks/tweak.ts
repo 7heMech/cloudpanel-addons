@@ -1,6 +1,7 @@
 // What one System Tweaks tweak declares. Each tweak module exports one, and
 // registry.ts lists them and the order each phase runs them in; action.ts and
 // the page do the rest. See docs/decisions/system-tweaks.md#how-the-code-is-laid-out.
+import type { ActionFailure } from "../../lib/action";
 import type { SYSTEM_TWEAKS_VERBS } from "./verbs";
 
 export type SystemTweaksVerb = keyof typeof SYSTEM_TWEAKS_VERBS;
@@ -22,8 +23,8 @@ export interface VerbContext<S, O> {
    * and refuses any of `values` that is not `true` for a verb it covers.
    */
   locked<T>(body: (ctx: TweakContext<S, O>) => T | Promise<T>, hold?: { verb: SystemTweaksVerb; values: unknown[] }): Promise<T>;
-  /** What the web is told while root has locked System Tweaks, or null when it has not. */
-  lockRefusal(): string | null;
+  /** Why a move toward an older version is refused: root's lock, or step-up the session has not passed; null when neither holds it. */
+  olderRefusal(): string | ActionFailure | null;
   /** Only holds the settings lock, for a change that does not read them. */
   exclusive<T>(body: () => Promise<T>): Promise<T>;
   /** The state, which most verbs answer with; `patch` replaces options for the read. */

@@ -49,6 +49,15 @@ disabled. `clp-addons unlock system-tweaks`, as root, hands everything back;
 `clp-addons lock` lists what is locked. `clp-addons update` suggests the lock
 when System Tweaks is enabled and unlocked, and never adds it.
 
+Unlocked, switching a protection off, moving the panel's PHP to an older
+version or disabling System Tweaks asks for your 2FA code or a passkey; the
+check holds for that session for five minutes. 2FA or an administrator set up
+in the last 24 hours does not count until `clp-addons step-up trust <user>`,
+as root, says it does. An administrator without 2FA is refused and told the
+root command that makes the change instead. If step-up says its record is
+missing or damaged, run `clp-addons step-up reset`, then `trust` each
+administrator you vouch for.
+
 If `/etc/clp-addons/locks.json` is damaged or not root's alone, everything
 lockable stays locked and `lock` and `unlock` refuse. Note which addons it
 locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If

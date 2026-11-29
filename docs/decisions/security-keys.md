@@ -97,6 +97,9 @@ the browser is already on a valid HTTPS hostname such as a Cloudflare Tunnel.
 A signature counter that goes backwards is refused as a cloned key. Synced
 passkeys report 0 every time, which is accepted.
 
+The same check confirms a root terminal and [step-up](security.md#step-up),
+each with a challenge of its own and only the keys it trusts.
+
 ## State and trust
 
 Keys live in `/var/lib/clp-addons/security-keys/credentials.json`, root-owned
@@ -104,6 +107,14 @@ Keys live in `/var/lib/clp-addons/security-keys/credentials.json`, root-owned
 that is deleted and created again does not inherit the old keys, and a
 deactivated account cannot sign in with one. The administrator page marks
 both.
+
+Step-up and root terminal grants trust a passkey by its id and public key
+together, since the client chooses the id, so a key pair registered under a
+freed id does not inherit that trust; that digest is the control that matters.
+On top of it, the id of a key removed or revoked, or dropped with a recreated
+account's old keys when the new account registers its first, is kept in
+`removed.json`, and a registration under it is refused for every account. Keys
+removed under 2.1 were not recorded there.
 
 Challenges are root's too, and cost nothing to issue: a challenge is an HMAC,
 under a root-only `secret`, written in full and linked into place on first use

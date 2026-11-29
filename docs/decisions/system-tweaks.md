@@ -305,6 +305,8 @@ only after that package is upgraded or the operator chooses again. Once
 CloudPanel's own unit starts a version at least as new as the choice, the
 drop-in is removed. A drop-in someone else wrote that sets `ExecStart`, such
 as a hand-made `override.conf`, wins: the row says so and refuses a choice.
+Removing this addon's drop-in under one is tested and proven the same way,
+against the PHP that drop-in starts, and put back if the panel does not answer.
 Automatic updates include the panel's PHP packages, and no package script
 restarts CloudPanel's unit, so when its main process runs a binary that has been
 replaced, repair reloads the unit, whose `USR2` re-executes the new one.

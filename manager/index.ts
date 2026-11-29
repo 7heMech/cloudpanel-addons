@@ -1,5 +1,6 @@
 import { guardMutation, jsonResponse, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
-import { streamGatewayAction, type ActionResult } from "../lib/gateway-client";
+import { callGatewayAction, streamGatewayAction, type ActionResult } from "../lib/gateway-client";
+import { panelSessionId } from "../lib/sso-auth";
 import { jobEventStream, type JobWatcher } from "../lib/job-stream";
 import { ADDON_NAMES } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
@@ -53,6 +54,17 @@ export async function handleManagerRoute(
         ...(headerOnly ? {} : { html: setupPanelHtml(view) }),
       },
     });
+  }
+
+  // The step-up prompt any page opens when a change it asked for needs a fresh second factor.
+  const stepUp = path.match(/^\/api\/step-up\/(options|verify)$/);
+  if (stepUp && req.method === "POST") {
+    const body = await readMutation(req, 16 * 1024);
+    if (body instanceof Response) return body;
+    const sessionId = panelSessionId(req);
+    if (!sessionId) return jsonResponse({ ok: false, error: "no panel session" }, 400);
+    const result = await callGatewayAction("manager", stepUp[1] === "options" ? "step-up-options" : "step-up-verify", [], JSON.stringify(body), { sessionId });
+    return jsonResponse(result, result.ok ? 200 : 400);
   }
 
   if (path === "/api/cloudflare" && req.method === "GET") {

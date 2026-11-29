@@ -157,6 +157,38 @@ export { JOB_PROGRESS_JS };
 import SETUP_STYLE from "./assets/setup.css" with { type: "text" };
 import SETUP_JS from "./assets/setup.client.js" with { type: "text" };
 
+import SECOND_FACTOR_STYLE from "./assets/second-factor.css" with { type: "text" };
+import SECOND_FACTOR_SOURCE from "./assets/second-factor.client.js" with { type: "text" };
+import WEBAUTHN_JS from "./assets/webauthn.client.js" with { type: "text" };
+import STEP_UP_SOURCE from "./assets/step-up.client.js" with { type: "text" };
+export { SECOND_FACTOR_STYLE };
+/** The prompt's script with the WebAuthn helpers it uses. */
+export const SECOND_FACTOR_JS = `${WEBAUTHN_JS}\n${SECOND_FACTOR_SOURCE}`;
+
+/**
+ * The prompt for a fresh 2FA code or passkey, which the root terminal and
+ * step-up share: one visible code field a password manager can fill, and a
+ * passkey button shown where the account has one and the browser can use it.
+ */
+export function secondFactorFormHtml(prefix: string, title: string, className: string): string {
+  return `<form class="${className}" id="${prefix}-form" aria-labelledby="${prefix}-title" novalidate>
+      <h2 id="${prefix}-title">${esc(title)}</h2>
+      <label class="factor-prompt" for="${prefix}-code">Enter the 6-digit code from your authenticator app.</label>
+      <input type="text" class="factor-code" id="${prefix}-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000" spellcheck="false" autocapitalize="off" autocorrect="off">
+      <p class="factor-error" id="${prefix}-error" role="alert"></p>
+      <button class="btn btn-primary" type="submit">Continue</button>
+      <div id="${prefix}-passkey" hidden>
+        <div class="factor-or">or</div>
+        <button class="btn" id="${prefix}-key" type="button">Use a passkey</button>
+      </div>
+      <button class="factor-cancel" id="${prefix}-cancel" type="button">Cancel</button>
+    </form>`;
+}
+
+const STEP_UP_HTML = `<dialog class="factor-dialog" id="clp-step-up" aria-labelledby="clp-step-up-title">
+  ${secondFactorFormHtml("clp-step-up", "Confirm to switch this off", "factor-form")}
+</dialog>`;
+
 export const SETUP_PATH = "/addons/setup";
 
 function setupLinkHtml(kind: "chip" | "nav", active: boolean): string {
@@ -365,7 +397,7 @@ ${siteTabs(chrome.site, chrome.site.activeSlug)
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <title>${esc(title)}</title>
 ${faviconHtml(panelLogos())}<script>${THEME_INIT_JS}</script>
-<style>${BASE_STYLE}${SITE_CONTEXT_STYLE}${UPDATE_STYLE}${chrome.admin !== false ? SETUP_STYLE : ""}${chrome.css ?? ""}</style>
+<style>${BASE_STYLE}${SITE_CONTEXT_STYLE}${UPDATE_STYLE}${chrome.admin !== false ? SETUP_STYLE + SECOND_FACTOR_STYLE : ""}${chrome.css ?? ""}</style>
 </head>
 <body>
 <header class="clp-addon-header">
@@ -402,13 +434,13 @@ ${primaryNav}
   </div>
 </header>
 <main>${siteHeader}${FLASH_HTML}${viewRoot(content)}</main>
-${CONFIRM_HTML}
+${CONFIRM_HTML}${chrome.admin !== false ? STEP_UP_HTML : ""}
 <footer class="clp-addon-footer">
   <a href="https://github.com/7heMech/cloudpanel-addons/issues" target="_blank" rel="noopener noreferrer">Report an addon issue</a>
   <a href="https://github.com/7heMech/cloudpanel-addons" target="_blank" rel="noopener noreferrer">Star addons on GitHub</a>
 </footer>
 <script>const CLP_BASE = "${escJs(chrome.base)}";
-${BASE_CLIENT_JS}${chrome.admin !== false ? rootShellScript(mountPath("terminal")) + SETUP_JS : ""}${chrome.script}</script>
+${BASE_CLIENT_JS}${chrome.admin !== false ? rootShellScript(mountPath("terminal")) + SETUP_JS + SECOND_FACTOR_JS + STEP_UP_SOURCE : ""}${chrome.script}</script>
 </body>
 </html>`;
 }
