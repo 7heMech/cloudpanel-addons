@@ -88,6 +88,9 @@ import {
   dashboardView as systemTweaksDashboardView, layout as systemTweaksLayout,
 } from "../addons/system-tweaks/app/views";
 import type { SystemTweaksState } from "../addons/system-tweaks/registry";
+import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
+import { STEP_UP_PROMPT } from "../lib/root-locks";
+import { STEP_UP_TTL_MS } from "../manager/step-up";
 import { SCHEDULE_ERROR, validUpdateSchedule, type UpdateSchedule } from "../addons/system-tweaks/updates";
 import type { LockState } from "../lib/root-locks";
 import { MEMORY_PROFILES, memoryPlan, type MemoryProfile, type MemorySettings } from "../addons/resource-limits/memory";
@@ -1064,7 +1067,35 @@ let panelPhpChoice: string | null = null;
 let systemTweaksPreview: SystemTweaksState | null = null;
 
 /** ?dark draws a page in the panel's dark theme, from the cookie the panel's own switch sets. */
+// Step-up: the preview's first switch-off in five minutes asks for the prompt,
+// which takes any code. ?step-up opens it on load, =error with a refusal
+// shown, =keys with the passkey button the preview's IP address hides.
+let previewStepUpUntil = 0;
+const PREVIEW_WEAKENING = new Set([
+  ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp === "off" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
+  "/addons/firewall/api/visitor-ip", "/addons/firewall/api/panel-gate", "/addons/firewall/api/hetzner/switch", "/addons/firewall/api/netcup/switch",
+]);
+
+async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
+  if (req.method !== "POST") return null;
+  if (url.pathname === "/addons/api/step-up/options") return Response.json({ ok: true, data: { challenge: "preview", keys: ["preview"] } });
+  if (url.pathname === "/addons/api/step-up/verify") {
+    previewStepUpUntil = Date.now() + STEP_UP_TTL_MS;
+    return Response.json({ ok: true, data: { until: previewStepUpUntil } });
+  }
+  if (!PREVIEW_WEAKENING.has(url.pathname) || Date.now() < previewStepUpUntil) return null;
+  const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
+  if (!Object.values(body).includes(false)) return null;
+  return Response.json({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } }, { status: 400 });
+}
+
 function previewTheme(html: string, url: URL): string {
+  const stepUp = url.searchParams.get("step-up");
+  if (stepUp !== null) {
+    const extra = stepUp === "error" ? "document.getElementById('clp-step-up-error').textContent='Invalid code. Try the next code.';"
+      : stepUp === "keys" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false},50);" : "";
+    html = html.replace("</body>", () => `<script>addEventListener("DOMContentLoaded",function(){clpStepUp().catch(function(){});${extra}})</script></body>`);
+  }
   // ?open=id,id opens those disclosures, so a section that starts closed can be reviewed.
   const open = url.searchParams.get("open");
   if (open) {
@@ -2617,6 +2648,8 @@ const server = Bun.serve({
         },
       });
     }
+    const stepUpReply = await stepUpPreview(req, url);
+    if (stepUpReply) return stepUpReply;
     const wpToolsApi = await wpToolsPreviewApi(req, path);
     if (wpToolsApi) return wpToolsApi;
     const redirectsApi = await redirectsPreviewApi(req, path);

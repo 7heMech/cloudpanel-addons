@@ -20,6 +20,16 @@ export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
 /** What a locked addon's verb may still do from the web: switch on, or move to a newer version. */
 export type LockDirection = "on" | "newer";
 
+/**
+ * Which requests of a verb switch a protection off, and so need a fresh second
+ * factor from the panel session that sends them (step-up):
+ * `off`, JSON input that sets anything to other than true;
+ * `enabled-no`, arguments other than a single `--enabled yes`;
+ * `older`, decided by the action, which alone knows the version running now;
+ * `disable-lockable`, disabling an addon root could lock.
+ */
+export type StepUpRule = "off" | "enabled-no" | "older" | "disable-lockable";
+
 /** Who may ask root for a verb from the web. */
 type WebAccess =
   /** An administrator, behind the manager's gate. */
@@ -40,10 +50,11 @@ type WebAccess =
  * its session itself. A `lock` verb is held to the safer direction while root
  * has locked its addon (`clp-addons lock`): an `"on"` verb only when its JSON
  * input sets every value it names to true, a `"newer"` verb only as far as the
- * action itself allows, which is a newer version.
+ * action itself allows, which is a newer version. A `stepUp` verb needs a
+ * fresh second factor for what its rule calls switching off, lock or not.
  */
 type VerbDeclaration =
-  | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection }
+  | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection; readonly stepUp?: StepUpRule }
   | { readonly web: false; readonly why: string };
 
 /** The `verbs.ts` files import nothing, so neither does the root gateway. */
@@ -216,5 +227,11 @@ export function parseGatewayRequest(raw: string): GatewayRequest | null {
 
 /** Session binding supplied only by the gateway. */
 export const SESSION_BINDING_ENV = "CLP_ADDONS_SESSION_BINDING";
+/**
+ * Set by the gateway on every action it starts: "1" when the request came
+ * from a panel session that passed step-up in the last five minutes, else the
+ * refusal as JSON. Unset only outside the gateway, in a root shell.
+ */
+export const STEP_UP_ENV = "CLP_ADDONS_STEP_UP";
 /** A duplex request's one-use ticket, kept off the worker's command line, which every local user can read. */
 export const TICKET_ENV = "CLP_ADDONS_TICKET";

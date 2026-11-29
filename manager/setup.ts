@@ -16,6 +16,8 @@ import { addonStateDir, CONFIG_DIR, PANEL_DB } from "../lib/paths";
 import { readState } from "../lib/root-state";
 import { panelUserUid } from "../lib/sso-auth";
 import { usagePayload, usageSharingStatus, type UsagePayload } from "../lib/usage-share";
+import { LOCKABLE_ADDONS } from "../lib/root-locks";
+import { personalStepUpNotice, stepUpNotices } from "./step-up";
 
 const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
@@ -105,6 +107,16 @@ export const CORE_SETUP: SetupStep[] = [
   },
 ];
 
+/** Whether anything on this box asks for step-up: the addons a lock or step-up holds. */
+function stepUpApplies(): boolean {
+  return LOCKABLE_ADDONS.some((name) => Object.hasOwn(ADDONS, name) && addonEnabled(ADDONS[name]!));
+}
+
+/** What the manager itself raises: a new administrator or 2FA, which cannot confirm step-up for a day. */
+export const CORE_ACTIONS: ActionNeededCheck[] = [
+  { id: "step-up", check: () => stepUpApplies() ? stepUpNotices() : [] },
+];
+
 function readSetupContext(): SetupContext {
   const customDomain = panelCustomDomainCertificate([0, panelUserUid() ?? 0]) ?? null;
   let dnsConnected = false;
@@ -167,6 +179,7 @@ interface SetupSource {
   /** Each addon's steps and Action needed checks, in catalog order, and whether it is on. */
   addons: { name: string; title: string; enabled: boolean; steps: SetupStep[]; actions?: ActionNeededCheck[] }[];
   core: SetupStep[];
+  coreActions?: ActionNeededCheck[];
 }
 
 /** Leaves out an addon this box's architecture cannot run, unless it is enabled already. */
@@ -179,6 +192,7 @@ function catalogSource(arch: string = process.arch): SetupSource {
       return [{ name, title: spec.title, enabled: addonEnabled(spec), steps: spec.setup ?? [], actions: spec.actionNeeded ?? [] }];
     }),
     core: CORE_SETUP,
+    coreActions: CORE_ACTIONS,
   };
 }
 
@@ -187,16 +201,20 @@ function catalogSource(arch: string = process.arch): SetupSource {
  * limit raises nothing: Action needed is for what is known to be wrong.
  */
 export async function actionItems(source: SetupSource = catalogSource(), options: Record<string, unknown> = {}, limitMs = CHECK_LIMIT_MS): Promise<ActionItem[]> {
-  const found = await Promise.all(source.addons.filter((addon) => addon.enabled).flatMap((addon) => (addon.actions ?? []).map(async (action) => {
+  const checks = [
+    ...(source.coreActions ?? []).map((action) => ({ action, addon: null })),
+    ...source.addons.filter((addon) => addon.enabled).flatMap((addon) => (addon.actions ?? []).map((action) => ({ action, addon }))),
+  ];
+  const found = await Promise.all(checks.map(async ({ action, addon }) => {
     const result = await within(() => action.check(options), limitMs);
     if ("error" in result) return [];
     return result.value.map((found, index): ActionItem => ({
       ...typeof found === "string"
-        ? { title: action.title ?? "Action needed", reason: found, href: action.href ?? `/addons/${addon.name}/` }
+        ? { title: action.title ?? "Action needed", reason: found, href: action.href ?? (addon ? `/addons/${addon.name}/` : "/addons/") }
         : found,
-      id: index ? `${action.id}-${index}` : action.id, addon: { name: addon.name, title: addon.title },
+      id: index ? `${action.id}-${index}` : action.id, addon: addon && { name: addon.name, title: addon.title },
     }));
-  })));
+  }));
   return found.flat();
 }
 
@@ -368,13 +386,24 @@ export async function setupView(
   const skipped = new Set(prefs.skipped ?? []);
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
+  const personal = source ? null : personalAction(user);
   return {
-    off: false, hidden, actions: checked.actions, steps,
+    off: false, hidden, actions: personal ? [personal, ...checked.actions] : checked.actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
   };
+}
+
+/** This administrator's own: 2FA to set up before step-up can be confirmed. Outside the shared cache, since it is theirs. */
+function personalAction(user: string): ActionItem | null {
+  try {
+    const found = stepUpApplies() ? personalStepUpNotice(user) : null;
+    return found && { ...found, id: "step-up-2fa", addon: null };
+  } catch {
+    return null;
+  }
 }
 
 function readUsageSharingView(): SetupView["usageSharing"] | null {

@@ -12,7 +12,7 @@ import {
 } from "../../lib/paths";
 import { existsSync, readdirSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
-import { failAction } from "../../lib/action";
+import { type ActionFailure, failAction } from "../../lib/action";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
@@ -373,10 +373,11 @@ export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
 }
 
 /**
- * `lockRefusal` is asked under the lock, and while it answers, root's lock
- * holds the panel to an installed version newer than the one it runs now.
+ * `olderRefusal` is asked under the lock, and while it answers -- root's lock,
+ * or step-up the session has not passed -- the panel only moves to an
+ * installed version newer than the one it runs now.
  */
-export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, lockRefusal?: () => string | null): Promise<PanelPhpStatus> {
+export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, olderRefusal?: () => string | ActionFailure | null): Promise<PanelPhpStatus> {
   const ctx = contextOf(options);
   if (php !== "" && !VERSION_RE.test(php)) failAction("choose a PHP version such as 8.4");
   await withFileLock(ctx.paths.lockFile, 30, "another panel PHP change is still running", async () => {
@@ -384,13 +385,16 @@ export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, lo
     if (readChoice(ctx.paths).withdrawn || !existsSync(ctx.paths.configFile)) {
       failAction("System Tweaks is disabled; enable it to choose the panel's PHP");
     }
-    const refusal = lockRefusal?.();
+    const refusal = olderRefusal?.();
     if (refusal) {
       // Empty is CloudPanel's own, which can itself be newer than what runs after a fallback.
       const stock = baseUnit(ctx)?.stock;
       const target = php || stock;
       const now = runningVersion(ctx) ?? (readChoice(ctx.paths).php || stock);
-      if (!target || !now || !installedVersions(ctx).includes(target) || !newerPhp(target, now)) failAction(refusal);
+      if (!target || !now || !installedVersions(ctx).includes(target) || !newerPhp(target, now)) {
+        if (typeof refusal === "string") failAction(refusal);
+        throw refusal;
+      }
     }
     await apply(ctx, php);
     writeChoice(ctx.paths, { php });
@@ -595,8 +599,8 @@ export const PANEL_PHP_TWEAK = tweak<{}, Options, { panelPhp: PanelPhpStatus | {
     async "set-panel-php"(ctx) {
       const body = await ctx.body();
       if (typeof body.php !== "string") failAction("php must be a version such as 8.4, or empty for CloudPanel's own");
-      // While root's lock holds, the panel's PHP only moves to a newer version.
-      await setPanelPhp(body.php, ctx.options.panelPhp, ctx.lockRefusal);
+      // While root's lock or step-up holds, the panel's PHP only moves to a newer version.
+      await setPanelPhp(body.php, ctx.options.panelPhp, ctx.olderRefusal);
       return ctx.state();
     },
   },

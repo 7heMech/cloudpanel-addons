@@ -97,6 +97,9 @@ the browser is already on a valid HTTPS hostname such as a Cloudflare Tunnel.
 A signature counter that goes backwards is refused as a cloned key. Synced
 passkeys report 0 every time, which is accepted.
 
+The same check confirms a root terminal and [step-up](security.md#step-up),
+each with a challenge of its own and only the keys it trusts.
+
 ## State and trust
 
 Keys live in `/var/lib/clp-addons/security-keys/credentials.json`, root-owned

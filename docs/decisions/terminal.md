@@ -222,15 +222,17 @@ such as CloudPanel holding its database, reaches the popup as a generic message
 and stays in the journal.
 
 Root serializes challenges, attempts, used TOTP steps and tickets in root-only
-state under `/var/lib/clp-addons/terminal/root-auth`. A code that matches no
+state under `/var/lib/clp-addons/second-factor`, which
+[step-up](security.md#step-up) shares, so a code used for one is used for both
+and the budget is one. A code that matches no
 current step, and any passkey response Security Keys rejects (a bad signature,
 wrong origin, no user verification, a counter that went back, or data it cannot
 parse), counts against the account: five in a rolling five minutes, or twenty
 in a day, stop further prompts until the oldest ages out, so a stolen session
 cannot keep guessing unattended. The budget is the account's, so someone
 holding its session can spend it and keep its owner out; root ends that with
-`clp-addons terminal root allow <user>` (or `deny`), which clears the account's
-verification state. Successes, codes that are not six digits, codes refused for
+`clp-addons terminal root allow <user>` (or `deny`, or `clp-addons step-up
+trust <user>`), which clears the account's verification state. Successes, codes that are not six digits, codes refused for
 their step (below) and errors on root's side spend nothing.
 Codes use SHA-1 TOTP with thirty-second steps. Root's check allows one step of
 clock tolerance either side, and a step can succeed only once. CloudPanel keeps no record of the code it

@@ -32,6 +32,10 @@ Run `clp-addons lock firewall` as root to keep the web panel from switching
 Cloudflare visitor IPs off or disabling Firewall; `clp-addons unlock firewall`
 undoes it.
 
+Unlocked, switching Cloudflare visitor IPs, the Panel gate or a Hetzner or
+netcup switch off, or disabling Firewall, asks for your 2FA code or a passkey,
+as in [System Tweaks](system-tweaks.md#locking-the-protections).
+
 ## Cloudflare edge defaults
 
 The **Cloudflare edge** tab manages zone-wide Cloudflare defaults shared across

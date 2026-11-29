@@ -16,6 +16,7 @@ export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
   description: "Server security, automatic updates, panel PHP, remote backup compression, SSH login message.",
   added: "2.0.0",
   changed: [
+    { in: "2.2.0", note: "Switching a protection off, moving the panel's PHP to an older version or disabling System Tweaks now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare visitor IPs moved to Firewall." },
     { in: "2.2.0", note: "System Tweaks now splits into Hardening, Failed logins, Updates, Panel PHP and Backups & SSH tabs. Setup's port 8443 certificate step is titled Port 8443 certificate." },
     { in: "2.2.0", note: "Automatic updates default to hourly, with a schedule choice of every hour, every 6 hours, or once a day." },

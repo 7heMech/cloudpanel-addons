@@ -12,7 +12,8 @@ import {
   parseTerminalRequest, resolveTerminalTarget, runTerminalAction, type TerminalActionPaths,
 } from "../addons/terminal/action";
 import { rootAuth, totp } from "../addons/terminal/root-auth";
-import { clearRootAuth, readRootGrants, rootAccess } from "../addons/terminal/root-access";
+import { readRootGrants, rootAccess } from "../addons/terminal/root-access";
+import { clearFactorState } from "../addons/security-keys/second-factor";
 import { rootShellScript } from "../lib/root-shell";
 import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
 import { renderLayout } from "../lib/app-ui";
@@ -265,9 +266,9 @@ test("the page's button opens a root shell only for an allowed administrator, an
   const popup = popupPage(null);
   expect(popup).toContain('data-domain=""');
   expect(popup).toContain('<span class="term-user is-root" id="term-user">as root</span>');
-  expect(popup).toContain('<form class="card" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
-  expect(popup).toContain('<label class="root-auth-prompt" for="root-auth-code">');
-  expect(popup).toContain('<input type="text" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
+  expect(popup).toContain('<form class="card factor-form" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
+  expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
+  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
   expect(popup).not.toContain("root-auth-boxes");
   expect(popup).not.toContain(".root-auth-code");
   expect(popup).toContain("code.onchange = normalize;");
@@ -437,7 +438,7 @@ test("the code showing counts at once, unless the session signed in with it", ()
   const step = Math.floor(now / 30000);
   // Signed in long ago: the code the app shows now works on a prompt that just opened.
   expect(auth("verify", { ...auth("options", {}, now), code: totp(SECRET, step) }, now).ticket).toBeString();
-  clearRootAuth("alice", authStorage);
+  clearFactorState("alice", authStorage);
   // Signed in just now: any code CloudPanel could have taken, up to two steps ahead, is refused, however often.
   for (let i = 0; i < 3; i++) {
     for (const n of [step - 1, step, step + 1]) {
@@ -514,7 +515,7 @@ test("twenty wrong codes in a day throttle the account even when spread out", ()
   }
   expect(() => auth("options", {}, start + 20 * 100_000)).toThrow("Too many failed verifications");
   // Root allowing the account again lets its owner back in.
-  clearRootAuth("alice", authStorage);
+  clearFactorState("alice", authStorage);
   expect(auth("options", {}, start + 20 * 100_000).challenge).toBeString();
 });
 test("only failed proofs spend the attempt budget", () => {
@@ -558,7 +559,8 @@ test("a root worker refuses a direct request without fresh verification", async 
 
 test("verifyRoot binds handlers before options load, normalizes autofilled codes, and ignores stale completions on cancel or retry", async () => {
   const source = readFileSync(`${import.meta.dir}/../addons/terminal/app/popup.client.js`, "utf8");
-  const body = source.slice(source.indexOf("function verifyRoot()"), source.indexOf("\nasync function createSession()"));
+  const shared = readFileSync(`${import.meta.dir}/../lib/assets/second-factor.client.js`, "utf8");
+  const body = shared + source.slice(source.indexOf("async function verifyRoot()"), source.indexOf("\nasync function createSession()"));
 
   function harness() {
     const overlay = { hidden: true };

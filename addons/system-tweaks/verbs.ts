@@ -2,25 +2,26 @@
 // `lock` marks the protections `clp-addons lock system-tweaks` holds: while locked, the web may
 // only switch them on, and move the panel's PHP only to a newer version.
 // `lock-settings` switches every `"on"` protection on and then locks.
+// `stepUp` marks what needs a fresh second factor while unlocked: what the lock would refuse.
 export const SYSTEM_TWEAKS_VERBS = {
   state: { web: "admin" },
   "set-updates": { web: "admin" },
   "install-updates": { web: "admin" },
-  "set-upload-guard": { web: "admin", lock: "on" },
-  "set-real-ip": { web: "admin", lock: "on" },
-  "set-panel-cert": { web: "admin", lock: "on" },
-  "set-vhost-guard": { web: "admin", lock: "on" },
-  "set-phpmyadmin": { web: "admin", lock: "on" },
-  "set-file-manager-guard": { web: "admin", lock: "on" },
-  "set-clpctl-guard": { web: "admin", lock: "on" },
+  "set-upload-guard": { web: "admin", lock: "on", stepUp: "off" },
+  "set-real-ip": { web: "admin", lock: "on", stepUp: "off" },
+  "set-panel-cert": { web: "admin", lock: "on", stepUp: "off" },
+  "set-vhost-guard": { web: "admin", lock: "on", stepUp: "off" },
+  "set-phpmyadmin": { web: "admin", lock: "on", stepUp: "off" },
+  "set-file-manager-guard": { web: "admin", lock: "on", stepUp: "off" },
+  "set-clpctl-guard": { web: "admin", lock: "on", stepUp: "off" },
   "set-backup-compression": { web: "admin" },
-  "set-telemetry": { web: "admin", lock: "on" },
+  "set-telemetry": { web: "admin", lock: "on", stepUp: "off" },
   "set-motd": { web: "admin" },
-  "set-panel-php": { web: "admin", lock: "newer" },
-  "set-php-pools": { web: "admin", lock: "on" },
-  "set-login-jails": { web: "admin", lock: "on" },
+  "set-panel-php": { web: "admin", lock: "newer", stepUp: "older" },
+  "set-php-pools": { web: "admin", lock: "on", stepUp: "off" },
+  "set-login-jails": { web: "admin", lock: "on", stepUp: "off" },
   "install-fail2ban": { web: "admin" },
   unban: { web: "admin" },
-  "set-database-loopback": { web: "admin", lock: "on" },
+  "set-database-loopback": { web: "admin", lock: "on", stepUp: "off" },
   "lock-settings": { web: "admin" },
 } as const;

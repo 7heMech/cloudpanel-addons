@@ -10,8 +10,8 @@ import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { jsonResponse, newCsrfToken } from "../lib/app-http";
 import { mountPath, splitMount } from "../lib/mount";
-import { gatewayCaller } from "../lib/gateway-client";
-import { adminGate, authenticateRequest } from "../lib/sso-auth";
+import { gatewayCaller, gatewaySession } from "../lib/gateway-client";
+import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { checkCliUpdate } from "../lib/update-check";
 import { handleManagerRoute } from "./index";
@@ -53,6 +53,10 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
   const gate = await authenticateRequest(req);
   // Sent as the gate built it, so a refusal here looks like the panel's own.
   if (gate.response) return gate.response;
+  return gatewaySession.run(panelSessionId(req), () => handleSignedIn(req, server, path, gate));
+}
+
+async function handleSignedIn(req: Request, server: Server<unknown>, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
   if (req.method === "GET") await refreshPanelLogos(mountedAddons().includes("panel-tweaks"));
 
   // The manager is an administrative surface, so every route meets this gate

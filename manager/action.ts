@@ -46,6 +46,8 @@ import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
+import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
+import { stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, shareUsageIfDue, usagePayload, usageSharingStatus, type UsagePayload } from "../lib/usage-share";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
@@ -299,6 +301,8 @@ export interface CreateJobOptions {
   arch?: string;
   /** Tests only: JSON stdin for verbs that take a body. */
   input?: string;
+  /** Tests only: step-up state and the gateway's environment. */
+  stepUp?: { paths: StepUpPaths; env: Record<string, string | undefined>; now?: number };
   /** Tests only: Cloudflare store paths and fetch override. */
   cloudflare?: { paths?: Partial<CloudflareStorePaths>; fetch?: ApiFetch };
 }
@@ -498,6 +502,19 @@ export async function runManagerAction(
           changeSetupPrefs(user, change, options.setupFile);
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);
+      }
+      // Own-account: the gateway appended --panel-user and described the session in its environment.
+      case "step-up-options":
+      case "step-up-verify": {
+        const user = flags["panel-user"] ?? "";
+        if (!PANEL_USER_NAME_RE.test(user)) return failReply("missing panel user", undefined, options.emitReply !== false);
+        const env = options.stepUp?.env ?? process.env;
+        const seen = Number(env[SESSION_SEEN_ENV] || NaN);
+        const input = verb === "step-up-verify" ? await readJsonRequest(options.input, 16 * 1024) : {};
+        const data = stepUpAuth(verb === "step-up-options" ? "options" : "verify", user,
+          { binding: env[SESSION_BINDING_ENV] ?? "", seen: Number.isSafeInteger(seen) && seen > 0 ? seen : null }, input,
+          options.stepUp?.paths, options.stepUp?.now);
+        return reply({ ok: true, data }, options.emitReply !== false);
       }
       case "usage-sharing": {
         if (flags.enabled !== undefined) {

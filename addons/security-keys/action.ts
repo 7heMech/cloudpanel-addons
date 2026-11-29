@@ -581,14 +581,14 @@ export async function runSecurityKeysAction(argv: string[], options: SecurityKey
   }
 }
 
-/** Terminal supplies a purpose-bound challenge and the keys pinned by root. */
-export function verifyTerminalKey(paths: SecurityKeysPaths, user: string, ids: string[], challenge: string, input: Record<string, unknown>, now: number): void {
+/** A root terminal or step-up check: a challenge bound to its purpose, and the keys it accepts. */
+export function verifyAccountKey(paths: SecurityKeysPaths, user: string, ids: string[], challenge: string, input: Record<string, unknown>, now: number): void {
   withStoreLock(paths, () => {
     const store = readStore(paths);
     const entry = store.users[user];
     const account = activeAccount(paths, user);
     const key = entry?.keys.find(key => key.id === input.id && ids.includes(key.id));
-    if (!entry || entry.userId !== account.id || !key) failAction("This passkey is not trusted for your root terminal.");
+    if (!entry || entry.userId !== account.id || !key) failAction("This passkey is not trusted for this check.");
     if (input.userHandle != null && input.userHandle !== entry.handle) failAction("The passkey belongs to another account.");
     acceptKey(paths, account, key, keyProof(key, challenge, input), now, "your authenticator code");
     writeStore(paths, store);

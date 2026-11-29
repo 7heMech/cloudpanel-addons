@@ -11,6 +11,7 @@ import { ensureDirs, ensureRequiredUnits, ensureServiceUser } from "./provision"
 import { CLI_VERSION } from "../lib/version";
 import { loadLocal } from "./release";
 import { fatal, log, requireRoot } from "../lib/log";
+import { observeFactors } from "../manager/step-up";
 import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
 import { parseFlags } from "./flags";
 import { changeLock, lockFailure, type LockFiles } from "../lib/lock-addon";
@@ -114,6 +115,7 @@ function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () =
   installArtifacts(artifacts, CLI_VERSION.replace(/^v/, ""));
   onInstalled?.();
   bootstrapProvision(specs);
+  observeFactors(log.warn);
   if (!spec) return log.ok("clp-addons installed");
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} installed`);

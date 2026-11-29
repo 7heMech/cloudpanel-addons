@@ -22,6 +22,7 @@ import { cmdServe } from "../manager/server";
 import { runAuthActionStdin } from "./auth-action";
 import { currentUsagePayload, runManagerAction, type ManagerOps } from "../manager/action";
 import { switchSetup } from "../manager/setup";
+import { stepUpListing, trustStepUp } from "../manager/step-up";
 import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
 import { runCertificateWork, runFirewallWork } from "./addon-hooks";
 import { runSyncSites } from "./new-sites";
@@ -70,6 +71,7 @@ function usage(): void {
 ${addonUsage()}
   clp-addons lock [<addon>]
   clp-addons unlock <addon>
+  clp-addons step-up [trust <user>]
   clp-addons self-uninstall --yes
   clp-addons --version
 
@@ -119,6 +121,22 @@ function cmdLock(argv: string[], lock: boolean): void {
   log.ok(lock
     ? `${addon} is locked: the panel can switch its protections on, but not off, and cannot disable the addon`
     : `${addon} is unlocked: administrators can change it from the panel again`);
+}
+
+function cmdStepUp(argv: string[]): void {
+  const [verb, user, ...extra] = argv;
+  if (extra.length || (verb !== undefined && verb !== "trust") || (verb === "trust" && !user)) fatal("usage: clp-addons step-up [trust <user>]");
+  requireRoot("step-up");
+  try {
+    if (!verb) {
+      for (const line of stepUpListing()) log.plain(line);
+      return;
+    }
+    trustStepUp(user!);
+  } catch (error) {
+    fatal(errorMessage(error));
+  }
+  log.ok(`${user}'s current 2FA can confirm switching protections off from now on`);
 }
 
 function cmdSetup(argv: string[]): void {
@@ -215,6 +233,7 @@ async function main(): Promise<number> {
     case "self-uninstall": cmdSelfUninstall(rest); return 0;
     case "lock": cmdLock(rest, true); return 0;
     case "unlock": cmdLock(rest, false); return 0;
+    case "step-up": cmdStepUp(rest); return 0;
     case "action": return await cmdAction(rest);
     case "serve": return await cmdServe();
     case "help":
