@@ -90,7 +90,7 @@ import {
 } from "../addons/system-tweaks/app/views";
 import type { SystemTweaksState } from "../addons/system-tweaks/registry";
 import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
-import { STEP_UP_PROMPT } from "../lib/root-locks";
+import { STEP_UP_PROMPT, weakens } from "../lib/root-locks";
 import { STEP_UP_TTL_MS } from "../manager/step-up";
 import { SCHEDULE_ERROR, validUpdateSchedule, type UpdateSchedule } from "../addons/system-tweaks/updates";
 import type { LockState } from "../lib/root-locks";
@@ -1073,8 +1073,9 @@ let systemTweaksPreview: SystemTweaksState | null = null;
 // shown, =keys with the passkey button the preview's IP address hides.
 let previewStepUpUntil = 0;
 const PREVIEW_WEAKENING = new Set([
-  ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp === "off" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
+  ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp !== "older" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
   "/addons/firewall/api/visitor-ip", "/addons/firewall/api/panel-gate", "/addons/firewall/api/hetzner/switch", "/addons/firewall/api/netcup/switch",
+  "/addons/firewall/api/sites", "/addons/firewall/api/policy",
 ]);
 
 async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
@@ -1086,7 +1087,8 @@ async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
   }
   if (!PREVIEW_WEAKENING.has(url.pathname) || Date.now() < previewStepUpUntil) return null;
   const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
-  if (!Object.values(body).includes(false)) return null;
+  if (url.pathname === "/addons/system-tweaks/api/updates" ? weakens("system-tweaks", "set-updates", [], JSON.stringify(body)) === "no"
+    : !Object.values(body).includes(false)) return null;
   return Response.json({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } }, { status: 400 });
 }
 

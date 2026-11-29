@@ -134,12 +134,22 @@ test("only switching off needs step-up", () => {
   expect(weakens("system-tweaks", "set-real-ip", [], '{"enabled":true}')).toBe("no");
   expect(weakens("system-tweaks", "set-login-jails", [], '{"panel":true,"ssh":false}')).toBe("yes");
   expect(weakens("system-tweaks", "set-real-ip", [], undefined)).toBe("yes");
-  expect(weakens("system-tweaks", "set-updates", [], '{"enabled":false}')).toBe("no");
+  expect(weakens("system-tweaks", "set-updates", [], '{"enabled":false}')).toBe("yes");
+  expect(weakens("system-tweaks", "set-updates", [], '{"nginx":false}')).toBe("yes");
+  expect(weakens("system-tweaks", "set-updates", [], '{"enabled":"false"}')).toBe("yes");
+  expect(weakens("system-tweaks", "set-updates", [], '{"schedule":"daily","enabled":false}')).toBe("yes");
+  expect(weakens("system-tweaks", "set-updates", [], "not json")).toBe("yes");
+  expect(weakens("system-tweaks", "set-updates", [], '{"enabled":true}')).toBe("no");
+  expect(weakens("system-tweaks", "set-updates", [], '{"schedule":"daily"}')).toBe("no");
+  expect(weakens("system-tweaks", "set-updates", [], '{"reboot":false,"rebootTime":"03:00"}')).toBe("no");
   expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "yes"], "{}")).toBe("no");
   expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "no"], "{}")).toBe("yes");
   expect(weakens("firewall", "panel-gate-switch", ["--enabled", "yes", "--enabled", "no"], "{}")).toBe("yes");
   expect(weakens("firewall", "panel-gate-switch", ["--enabled=yes"], "{}")).toBe("yes");
-  expect(weakens("firewall", "set", ["--enabled", "no"], "{}")).toBe("no");
+  expect(weakens("firewall", "set", ["--enabled", "no"], '{"domains":["a.example"]}')).toBe("yes");
+  expect(weakens("firewall", "set", ["--enabled", "yes"], '{"domains":["a.example"]}')).toBe("no");
+  expect(weakens("firewall", "policy", ["--enabled", "no"], undefined)).toBe("yes");
+  expect(weakens("firewall", "policy", ["--enabled", "yes"], undefined)).toBe("no");
   expect(weakens("manager", "disable", ["--addon=system-tweaks"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon", "firewall"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon=dns"], undefined)).toBe("no");
@@ -155,6 +165,26 @@ test("the gateway refuses switching off without a fresh step-up, and asks for th
   expect((await ask({ ...realIpOff, sessionId: "gone" })).argv).toBeNull();
   // Disabling an addon root could lock asks too.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=firewall"], sessionId: "live" })).reply.data).toEqual({ stepUp: true });
+});
+
+test("automatic updates and Cloudflare-only sites ask only when switched off, on the one-shot path alone", async () => {
+  const updatesOff = { kind: "action", addon: "system-tweaks", verb: "set-updates", input: '{"enabled":false}', sessionId: "live" };
+  const sitesOff = { kind: "action", addon: "firewall", verb: "set", args: ["--enabled", "no"], input: '{"domains":["a.example"]}', sessionId: "live" };
+  const policyOff = { kind: "action", addon: "firewall", verb: "policy", args: ["--enabled", "no"], sessionId: "live" };
+  for (const request of [updatesOff, sitesOff, policyOff]) {
+    const { reply, argv } = await ask(request);
+    expect(reply).toEqual({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } });
+    expect(argv).toBeNull();
+    expect((await ask({ ...request, kind: "stream-action" })).reply).toEqual({ ok: false, error: "invalid verb" });
+  }
+  expect((await ask({ ...updatesOff, input: '{"schedule":"6h"}', sessionId: undefined })).argv).not.toBeNull();
+  expect((await ask({ ...updatesOff, input: '{"reboot":false}', sessionId: undefined })).argv).not.toBeNull();
+  expect((await ask({ ...sitesOff, args: ["--enabled", "yes"], sessionId: undefined })).argv).not.toBeNull();
+  expect((await ask({ ...policyOff, args: ["--enabled", "yes"], sessionId: undefined })).argv).not.toBeNull();
+  expect(confirm()).toMatchObject({ until: expect.any(Number) });
+  expect((await ask(updatesOff)).argv!.slice(1)).toEqual(["action", "system-tweaks", "set-updates"]);
+  expect((await ask(sitesOff)).argv!.slice(1)).toEqual(["action", "firewall", "set", "--enabled", "no"]);
+  expect((await ask(policyOff)).argv!.slice(1)).toEqual(["action", "firewall", "policy", "--enabled", "no"]);
 });
 
 test("switching on never asks, with or without a session", async () => {

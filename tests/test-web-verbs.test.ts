@@ -13,7 +13,7 @@ test("the web-reachable verbs and who may call them", () => {
       const declared = webVerb(addon, verb);
       if (!declared) continue;
       const stream = declared.stream === "duplex" ? " duplex" : declared.stream ? " stream" : "";
-      lines.push(`${`${addon}:${verb}`.padEnd(34)} ${declared.web}${stream}${declared.stepUp ? ` step-up ${declared.stepUp}` : ""}`);
+      lines.push(`${`${addon}:${verb}`.padEnd(34)} ${declared.web}${stream}${declared.stepUp ? ` step-up ${typeof declared.stepUp === "object" ? `off except ${declared.stepUp.offExcept.join(",")}` : declared.stepUp}` : ""}`);
     }
   }
   expect(lines.join("\n")).toMatchSnapshot();
