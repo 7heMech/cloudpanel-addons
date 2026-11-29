@@ -1374,6 +1374,21 @@ describe("the policy for CloudPanel's rules", () => {
     expect(fake.userPolicies()).toEqual([]);
   });
 
+  test("repair and the ufw watcher leave it off where netcup drops by default and the review showed none", async () => {
+    const fake = new FakeNetcup();
+    fake.servers[0]!.firewall.dropsByDefault = true;
+    const server = await connected(fake);
+    const review = await setNetcupRole("web", true, undefined, server.options);
+    expect("review" in review && review.review.text).not.toContain("CloudPanel's Firewall page opens");
+    await turn(server, "web", true);
+    expect(mirrorOf(fake)).toBeUndefined();
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    expect(mirrorOf(fake)).toBeUndefined();
+    writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "22 0.0.0.0/0": "tcp" } }), { mode: 0o600 });
+    await syncNetcup("rules", server.options);
+    expect(mirrorOf(fake)).toBeUndefined();
+  });
+
   test("a policy with its name but not the addon's mark refuses the switch", async () => {
     const fake = new FakeNetcup();
     const theirs = fake.policy(MIRROR, [ssh("1-65535")]);

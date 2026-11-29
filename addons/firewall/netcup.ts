@@ -20,7 +20,7 @@ import { readState, writeState } from "../../lib/root-state";
 import {
   ANYONE, canonicalList, CLOUD_ROLES, contains, describeOpenings, disableReview, enableReview, firmwareVendor, mayRewriteAt, OPEN_DESCRIPTION, openToOthers,
   parseCidr, planFor, portsOf, readCloudflareRangesFrom, readPanelRules, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  RULES_DESCRIPTION, rulesName, serverRules, sshMissing, sshPorts,
+  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, sshMissing, sshPorts,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -299,6 +299,8 @@ export function isNetcup(vendorFile: string): boolean {
 interface NetcupSync extends SeenState {
   /** CloudPanel's Firewall rules as the last pass saw them, so the rules watcher asks netcup nothing until they change. */
   rulesHash?: string;
+  /** Whether netcup dropped by default with no addon policy and no inbound rule of the operator's, as last seen. */
+  dropsAnyway?: boolean;
   /** The SCP user id, which netcup's policy endpoints are under. */
   userId?: number;
   /** This server in the account, as found by its interface or address. */
@@ -869,6 +871,24 @@ function writeFailure(clean: (text: string) => string, error: unknown, doing: st
 
 type Attached = NetcupPolicy & { copied?: boolean };
 
+/** The policies on the interface that are not the addon's. */
+const othersOf = (attached: Attached[], serverId: number) => attached.filter((policy) => policy.copied || (!ownerOf(policy) && !isRulesPolicy(policy, serverId)));
+
+const addonOn = (firewall: NetcupFirewall, serverId: number) => (firewall.userPolicies ?? []).some((policy) => ownerOf(policy) || isRulesPolicy(policy, serverId));
+
+/**
+ * Whether netcup drops by default with no inbound rule of the operator's: its
+ * own policies did that, and keep doing it. Once an addon policy is on, netcup
+ * drops for that reason too, so the answer is the one seen before it.
+ */
+function dropsAnyway(firewall: NetcupFirewall, serverId: number, seen?: boolean): boolean {
+  if (othersOf(attachedOf(firewall), serverId).some((policy) => !policy.copied && hasIngress(policy))) return false;
+  return addonOn(firewall, serverId) ? seen ?? false : firewall.ingressImplicitRule === "DROP_ALL";
+}
+
+/** Whether netcup lets in what the policies leave undecided, once only `after` is on the interface. */
+const fallsOpenWith = (drops: boolean, after: Attached[]) => !drops && !after.some((policy) => !policy.copied && hasIngress(policy));
+
 /** Everything a switch decides from, read once. */
 async function context(options: NetcupOptions, deadline: number) {
   const paths = pathsOf(options);
@@ -894,6 +914,7 @@ async function context(options: NetcupOptions, deadline: number) {
   const byRole = (access: Access) => Object.fromEntries(ROLES.map((role) => [role, owned(user, role, access)[0] ?? null])) as Record<CloudRole, NetcupPolicy | null>;
   const userIngress = user.some(hasIngress);
   const fallsOpenNow = firewall.ingressImplicitRule ? firewall.ingressImplicitRule === "ACCEPT_ALL" : !userIngress;
+  const operators = othersOf(attached, target.serverId);
   const ours = addressesOf(options).map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
   return {
     paths, api, target, firewall, policies, attached,
@@ -901,13 +922,13 @@ async function context(options: NetcupOptions, deadline: number) {
     clean: (text: string) => auth.clean(api.clean(text)),
     guard: (policy: NetcupPolicy) => guardOf(policy, ours),
     serverName: target.serverName,
-    others: attached.filter((policy) => policy.copied || (!ownerOf(policy) && !isRulesPolicy(policy, target.serverId))),
+    others: operators,
     cloudflare: byRole("cloudflare"),
     open: byRole("open"),
     rules: user.find((policy) => isRulesPolicy(policy, target.serverId)) ?? null,
     fallsOpenNow,
     /** Dropping by default with no inbound rule of the operator's: netcup's own policies did that, and keep doing it. */
-    dropsAnyway: !fallsOpenNow && !userIngress,
+    dropsAnyway: dropsAnyway(firewall, target.serverId, readSyncOrNull(paths)?.dropsAnyway),
   };
 }
 type Context = Awaited<ReturnType<typeof context>>;
@@ -920,7 +941,7 @@ type Context = Awaited<ReturnType<typeof context>>;
 function planContext(ctx: Context, ranges: string[], panel: PanelRules | null): PlanContext<Attached> {
   return {
     ...ctx,
-    fallsOpenAfter: (after) => !ctx.dropsAnyway && !after.some((policy) => !policy.copied && hasIngress(policy)),
+    fallsOpenAfter: (after) => fallsOpenWith(ctx.dropsAnyway, after),
     standIn: (role, access) => ({
       id: 0, name: access === "open" ? CLOUD_ROLES[role].open : CLOUD_ROLES[role].name,
       description: descriptionFor(access, 0), rules: access === "open" ? netcupOpenRules(role) : netcupRules(role, ranges),
@@ -1069,6 +1090,7 @@ async function apply(ctx: Context, role: CloudRole, enabled: boolean, plan: Plan
     ...[...keep].filter((id) => !user.some((policy) => policy.id === id))];
   try {
     await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], (ctx.firewall.copiedPolicies ?? []).map((policy) => policy.id));
+    writeSync(ctx.paths, { dropsAnyway: ctx.dropsAnyway });
   } catch (error) {
     failAction(writeFailure(ctx.clean, error, enabled ? `put ${CLOUD_ROLES[role].name} on this server` : `take ${CLOUD_ROLES[role].name} off this server`));
   }
@@ -1143,7 +1165,7 @@ export async function setNetcupRole(
  * while any of the addon's role policies is, when no policy of the operator's
  * has inbound rules, and current. Rules that cannot be read leave it as it is.
  */
-async function keepRules(api: NetcupApi, userId: number, target: Target, firewall: NetcupFirewall, policies: NetcupPolicy[], panel: PanelRules | null): Promise<string | null> {
+async function keepRules(api: NetcupApi, userId: number, target: Target, firewall: NetcupFirewall, policies: NetcupPolicy[], panel: PanelRules | null, drops: boolean): Promise<string | null> {
   if (!firewall.active) return null;
   const user = firewall.userPolicies ?? [];
   const copied = (firewall.copiedPolicies ?? []).map((policy) => policy.id);
@@ -1161,7 +1183,7 @@ async function keepRules(api: NetcupApi, userId: number, target: Target, firewal
     await rewrite(api, userId, full, RULES_POLICY_DESCRIPTION, rules);
     return `netcup policy ${mirror.name} set to CloudPanel's Firewall rules`;
   }
-  if (user.some((policy) => !ownerOf(policy) && hasIngress(policy))) return null;
+  if (!rulesWanted(false, fallsOpenWith(drops, othersOf(attachedOf(firewall), target.serverId)))) return null;
   const id = await ensureRulesPolicy(api, userId, target.serverId, policies, rules);
   await api.setFirewall(target.serverId, target.mac, [...user.map((policy) => policy.id), id], copied);
   return `netcup policy ${rulesName(target.serverId)} put on this server for CloudPanel's Firewall rules`;
@@ -1182,7 +1204,7 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
     clean = (text) => auth.clean(api.clean(text));
     const userId = await userIdOf(paths, api, auth, access, stored.serverId);
     const read = await readFirewall(paths, options, api, true);
-    if (!("missing" in read)) line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel);
+    if (!("missing" in read)) line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel, dropsAnyway(read.firewall, read.target.serverId, stored.dropsAnyway));
   } catch (error) {
     throw new Error(signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`);
   }
@@ -1250,7 +1272,10 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
           let panel: PanelRules | null = null;
           try { panel = readPanelRules(paths); } catch (error) { failure = `netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`; }
-          rulesLine = await keepRules(api, userId, target, { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) }, policies, panel);
+          const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };
+          const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
+          if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
+          rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
           if (panel) writeSync(paths, { rulesHash: panel.hash });
         }
       }

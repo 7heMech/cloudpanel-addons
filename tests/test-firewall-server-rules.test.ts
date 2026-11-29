@@ -40,9 +40,16 @@ describe("the rules for CloudPanel's own rules", () => {
       "tcp 8000-8442 ::/0",
       "tcp 8444-9000 ::/0",
       "udp 53 10.0.0.0/8",
+      "udp 443 198.51.100.0/24",
       "udp 51820 0.0.0.0/0",
     ]);
     expect(lines(rows, false)).toContain("udp 443 0.0.0.0/0,::/0");
+  });
+
+  test("UDP 443 from anyone is cut with the sites on, from a limited source it stays", () => {
+    const rows = [row("443", "0.0.0.0/0", ["udp"]), row("443", "203.0.113.5", ["udp"])];
+    expect(lines(rows, true)).toEqual(["udp 443 203.0.113.5/32"]);
+    expect(lines(rows, false)).toEqual(["udp 443 0.0.0.0/0,::/0"]);
   });
 
   test("the rules do not depend on the order CloudPanel lists its rules in", () => {

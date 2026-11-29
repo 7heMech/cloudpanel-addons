@@ -200,14 +200,15 @@ function cutPorts(from: number, to: number, holes: number[]): [number, number][]
  * ports, protocol and source, less TCP 80, 443 and 8443, which the role
  * firewalls govern. CloudPanel also opens UDP 443 to anyone for HTTP/3; that
  * stays open unless the sites answer only Cloudflare, which never reaches a
- * server over HTTP/3, so it would only let everyone else past Cloudflare. A
+ * server over HTTP/3, so it would only let everyone else past Cloudflare. UDP
+ * 443 from a limited source stays either way: it lets no one else past. A
  * rule whose source is not an address or a range is left out; the review
  * names its port if that closes.
  */
 export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean): ServerRule[] {
   const groups = new Map<string, { protocol: "tcp" | "udp"; from: number; to: number; sources: Cidr[] }>();
   const add = (protocol: "tcp" | "udp", from: number, to: number, source: Cidr) => {
-    const holes = protocol === "tcp" ? ROLE_PORTS : webCloudflare ? [443] : [];
+    const holes = protocol === "tcp" ? ROLE_PORTS : webCloudflare && source.prefix === 0 ? [443] : [];
     for (const [start, end] of cutPorts(from, to, holes)) {
       const key = `${protocol} ${start} ${end}`;
       const group = groups.get(key) ?? { protocol, from: start, to: end, sources: [] };
@@ -685,6 +686,9 @@ export interface Plan<F> {
   after: F[];
 }
 
+/** Whether the firewall for CloudPanel's own rules belongs beside a role firewall: it is there, or nothing of the operator's would otherwise make the provider drop by default. */
+export const rulesWanted = (present: boolean, othersLeaveOpen: boolean): boolean => present || othersLeaveOpen;
+
 /**
  * The addon's firewalls on this server once `role` is switched. A role whose
  * switch is off gets its open firewall where no other firewall allows any of
@@ -711,7 +715,7 @@ export function planFor<F>(ctx: PlanContext<F>, role: CloudRole, enabled: boolea
       if (needed && (ctx.open[each] || reachableNow)) open.add(each);
     }
   }
-  const wanted = cloudflare.size + open.size > 0 && (ctx.rules !== null || ctx.fallsOpenAfter(ctx.others));
+  const wanted = cloudflare.size + open.size > 0 && rulesWanted(ctx.rules !== null, ctx.fallsOpenAfter(ctx.others));
   // CloudPanel's rules that cannot be read leave the firewall as it is.
   const rules = wanted ? ctx.rulesStandIn(cloudflare.has("web")) ?? ctx.rules : null;
   const after = [...base, ...[...open].map((each) => ctx.open[each] ?? ctx.standIn(each, "open")), ...(rules ? [rules] : [])];

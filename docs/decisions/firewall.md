@@ -651,8 +651,9 @@ is no entry, or the Protocol switch is off). TCP 80, 443 and 8443 are cut out
 of every range: the role firewalls govern those. CloudPanel's ufw also opens
 UDP 443 to anyone for HTTP/3; the firewall keeps that open unless the sites
 switch is on, since Cloudflare never reaches a server over HTTP/3 and the port
-would let everyone else past it. A table rule from UDP 443 is cut out for the
-same reason. Rules of one protocol and port range share one Hetzner rule; a
+would let everyone else past it. A table rule for UDP 443 from anyone is cut
+out for the same reason; one from a limited source stays, since it lets no one
+else past Cloudflare. Rules of one protocol and port range share one Hetzner rule; a
 source inside another source of it is dropped. A row whose source is not an
 address or a range is left out, and the review names its port if it closes.
 
@@ -993,7 +994,9 @@ keep it as Hetzner's, with `rulesHash` in `netcup.json`.
 
 A change plans like Hetzner's, with netcup's default: it falls open while no
 policy of the operator's or the addon's has an inbound rule, unless netcup
-drops by default already without one, which the change keeps. Copied policies
+drops by default already without one, which the change keeps; the policy for
+this server's rules follows the same test in a switch, repair and the ufw
+watcher (`rulesWanted`), so none attaches one the review did not show. Copied policies
 (netcup's defaults) are read before the operator's; netcup does not document
 that order. A change then makes at most one policy write per missing or stale
 policy and one write of the interface's whole assignment: the operator's
