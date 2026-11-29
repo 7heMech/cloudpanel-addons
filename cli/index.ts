@@ -22,7 +22,7 @@ import { cmdServe } from "../manager/server";
 import { runAuthActionStdin } from "./auth-action";
 import { enabledAddonNames, runManagerAction, type ManagerOps } from "../manager/action";
 import { switchSetup } from "../manager/setup";
-import { formatUsageSharingStatus, saveUsageSharing, sendForget } from "../lib/usage-share";
+import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
 import { runCertificateWork, runFirewallWork } from "./addon-hooks";
 import { runSyncSites } from "./new-sites";
 
@@ -145,15 +145,13 @@ async function cmdShareUsage(argv: string[]): Promise<void> {
   }
   requireRoot("share-usage");
   const enabled = state === "on";
-  let forget: string | null = null;
   try {
-    ({ forget } = saveUsageSharing(enabled));
+    saveUsageSharing(enabled);
   } catch (error) {
     fatal(errorMessage(error));
   }
   if (enabled) return log.ok("Usage sharing is on: the daily update check also sends the usage shown by clp-addons share-usage status");
-  if (!forget || await sendForget()) return log.ok("Usage sharing is off: what this server sent is deleted");
-  log.warn("Usage sharing is off; deleting what this server sent failed and is retried with the daily check");
+  log.ok("Usage sharing is off: the daily update check no longer sends usage");
 }
 
 async function cmdOverview(): Promise<void> {

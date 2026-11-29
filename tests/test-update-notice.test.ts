@@ -12,7 +12,6 @@ import { join } from "node:path";
 import {
   CHECK_URL, checkRequest, isNewerVersion, parseCheckAnswer, readSavedAnswer, runDailyCheck, savedUpdate, type UsageReport,
 } from "../lib/update-check";
-import { FORGET_URL } from "../lib/usage-share";
 import contract from "./fixtures/check-contract.json";
 
 const realFetch = globalThis.fetch;
@@ -346,7 +345,6 @@ describe("the daily update check", () => {
     await runDailyCheck(opts({ version: "2.1.0", now: day1, fetch: fetcher, usage: () => usage, onUsageSaved: () => { settled = true; } }));
     expect(calls[0]!.body).toEqual(contract.requestWithUsage);
     expect(settled).toBe(true);
-    expect(FORGET_URL).toBe("https://clp.7he.dev/forget");
   });
 
   test("request and answer shapes", () => {

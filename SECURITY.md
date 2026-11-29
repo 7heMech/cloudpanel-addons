@@ -125,7 +125,7 @@ hash. Sharing addon usage is off until root turns it on, and then adds a random
 ID, the enabled addons, the CloudPanel version and how often each addon action
 ran. Cloudflare adds the country and network operator. No domains, site names,
 user names or addresses are sent, nothing is shared with third parties, and
-turning sharing off deletes that ID's data. Installs and updates download from
+turning sharing off stops further reports. Installs and updates download from
 GitHub, and from the same Worker only when GitHub cannot answer, with the same
 checksum and provenance checks.
 [Update checks and usage sharing](docs/decisions/releases.md#daily-update-check)

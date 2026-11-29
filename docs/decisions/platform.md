@@ -838,7 +838,7 @@ until one exists), and has an unticked **Share addon usage** box and **Save**.
 Saving posts to `POST /addons/api/usage-sharing`, which runs the
 `manager usage-sharing` admin verb. Once answered, the card becomes a one-line
 switch at the foot of the page with a **What is sent** disclosure; switching it
-off deletes what was sent (see
+off stops sending usage (see
 [Opt-in addon usage sharing](releases.md#opt-in-addon-usage-sharing)).
 
 ## Browser assets are files

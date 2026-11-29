@@ -16,11 +16,9 @@ import { CLI_VERSION } from "./version";
 export const USAGE_SHARING_FILE = `${addonStateDir("manager")}/usage-sharing.json`;
 export const USAGE_ACTIVITY_FILE = `${addonStateDir("manager")}/usage-activity.json`;
 export const USAGE_SHARING_LOCK = `${LOCK_DIR}/usage-sharing.lock`;
-export const FORGET_URL = "https://clp.7he.dev/forget";
 /** The most one action counts between two sends; the Worker clamps to the same. */
 export const MAX_ACTION_COUNT = 10_000;
 const ID_RE = /^[0-9a-f]{32}$/;
-const SEND_TIMEOUT_MS = 5000;
 const LOCK_WAIT_S = 15;
 const LOCK_BUSY = "another usage-sharing update is still running";
 /** Shown in place of the ID until one exists. */
@@ -48,8 +46,6 @@ export interface UsageSharingState {
   enabled: boolean;
   /** Present only while enabled. */
   id: string | null;
-  /** An ID whose data the Worker has not yet confirmed deleting. */
-  forget: string | null;
   lastSentAt: string | null;
 }
 
@@ -73,46 +69,22 @@ export function readUsageSharing(options: UsagePaths = {}): UsageSharingState {
     answered: raw.answered === true,
     enabled,
     id: enabled ? validId(raw.id) : null,
-    forget: validId(raw.forget),
     lastSentAt: str(raw.lastSentAt),
   };
 }
 
-/** Saves root's answer. Saying no drops the ID and counts and queues the deletion of what was sent. */
+/** Saves root's answer. Saying no drops the ID and the counts; nothing more is sent. */
 export function saveUsageSharing(enabled: boolean, options: UsagePaths = {}): UsageSharingState {
   const { file, activityFile, lockFile, uid } = paths(options);
   return withFileLockSync(lockFile, LOCK_WAIT_S, LOCK_BUSY, () => {
     const current = readUsageSharing(options);
     const state: UsageSharingState = enabled
       ? { ...current, answered: true, enabled: true, id: current.id ?? randomBytes(16).toString("hex") }
-      : { ...current, answered: true, enabled: false, id: null, forget: current.id ?? current.forget, lastSentAt: null };
+      : { ...current, answered: true, enabled: false, id: null, lastSentAt: null };
     writeState(file, state, uid);
     if (!enabled) rmSync(activityFile, { force: true });
     return state;
   });
-}
-
-/** Asks the Worker to delete what an opted-out ID sent; true once it confirmed. */
-export async function sendForget(options: UsagePaths & { fetch?: typeof fetch } = {}): Promise<boolean> {
-  const { file, lockFile, uid } = paths(options);
-  try {
-    const { forget } = readUsageSharing(options);
-    if (!forget) return true;
-    const res = await (options.fetch ?? fetch)(FORGET_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "User-Agent": `clp-addons/${CLI_VERSION.replace(/^v/, "")}` },
-      body: JSON.stringify({ id: forget }),
-      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-    });
-    if (res.status !== 200) return false;
-    await withFileLock(lockFile, LOCK_WAIT_S, LOCK_BUSY, async () => {
-      const latest = readUsageSharing(options);
-      if (latest.forget === forget) writeState(file, { ...latest, forget: null }, uid);
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function readActivity(options: UsagePaths = {}): Activity {

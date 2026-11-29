@@ -4,14 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   countAction,
-  FORGET_URL,
   formatUsageSharingStatus,
   ID_PLACEHOLDER,
   MAX_ACTION_COUNT,
   readActivity,
   readUsageSharing,
   saveUsageSharing,
-  sendForget,
   settleActivity,
   usageReport,
   usageSharingStatus,
@@ -48,18 +46,16 @@ describe("counted actions", () => {
 });
 
 describe("opting in and out", () => {
-  test("starts unanswered; yes makes a random ID in a 0600 file; no drops it and queues its deletion", () => {
-    expect(readUsageSharing(paths)).toEqual({ answered: false, enabled: false, id: null, forget: null, lastSentAt: null });
+  test("starts unanswered; yes makes a random ID in a 0600 file; no drops it", () => {
+    expect(readUsageSharing(paths)).toEqual({ answered: false, enabled: false, id: null, lastSentAt: null });
     const on = saveUsageSharing(true, paths);
     expect(on.id).toMatch(/^[0-9a-f]{32}$/);
     expect(statSync(paths.file).mode & 0o777).toBe(0o600);
     expect(saveUsageSharing(true, paths).id).toBe(on.id);
 
     const off = saveUsageSharing(false, paths);
-    expect(off).toEqual({ answered: true, enabled: false, id: null, forget: on.id, lastSentAt: null });
-    const again = saveUsageSharing(true, paths);
-    expect(again.id).not.toBe(on.id);
-    expect(again.forget).toBe(on.id);
+    expect(off).toEqual({ answered: true, enabled: false, id: null, lastSentAt: null });
+    expect(saveUsageSharing(true, paths).id).not.toBe(on.id);
   });
 
   test("refuses loose permissions and symlinks", () => {
@@ -70,25 +66,6 @@ describe("opting in and out", () => {
     const link = join(dir, "link.json");
     symlinkSync(paths.file, link);
     expect(() => readUsageSharing({ file: link, uid })).toThrow("refusing untrusted state");
-  });
-
-  test("the deletion is sent by ID and cleared only once the Worker confirms it", async () => {
-    const id = saveUsageSharing(true, paths).id;
-    saveUsageSharing(false, paths);
-    const calls: { url: string; body: unknown }[] = [];
-    let status = 502;
-    const fetcher = (async (url: string, init?: RequestInit) => {
-      calls.push({ url, body: JSON.parse(String(init?.body)) });
-      return new Response(null, { status });
-    }) as unknown as typeof fetch;
-    expect(await sendForget({ ...paths, fetch: fetcher })).toBe(false);
-    expect(readUsageSharing(paths).forget).toBe(id);
-    status = 200;
-    expect(await sendForget({ ...paths, fetch: fetcher })).toBe(true);
-    expect(calls).toEqual([{ url: FORGET_URL, body: { id } }, { url: FORGET_URL, body: { id } }]);
-    expect(readUsageSharing(paths).forget).toBeNull();
-    expect(await sendForget({ ...paths, fetch: fetcher })).toBe(true);
-    expect(calls).toHaveLength(2);
   });
 });
 
@@ -112,7 +89,7 @@ describe("activity counts", () => {
     expect(MAX_ACTION_COUNT).toBe(10_000);
   });
 
-  test("a send takes off what it carried and keeps what ran meanwhile; opting out deletes them", async () => {
+  test("a send takes off what it carried and keeps what ran meanwhile; opting out drops them", async () => {
     saveUsageSharing(true, paths);
     for (let i = 0; i < 3; i++) await countAction("dns", "list", paths);
     const report = usageReport(["firewall", "dns"], paths, "2.5.4-3+clp-bookworm")!;

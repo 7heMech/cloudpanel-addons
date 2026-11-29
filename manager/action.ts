@@ -46,7 +46,7 @@ import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
-import { readUsageSharing, saveUsageSharing, sendForget, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
+import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
 import { runDailyCheck } from "../lib/update-check";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
@@ -202,14 +202,8 @@ export function enabledAddonNames(): string[] {
   return ADDON_NAMES.filter(enabled);
 }
 
-/**
- * The once-a-day update check, with the opt-in part while root said yes, and
- * a deletion an opt-out still owes. Never throws.
- */
+/** The once-a-day update check, with the opt-in part while root said yes. Never throws. */
 export async function dailyCheck(): Promise<void> {
-  try {
-    if (readUsageSharing().forget) await sendForget();
-  } catch {}
   await runDailyCheck({
     usage: () => usageReport(enabledAddonNames()),
     onUsageSaved: (sent) => settleActivity(sent.activity),
@@ -512,8 +506,7 @@ export async function runManagerAction(
       case "usage-sharing": {
         if (flags.enabled !== undefined) {
           if (flags.enabled !== "true" && flags.enabled !== "false") return failReply("'usage-sharing' takes --enabled=true|false", undefined, options.emitReply !== false);
-          const { forget } = saveUsageSharing(flags.enabled === "true");
-          if (forget) await sendForget();
+          saveUsageSharing(flags.enabled === "true");
         }
         return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
       }

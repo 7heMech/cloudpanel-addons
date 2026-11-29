@@ -371,7 +371,7 @@ function guidesHtml(view: SetupView, stepIds: Set<string>): string {
 
 type UsageSharing = NonNullable<SetupView["usageSharing"]>;
 
-const USAGE_WHY = "It decides which addons get maintained. No domains, site names, user names or addresses are in it, and it is never shared with third parties. Turning it off deletes what this server sent.";
+const USAGE_WHY = "It decides which addons get maintained. No domains, site names, user names or addresses are in it, and it is never shared with third parties. Turning it off stops sending it.";
 
 /** Indented JSON with lists of names and per-addon counts on one line each. */
 export function compactJson(value: unknown): string {

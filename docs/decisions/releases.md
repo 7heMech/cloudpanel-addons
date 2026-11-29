@@ -289,11 +289,12 @@ text can be counted or sent. A count stops at 10,000 between sends. When the
 Worker answers `usage: "saved"`, what was sent is subtracted, keeping what ran
 meanwhile; any other answer keeps the counts for the next day.
 
-Saying no, from either place, deletes the ID and the counts and sends
-`POST https://clp.7he.dev/forget` with `{ "id": "…" }`, which deletes that ID's
-rows. Until the Worker answers `200` the ID is kept as `forget` and the request
-is retried before each daily check. `clp-addons share-usage status` prints both
-parts with this server's values.
+Saying no, from either place, deletes the ID and the counts on this server, so
+the daily check stops carrying `usage`; saying yes again makes a new ID. What
+was already sent stays with the Worker: a random ID with no personal data,
+pruned after 90 days. Nothing asks the Worker to delete it, and the Worker has
+no route that would tell anyone whether an ID exists. `clp-addons share-usage
+status` prints both parts with this server's values.
 
 ## Update behavior
 

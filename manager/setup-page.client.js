@@ -548,7 +548,7 @@ async function setupToggleUsageSharing(input) {
   input.disabled = true;
   try {
     await setupPostUsageSharing(input.checked);
-    notify(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off and what this server sent is deleted.', 'ok');
+    notify(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off; the daily update check no longer sends usage.', 'ok');
     await setupRefresh(null, false);
   } catch (error) {
     input.checked = !input.checked;
