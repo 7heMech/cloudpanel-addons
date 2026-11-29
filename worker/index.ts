@@ -70,13 +70,15 @@ export interface Deps {
 
 export const REPO = "7heMech/cloudpanel-addons";
 export const DATASET = "clp_addons_usage";
-const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases?per_page=100`;
+const RELEASES_PAGE = 100;
+const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases?per_page=${RELEASES_PAGE}`;
 const RELEASES_TTL_S = 300;
 const DOWNLOAD_TIMEOUT_MS = 300_000;
 /** Only this repository's release tags and asset names, so the route is no open proxy. */
 export const RELEASE_TAG_RE = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-rc\.[0-9]{1,4})?$/;
 export const RELEASE_FILE_RE = /^(?:SHA256SUMS|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
 const RELEASES_STALE_S = 86_400;
+const TAG_LOOKUP_TTL_S = 3600;
 const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_BODY_BYTES = 8192;
 export const MAX_ACTION_COUNT = 10_000;
@@ -306,10 +308,36 @@ async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[
   }
 }
 
+/**
+ * Whether `tag` is a published release. The list holds only the newest 100, so
+ * a well-formed tag older than all of them is asked of GitHub by name, and the
+ * answer cached for an hour; null when GitHub could not answer.
+ */
+async function isPublished(tag: string, releases: Release[], env: Env, ctx: Context, deps: Deps): Promise<boolean | null> {
+  const listed = releases.find((release) => release.tag_name === tag);
+  if (listed) return !listed.draft;
+  if (releases.length < RELEASES_PAGE || !RELEASE_TAG_RE.test(tag)) return false;
+  if (releases.some((release) => TAG_RE.test(release.tag_name) && compareSemver(release.tag_name, tag) < 0)) return false;
+  const key = new Request(`https://clp.7he.dev/__release/${tag}`);
+  const cached = await deps.cache.match(key);
+  if (cached) return await cached.text() === "1";
+  try {
+    const headers: Record<string, string> = { Accept: "application/vnd.github+json", "User-Agent": "clp-addons-worker" };
+    if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+    const upstream = await deps.fetch(`https://api.github.com/repos/${REPO}/releases/tags/${tag}`, { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+    if (!upstream.ok && upstream.status !== 404) return null;
+    const published = upstream.ok && (await upstream.json() as { draft?: unknown }).draft === false;
+    ctx.waitUntil(deps.cache.put(key, new Response(published ? "1" : "0", { headers: { "Cache-Control": `public, max-age=${TAG_LOOKUP_TTL_S}` } })));
+    return published;
+  } catch {
+    return null;
+  }
+}
+
 /** The newest stable tag, or with `prerelease` the newest of any, for servers whose GitHub API calls fail. */
 export function latestTag(releases: Release[], prerelease: boolean): string | null {
   return releases
-    .filter((release) => !release.draft && RELEASE_TAG_RE.test(release.tag_name) && (prerelease || !release.prerelease))
+    .filter((release) => !release.draft && RELEASE_TAG_RE.test(release.tag_name) && (prerelease || (!release.prerelease && !release.tag_name.includes("-"))))
     .map((release) => release.tag_name)
     .sort((a, b) => compareSemver(b, a))[0] ?? null;
 }
@@ -330,7 +358,7 @@ async function releaseFile(request: Request, env: Env, ctx: Context, deps: Deps,
   let hit = await deps.cache.match(key);
   if (!hit) {
     const releases = await releaseList(env, ctx, deps);
-    if (releases && !releases.some((release) => !release.draft && release.tag_name === tag)) return text(404, "not found\n");
+    if (releases && await isPublished(tag, releases, env, ctx, deps) === false) return text(404, "not found\n");
     let upstream: Response;
     try {
       upstream = await deps.fetch(`https://github.com/${REPO}/releases/download/${tag}/${file}`, {
@@ -436,7 +464,9 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   const releases = await releaseList(env, ctx, deps);
   if (!releases) return text(502, "releases unavailable\n");
   const { check } = parsed;
-  if (!releases.some((release) => !release.draft && release.tag_name === `v${check.version}`)) return text(400, "unknown version\n");
+  const known = await isPublished(`v${check.version}`, releases, env, ctx, deps);
+  if (known === null) return text(502, "releases unavailable\n");
+  if (!known) return text(400, "unknown version\n");
 
   const day = utcDay(deps.now?.() ?? new Date());
   const hash = await dailyHash(env, request.headers.get("CF-Connecting-IP") ?? "", day);
@@ -583,6 +613,8 @@ const median = (values: number[]) => {
 };
 
 export interface Stats {
+  /** The UTC day the stats were collected on. */
+  today: string;
   days: { day: string; servers: number; optIn: number }[];
   split: Record<"version" | "channel" | "arch", { key: string; servers: number }[]>;
   optInServers: number;
@@ -642,6 +674,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   const used = new Map<string, number[]>();
   for (const sums of perServer.values()) for (const [addon, count] of sums) used.set(addon, [...used.get(addon) ?? [], count]);
   return {
+    today,
     days: [...days].map(([day, entry]) => ({ day, ...entry })).sort((a, b) => a.day.localeCompare(b.day)),
     split,
     optInServers,
@@ -678,8 +711,9 @@ function serversChart(days: Stats["days"]): string {
 }
 
 export function statsHtml(stats: Stats): string {
-  const today = stats.days.at(-1);
-  const finished = stats.days.at(-2) ?? today;
+  const yesterday = dayOffset(stats.today, -1);
+  const today = stats.days.find((entry) => entry.day === stats.today);
+  const finished = stats.days.find((entry) => entry.day === yesterday);
   const total = (rows: { servers: number }[]) => rows.reduce((sum, row) => sum + row.servers, 0) || 1;
   const split = (title: string, rows: { key: string; servers: number }[]) =>
     shareTable(title, [title, "Servers", ""], rows.map((row) => ({ label: row.key, share: row.servers / total(rows), cells: [String(row.servers)] })));
@@ -699,7 +733,7 @@ td.bar{background:linear-gradient(var(--track),var(--track)) center/100% 8px no-
 .error{color:#c62828}</style></head><body><main>
 <h1>Addon usage</h1><p class="muted">Distinct servers per UTC day, counted by a daily hash; opt-in breakdowns cover the last ${STATS_DAYS} days, one row per install ID.</p>
 ${stats.errors.map((error) => `<p class="error">${esc(error)}</p>`).join("")}
-<div class="tiles"><div class="tile"><b>${finished?.servers ?? 0}</b><span class="muted">servers, ${esc(finished?.day ?? "no day yet")}</span></div>
+<div class="tiles"><div class="tile"><b>${finished?.servers ?? 0}</b><span class="muted">servers, ${esc(yesterday)}</span></div>
 <div class="tile"><b>${finished && finished.servers ? pct(finished.optIn / finished.servers) : "–"}</b><span class="muted">opt-in rate that day</span></div>
 <div class="tile"><b>${stats.optInServers}</b><span class="muted">opted-in servers, ${STATS_DAYS} days</span></div>
 <div class="tile"><b>${today?.servers ?? 0}</b><span class="muted">servers so far today</span></div></div>

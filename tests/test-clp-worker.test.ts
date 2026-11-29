@@ -106,6 +106,7 @@ describe("/releases", () => {
     expect(await stable.text()).toBe("v2.2.0\n");
     expect(await (await call("/releases/latest?channel=prerelease")).text()).toBe("v2.3.0-rc.1\n");
     expect(latestTag([{ tag_name: "v2.3.0", draft: true, prerelease: false }], false)).toBeNull();
+    expect(latestTag([{ tag_name: "v2.3.0-rc.1", draft: false, prerelease: false }, { tag_name: "v2.2.0", draft: false, prerelease: false }], false)).toBe("v2.2.0");
     expect((await setup({ upstream: () => new Response("", { status: 500 }) }).call("/releases/latest")).status).toBe(502);
   });
 
@@ -138,6 +139,26 @@ describe("/releases", () => {
       "/releases/v2.3.0/SHA256SUMS",
     ]) expect((await call(path)).status, path).toBe(404);
     expect(calls.some((c) => c.url.startsWith(GITHUB))).toBe(false);
+  });
+
+  test("a tag older than a full list of 100 is asked of GitHub by name, and the answer cached", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v3.0.${i}`, draft: false, prerelease: false }));
+    const TAGS = "https://api.github.com/repos/7heMech/cloudpanel-addons/releases/tags/";
+    const { call, calls } = setup({
+      upstream: (url) => {
+        if (url.startsWith(GITHUB)) return new Response("sums");
+        if (url === `${TAGS}v2.0.0`) return Response.json({ tag_name: "v2.0.0", draft: false });
+        if (url.startsWith(TAGS)) return new Response("{}", { status: 404 });
+        return Response.json(full);
+      },
+    });
+    expect((await call("/releases/v2.0.0/SHA256SUMS")).status).toBe(200);
+    expect((await call("/check", post(checkRequest("2.0.0", "x64")))).status).toBe(200);
+    expect((await call("/releases/v1.0.0/SHA256SUMS")).status).toBe(404);
+    expect((await call("/check", post(checkRequest("1.0.0", "x64")))).status).toBe(400);
+    expect((await call("/releases/v3.0.50-rc.1/SHA256SUMS")).status).toBe(404);
+    expect(calls.filter((c) => c.url.startsWith(TAGS)).map((c) => c.url)).toEqual([`${TAGS}v2.0.0`, `${TAGS}v1.0.0`]);
+    expect(calls.filter((c) => c.url.startsWith(GITHUB)).map((c) => c.url)).toEqual([`${GITHUB}/v2.0.0/SHA256SUMS`]);
   });
 
   test("GitHub's 404 passes through and errors are never cached", async () => {
@@ -388,5 +409,8 @@ describe("statistics", () => {
     expect(html).toContain("Servers per day");
     expect(html).toContain("25%");
     expect(statsHtml({ ...stats, errors: ["<x>"] })).toContain("&lt;x&gt;");
+    const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
+    expect(quiet).toContain("<b>4</b><span class=\"muted\">servers, 2026-11-27</span>");
+    expect(quiet).toContain("<b>0</b><span class=\"muted\">servers so far today</span>");
   });
 });

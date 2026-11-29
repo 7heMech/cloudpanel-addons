@@ -191,5 +191,6 @@ for (const figure of figures) if (!existsSync(join(shots, figure.file))) throw n
 for (const file of readdirSync(shots)) copyFileSync(join(shots, file), join(out, "img", file));
 copyFileSync(join(repo, "install.sh"), join(out, "install.sh"));
 // The names worker/main.ts bundles: a report may carry only these.
+mkdirSync(join(repo, "dist"), { recursive: true });
 writeFileSync(join(repo, "dist/usage-allowlist.json"), `${JSON.stringify({ addons: [...ADDON_NAMES], actions: countedActions() }, null, 2)}\n`);
 console.log(join(out, "index.html"));

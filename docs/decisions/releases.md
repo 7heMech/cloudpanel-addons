@@ -296,9 +296,9 @@ recreated, but an existing published tag is rejected.
 
 A tag whose version carries a semver pre-release identifier -- anything after a
 hyphen, such as `v1.2.0-rc.1` -- publishes as a GitHub pre-release. GitHub
-treats the newest release that is not one as "latest", and that is the URL the
-documented `curl | bash` bootstrap fetches `install.sh` from, so a tag that says
-it is not finished must not become what a new install receives.
+treats the newest release that is not one as "latest", and that is the release
+`install.sh` installs unless given `--version`, so a tag that says it is not
+finished must not become what a new install receives.
 
 On a box running a release, the update notice and a plain `clp-addons update`
 never look past "latest", so it gets a pre-release only when asked:
@@ -334,9 +334,15 @@ site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
 | `/stats` | The usage dashboard, behind Cloudflare Access. |
 | anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
 
+There is no `/usage` or `/releases.json` route: opt-in usage rides on `/check`,
+and a server that cannot reach GitHub reads `/releases/latest`. The client
+described above still uses both until the daily check (#349) reaches `main`;
+there the landing page answers them, and the update check falls back to GitHub.
+
 `bun run site` copies `install.sh` into `dist/site`, so the Worker serves it
 from the edge as a static asset: cached, with no Worker code run and no Worker
-request counted. It is `main`'s copy, which is the newest release's. Whoever
+request counted. It is `main`'s copy, which can differ from the newest
+release's; either installs GitHub's latest release by default. Whoever
 controls the Cloudflare account can change what `curl | bash` runs, as whoever
 controls the repository can. `README.md` and the landing page show this URL.
 
@@ -344,12 +350,14 @@ controls the repository can. `README.md` and the landing page show this URL.
 download counts stay whole, and use the Worker only when GitHub cannot answer:
 unreachable (GitHub has no IPv6, so an IPv6-only server never reaches it), rate
 limited, or failing. `/releases/latest` answers from the release list `/check`
-reads, with the same drafts left out. `/releases/<tag>/<file>` accepts only a
-tag matching `v1.2.3` or `v1.2.3-rc.4` that the list has as a published,
-non-draft release, and only the asset names a release publishes (`SHA256SUMS`,
-`attestations.jsonl`, `cloudpanel.json`, `install.sh` and the two binaries);
-anything else is a `404` without a request to GitHub, so the route is no open
-proxy. It fetches the file from this repository's release once and keeps it in
+reads, with the same drafts and, for stable, every hyphenated tag left out.
+`/releases/<tag>/<file>` accepts only a tag matching `v1.2.3` or `v1.2.3-rc.4`
+that is a published, non-draft release, and only the asset names a release
+publishes (`SHA256SUMS`, `attestations.jsonl`, `cloudpanel.json`, `install.sh`
+and the two binaries); anything else is a `404` without a request to GitHub, so
+the route is no open proxy. The list holds the newest 100 releases, so when it
+is full, a well-formed tag older than all of them is asked of GitHub by name,
+and the answer kept for an hour. It fetches the file from this repository's release once and keeps it in
 the data center's cache for a year, since a tag's files never change; a GitHub
 `404` passes through and other failures are a `502`, neither cached. Each file
 is stored in the cache and then read back, so a binary streams into the cache
@@ -370,7 +378,8 @@ hash (so a different share each day), or marks it urgent for servers below it.
 The Worker only decides; servers download and verify as above.
 
 **Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
-version must be a published, non-draft release, `channel` `stable` or
+version must be a published, non-draft release, found as for release files,
+and `channel` `stable` or
 `prerelease`, and `arch` `x64` or `arm64`; anything else is a `400` and is not
 counted. In `usage`, addon and action names off the allowlist are dropped rather
 than refused, since a pre-release cut from `dev` can know names `main` does not
