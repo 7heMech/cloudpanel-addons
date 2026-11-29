@@ -723,7 +723,7 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(replace.review!.sites[0]!.problems.join(" ")).toContain("Cloudflare could not be read");
   });
 
-  test("deletion inspects the tracked zone beside the selected one and blocks when the tracked zone is out of reach", async () => {
+  test("deletion inspects the tracked zone beside the selected one and asks for review when no token shows the tracked zone deleted", async () => {
     const env = setup();
     env.cf.zone("example.com", env.account);
     env.cf.zone("other.example", env.account);
@@ -742,11 +742,15 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(both.review!.blocked).toBe(true);
     expect(both.review!.sites[0]!.problems.join(" ")).toContain("exist in more than one zone (sub.example.com, example.com)");
 
-    // The token stops listing the tracked zone: no match is not the same as no rule.
+    // The token stops listing the tracked zone and cannot read its own policies: the delete review says so.
     env.cf.zones = env.cf.zones.filter((zone) => zone.name !== "other.example");
-    const gone = await env.act("delete-redirect", { source: "go.other.example" });
-    expect(gone.review!.blocked).toBe(true);
-    expect(gone.review!.sites[0]!.problems.join(" ")).toContain("other.example, where the Cloudflare rule for go.other.example was last seen, is not reachable");
+    const unlisted = await env.act("delete-redirect", { source: "go.other.example" });
+    expect(unlisted.review!.blocked).toBe(false);
+    expect(unlisted.review!.sites[0]!.changes).toContainEqual(expect.objectContaining({
+      action: "note", detail: expect.stringContaining("No Cloudflare connection lists other.example any more"),
+    }));
+    const deleted = await env.confirmed(unlisted);
+    expect(deleted.redirects.map((redirect) => redirect.source)).toEqual(["go.sub.example.com"]);
   });
 
   test("keeps tracking the zone that holds a redirect's rule when a read-only check selects a new child zone", async () => {
@@ -860,6 +864,96 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(env.standIns.calls).toEqual(["create narrowed.example"]);
     await env.act("check");
     expect((await env.act("list")).redirects[0]!.plan!.held).toBeUndefined();
+  });
+
+  test("forgets a deleted zone once every connection is read and a token that reaches it lists it no more", async () => {
+    const env = setup();
+    env.cf.token(TOKEN, {
+      owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(),
+      policies: [policy(["DNS Write", "Single Redirect Write", "Zone Read", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" })],
+    });
+    const deleted = ["moved.example", "replaced.example", "removed.example"];
+    for (const name of [...deleted, "kept.example"]) env.cf.zone(name, env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    for (const name of [...deleted, "kept.example"]) await env.confirmed(await env.act("save-redirect", found(name, "https://example.net")));
+    const tracked = (source: string) => JSON.parse(readFileSync(join(env.paths.stateDir, "status.json"), "utf8")).redirectRules?.[source];
+    expect(tracked("moved.example")).toEqual([expect.objectContaining({ zoneName: "moved.example", accountId: env.account })]);
+
+    env.cf.zones = env.cf.zones.filter((zone) => !deleted.includes(zone.name));
+    const checked = await env.act("check");
+    for (const name of deleted) expect(tracked(name)).toBeUndefined();
+    expect(tracked("kept.example")).toHaveLength(1);
+    expect(checked.log).toContainEqual(expect.objectContaining({
+      zone: "moved.example", detail: "Cloudflare zone moved.example no longer exists; its rule is gone with it",
+    }));
+    const plan = (source: string) => checked.redirects.find((redirect) => redirect.source === source)!.plan!;
+    expect(plan("kept.example")).toMatchObject({ zone: { name: "kept.example" }, problems: [], changes: [] });
+    expect(plan("moved.example")).toMatchObject({ held: true, problems: [], zone: null });
+    expect(plan("moved.example").changes).toContainEqual(expect.objectContaining({ action: "create", subject: "Stand-in site", waits: true }));
+    expect(env.standIns.calls).toEqual([]);
+
+    await env.confirmed(await env.act("review-redirect", { source: "moved.example" }));
+    expect(env.standIns.calls).toEqual(["create moved.example"]);
+
+    env.sites.push({ id: 60, domain: "replaced.example", user: "replaced", selfSigned: false });
+    expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: ["replaced.example"], waiting: [], blocked: [] });
+
+    const removal = await env.act("delete-redirect", { source: "removed.example" });
+    expect(removal.review!.blocked).toBe(false);
+    const left = await env.confirmed(removal);
+    expect(left.redirects.map((redirect) => redirect.source).sort()).toEqual(["kept.example", "moved.example"]);
+    expect(env.redirectRules("kept.example")).toHaveLength(1);
+  });
+
+  test("keeps tracking a zone no connection lists while another connection cannot be read", async () => {
+    const env = setup();
+    const allZones = { "com.cloudflare.api.account.zone.*": "*" };
+    const groups = ["DNS Write", "Single Redirect Write", "Zone Read", "API Tokens Read"];
+    const account2 = env.cf.account("Second Account");
+    env.cf.token(TOKEN, { owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(), policies: [policy(groups, allZones)] });
+    env.cf.token(TOKEN_TWO, { owner: "user", accounts: [account2], zoneEdit: true, id: hexId(), policies: [policy(groups, allZones)] });
+    env.cf.zone("vanished.example", env.account);
+    await env.act("save-connection", { token: TOKEN, label: "First" });
+    await env.act("save-connection", { token: TOKEN_TWO, label: "Second" });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("vanished.example", "https://example.net")));
+    const tracked = () => JSON.parse(readFileSync(join(env.paths.stateDir, "status.json"), "utf8")).redirectRules?.["vanished.example"];
+
+    env.cf.zones = env.cf.zones.filter((zone) => zone.name !== "vanished.example");
+    env.cf.tokens.get(TOKEN_TWO)!.status = "disabled";
+    await env.act("check");
+    expect(tracked()).toHaveLength(1);
+    const blocked = await env.act("delete-redirect", { source: "vanished.example" });
+    expect(blocked.review!.blocked).toBe(true);
+    expect(blocked.review!.sites[0]!.problems.join(" ")).toContain("Cloudflare could not be read");
+
+    env.cf.tokens.get(TOKEN_TWO)!.status = "active";
+    await env.act("check");
+    expect(tracked()).toBeUndefined();
+  });
+
+  test("keeps blocking a zone a narrowed token no longer reaches", async () => {
+    const env = setup();
+    const keep = env.cf.zone("keep.example", env.account);
+    const narrowed = env.cf.zone("narrowed.example", env.account);
+    const groups = ["DNS Write", "Single Redirect Write", "Zone Read", "API Tokens Read"];
+    const zones = (...ids: string[]) => Object.fromEntries(ids.map((id) => [`com.cloudflare.api.account.zone.${id}`, "*"]));
+    env.cf.token(TOKEN, { owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(), policies: [policy(groups, zones(keep.id, narrowed.id))] });
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("narrowed.example", "https://example.net")));
+    const tracked = () => JSON.parse(readFileSync(join(env.paths.stateDir, "status.json"), "utf8")).redirectRules?.["narrowed.example"];
+
+    env.cf.tokens.get(TOKEN)!.policies = [policy(groups, zones(keep.id))];
+    env.cf.zones = env.cf.zones.filter((zone) => zone.id !== narrowed.id);
+    await env.act("check");
+    expect(tracked()).toHaveLength(1);
+    const blocked = await env.act("delete-redirect", { source: "narrowed.example" });
+    expect(blocked.review!.blocked).toBe(true);
+    expect(blocked.review!.sites[0]!.problems.join(" ")).toContain("narrowed.example, where the Cloudflare rule for narrowed.example was last seen, is not reachable");
+    env.sites.push({ id: 61, domain: "narrowed.example", user: "narrowed", selfSigned: false });
+    expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: [], waiting: [], blocked: ["narrowed.example"] });
   });
 
   test("standInBody renders all redirect combinations and custom hosts", () => {
@@ -1187,7 +1281,7 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(env.redirectRules("swap.example")).toEqual([]);
   });
 
-  test("a site at a host only the tracked rule's zone covers still replaces the redirect, blocked until that zone is reachable", async () => {
+  test("a site at a host only the tracked rule's zone covers still replaces the redirect, held while no token shows that zone deleted", async () => {
     const env = setup();
     env.cf.zone("example.com", env.account);
     env.cf.zone("sub.example.com", env.account);
@@ -1202,7 +1296,9 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: [], waiting: [], blocked: ["sub.example.com"] });
     const plan = (await env.act("list")).redirects[0]!.plan!;
     expect(plan.replacedBy).toBe("www.sub.example.com");
-    expect(plan.problems.join(" ")).toContain("sub.example.com, where the Cloudflare rule for sub.example.com was last seen, is not reachable");
+    expect(plan.held).toBe(true);
+    expect(plan.problems).toEqual([]);
+    expect(plan.changes).toContainEqual(expect.objectContaining({ action: "note", detail: expect.stringContaining("No Cloudflare connection lists sub.example.com") }));
     expect(env.redirectRules("example.com")).toEqual([]);
   });
 
