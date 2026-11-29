@@ -121,7 +121,7 @@ that carries the new one. An update removes the GitHub CLI earlier releases
 kept in `/usr/local/libexec/clp-addons/gh`.
 
 Updates have a second trust root for when GitHub is gone. The maintainer's
-Ed25519 key, held in Bitwarden and used only through its SSH agent, signs
+Ed25519 key, kept offline and used only through an SSH agent, signs
 `SHA256SUMS` as an OpenSSH SSHSIG in the namespace `clp-addons-release`; the
 signature is the release asset `SHA256SUMS.sig`. The binary embeds the trusted
 public keys in `lib/release-keys.ts`, a list so a key can be rotated. The
@@ -150,7 +150,7 @@ the installed version, and removing a key protects only boxes updated past it.
 There is no signed "latest" pointer, so a hostile mirror can withhold newer
 releases. That is accepted, since `clp-addons update` asks GitHub first.
 
-The key can push code to every box, which is why it stays in Bitwarden and is
+The key can push code to every box, which is why it stays offline and is
 never exported. GitHub provenance remains the normal path. The release workflow
 does not sign; the maintainer signs afterwards and uploads the signature
 (`docs/release-without-github.md`). `--skip-attestation` skips both roots.
