@@ -20,7 +20,7 @@ interface FakeServer {
   ipv4Type?: string;
   ipv4DestinationIp?: string | null;
   disabled?: boolean;
-  firewall: { copied: number[]; user: number[]; active: boolean };
+  firewall: { copied: number[]; user: number[]; active: boolean; dropsByDefault?: boolean };
 }
 
 export class FakeNetcup {
@@ -130,7 +130,7 @@ export class FakeNetcup {
   private firewallOf(server: FakeServer): NetcupFirewall {
     const byId = (id: number) => structuredClone(this.policies.find((policy) => policy.id === id)!);
     const user = server.firewall.user.map(byId);
-    const drops = user.some((policy) => (policy.rules ?? []).some((rule) => rule.direction === "INGRESS"));
+    const drops = server.firewall.dropsByDefault || user.some((policy) => (policy.rules ?? []).some((rule) => rule.direction === "INGRESS"));
     return {
       copiedPolicies: server.firewall.copied.map(byId), userPolicies: user,
       ingressImplicitRule: drops ? "DROP_ALL" : "ACCEPT_ALL", egressImplicitRule: "ACCEPT_ALL", active: server.firewall.active,

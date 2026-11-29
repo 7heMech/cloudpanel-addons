@@ -374,10 +374,13 @@ describe("safeguards", () => {
   test("on a server with no inbound rules yet, the review names what closes, the UDP replies, and asks for the server's name", async () => {
     const fake = new FakeNetcup();
     const server = await connected(fake);
+    server.options.run = (command) => command === "ss"
+      ? { ok: true, stdout: `LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=1003,fd=3))\n`, stderr: "" }
+      : { ok: false, stdout: "", stderr: "" };
     const first = await setNetcupRole("web", true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.text).toBe("netcup will drop every connection to ports 80 and 443 that does not come from Cloudflare. Every site resolves to Cloudflare. Port 8443 stays open to anyone through clp-addons-open-panel.");
-    expect(first.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP"]);
+    expect(first.review.text).toBe("netcup will drop every connection to ports 80 and 443 that does not come from Cloudflare. Every site resolves to Cloudflare. HTTP/3 straight to this server (UDP 443) stops too; Cloudflare reaches the sites over TCP. Port 8443 stays open to anyone through clp-addons-open-panel. What CloudPanel's Firewall page opens stays open through clp-addons-rules-512345.");
+    expect(first.review.closes).toEqual(["SSH on port 2222: site users can no longer connect over SFTP"]);
     expect(first.review.warnings[0]).toStartWith("netcup tracks only TCP connections");
     expect(first.review.warnings[1]).toBe("No policy on this server has inbound rules yet, so netcup also closes every port the addon's policies do not open:");
     expect(first.review.wayBack).toBe("netcup's SCP console still gives a root shell.");
@@ -388,11 +391,15 @@ describe("safeguards", () => {
     expect(fake.writes()).toEqual([]);
 
     await turn(server, "web", true);
-    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel"]);
+    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-512345"]);
     expect(fake.writes().filter((call) => call.method === "PUT" && call.path.endsWith("/firewall"))).toHaveLength(1);
+    const mirror = fake.named("clp-addons-rules-512345")[0]!;
+    expect(mirror.description).toBe("Managed by clp-addons; CloudPanel's Firewall rules of this server");
+    expect(mirror.rules).toEqual([{ description: "CloudPanel's Firewall page, kept current by clp-addons", direction: "INGRESS", protocol: "TCP", action: "ACCEPT", destinationPorts: "22", sources: [] }]);
     const view = await netcupView(server.options);
     expect(view.state === "connected" && view.roles.web).toEqual({ on: true, firewall: "clp-addons-cloudflare-web", open: null, current: true, stillOpen: [] });
-    expect(view.state === "connected" && view.sshClosed).toEqual([22]);
+    expect(view.state === "connected" && view.sshClosed).toEqual([2222]);
+    expect(view.state === "connected" && view.rules).toEqual({ name: "clp-addons-rules-512345", current: true });
     expect(view.state === "connected" && view.others).toEqual(["netcup Mail block"]);
     expect(netcupSetupState(server.options).seen).toEqual({ web: true, panel: false });
   });
@@ -942,7 +949,10 @@ describe("review fixes", () => {
     writeFileSync(join(server.dir, "clp_custom_domain"), "panel.example.com\n");
     writeFileSync(join(server.dir, "custom-domain.conf"), "server {}\n");
     server.options.resolve = async () => ["104.16.1.1", "2606:4700::1"];
-    // Turning web on without an SSH policy closes SSH now.
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("DELETE FROM firewall_rule WHERE port_range = '22'").run();
+    db.close();
+    // Turning web on without an SSH policy or rule closes SSH now.
     await turn(server, "web", true);
     // Turning panel on sees no new SSH closure, yet SSH remains blocked.
     const panelReview = await setNetcupRole("panel", true, undefined, server.options);
@@ -1279,26 +1289,113 @@ describe("review fixes", () => {
     const withMailBlock = new FakeNetcup();
     const boxWithMail = await connected(withMailBlock);
     const db1 = new Database(join(boxWithMail.dir, "panel.db"));
-    db1.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', '0.0.0.0/0')").run();
-    db1.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', '::/0')").run();
+    // A source the policy for CloudPanel's rules cannot hold, so 25 is not kept open.
+    db1.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', 'mail-relay')").run();
     db1.close();
     const reviewWithMail = await setNetcupRole("web", true, undefined, boxWithMail.options);
     if (!("review" in reviewWithMail)) throw new Error("expected a review");
-    expect(reviewWithMail.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP"]);
+    expect(reviewWithMail.review.closes).toEqual([]);
 
     const noCopied = new FakeNetcup();
     noCopied.servers[0]!.firewall.copied = [];
     const boxNoCopied = await connected(noCopied);
     const db2 = new Database(join(boxNoCopied.dir, "panel.db"));
-    db2.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', '0.0.0.0/0')").run();
-    db2.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', '::/0')").run();
+    db2.query("INSERT INTO firewall_rule (port_range, source) VALUES ('25', 'mail-relay')").run();
     db2.close();
     const reviewNoCopied = await setNetcupRole("web", true, undefined, boxNoCopied.options);
     if (!("review" in reviewNoCopied)) throw new Error("expected a review");
     expect(reviewNoCopied.review.closes).toEqual([
-      "SSH on port 22: site users can no longer connect over SFTP",
       "TCP 25, opened on CloudPanel's Firewall page",
     ]);
+  });
+});
+
+describe("the policy for CloudPanel's rules", () => {
+  const MIRROR = `clp-addons-rules-${SERVER}`;
+  const mirrorOf = (fake: FakeNetcup) => fake.named(MIRROR)[0];
+
+  test("holds inbound accepts only, by protocol and family, and follows changes on CloudPanel's Firewall page", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, "web", true);
+    expect(await syncNetcup("rules", server.options)).toBeNull();
+    const writes = fake.writes().length;
+    expect(await syncNetcup("rules", server.options)).toBeNull();
+
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('51820', '0.0.0.0/0'), ('21', '203.0.113.7')").run();
+    db.close();
+    writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "51820 0.0.0.0/0": "udp" } }), { mode: 0o600 });
+    expect(fake.writes()).toHaveLength(writes);
+    expect(await syncNetcup("rules", server.options)).toBe(`netcup policy ${MIRROR} set to CloudPanel's Firewall rules`);
+    expect(mirrorOf(fake)!.rules!.map((rule) => [rule.direction, rule.protocol, rule.destinationPorts, rule.sourcePorts ?? null, (rule.sources ?? []).join(",")])).toEqual([
+      ["INGRESS", "TCP", "21", null, "203.0.113.7/32"],
+      ["INGRESS", "TCP", "22", null, ""],
+      ["INGRESS", "UDP", "51820", null, "0.0.0.0/0"],
+    ]);
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+  });
+
+  test("is not added beside a policy of the operator's with inbound rules", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, "web", true);
+    expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web"]);
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    expect(mirrorOf(fake)).toBeUndefined();
+  });
+
+  test("comes off with the last switch in the same write, and stays in the account for next time", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, "web", true);
+    const id = mirrorOf(fake)!.id;
+    const off = await setNetcupRole("web", false, undefined, server.options);
+    expect("review" in off && off.review.text).toContain(`clp-addons-open-panel and ${MIRROR} come off too.`);
+    const writes = fake.writes().length;
+    await turn(server, "web", false);
+    expect(fake.userPolicies()).toEqual([]);
+    expect(fake.writes().slice(writes).map((call) => call.method)).toEqual(["PUT"]);
+    await turn(server, "web", true);
+    expect(mirrorOf(fake)!.id).toBe(id);
+    expect(fake.named(MIRROR)).toHaveLength(1);
+  });
+
+  test("repair puts it on beside a switch turned on before it existed, and takes it off once no switch is on", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons; Cloudflare's list of ${Math.floor(Date.now() / 1000)}`);
+    const server = await connected(fake);
+    expect(await syncNetcup("repair", server.options)).toContain(`netcup policy ${MIRROR} put on this server for CloudPanel's Firewall rules`);
+    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", MIRROR]);
+    // Taken off in SCP: alone, it would close the sites to everyone.
+    fake.servers[0]!.firewall.user = [mirrorOf(fake)!.id] as never;
+    expect(await syncNetcup("repair", server.options)).toContain(`netcup policy ${MIRROR} taken off with the last of the addon's policies`);
+    expect(fake.userPolicies()).toEqual([]);
+  });
+
+  test("repair and the ufw watcher leave it off where netcup drops by default and the review showed none", async () => {
+    const fake = new FakeNetcup();
+    fake.servers[0]!.firewall.dropsByDefault = true;
+    const server = await connected(fake);
+    const review = await setNetcupRole("web", true, undefined, server.options);
+    expect("review" in review && review.review.text).not.toContain("CloudPanel's Firewall page opens");
+    await turn(server, "web", true);
+    expect(mirrorOf(fake)).toBeUndefined();
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    expect(mirrorOf(fake)).toBeUndefined();
+    writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "22 0.0.0.0/0": "tcp" } }), { mode: 0o600 });
+    await syncNetcup("rules", server.options);
+    expect(mirrorOf(fake)).toBeUndefined();
+  });
+
+  test("a policy with its name but not the addon's mark refuses the switch", async () => {
+    const fake = new FakeNetcup();
+    const theirs = fake.policy(MIRROR, [ssh("1-65535")]);
+    const server = await connected(fake);
+    expect(await refusal(turn(server, "web", true))).toContain(`A policy named ${MIRROR} already exists in this netcup account without "Managed by clp-addons"`);
+    expect(fake.userPolicies()).toEqual([]);
+    expect(theirs.rules).toEqual([ssh("1-65535")]);
   });
 });
 
@@ -1376,13 +1473,12 @@ describe("what a set of policies lets through", () => {
   test("closing ports from separate Firewall page rules are listed apart, not merged into one range", async () => {
     const server = await connected(new FakeNetcup());
     const db = new Database(join(server.dir, "panel.db"));
-    for (const port of ["3000", "3001"]) {
-      for (const source of ["0.0.0.0/0", "::/0"]) db.query("INSERT INTO firewall_rule (port_range, source) VALUES (?, ?)").run(port, source);
-    }
+    // Sources no policy can hold, so nothing keeps these open.
+    for (const port of ["3000", "3001"]) db.query("INSERT INTO firewall_rule (port_range, source) VALUES (?, ?)").run(port, "office");
     db.close();
     const review = await setNetcupRole("web", true, undefined, server.options);
     if (!("review" in review)) throw new Error("expected a review");
-    expect(review.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP", "TCP 3000 and 3001, opened on CloudPanel's Firewall page"]);
+    expect(review.review.closes).toEqual(["TCP 3000 and 3001, opened on CloudPanel's Firewall page"]);
   });
 
   test("a sign-in whose state and token restore both fail leaves no netcup.json beside the revoked new token", async () => {

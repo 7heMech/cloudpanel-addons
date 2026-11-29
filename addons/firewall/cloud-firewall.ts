@@ -1,14 +1,16 @@
 /**
  * What the provider firewalls in front of this server share, whichever
  * provider holds it: Cloudflare's list as rules, the two roles and their ports,
- * what a set of firewalls lets through, which open-to-anyone firewalls a change
- * needs, the review a switch shows, and what the Setup checklist keeps. Each
+ * CloudPanel's own Firewall rules as rules, what a set of firewalls lets
+ * through, which open-to-anyone firewalls a change needs and whether the one
+ * for CloudPanel's rules is, the review a switch shows, and what the Setup
+ * checklist keeps. Each
  * provider maps its own firewalls to `Guard`s and carries out the plan through
  * its API. See "Provider firewalls" in docs/decisions/firewall.md.
  */
 import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { failAction } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
@@ -17,7 +19,7 @@ import { withPanelDb } from "../../lib/panel-db";
 import { readState, writeState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { trustedText } from "../../lib/trusted-file";
-import { ipv4, ipv6, panelRulePorts } from "./protocols";
+import { ipv4, ipv6, panelRulePorts, type PanelRulePorts } from "./protocols";
 
 export type CloudRole = "web" | "panel";
 /** `name` lets only Cloudflare reach the ports; `open` lets anyone, for while the switch is off. */
@@ -30,6 +32,9 @@ export type Access = "cloudflare" | "open";
 export const RULE_DESCRIPTION = "Cloudflare, kept current by clp-addons";
 export const OPEN_DESCRIPTION = "Anyone, kept by clp-addons";
 export const ANYONE = ["0.0.0.0/0", "::/0"];
+export const RULES_DESCRIPTION = "CloudPanel's Firewall page, kept current by clp-addons";
+/** The addon's firewall that keeps CloudPanel's own rules open: one per server, since each server has its own rules. */
+export const rulesName = (serverId: number) => `clp-addons-rules-${serverId}`;
 const MAX_RANGES_BYTES = 64 * 1024;
 
 // --- Address ranges ---------------------------------------------------------
@@ -154,6 +159,79 @@ export function readCloudflareRangesFrom(source: RangesSource, unchanged: string
  */
 export function mayRewriteAt(written: number, refreshedAt: number, now = Date.now()): boolean {
   return !Number.isFinite(written) || written <= refreshedAt || written > now / 1000 + 86_400;
+}
+
+// --- CloudPanel's own rules -------------------------------------------------
+
+/** One rule of the firewall for CloudPanel's own rules: `port` is a port or `from-to`, `sources` canonical and sorted. */
+export interface ServerRule { protocol: "tcp" | "udp"; port: string; sources: string[] }
+
+export interface PanelRules { rows: PanelRulePorts[]; hash: string }
+
+/** CloudPanel's Firewall rules with the protocol Firewall keeps for each; throws when they cannot be read. */
+export function readPanelRules(paths: { protocolsFile: string; panelDb: string; rootUid: number }): PanelRules {
+  let rows: PanelRulePorts[];
+  try {
+    rows = panelRulePorts({ paths: { stateFile: paths.protocolsFile, panelDb: paths.panelDb, rootUid: paths.rootUid } });
+  } catch (error) {
+    throw new Error(`CloudPanel's Firewall rules could not be read: ${errorMessage(error)}`);
+  }
+  const sorted = rows.map((row) => JSON.stringify([row.portRange, row.source, row.protocols])).sort();
+  return { rows, hash: createHash("sha256").update(sorted.join("\n")).digest("hex") };
+}
+
+/** The TCP ports the role firewalls govern, which the firewall for CloudPanel's rules leaves to them. */
+const ROLE_PORTS = ROLES.flatMap((role) => CLOUD_ROLES[role].ports);
+
+function cutPorts(from: number, to: number, holes: number[]): [number, number][] {
+  const parts: [number, number][] = [];
+  let start = from;
+  for (const hole of [...holes].sort((a, b) => a - b)) {
+    if (hole < start || hole > to) continue;
+    if (hole > start) parts.push([start, hole - 1]);
+    start = hole + 1;
+  }
+  if (start <= to) parts.push([start, to]);
+  return parts;
+}
+
+/**
+ * The rules of the firewall that keeps CloudPanel's own rules open: each rule's
+ * ports, protocol and source, less TCP 80, 443 and 8443, which the role
+ * firewalls govern. CloudPanel also opens UDP 443 to anyone for HTTP/3; that
+ * stays open unless the sites answer only Cloudflare, which never reaches a
+ * server over HTTP/3, so it would only let everyone else past Cloudflare. UDP
+ * 443 from a limited source stays either way: it lets no one else past. A
+ * rule whose source is not an address or a range is left out; the review
+ * names its port if that closes.
+ */
+export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean): ServerRule[] {
+  const groups = new Map<string, { protocol: "tcp" | "udp"; from: number; to: number; sources: Cidr[] }>();
+  const add = (protocol: "tcp" | "udp", from: number, to: number, source: Cidr) => {
+    const holes = protocol === "tcp" ? ROLE_PORTS : webCloudflare && source.prefix === 0 ? [443] : [];
+    for (const [start, end] of cutPorts(from, to, holes)) {
+      const key = `${protocol} ${start} ${end}`;
+      const group = groups.get(key) ?? { protocol, from: start, to: end, sources: [] };
+      group.sources.push(source);
+      groups.set(key, group);
+    }
+  };
+  for (const row of rows) {
+    const source = parseCidr(row.source);
+    const [from = 0, to = from] = row.portRange.split("-").map(Number);
+    if (!source) continue;
+    for (const protocol of row.protocols) add(protocol, from, to, source);
+  }
+  if (!webCloudflare) for (const anyone of ANYONE) add("udp", 443, 443, parseCidr(anyone)!);
+  return [...groups.values()]
+    .sort((a, b) => a.protocol.localeCompare(b.protocol) || a.from - b.from || a.to - b.to)
+    .map((group) => ({
+      protocol: group.protocol,
+      port: group.from === group.to ? String(group.from) : `${group.from}-${group.to}`,
+      // A source another source of the rule already holds adds nothing.
+      sources: sortRanges(group.sources.filter((source, index) => !group.sources.some((other, at) =>
+        other !== source && contains(other, source) && (other.prefix < source.prefix || at < index)))),
+    }));
 }
 
 // --- What a set of firewalls lets through -----------------------------------
@@ -443,6 +521,10 @@ export interface HostPaths {
   customDomainVhost: string;
   /** CloudPanel's Firewall page protocols, for the ports a change would close. */
   protocolsFile: string;
+  /** ProFTPD's configuration, for its passive ports. */
+  proftpdDir: string;
+  /** ufw's configuration and rules, for whether it lets ProFTPD's ports in. */
+  ufwDir: string;
   /** Present while the Terminal addon is enabled, which the page then offers as the way to a shell. */
   terminalConfig: string;
   rootUid: number;
@@ -477,21 +559,94 @@ function customDomain(paths: HostPaths): string | undefined {
   return panelCustomDomain([paths.rootUid, paths.panelUid ?? panelUserUid() ?? paths.rootUid], paths.customDomain, paths.customDomainVhost);
 }
 
-interface Watched { protocol: "tcp" | "udp"; from: number; to: number; ssh: boolean }
+/** A port range a review checks, for the address families (`true` for IPv6) that reach it now. */
+interface Watched { protocol: "tcp" | "udp"; from: number; to: number; kind: "ssh" | "ftp" | "rule"; families: boolean[] }
 
-/** The ports sshd listens on and those CloudPanel's Firewall page opens; `unread` when the page's rules could not be read. */
+/** The port ProFTPD listens on and its passive range, while it runs; nothing when it does not. */
+export function ftpPorts(run: (command: string, args: string[]) => CommandResult, proftpdDir: string, rootUid = 0): [number, number][] {
+  const ss = run("ss", ["-Htlnp"]);
+  if (!ss.ok) return [];
+  const ports = new Set<number>();
+  for (const line of ss.stdout.split("\n")) {
+    if (!/\("proftpd",pid=/.test(line)) continue;
+    const port = Number(/:(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1]);
+    if (port > 0 && port < 65536) ports.add(port);
+  }
+  if (!ports.size) return [];
+  const found: [number, number][] = [...ports].map((port) => [port, port]);
+  let files: string[] = [`${proftpdDir}/proftpd.conf`];
+  try { files = [...files, ...readdirSync(`${proftpdDir}/conf.d`).filter((name) => name.endsWith(".conf")).map((name) => `${proftpdDir}/conf.d/${name}`)]; } catch { /* none */ }
+  for (const file of files) {
+    const text = trustedText(file, rootUid) ?? "";
+    for (const match of text.matchAll(/^[ \t]*PassivePorts[ \t]+(\d{1,5})[ \t]+(\d{1,5})[ \t]*$/gim)) {
+      const from = Number(match[1]), to = Number(match[2]);
+      if (from >= 1 && from <= to && to <= 65535) found.push([from, to]);
+    }
+  }
+  return found;
+}
+
+/** The TCP ports ufw lets in from somewhere: every port while ufw is not enabled, or its files cannot be read. */
+export function ufwTcpPorts(ufwDir: string): [number, number][] {
+  const all: [number, number][] = [[1, 65535]];
+  let conf: string;
+  try { conf = readFileSync(`${ufwDir}/ufw.conf`, "utf8"); } catch { return all; }
+  if (!/^\s*ENABLED\s*=\s*yes\s*$/m.test(conf)) return all;
+  const ranges: [number, number][] = [];
+  for (const file of ["user.rules", "user6.rules"]) {
+    let text = "";
+    try { text = readFileSync(`${ufwDir}/${file}`, "utf8"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return all;
+    }
+    for (const line of text.split("\n")) {
+      const [action, proto, port, , , , direction] = /^### tuple ### (.*)$/.exec(line.trim())?.[1]!.split(" ") ?? [];
+      if (action !== "allow" || (proto !== "tcp" && proto !== "any") || direction !== "in" || !port) continue;
+      if (port === "any") return all;
+      for (const part of port.split(",")) {
+        const [from = 0, to = from] = part.split(":").map(Number);
+        if (from >= 1 && from <= to && to <= 65535) ranges.push([from, to]);
+      }
+    }
+  }
+  return ranges;
+}
+
+/**
+ * The ports sshd listens on, ProFTPD's where ufw lets them in, and those
+ * CloudPanel's Firewall page opens; `unread` when the page's rules could not
+ * be read.
+ */
 function watchedPorts(paths: HostPaths, options: HostOptions): { list: Watched[]; unread: boolean } {
-  const list: Watched[] = sshPortsOr22(options.run).map((port) => ({ protocol: "tcp", from: port, to: port, ssh: true }));
-  let rules: ReturnType<typeof panelRulePorts>;
+  const both = [false, true];
+  const list: Watched[] = sshPortsOr22(options.run).map((port) => ({ protocol: "tcp", from: port, to: port, kind: "ssh", families: both }));
+  const covered = (protocol: string, from: number, to: number, v6: boolean) =>
+    list.some((item) => item.protocol === protocol && item.from <= from && to <= item.to && item.families.includes(v6));
+  const ftp = ftpPorts(options.run ?? ((command, args) => runCommand(command, args, 10_000)), paths.proftpdDir, paths.rootUid);
+  if (ftp.length) {
+    const open = ufwTcpPorts(paths.ufwDir);
+    for (const [from, to] of ftp) {
+      for (const [start, end] of open) {
+        const a = Math.max(from, start), b = Math.min(to, end);
+        if (a <= b && !covered("tcp", a, b, false)) list.push({ protocol: "tcp", from: a, to: b, kind: "ftp", families: both });
+      }
+    }
+  }
+  let rules: PanelRulePorts[];
   try {
-    rules = panelRulePorts({ paths: { stateFile: paths.protocolsFile, panelDb: paths.panelDb, rootUid: paths.rootUid } });
+    rules = readPanelRules(paths).rows;
   } catch {
     return { list, unread: true };
   }
   for (const rule of rules) {
     const [from = 0, to = from] = rule.portRange.split("-").map(Number);
+    // ufw opens a rule only for its source's family; one that cannot be read is checked for both.
+    const source = parseCidr(rule.source);
     for (const protocol of rule.protocols) {
-      if (!list.some((item) => item.protocol === protocol && item.from <= from && to <= item.to)) list.push({ protocol, from, to, ssh: false });
+      const families = (source ? [source.v6] : both).filter((v6) => !covered(protocol, from, to, v6));
+      if (!families.length) continue;
+      const same = list.find((item) => item.kind === "rule" && item.protocol === protocol && item.from === from && item.to === to);
+      if (same) same.families = both.filter((v6) => same.families.includes(v6) || families.includes(v6));
+      else list.push({ protocol, from, to, kind: "rule", families });
     }
   }
   return { list, unread: false };
@@ -514,6 +669,10 @@ export interface PlanContext<F> {
   fallsOpenAfter: (after: F[]) => boolean;
   /** One of the addon's firewalls as it will be, for checking a change before it exists. */
   standIn: (role: CloudRole, access: Access) => F;
+  /** The addon's firewall for CloudPanel's own rules, while it is on this server. */
+  rules: F | null;
+  /** It as it will be, by whether the sites answer only Cloudflare; null while CloudPanel's rules cannot be read. */
+  rulesStandIn: (webCloudflare: boolean) => F | null;
 }
 
 export interface Plan<F> {
@@ -521,9 +680,14 @@ export interface Plan<F> {
   cloudflare: Set<CloudRole>;
   /** The roles whose open firewall is on this server afterwards. */
   open: Set<CloudRole>;
+  /** The firewall for CloudPanel's own rules on this server afterwards, as it will be. */
+  rules: F | null;
   /** Every firewall on this server afterwards, the operator's first. */
   after: F[];
 }
+
+/** Whether the firewall for CloudPanel's own rules belongs beside a role firewall: it is there, or nothing of the operator's would otherwise make the provider drop by default. */
+export const rulesWanted = (present: boolean, othersLeaveOpen: boolean): boolean => present || othersLeaveOpen;
 
 /**
  * The addon's firewalls on this server once `role` is switched. A role whose
@@ -531,7 +695,9 @@ export interface Plan<F> {
  * its ports and they would otherwise close: when nothing closed them before,
  * while its Cloudflare firewall comes off, or while the open one is already
  * there. A port another firewall closed on purpose stays closed. When nothing
- * left would close a port, nothing of the addon's stays.
+ * left would close a port, nothing of the addon's stays. While any of the
+ * role firewalls stays, so does the one for CloudPanel's own rules, added
+ * when nothing of the operator's makes the provider drop by default.
  */
 export function planFor<F>(ctx: PlanContext<F>, role: CloudRole, enabled: boolean): Plan<F> {
   const cloudflare = new Set(ROLES.filter((each) => each === role ? enabled : ctx.cloudflare[each] !== null));
@@ -549,8 +715,11 @@ export function planFor<F>(ctx: PlanContext<F>, role: CloudRole, enabled: boolea
       if (needed && (ctx.open[each] || reachableNow)) open.add(each);
     }
   }
-  const after = [...base, ...[...open].map((each) => ctx.open[each] ?? ctx.standIn(each, "open"))];
-  return { cloudflare, open, after };
+  const wanted = cloudflare.size + open.size > 0 && rulesWanted(ctx.rules !== null, ctx.fallsOpenAfter(ctx.others));
+  // CloudPanel's rules that cannot be read leave the firewall as it is.
+  const rules = wanted ? ctx.rulesStandIn(cloudflare.has("web")) ?? ctx.rules : null;
+  const after = [...base, ...[...open].map((each) => ctx.open[each] ?? ctx.standIn(each, "open")), ...(rules ? [rules] : [])];
+  return { cloudflare, open, rules, after };
 }
 
 // --- The review -------------------------------------------------------------
@@ -608,14 +777,14 @@ function closingLines<F>(ctx: PlanContext<F>, plan: Plan<F>, watched: Watched[])
   for (const item of watched) {
     const start = closing.length;
     for (const [from, to] of portSlices(item.from, item.to, rangesOf(both, item.protocol, (rule) => rule.port))) {
-      const lost = [false, true].filter((v6) => lostOn(before, ctx.fallsOpenNow, after, afterOpen, item.protocol, from, v6));
+      const lost = item.families.filter((v6) => lostOn(before, ctx.fallsOpenNow, after, afterOpen, item.protocol, from, v6));
       if (!lost.length) continue;
       const only = lost.length === 1 ? (lost[0] ? " over IPv6" : " over IPv4") : "";
       const prev = closing.length > start ? closing.at(-1) : undefined;
       if (prev && prev.only === only && prev.to + 1 === from) {
         prev.to = to;
       } else {
-        closing.push({ protocol: item.protocol, from, to, ssh: item.ssh, only });
+        closing.push({ ...item, from, to, only });
       }
     }
   }
@@ -623,10 +792,12 @@ function closingLines<F>(ctx: PlanContext<F>, plan: Plan<F>, watched: Watched[])
     const names = items.map((item) => `${item.from === item.to ? item.from : `${item.from}-${item.to}`}${item.only}`);
     return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   };
-  const ssh = closing.filter((item) => item.ssh);
+  const ssh = closing.filter((item) => item.kind === "ssh");
+  const ftp = closing.filter((item) => item.kind === "ftp");
   const lines = ssh.length ? [`SSH on port${ssh.length === 1 ? "" : "s"} ${ports(ssh)}: site users can no longer connect over SFTP`] : [];
+  if (ftp.length) lines.push(`FTP on port${ftp.length === 1 && ftp[0]!.from === ftp[0]!.to ? "" : "s"} ${ports(ftp)}: site users can no longer connect over FTP`);
   for (const protocol of ["tcp", "udp"] as const) {
-    const rest = closing.filter((item) => !item.ssh && item.protocol === protocol);
+    const rest = closing.filter((item) => item.kind === "rule" && item.protocol === protocol);
     if (rest.length) lines.push(`${protocol.toUpperCase()} ${ports(rest)}, opened on CloudPanel's Firewall page`);
   }
   return { lines, ssh: ssh.length > 0 };
@@ -637,10 +808,19 @@ export const portsOf = (role: CloudRole) => {
   return `port${ports.length === 1 ? "" : "s"} ${ports.join(" and ")}`;
 };
 
-/** The open firewalls a change attaches, in words. */
+/** The open firewalls and the one for CloudPanel's own rules that a change attaches, in words. */
 function opening<F>(ctx: PlanContext<F>, plan: Plan<F>, except?: CloudRole): string {
-  return [...plan.open].filter((role) => role !== except && !ctx.open[role])
+  const open = [...plan.open].filter((role) => role !== except && !ctx.open[role])
     .map((role) => ` ${portsOf(role)[0]!.toUpperCase()}${portsOf(role).slice(1)} stay${CLOUD_ROLES[role].ports.length === 1 ? "s" : ""} open to anyone through ${CLOUD_ROLES[role].open}.`).join("");
+  const rules = plan.rules && !ctx.rules ? ` What CloudPanel's Firewall page opens stays open through ${ctx.guard(plan.rules).name}.` : "";
+  return `${open}${rules}`;
+}
+
+/** Whether HTTP/3 straight to this server, UDP 443, reached it before the change and no longer does. */
+function http3Closes<F>(ctx: PlanContext<F>, plan: Plan<F>): boolean {
+  const before = ctx.attached.map(ctx.guard);
+  const after = plan.after.map(ctx.guard);
+  return [false, true].some((v6) => lostOn(before, ctx.fallsOpenNow, after, ctx.fallsOpenAfter(plan.after), "udp", 443, v6));
 }
 
 /** When ports close: what introduces them, what the operator must type, and the way back to a shell. */
@@ -650,16 +830,19 @@ function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, 
   const after = plan.after.map(ctx.guard);
   const afterOpen = ctx.fallsOpenAfter(plan.after);
   const sshReachableAfter = watched.list
-    .filter((item) => item.ssh)
+    .filter((item) => item.kind === "ssh")
     .some((item) => allows(after, afterOpen, "tcp", item.from, item.to, false) || allows(after, afterOpen, "tcp", item.from, item.to, true));
   const shell = !closes.ssh ? "" : existsSync(paths.terminalConfig)
     ? `${words.console} still gives a root shell, and so does Terminal from this panel, for an administrator root allows one.`
     : `${words.console} still gives a root shell.`;
   const lead = !closes.lines.length ? []
     : ctx.fallsOpenNow ? [words.nothingClosedYet] : ["Nothing on this server lets anyone reach these any more:"];
-  const unread = watched.unread ? ["CloudPanel's Firewall rules could not be read, so only SSH was checked."] : [];
+  const unread = watched.unread ? ["CloudPanel's Firewall rules could not be read, so only SSH and FTP were checked."] : [];
   const more = words.closesMore && ctx.fallsOpenNow && !afterOpen ? [words.closesMore] : [];
-  return { closes: closes.lines, lead: [...unread, ...more, ...lead], shell, ssh: closes.ssh, sshReachableAfter, typed: closes.lines.length ? ctx.serverName : "" };
+  return {
+    closes: closes.lines, lead: [...unread, ...more, ...lead], shell, ssh: closes.ssh, sshReachableAfter,
+    typed: closes.lines.length ? ctx.serverName : "", unread: watched.unread,
+  };
 }
 
 /** Why turning a role on is refused, or what it would do. */
@@ -671,6 +854,9 @@ export async function enableReview<F>(
   const stillOpen = describeOpenings(openToOthers(role, ctx.others.map(ctx.guard), ranges), words.noun);
   const warnings = stillOpen.length ? [`No effect yet: ${stillOpen.join(" ")}`] : [];
   const closing = closingFields(ctx, plan, paths, options, words);
+  if (closing.unread) {
+    failAction(`Refused: CloudPanel's Firewall rules could not be read, so neither which ports this closes nor what keeps them open can be told. Check Admin → Security → Firewall in CloudPanel, then try again.`);
+  }
   if (role === "panel") {
     if (!domain) {
       failAction("Refused: CloudPanel has no custom domain. Add one under Admin → Settings in CloudPanel, proxied through Cloudflare (the orange cloud), so the panel still answers once port 8443 is closed to everyone else.");
@@ -708,7 +894,7 @@ export async function enableReview<F>(
         : ` Every site that resolved points to Cloudflare; ${unresolved.length === 1 ? `${unresolved[0]} did not resolve` : `${unresolved.length} hostnames did not resolve`}.`;
   return reviewOf(role, true, {
     title: "Let only Cloudflare reach the sites?",
-    text: `${words.provider} will drop every connection to ports 80 and 443 that does not come from Cloudflare.${dnsSummary}${opening(ctx, plan, role)}`,
+    text: `${words.provider} will drop every connection to ports 80 and 443 that does not come from Cloudflare.${dnsSummary}${http3Closes(ctx, plan) ? " HTTP/3 straight to this server (UDP 443) stops too; Cloudflare reaches the sites over TCP." : ""}${opening(ctx, plan, role)}`,
     listLabel: failing.length === 1 ? "This hostname does not resolve to Cloudflare and stops answering"
       : failing.length ? `These ${failing.length} hostnames do not resolve to Cloudflare and stop answering` : "",
     details: failing, warnings: [...warnings, ...closing.lead], closes: closing.closes, wayBack: closing.shell,
@@ -730,7 +916,10 @@ export function disableReview<F>(
     }
   }
   const ports = portsOf(role);
-  const removed = ROLES.filter((each) => ctx.open[each] && !plan.open.has(each)).map((each) => CLOUD_ROLES[each].open);
+  const removed = [
+    ...ROLES.filter((each) => ctx.open[each] && !plan.open.has(each)).map((each) => CLOUD_ROLES[each].open),
+    ...(ctx.rules && !plan.rules ? [ctx.guard(ctx.rules).name] : []),
+  ];
   const alsoOff = removed.length ? ` ${removed.join(" and ")} come${removed.length === 1 ? "s" : ""} off too.` : "";
   const others = ctx.others.map(ctx.guard);
   const text = plan.open.has(role)
@@ -770,6 +959,8 @@ export interface CloudConnectedView {
   roles: Record<CloudRole, CloudRoleView>;
   /** The other firewalls attached to this server. */
   others: string[];
+  /** The addon's firewall for CloudPanel's own rules while it is on this server, and whether its rules match those. */
+  rules: { name: string; current: boolean } | null;
   /** The Terminal addon is enabled, so the page offers it for a shell. */
   terminal: boolean;
   /** While one of the addon's firewalls is attached: the ports sshd listens on that no other firewall allows. */

@@ -170,6 +170,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   let artifacts: FetchedArtifact[] | undefined;
   if (!artifactsCurrent) {
     const release = await resolve();
+    (options.onStep ?? log.step)(`installing clp-addons ${release.tag}`);
     const range = await checkPanelRange(release, target, options);
     artifacts = await fetchVerified(release, artifactNames(), options.onStep, options.onProgress);
     await verifyAttestation(release, [...range, ...artifacts], flags["skip-attestation"] === true);

@@ -5,6 +5,8 @@ import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
 import { RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
+import { RELEASE_KEYS } from "../lib/release-keys";
+import { SIGNATURE_ASSET, releaseMessage, verifyReleaseSignature } from "../lib/release-signature";
 import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
 import { fatal, log, type OnProgress } from "../lib/log";
 
@@ -25,9 +27,10 @@ const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
 /** Rate limited or failing, as opposed to an answer such as 404. */
 const unanswered = (status: number) => status === 403 || status === 429 || status >= 500;
 
-async function get(url: string): Promise<Response | null> {
+async function get(url: string, method = "GET"): Promise<Response | null> {
   try {
     return await fetch(url, {
+      method,
       redirect: "follow",
       headers: { "User-Agent": "clp-addons" },
       signal: AbortSignal.timeout(300_000),
@@ -123,7 +126,7 @@ async function githubRelease(requested: string | undefined, allowPrerelease: boo
   return newest;
 }
 
-/** The release as RELEASE_FALLBACK serves it: its files are the ones SHA256SUMS lists, and the attestations. */
+/** The release as RELEASE_FALLBACK serves it: its files are the ones SHA256SUMS lists, and the attestations or signature it has. */
 async function fallbackRelease(requested: string | undefined, allowPrerelease: boolean): Promise<GithubRelease> {
   let tag = requested;
   if (!tag) {
@@ -134,11 +137,12 @@ async function fallbackRelease(requested: string | undefined, allowPrerelease: b
     if (!VERSION_TAG_RE.test(tag)) fatal(`${RELEASE_FALLBACK}/latest did not name a release`);
   }
   const names = [...parseSums((await download(`${RELEASE_FALLBACK}/${tag}/SHA256SUMS`)).toString("utf-8")).keys()];
+  const proofs = await Promise.all([BUNDLES_ASSET, SIGNATURE_ASSET].map(async (name) => (await get(`${RELEASE_FALLBACK}/${tag}/${name}`, "HEAD"))?.ok ? [name] : []));
   return {
     tag_name: tag,
     draft: false,
     prerelease: isPrerelease(tag),
-    assets: ["SHA256SUMS", BUNDLES_ASSET, ...names].map((name) => ({ name, browser_download_url: `${RELEASE_FALLBACK}/${tag}/${name}` })),
+    assets: ["SHA256SUMS", ...proofs.flat(), ...names].map((name) => ({ name, browser_download_url: `${RELEASE_FALLBACK}/${tag}/${name}` })),
   };
 }
 
@@ -153,7 +157,10 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   }
   if (release.draft) fatal(`release ${release.tag_name} is a draft`);
   if (!VERSION_TAG_RE.test(release.tag_name)) fatal(`release tag ${release.tag_name} is invalid`);
-  if (release.prerelease && !allowPrerelease) {
+  if (requested && requested !== "latest" && release.tag_name !== requested) {
+    fatal(`asked for ${requested} but the release data is for ${release.tag_name}`);
+  }
+  if ((isPrerelease(release.tag_name) || release.prerelease) && !allowPrerelease) {
     fatal(`release ${release.tag_name} is a prerelease; pass --allow-prerelease to install it`);
   }
   const assets = new Map(release.assets.map((asset) => [asset.name, asset.browser_download_url]));
@@ -243,18 +250,52 @@ function sigstoreTrustedRoot(): Promise<TrustedRoot> {
   return getTrustedRoot({ cachePath: SIGSTORE_DIR });
 }
 
+/**
+ * Either trust root vouches for a release: GitHub's attestation first, and the
+ * offline release key's signature over SHA256SUMS when GitHub offers none for
+ * these bytes. An attestation that names these bytes but does not verify stays
+ * fatal and does not fall through to the signature.
+ */
 export async function verifyAttestation(
   rel: ResolvedRelease,
   artifacts: FetchedArtifact[],
   skip: boolean,
   trustedRoot: () => Promise<TrustedRoot> = sigstoreTrustedRoot,
+  releaseKeys: readonly string[] = RELEASE_KEYS,
 ): Promise<void> {
   if (skip) {
     log.warn("provenance verification skipped; checksums alone cannot detect substitution");
     return;
   }
+  const unavailable = await verifyProvenance(rel, artifacts, trustedRoot);
+  if (unavailable === null) return;
+  const signatureUrl = rel.assets.get(SIGNATURE_ASSET);
+  if (!signatureUrl) fatal(unavailable);
+  log.warn(`${unavailable}; trying ${SIGNATURE_ASSET}`);
+  const sums = await download(rel.assets.get("SHA256SUMS")!);
+  const signature = (await download(signatureUrl)).toString("utf-8");
+  try {
+    verifyReleaseSignature(signature, releaseMessage(rel.tag, sums), releaseKeys);
+  } catch (error) {
+    fatal(`${unavailable}\n  ${SIGNATURE_ASSET} does not verify: ${errorMessage(error)}`);
+  }
+  const listed = parseSums(sums.toString("utf-8"));
+  for (const artifact of artifacts) {
+    const expected = listed.get(artifact.name);
+    if (!expected) fatal(`signed SHA256SUMS for ${rel.tag} does not list ${artifact.name}`);
+    if (sha256(artifact.bytes) !== expected) fatal(`${artifact.name} does not match the signed SHA256SUMS for ${rel.tag}`);
+    log.ok(`${artifact.name} matches the release signature`);
+  }
+}
+
+/** Resolves to null once every artifact is attested, or to why the attestation cannot decide. */
+async function verifyProvenance(
+  rel: ResolvedRelease,
+  artifacts: FetchedArtifact[],
+  trustedRoot: () => Promise<TrustedRoot>,
+): Promise<string | null> {
   const bundlesUrl = rel.assets.get(BUNDLES_ASSET);
-  if (!bundlesUrl) fatal(`release ${rel.tag} has no ${BUNDLES_ASSET} asset`);
+  if (!bundlesUrl) return `release ${rel.tag} has no ${BUNDLES_ASSET} asset`;
   const lines = (await download(bundlesUrl)).toString("utf-8").split("\n").filter((line) => line.trim());
   let bundles: { dsseEnvelope?: { payload?: string } }[];
   try {
@@ -266,9 +307,10 @@ export async function verifyAttestation(
   try {
     verifier = new Verifier(toTrustMaterial(await trustedRoot()));
   } catch (error) {
-    fatal(`could not load Sigstore's trusted keys: ${errorMessage(error)}`);
+    return `could not load Sigstore's trusted keys: ${errorMessage(error)}`;
   }
 
+  const verifiedNames: string[] = [];
   for (const artifact of artifacts) {
     const digest = sha256(artifact.bytes);
     const candidates = bundles.filter((candidate) => {
@@ -276,7 +318,7 @@ export async function verifyAttestation(
       return statement?.predicateType === "https://slsa.dev/provenance/v1" &&
         statement.subject?.some((subject) => subject.name === artifact.name && subject.digest?.sha256 === digest);
     });
-    if (!candidates.length) fatal(`provenance verification failed for ${artifact.name}: no attestation names these bytes under this name`);
+    if (!candidates.length) return `provenance verification failed for ${artifact.name}: no attestation names these bytes under this name`;
     let failure = "";
     const verified = candidates.some((bundle) => {
       try {
@@ -288,8 +330,10 @@ export async function verifyAttestation(
       }
     });
     if (!verified) fatal(`provenance verification failed for ${artifact.name}: ${failure}`);
-    log.ok(`${artifact.name} provenance verified`);
+    verifiedNames.push(artifact.name);
   }
+  for (const name of verifiedNames) log.ok(`${name} provenance verified`);
+  return null;
 }
 
 export function loadLocal(dir: string, names: string[]): FetchedArtifact[] {

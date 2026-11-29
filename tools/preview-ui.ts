@@ -797,18 +797,20 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
   .map((domain, index) => ({ domain, enabled: index % 2 === 0 }));
 
 /**
- * ?hetzner=absent|disconnected|error|off|open|ssh|alone: the Hetzner card's states; connected with the sites
- * switch on by default. `alone` has no other firewall, so the panel's port stays open through the addon's own.
+ * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules: the Hetzner card's states; connected with the sites
+ * switch on by default. `alone` has no other firewall, so the panel's port stays open through the addon's own,
+ * and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules out of date.
  */
 function hetznerPreviewState(mode: string | null): HetznerView {
   if (mode === "absent") return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", serverId: 166224552, serverName: "cp-fra-1" };
   if (mode === "error") return { state: "error", connected: true, error: "Hetzner could not be read: Hetzner: unable to authenticate (unauthorized)" };
   const on = mode !== "off";
-  const alone = mode === "alone" || mode === "ssh";
+  const alone = mode === "alone" || mode === "ssh" || mode === "rules";
   return {
     state: "connected", serverId: 166224552, serverName: "cp-fra-1",
     others: alone ? [] : ["ssh-from-office"], terminal: true,
+    rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" } : null,
     roles: {
       web: {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,
@@ -836,6 +838,7 @@ function netcupPreviewState(mode: string | null): NetcupView {
   return {
     state: "connected", serverId: 512345, serverName: "cp-nue-1",
     others: mode === "ssh" ? ["netcup Mail block"] : ["netcup Mail block", "ssh-from-office"], terminal: true,
+    rules: mode === "ssh" ? { name: "clp-addons-rules-512345", current: true } : null,
     roles: {
       web: { on, firewall: "clp-addons-cloudflare-web", open: null, current: true, stillOpen: [] },
       panel: { on: false, firewall: "clp-addons-cloudflare-panel", open: on && mode === "ssh" ? "clp-addons-open-panel" : null, current: true, stillOpen: [] },

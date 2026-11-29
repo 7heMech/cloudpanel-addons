@@ -7,7 +7,7 @@ defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL
 rules, and WAF skip IPs), a protocol for each rule on CloudPanel's own Firewall
 page, a Cloudflare Access gate in front of the panel, and Hetzner Cloud
 Firewalls or netcup firewall policies that let only Cloudflare reach the web
-ports and the panel.
+ports and the panel while keeping CloudPanel's other rules open.
 
 ## Cloudflare-only sites
 
@@ -194,7 +194,9 @@ apply to a rule with exactly its port range and source.
 `clp-addons-firewall.path` watches `/etc/ufw/user.rules` and `user6.rules`
 while Firewall is enabled, which is how it learns that CloudPanel rebuilt
 ufw; the 15-minute repair runs the same pass. `clp-addons sync-firewall` runs
-each installed addon's `firewall` hook. The pass waits until both files have
+each installed addon's `firewall` hook; Firewall's runs this pass, then brings
+the provider firewall for CloudPanel's rules current
+([Hetzner](#this-servers-rules), [netcup](#policies)). The pass waits until both files have
 been still for two seconds, since the rebuild writes them once per command,
 then, under its own lock, forgets entries as above and compares ufw's `### tuple ###` lines with the protocols. Sources are
 compared the way ufw records them: the network address, without `/32` or
@@ -633,6 +635,42 @@ file is newer but holds an older list, such as a restored copy, wins until the
 others' next daily refresh, which is newer again. A time more than a day ahead
 of the reader's clock is ignored, so a wrong clock cannot hold the rules.
 
+### This server's rules
+
+Once any firewall is attached, Hetzner drops everything the four do not
+allow: SSH, FTP, WireGuard, HTTP/3 and every other port on CloudPanel's
+Firewall page. So each server also gets `clp-addons-rules-<server id>`, labelled
+`managed-by=clp-addons`, `clp-addons-role=rules` and
+`clp-addons-server=<server id>`, found by those labels, and only this server's
+is ever changed. It is per server because each server has its own rules.
+
+Its rules are a pure function of CloudPanel's `firewall_rule` table and the
+protocols Firewall keeps (`serverRules` in `cloud-firewall.ts`): per rule its
+port range, its source in canonical form, and TCP, UDP or both (TCP when there
+is no entry, or the Protocol switch is off). TCP 80, 443 and 8443 are cut out
+of every range: the role firewalls govern those. CloudPanel's ufw also opens
+UDP 443 to anyone for HTTP/3; the firewall keeps that open unless the sites
+switch is on, since Cloudflare never reaches a server over HTTP/3 and the port
+would let everyone else past it. A table rule for UDP 443 from anyone is cut
+out for the same reason; one from a limited source stays, since it lets no one
+else past Cloudflare. Rules of one protocol and port range share one Hetzner rule; a
+source inside another source of it is dropped. A row whose source is not an
+address or a range is left out, and the review names its port if it closes.
+
+It is on while any of the addon's role firewalls is, Cloudflare or open, and
+nothing of the operator's is attached: their firewalls already decide what
+else is closed, so it is not added beside them, though one already attached
+stays. With the four's limits it never takes Hetzner past five firewalls. It
+comes off, and is deleted when unused, with the last role firewall. A switch
+plans it with the others; repair puts it on beside a role firewall from before
+it existed, and takes it off when a role firewall was detached in the console.
+The ufw watcher, which sees CloudPanel rebuild ufw after any change on its
+Firewall page, a Protocol choice included, runs a pass that reads Hetzner only
+when a hash of the rules and protocols differs from the last pass's (kept as
+`rulesHash` in `hetzner.json`), and rewrites the rules only when they differ;
+repair checks every time. Rules that cannot be read change nothing and fail
+the pass with the reason.
+
 ### Attaching and keeping current
 
 A switch attaches its Cloudflare firewall to this server by server id; label
@@ -657,11 +695,15 @@ is coming off, or its open one is already there. The open firewall opens all
 of the role's ports, so where the operator's firewalls allow some of them, a
 port they leave closed stays closed, and the review names it. With no switch on and no firewall of the
 operator's, the plan is empty and Hetzner lets anyone reach every port again.
-Turning a switch on attaches its Cloudflare firewall first, so a refusal there
-leaves what is attached as it was; a firewall it created or rewrote meanwhile
-is tidied by repair. Open firewalls go on before any comes off, so for the few
-seconds a change takes nothing the plan keeps open is closed, beyond what the
-first attach closes. Hetzner applies at most five firewalls to a server: a
+The firewall for this server's rules goes on first, so what it keeps open never
+closes; turning a switch on then attaches its Cloudflare firewall, and a
+refusal of either puts back what the change did. A firewall it created or
+rewrote meanwhile is tidied by repair. Open firewalls go on before any comes
+off, so for the few seconds a change takes nothing the plan keeps open is
+closed, beyond what the first attach closes (on a server with no firewall,
+the role ports until the next step). When a switch changes whether the sites
+answer only Cloudflare, an attached firewall for this server's rules is
+rewritten for HTTP/3 after the attaches. Hetzner applies at most five firewalls to a server: a
 change that would leave more is refused, and one with no room to add first
 takes off first, so a refused attach comes after that. A firewall taken off is
 deleted only once every step held; a step that fails puts back what the earlier
@@ -697,19 +739,27 @@ close, the way back, and, when ports close, the server's name to type.
 - Closing ports: the review compares what can be reached before and after the
   change for the ports sshd listens on, from `ss -Htlnp` (processes named
   `sshd`), from `sshd -T` when ss shows none, or 22 in a review when neither
-  names one, and for each rule on
-  CloudPanel's Firewall page, with its Protocol. With no firewall attached,
-  everything can be reached; otherwise a port needs one inbound rule covering
-  it, from any source, for IPv4 and for IPv6 apart, and a port that keeps only
-  one family is named for the other. Each port that closes is named, SSH as the
-  loss of SFTP for site users, and the operator types the server's name to go
-  ahead, which the root action checks too. CloudPanel's rules that cannot be
-  read leave only SSH checked, and the review says so, rather than blocking
-  the switch. A refusal would be stricter than needed: the Terminal addon gives
-  a root shell through the panel to an administrator root allows, its output
-  as server-sent events through both Nginx hops in front of the custom domain,
-  and Hetzner's web console works whatever is attached. SSH another firewall already closed is not the change's doing,
-  so the card shows it instead, with a link to Terminal while it is enabled.
+  names one; for ProFTPD's port and its `PassivePorts` range while ss shows
+  `proftpd` listening, where ufw lets them in (ufw's `### tuple ###` lines, or
+  every port while `ufw.conf` does not say `ENABLED=yes`), since a port ufw
+  closes was never reachable; and for each rule on CloudPanel's Firewall page,
+  with its Protocol, for its source's address family. With no firewall
+  attached, everything can be reached; otherwise a port needs one inbound
+  rule covering it, from any source, for IPv4 and for IPv6 apart, and a port
+  that keeps only one family is named for the other. The firewall for this
+  server's rules normally keeps all of these open; each port that closes
+  anyway is named, SSH as the loss of SFTP for site users and ProFTPD's as the
+  loss of FTP, and the operator types the server's name to go ahead, which the
+  root action checks too. CloudPanel's rules that cannot be read refuse turning
+  a switch on, since neither what closes nor what the firewall for them keeps
+  open can be told; turning one off goes ahead with SSH and FTP checked, and
+  the review says so. The sites review also says when HTTP/3 straight to the
+  server stops. A refusal for SSH alone would be stricter than needed: the
+  Terminal addon gives a root shell through the panel to an administrator root
+  allows, its output as server-sent events through both Nginx hops in front of
+  the custom domain, and Hetzner's web console works whatever is attached. SSH
+  another firewall already closed is not the change's doing, so the card shows
+  it instead, with a link to Terminal while it is enabled.
 - Panel: CloudPanel's custom domain (`/etc/.clp_custom_domain`, while its
   vhost exists) must exist and resolve, on A and AAAA, only to addresses inside
   the list. CloudPanel serves that domain from the sites' Nginx on 443, not on
@@ -729,7 +779,8 @@ close, the way back, and, when ports close, the server's name to type.
   ("443 is still open to anyone through firewall X") instead of success; a
   source an earlier drop partly takes is named as "some of" it.
 - Off: the review says which firewall takes the Cloudflare one's place, or
-  that nothing of the addon's stays. Turning sites off is refused while the
+  that nothing of the addon's stays, and names every firewall that comes off
+  with it. Turning sites off is refused while the
   panel switch is on and the firewalls left would not let Cloudflare reach
   443, which the custom domain needs.
 
@@ -750,7 +801,8 @@ DNS uses too; every message from Hetzner is redacted of it. The page learns
 only whether one is saved. A read cannot tell a read-only token, so the first
 change reports it. Removing the token is refused while one of its Cloudflare
 firewalls is attached to this server; the open ones stay, since their rules
-never change, and the result says so. When Hetzner cannot be asked, or no longer accepts the
+never change, and the result says so, as it does for this server's rules
+firewall, which then no longer follows them. When Hetzner cannot be asked, or no longer accepts the
 token, it is removed anyway, since a leaked token must always be removable, and
 the result says what could not be checked.
 
@@ -773,9 +825,10 @@ row are a token Hetzner refuses or a Hetzner that does not answer. A null
 ## Provider firewalls
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts`: reading and
-checking Cloudflare's list, the two roles and their ports, the plan of which
-open firewalls a change needs, the review and its safeguards, the card's view,
-and the Setup state. Each provider maps its firewalls to a `Guard`, its inbound
+checking Cloudflare's list, the two roles and their ports, the rules that keep
+CloudPanel's own rules open, the plan of which open firewalls and whether that
+server's firewall a change needs, the review and its safeguards, the card's
+view, and the Setup state. Each provider maps its firewalls to a `Guard`, its inbound
 rules in the order the provider applies them, and says whether it lets in what
 no rule decides, now and after a change. A rule list is read first match wins
 across port subranges, source-port ranges, and address intervals; Hetzner rules
@@ -925,13 +978,32 @@ catches up; only Cloudflare is let in throughout. The listing may leave out rule
 on its own before it is compared. Listings are paged until a page is empty or
 brings no new id.
 
+Each server also gets `clp-addons-rules-<netcup server id>`, the policy for
+[this server's rules](#this-servers-rules): Hetzner's rules written as one
+inbound accept per protocol, port range and address family, or one with no
+sources for a range open to anyone, on and off at the same times. It is
+the addon's when it has that name and its description starts with `Managed by
+clp-addons`; one with the name and not that refuses the switch. It is added
+when no policy of the operator's has inbound rules (netcup's copied policies
+do not count), and like the others it is never deleted, so it waits unused in
+the account once the last switch is off. Only inbound accepts are mirrored:
+netcup tracks only TCP, but an inbound rule is all a service such as WireGuard
+or FTP needs, and the NTP rule covers replies to the server's own UDP queries;
+nothing is added for any other outbound UDP. The ufw watcher's pass and repair
+keep it as Hetzner's, with `rulesHash` in `netcup.json`.
+
 A change plans like Hetzner's, with netcup's default: it falls open while no
 policy of the operator's or the addon's has an inbound rule, unless netcup
-drops by default already without one, which the change keeps. Copied policies
+drops by default already without one, which the change keeps; the policy for
+this server's rules follows the same test in a switch, repair and the ufw
+watcher (`rulesWanted`), so none attaches one the review did not show. Copied policies
 (netcup's defaults) are read before the operator's; netcup does not document
 that order. A change then makes at most one policy write per missing or stale
 policy and one write of the interface's whole assignment: the operator's
-policies in their order, then the addon's, the copied policies unchanged.
+policies in their order, then the addon's, the copied policies unchanged. The
+policy for this server's rules is written before the assignment when it is
+not on the server yet, and after it when it is, for HTTP/3; a failure then
+says the switch took and repair writes it again.
 That write replaces the assignment at once, so nothing opens or closes in
 between and a refused write (4xx) changes nothing; a policy created for it
 stays unused. Writes answer with a task, which the addon waits for, retrying
@@ -951,13 +1023,14 @@ Cloudflare one, and records the switches. Turning a switch on when both the
 Cloudflare and open policies are attached goes through the normal review and
 confirmation before removing the open policy, and brings the Cloudflare policy
 current first, as the review assumes. The 500-rule limit per interface
-is netcup's to refuse. netcup counts each source as a separate effective rule:
-at most two of the addon's policies sit on a server at once, where each
-Cloudflare policy holds one effective rule per source and port plus eight for
-ICMP, ICMPv6 and the six NTP sources (82 effective rules with both switches on
-and a 22-range list; three more for each added range), and each open policy
-holds one wildcard TCP rule per port plus those eight (10 for web, 9 for
-panel).
+is netcup's to refuse, which leaves the change undone. netcup counts each
+source as a separate effective rule: at most two of the addon's role policies
+sit on a server at once, where each Cloudflare policy holds one effective rule
+per source and port plus eight for ICMP, ICMPv6 and the six NTP sources (82
+effective rules with both switches on and a 22-range list; three more for each
+added range), and each open policy holds one wildcard TCP rule per port plus
+those eight (10 for web, 9 for panel). The policy for this server's rules adds
+one per source and port range (one or two for CloudPanel's defaults).
 
 ## Taking over from earlier releases
 

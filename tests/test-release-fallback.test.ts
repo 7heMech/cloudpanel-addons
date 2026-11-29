@@ -25,6 +25,7 @@ const worker = (url: string): Response => {
   if (url === `${WORKER}/latest`) return new Response("v2.2.0\n");
   if (url === `${WORKER}/latest?channel=prerelease`) return new Response("v2.3.0-rc.1\n");
   if (url.endsWith("/SHA256SUMS")) return new Response(SUMS);
+  if (url.endsWith("/SHA256SUMS.sig")) return new Response("", { status: 404 });
   return new Response(binary);
 };
 
@@ -46,14 +47,20 @@ test("GitHub unreachable or rate limited: the Worker names the release and SHA25
     expect(release.tag).toBe("v2.2.0");
     expect([...release.assets.keys()].sort()).toEqual(["SHA256SUMS", "attestations.jsonl", "cloudpanel.json", "clp-addons-linux-x64"]);
     expect(release.assets.get("clp-addons-linux-x64")).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
-    expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`]);
+    expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`, `${WORKER}/v2.2.0/attestations.jsonl`, `${WORKER}/v2.2.0/SHA256SUMS.sig`]);
   }
+});
+
+test("a release signed with the offline key and never on GitHub lists its signature and no attestations", async () => {
+  serve((url) => url.startsWith(API) ? unreachable() : url.endsWith("/attestations.jsonl") ? new Response("", { status: 404 }) : url.endsWith("/SHA256SUMS.sig") ? new Response("sig") : worker(url));
+  const release = await resolveRelease();
+  expect([...release.assets.keys()].sort()).toEqual(["SHA256SUMS", "SHA256SUMS.sig", "cloudpanel.json", "clp-addons-linux-x64"]);
 });
 
 test("a named tag or a pre-release comes from the Worker the same way", async () => {
   let requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
   expect((await resolveRelease("v2.1.0")).tag).toBe("v2.1.0");
-  expect(requests).toEqual([`${API}/releases/tags/v2.1.0`, `${WORKER}/v2.1.0/SHA256SUMS`]);
+  expect(requests.slice(0, 2)).toEqual([`${API}/releases/tags/v2.1.0`, `${WORKER}/v2.1.0/SHA256SUMS`]);
 
   requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
   expect((await resolveRelease(undefined, true)).tag).toBe("v2.3.0-rc.1");
@@ -96,5 +103,5 @@ test("a body that fails after HTTP 200 falls back, dropping the partial data", a
 test("a release list GitHub cannot finish sending falls back to the Worker", async () => {
   const requests = serve((url) => url.startsWith(API) ? new Response("{", { status: 200 }) : worker(url));
   expect((await resolveRelease()).tag).toBe("v2.2.0");
-  expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`]);
+  expect(requests.slice(0, 3)).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`]);
 });

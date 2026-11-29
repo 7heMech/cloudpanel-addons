@@ -159,15 +159,41 @@ it deletes, even with no Cloudflare connection, and applies it only on
 confirmation of that plan's digest, which covers the rule and the records. The check covers connected Cloudflare zones even when the
 redirect is currently `mode: "local"` or served by a stand-in. It reads the selected zone, the longest matching zones, and every zone
 where it has seen the redirect's rule (`status.redirectRules`). A check adds
-the selected zone once it finds the rule there, and drops a tracked zone only
-when a read of that zone shows no rule left. If any
-Cloudflare connection fails discovery, no connection lists a tracked zone,
-a zone cannot be read, a zone has conflicting rules, or more than one zone holds
-a rule for the redirect, deletion blocks rather than orphaning a Cloudflare
-rule. A placeholder is a proxied `AAAA 100::` record at a host the redirect
+the selected zone once it finds the rule there, and drops a tracked zone when
+a read of that zone shows no rule left or the zone is gone (see
+[Deleted zones](#deleted-zones)). If any
+Cloudflare connection fails discovery, a narrowed token no longer reaches a
+tracked zone, a zone cannot be read, a zone has conflicting rules, or more than
+one zone holds a rule for the redirect, deletion blocks rather than orphaning a
+Cloudflare rule. A placeholder is a proxied `AAAA 100::` record at a host the redirect
 answers for, in the zone that holds its rule. With no rule found, no record is
 deleted. On confirmation, Redirects deletes the placeholders, then the rule,
 then any stand-in site. Every other DNS record is left as it is.
+
+### Deleted zones
+
+A tracked zone no connection lists is gone, with its rule, only when every
+Cloudflare connection was read in this run, and either a connection lists it as
+`deleted` or a token's own policies (read through `API Tokens: Read`) certainly
+grant `DNS: Edit` or `Single Redirect: Edit` on that zone in an account the
+connection still lists. A token that reaches the zone would list it, so it no
+longer exists. Redirects drops a gone zone from `status.redirectRules` and logs
+"Cloudflare zone <zone> no longer exists; its rule is gone with it". The
+redirect then plans like one with no Cloudflare zone, a stand-in site held for
+review as above, or the zone that still matches its source; replacing and
+deleting it no longer wait on that zone.
+
+Each tracked zone records its `accountId`, so a user-owned token's grant can be
+checked against it; an account-owned token's zone is in the token's account.
+When every token's policies leave the zone out, the token was narrowed and
+Redirects keeps failing closed. A run that finds a tracked zone absent reads
+the tokens' current policies for this, never a cached grant. When no token
+can tell (its policies are
+unreadable or not understood, or the zone's account is unknown), the redirect
+is held with a note saying so. It then waits for an administrator's review
+(`review-redirect`, turning on Automatic, or deleting it), and the confirmed
+review forgets the zone. A redirect already in `policy.held` is not cleared by
+turning on Automatic; it still needs its own Review or Delete.
 
 ## Sites replace redirects
 
@@ -200,10 +226,12 @@ everything else, and deleting the redirect reviews and applies it alone. Either
 review's digest covers the rule and placeholder records it deletes, so one
 recreated in between shows a fresh review.
 
-When the rule cannot be read (a connection failing discovery, an unreadable or
-unreachable tracked zone, two matching rules, rules in two zones, or another
-enabled rule matching the host by pattern), the plan carries that problem and
-the redirect is kept whole. A failed delete is recorded as a problem and retried
+When the rule cannot be read (a connection failing discovery, an unreadable
+tracked zone or one a narrowed token no longer reaches, two matching rules,
+rules in two zones, or another enabled rule matching the host by pattern), the
+plan carries that problem and the redirect is kept whole. A tracked zone no
+token can show as deleted holds the replacement for review instead (see
+[Deleted zones](#deleted-zones)). A failed delete is recorded as a problem and retried
 on the next run. A confirmed review counts only the redirects whose writes all
 succeeded as applied and names the others apart.
 

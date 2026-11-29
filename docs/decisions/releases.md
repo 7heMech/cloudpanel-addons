@@ -120,6 +120,41 @@ not frozen into the binary: a rotated key would then refuse the very update
 that carries the new one. An update removes the GitHub CLI earlier releases
 kept in `/usr/local/libexec/clp-addons/gh`.
 
+Updates have a second trust root for when GitHub is gone. The maintainer's
+Ed25519 key, held in Bitwarden and used only through its SSH agent, signs
+`SHA256SUMS` as an OpenSSH SSHSIG in the namespace `clp-addons-release`; the
+signature is the release asset `SHA256SUMS.sig`. The binary embeds the trusted
+public keys in `lib/release-keys.ts`, a list so a key can be rotated. The
+update tries GitHub's attestation first. It falls back to the signature only
+when there is no attestation asset, no attestation names these bytes, or
+Sigstore's keys cannot be loaded. An attestation that names the bytes and fails
+to verify is fatal, not a reason to try the signature: it means the release
+carries a forged or damaged bundle, which an operator should see. The signature
+would not weaken the check, since either root alone is enough by design.
+
+The signed message is `clp-addons-release <tag>\n` followed by the exact bytes
+of `SHA256SUMS` (`lib/release-signature.ts`, used by the client and
+`tools/sign-release.ts`), so a signed release cannot be replayed under a newer
+tag. After the signature verifies, every downloaded file must match its
+`SHA256SUMS` line by name and digest. The binary parses the SSHSIG itself and
+verifies it with `node:crypto`; it accepts version 1, that namespace, sha256 or
+sha512, and only an embedded key.
+
+The requested tag must equal the release's `tag_name`, and a pre-release is
+decided from the tag string, so unauthenticated JSON cannot swap in another
+signed release or pass off a pre-release as stable.
+
+Signatures do not expire. Every release the key signed stays installable on
+boxes that trust the key, though an update without `--version` never goes below
+the installed version, and removing a key protects only boxes updated past it.
+There is no signed "latest" pointer, so a hostile mirror can withhold newer
+releases. That is accepted, since `clp-addons update` asks GitHub first.
+
+The key can push code to every box, which is why it stays in Bitwarden and is
+never exported. GitHub provenance remains the normal path. The release workflow
+does not sign; the maintainer signs afterwards and uploads the signature
+(`docs/release-without-github.md`). `--skip-attestation` skips both roots.
+
 ## Supported CloudPanel versions
 
 A release states the CloudPanel versions it supports as `CLOUDPANEL_RANGE` in
@@ -185,15 +220,15 @@ is not retried.
   answer. It takes the tag from `/releases/latest` (with
   `?channel=prerelease` when pre-releases are allowed) or `--version`, and
   takes the release's files from what its `SHA256SUMS` lists, plus
-  `attestations.jsonl`.
+  `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has them, so a
+  release signed with the offline key and never on GitHub can still install.
 - Each download from a GitHub release URL that cannot be answered is fetched
   again from the Worker.
 - The daily check asks `/releases/latest` when both `/check` and GitHub's API
   fail.
 
-Checksums and provenance are checked exactly as for GitHub: the provenance is
-bound to this repository's workflow and the tag, not to where the bytes came
-from. The Worker can withhold a release from an update, but cannot change one it
+Checksums and provenance, or the offline key's signature, are checked exactly
+as for GitHub: both are bound to the tag, not to where the bytes came from. The Worker can withhold a release from an update, but cannot change one it
 accepts. A first install that falls back trusts the Worker's checksums as it
 trusts GitHub's.
 
