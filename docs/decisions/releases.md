@@ -488,6 +488,6 @@ and none are needed. Until the first migration has run, `/check` answers with
    edit R2, so the first deploy can create the bucket.
 6. Workers Builds: import this repository with production branch `main`, build
    command `bun run site` and deploy command `bun run deploy:worker`.
-7. In the 7he.dev zone, a Redirect Rule sending `/cloudpanel-addons*` to
-   `https://clp.7he.dev/` with a `301`, so the Worker on 7he.dev needs no
-   route for it.
+
+The old `7he.dev/cloudpanel-addons` page redirects here from 7he.dev's own
+`_redirects` (7heMech/7he.dev#38).
