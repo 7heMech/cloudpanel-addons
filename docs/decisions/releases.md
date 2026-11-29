@@ -395,7 +395,7 @@ making the first key of a day at once can each count a server once more that
 day. The address itself is never stored, and the dashboard counts distinct
 hashes per day, which is the one-report-per-server-per-day rule.
 
-**Opt-in rows.** D1 (`worker/schema.sql`) keeps one `reports` row per install
+**Opt-in rows.** D1 (`worker/migrations`) keeps one `reports` row per install
 ID per day, upserted with counts summed: version, channel, arch, CloudPanel
 version, addons, activity, and Cloudflare's country, ASN and AS organisation.
 No hash or address is in it. `reporters` maps each day's hash to the one
@@ -420,20 +420,28 @@ route left outside Access still shows nothing. The SQL API needs the
 `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` secrets, a token with Account
 Analytics: Read only.
 
-**Manual steps** (dashboard or wrangler, once):
+**Deploying.** Workers Builds runs `bun run site`, then `bun run deploy:worker`:
+`wrangler deploy` with the `wrangler` pinned in `package.json`, then `wrangler d1
+migrations apply DB --remote`. The bindings carry no IDs. The first deploy
+creates the KV namespace (`cloudpanel-addons-site-secrets`) and the D1 database
+(`clp-addons-usage`), and the migration that follows creates the tables. Later
+deploys find both bindings on the deployed Worker and reuse them, and D1 is also
+found by `database_name`. Workers Builds writes no IDs back to the repository,
+and none are needed. Until the first migration has run, `/check` answers with
+`usage: "refused"` and `/stats` shows the D1 error.
 
-1. `wrangler kv namespace create clp-addons-secrets` and `wrangler d1 create
-   clp-addons-usage`; put both ids in `wrangler.jsonc`.
-2. `wrangler d1 execute clp-addons-usage --remote --file worker/schema.sql`.
-3. Secrets: `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN`, `ACCESS_TEAM_DOMAIN`,
-   `ACCESS_AUD`, optionally `GITHUB_TOKEN`; optional variable `RELEASE_POLICY`.
-4. Zero Trust → Access → a self-hosted application for `clp.7he.dev/stats`
+**Manual steps** (dashboard, once):
+
+1. An API token with Account → Account Analytics: Read only.
+2. Secrets: `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` (that token),
+   `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, optionally `GITHUB_TOKEN`; optional
+   variable `RELEASE_POLICY`.
+3. Zero Trust → Access → a self-hosted application for `clp.7he.dev/stats`
    with an allow policy for the maintainers; copy its AUD tag to `ACCESS_AUD`.
-5. Security → WAF → a rate-limiting rule on `clp.7he.dev/check`, such as 20
+4. Security → WAF → a rate-limiting rule on `clp.7he.dev/check`, such as 20
    requests per 10 minutes per IP, blocking.
-6. Workers Builds: import this repository with production branch `main`, build
-   command `bun run site` and deploy command `npx wrangler deploy`.
-
-The old route `7he.dev/cloudpanel-addons*` is gone from `wrangler.jsonc`;
-7he.dev redirects that path to `clp.7he.dev` with a dashboard Redirect Rule, so
-the Worker on the main site is untouched.
+5. Workers Builds: import this repository with production branch `main`, build
+   command `bun run site` and deploy command `bun run deploy:worker`.
+6. In the 7he.dev zone, a Redirect Rule sending `/cloudpanel-addons*` to
+   `https://clp.7he.dev/` with a `301`, so the Worker on 7he.dev needs no
+   route for it.

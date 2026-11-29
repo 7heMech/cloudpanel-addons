@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
-import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   accessAllowed, addressGroup, type Allowlist, collectStats, type D1, dailyHash, decide, type Deps, type Env, handle,
@@ -15,10 +15,12 @@ const allowlist: Allowlist = {
   actions: { dns: ["assign", "list"], firewall: ["set"], git: ["deploy"] },
 };
 
-/** D1 over bun:sqlite, running worker/schema.sql. */
-function fakeD1(): { db: D1; sqlite: Database } {
+const MIGRATIONS = join(import.meta.dir, "../worker/migrations");
+
+/** D1 over bun:sqlite, with worker/migrations applied unless `migrated` is false. */
+function fakeD1(migrated = true): { db: D1; sqlite: Database } {
   const sqlite = new Database(":memory:");
-  sqlite.exec(readFileSync(join(import.meta.dir, "../worker/schema.sql"), "utf8"));
+  if (migrated) for (const file of readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(MIGRATIONS, file), "utf8"));
   const statement = (sql: string, values: unknown[] = []): ReturnType<D1["prepare"]> => ({
     bind: (...next: unknown[]) => statement(sql, next),
     first: async <T>() => (sqlite.query(sql).get(...(values as never[])) ?? null) as T | null,
@@ -263,6 +265,20 @@ describe("/check", () => {
     expect(await res.json()).toMatchObject({ update: true, usage: "refused" });
     expect(points[0]!.blobs![3]).toBe("basic");
   });
+});
+
+test("before the first migration, /check still answers and /stats reports D1", async () => {
+  const { call, env, deps, points } = setup({ env: { DB: fakeD1(false).db } });
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  const res = await call("/check", post(checkRequest("2.1.0", "x64", usage)));
+  const reported = logged.mock.calls.length;
+  logged.mockRestore();
+  expect(reported).toBeGreaterThan(0);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ update: true, usage: "refused" });
+  expect(points[0]!.blobs![3]).toBe("basic");
+  const stats = await collectStats(env, { ...deps, fetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch });
+  expect(stats.errors.some((error) => error.startsWith("D1:"))).toBe(true);
 });
 
 test("no route tells whether an install ID exists", async () => {

@@ -474,7 +474,8 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   if (check.usage) {
     try {
       usage = await saveUsage(env, check.usage, check, hash, day, cf) ? "saved" : "refused";
-    } catch {
+    } catch (error) {
+      console.error("check: D1", error);
       usage = "refused";
     }
   }
@@ -618,8 +619,16 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   const from = dayOffset(today, -STATS_DAYS);
   const errors: string[] = [];
   const days = new Map<string, { servers: number; optIn: number }>();
-  const { results: history } = await env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in')) AND day >= ? ORDER BY day")
-    .bind(dayOffset(today, -365)).all<{ day: string; metric: string; value: number }>();
+  const d1 = async <T>(statement: D1Statement): Promise<T[]> => {
+    try {
+      return (await statement.all<T>()).results;
+    } catch (error) {
+      errors.push(`D1: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  };
+  const history = await d1<{ day: string; metric: string; value: number }>(env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in')) AND day >= ? ORDER BY day")
+    .bind(dayOffset(today, -365)));
   for (const row of history) {
     const entry = days.get(row.day) ?? { servers: 0, optIn: 0 };
     if (row.metric === "servers") entry.servers = row.value;
@@ -642,7 +651,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   }
 
   // Each opted-in server's latest row, and its activity summed over the window.
-  const { results: rows } = await env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? ORDER BY day").bind(from).all<ReportRow>();
+  const rows = await d1<ReportRow>(env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? ORDER BY day").bind(from));
   const latest = new Map<string, ReportRow>();
   const perServer = new Map<string, Map<string, number>>();
   for (const row of rows) {
