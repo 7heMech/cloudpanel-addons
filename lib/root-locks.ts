@@ -27,15 +27,15 @@ export function declaresLock(addon: string, verb: string): boolean {
 
 /**
  * Whether an `"on"` verb's JSON input only switches things on: an object
- * naming at least one setting, every one of them true.
+ * naming at least one setting, every one of them true but those in `except`.
  */
-export function switchesOnOnly(input: string | undefined): boolean {
+export function switchesOnOnly(input: string | undefined, except: readonly string[] = []): boolean {
   if (input === undefined) return false;
   let body: unknown;
   try { body = JSON.parse(input); } catch { return false; }
   if (!body || typeof body !== "object" || Array.isArray(body)) return false;
-  const values = Object.values(body);
-  return values.length > 0 && values.every((value) => value === true);
+  const entries = Object.entries(body);
+  return entries.length > 0 && entries.every(([key, value]) => value === true || except.includes(key));
 }
 
 /** What the web is told when a lock refuses a change. */
@@ -82,6 +82,7 @@ export function weakens(addon: string, verb: string, args: readonly string[], in
   if (rule === null) return "no";
   if (rule === "older") return "action";
   if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
+  if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
   if (rule === "enabled-no") {
     const at = args.indexOf("--enabled");
     return at >= 0 && args.lastIndexOf("--enabled") === at && args[at + 1] === "yes" && !args.some((arg) => arg.startsWith("--enabled=")) ? "no" : "yes";

@@ -2,10 +2,11 @@
 // `lock` marks the protections `clp-addons lock system-tweaks` holds: while locked, the web may
 // only switch them on, and move the panel's PHP only to a newer version.
 // `lock-settings` switches every `"on"` protection on and then locks.
-// `stepUp` marks what needs a fresh second factor while unlocked: what the lock would refuse.
+// `stepUp` marks what needs a fresh second factor: what the lock would refuse, and automatic updates switched off.
 export const SYSTEM_TWEAKS_VERBS = {
   state: { web: "admin" },
-  "set-updates": { web: "admin" },
+  // Off for automatic updates or one of its origins; the schedule and reboot timing stay free.
+  "set-updates": { web: "admin", stepUp: { offExcept: ["schedule", "reboot", "rebootTime"] } },
   "install-updates": { web: "admin" },
   "set-upload-guard": { web: "admin", lock: "on", stepUp: "off" },
   "set-real-ip": { web: "admin", lock: "on", stepUp: "off" },

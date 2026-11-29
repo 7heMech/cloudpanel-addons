@@ -426,7 +426,7 @@ test("a key registered again under a removed key's credential id opens no root s
   expect(auth("options").keys).toEqual([]);
 });
 
-test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again", () => {
+test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again, which their refusal says", () => {
   const panel = db();
   const { mfa_secret } = panel.query<{ mfa_secret: string }, []>("SELECT mfa_secret FROM user WHERE user_name = 'alice'").get()!;
   panel.close();
@@ -435,9 +435,11 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   storeKeys(["alice-key"]);
   const warnings: string[] = [];
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
-  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
+  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [], legacyKeys: ["alice-key"] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
   expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
-  expect(access("alice", "passkey:alice-key").problem).toContain("added after root allowed you");
+  expect(access("alice", "passkey:alice-key").problem).toBe("Root needs to allow this passkey again: clp-addons terminal root allow alice. Until then, sign in with your 2FA code.");
+  storeKeys(["alice-key", "added-later"]);
+  expect(access("alice", "passkey:added-later").problem).toContain("added after root allowed you");
   expect(access("alice")).toEqual({ granted: true, problem: null });
   // Once migrated, a later update says nothing.
   migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);

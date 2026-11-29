@@ -57,7 +57,7 @@ test("a locked addon's protections are refused, and its other verbs still run", 
     ran: false,
   });
   expect((await ask(file, "system-tweaks", "state")).ran).toBe(true);
-  expect((await ask(file, "system-tweaks", "set-updates")).ran).toBe(true);
+  expect((await ask(file, "system-tweaks", "set-updates", { schedule: "daily" })).ran).toBe(true);
 });
 
 test("an unlocked addon's protections run, and switching one off is left to step-up", async () => {
@@ -155,7 +155,7 @@ test("a locked addon's switches can still go on, never off", async () => {
   const fwLocked = locks(["firewall"]);
   expect((await ask(fwLocked, "firewall", "set-visitor-ip", { enabled: true })).ran).toBe(true);
   expect((await ask(fwLocked, "firewall", "set-visitor-ip", { enabled: false })).ran).toBe(false);
-  expect((await ask(fwLocked, "firewall", "policy")).ran).toBe(true);
+  expect((await ask(fwLocked, "firewall", "protocols")).ran).toBe(true);
 });
 
 test("a locked panel PHP choice reaches the action, which allows only a newer version", async () => {

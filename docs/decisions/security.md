@@ -207,10 +207,14 @@ So on an unlocked addon, everything the lock would refuse needs a fresh second
 factor from the session that asks: a System Tweaks protection or Firewall's
 Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
-Cloudflare-only firewall, or the Panel gate, asks too. Each verb declares
+Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
+default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
+packages, asks too, though no lock holds them. The schedule, the reboot option
+and its time stay free: each leaves security updates installing. Each verb declares
 `stepUp` next to `lock` in its `verbs.ts`, and `weakens` in
 `lib/root-locks.ts` reads the request against it; anything it cannot read as
-switching on counts as off. Switching on never asks, and keeps its own checks,
+switching on counts as off. `{ offExcept }` reads JSON input as `"off"` does,
+leaving out the keys it names. Switching on never asks, and keeps its own checks,
 such as a cloud firewall's review. Step-up never unlocks: only root removes a
 lock, from a shell or the root terminal.
 

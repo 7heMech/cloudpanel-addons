@@ -39,9 +39,9 @@ firewall:netcup-poll               admin
 firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
 firewall:panel-gate-switch         admin step-up enabled-no
-firewall:policy                    admin
+firewall:policy                    admin step-up enabled-no
 firewall:protocols                 admin
-firewall:set                       admin
+firewall:set                       admin step-up enabled-no
 firewall:set-protocol              admin
 firewall:set-protocols             admin
 firewall:set-visitor-ip            admin step-up off
@@ -176,7 +176,7 @@ system-tweaks:set-php-pools        admin step-up off
 system-tweaks:set-phpmyadmin       admin step-up off
 system-tweaks:set-real-ip          admin step-up off
 system-tweaks:set-telemetry        admin step-up off
-system-tweaks:set-updates          admin
+system-tweaks:set-updates          admin step-up off except schedule,reboot,rebootTime
 system-tweaks:set-upload-guard     admin step-up off
 system-tweaks:set-vhost-guard      admin step-up off
 system-tweaks:state                admin

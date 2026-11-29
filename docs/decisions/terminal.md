@@ -96,8 +96,9 @@ key registered later under a removed key's id is not the pinned key. A key
 removed or revoked since opens nothing more, even from the session it signed
 in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
 id alone, and nothing records which key root saw under each id, so none is
-pinned: update drops them and names each account whose passkeys root must
-allow again, and the grant still opens with the code. `allow` or `deny` for
+pinned: update drops them, keeping their ids so a sign-in with one is told
+the command, names each account whose passkeys root must allow again, and the
+grant still opens with the code. `allow` or `deny` for
 anyone does the same for a 2.1 grant update has not reached.
 
 Each grant is also pinned to CloudPanel's `user.id`, so a name deleted and

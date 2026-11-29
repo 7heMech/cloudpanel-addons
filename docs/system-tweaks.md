@@ -78,6 +78,10 @@ locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If
 3. Open **Repositories** to see every apt source and whether it is covered. An
    uncovered source still needs `apt upgrade`.
 
+Switching automatic updates, Nginx, MySQL or CloudPanel off asks for your 2FA
+code or a passkey, as [step-up](#locking-the-protections) does; the schedule and
+reboot options do not.
+
 The page makes one change at a time: while one runs, its row shows **Working**
 and the other settings are disabled until it finishes.
 

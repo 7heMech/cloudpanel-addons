@@ -10,6 +10,8 @@ The table switches CloudPanel's **Allow traffic from Cloudflare only** for each
 site, or for every selected site at once. A site that is not proxied through
 Cloudflare stops answering once it is on. **Enable on new sites** turns it on
 for each site created from then on; a site you turn off is never turned back on.
+Turning sites or **Enable on new sites** off asks for your 2FA code or a
+passkey, as in [System Tweaks](system-tweaks.md#locking-the-protections).
 
 ## Cloudflare visitor IPs
 
