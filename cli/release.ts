@@ -4,8 +4,8 @@ import { bundleFromJSON } from "@sigstore/bundle";
 import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
-import { REPO, SIGSTORE_DIR } from "../lib/paths";
-import { VERSION_TAG_RE, newestRelease } from "../lib/semver";
+import { RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
+import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
 import { fatal, log, type OnProgress } from "../lib/log";
 
 const API = "https://api.github.com";
@@ -20,12 +20,33 @@ const PROGRESS_EVERY_MS = 1000;
 
 const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
 
+const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
+
+/** Rate limited or failing, as opposed to an answer such as 404. */
+const unanswered = (status: number) => status === 403 || status === 429 || status >= 500;
+
+async function get(url: string): Promise<Response | null> {
+  try {
+    return await fetch(url, {
+      redirect: "follow",
+      headers: { "User-Agent": "clp-addons" },
+      signal: AbortSignal.timeout(300_000),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** A GitHub release file comes from RELEASE_FALLBACK when GitHub cannot answer. */
 async function download(url: string, onProgress?: OnProgress): Promise<Buffer> {
-  const response = await fetch(url, {
-    redirect: "follow",
-    headers: { "User-Agent": "clp-addons" },
-    signal: AbortSignal.timeout(300_000),
-  });
+  let response = await get(url);
+  if ((!response || unanswered(response.status)) && url.startsWith(GITHUB_DOWNLOAD)) {
+    const fallback = `${RELEASE_FALLBACK}/${url.slice(GITHUB_DOWNLOAD.length)}`;
+    log.warn(`GitHub did not answer; downloading ${fallback}`);
+    response = await get(fallback);
+    url = fallback;
+  }
+  if (!response) fatal(`download failed: could not reach ${url}`);
   if (!response.ok) fatal(`download failed: ${response.status} ${response.statusText} for ${url}`);
   if (!onProgress || !response.body) return Buffer.from(await response.arrayBuffer());
   const total = Number(response.headers.get("content-length")) || 0;
@@ -47,15 +68,22 @@ async function download(url: string, onProgress?: OnProgress): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function github(path: string): Promise<unknown> {
-  const response = await fetch(`${API}${path}`, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "clp-addons",
-    },
-    signal: AbortSignal.timeout(20_000),
-  });
+/** null when GitHub cannot answer: unreachable, as from an IPv6-only server, rate limited, or failing. */
+async function github(path: string): Promise<unknown | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${API}${path}`, {
+      headers: {
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "clp-addons",
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    return null;
+  }
+  if (unanswered(response.status)) return null;
   if (!response.ok) fatal(`GitHub API ${path} returned ${response.status} ${response.statusText}`);
   return response.json();
 }
@@ -67,17 +95,43 @@ interface GithubRelease {
   assets: { name: string; browser_download_url: string }[];
 }
 
+async function githubRelease(requested: string | undefined, allowPrerelease: boolean): Promise<GithubRelease | null> {
+  if (requested) return (await github(`/repos/${REPO}/releases/tags/${requested}`)) as GithubRelease | null;
+  if (!allowPrerelease) return (await github(`/repos/${REPO}/releases/latest`)) as GithubRelease | null;
+  const releases = (await github(`/repos/${REPO}/releases?per_page=100`)) as GithubRelease[] | null;
+  if (!releases) return null;
+  const newest = newestRelease(releases);
+  if (!newest) fatal("GitHub lists no published release");
+  return newest;
+}
+
+/** The release as RELEASE_FALLBACK serves it: its files are the ones SHA256SUMS lists, and the attestations. */
+async function fallbackRelease(requested: string | undefined, allowPrerelease: boolean): Promise<GithubRelease> {
+  let tag = requested;
+  if (!tag) {
+    const response = await get(`${RELEASE_FALLBACK}/latest${allowPrerelease ? "?channel=prerelease" : ""}`);
+    if (!response) fatal(`neither GitHub nor ${RELEASE_FALLBACK} could be reached`);
+    if (!response.ok) fatal(`GitHub could not be reached, and ${RELEASE_FALLBACK}/latest returned ${response.status}`);
+    tag = (await response.text()).trim();
+    if (!VERSION_TAG_RE.test(tag)) fatal(`${RELEASE_FALLBACK}/latest did not name a release`);
+  }
+  const names = [...parseSums((await download(`${RELEASE_FALLBACK}/${tag}/SHA256SUMS`)).toString("utf-8")).keys()];
+  return {
+    tag_name: tag,
+    draft: false,
+    prerelease: isPrerelease(tag),
+    assets: ["SHA256SUMS", BUNDLES_ASSET, ...names].map((name) => ({ name, browser_download_url: `${RELEASE_FALLBACK}/${tag}/${name}` })),
+  };
+}
+
+/** GitHub first, so its download counts stay whole; RELEASE_FALLBACK only when GitHub cannot answer. */
 export async function resolveRelease(requested?: string, allowPrerelease = false): Promise<ResolvedRelease> {
-  let release: GithubRelease;
-  if (requested && requested !== "latest") {
-    if (!VERSION_TAG_RE.test(requested)) fatal(`'${requested}' is not a release tag; expected something like v1.0.0`);
-    release = (await github(`/repos/${REPO}/releases/tags/${requested}`)) as GithubRelease;
-  } else if (allowPrerelease) {
-    const newest = newestRelease((await github(`/repos/${REPO}/releases?per_page=100`)) as GithubRelease[]);
-    if (!newest) fatal("GitHub lists no published release");
-    release = newest;
-  } else {
-    release = (await github(`/repos/${REPO}/releases/latest`)) as GithubRelease;
+  if (requested === "latest") requested = undefined;
+  if (requested && !VERSION_TAG_RE.test(requested)) fatal(`'${requested}' is not a release tag; expected something like v1.0.0`);
+  let release = await githubRelease(requested, allowPrerelease);
+  if (!release) {
+    log.warn(`GitHub did not answer; asking ${RELEASE_FALLBACK}`);
+    release = await fallbackRelease(requested, allowPrerelease);
   }
   if (release.draft) fatal(`release ${release.tag_name} is a draft`);
   if (!VERSION_TAG_RE.test(release.tag_name)) fatal(`release tag ${release.tag_name} is invalid`);

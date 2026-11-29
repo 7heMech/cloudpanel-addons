@@ -53,8 +53,11 @@ ok "dependencies available"
 
 IFS=',' read -r -a ADDON_LIST <<< "$SELECTED"
 
-# /releases/latest is the newest release that is not a prerelease. A
+# GitHub first, so its download counts stay whole; clp.7he.dev only when GitHub
+# cannot answer, as from an IPv6-only server, since github.com has no IPv6.
+# "latest" is the newest release that is not a prerelease, on both. A
 # prerelease tag carries a hyphen, so --version refuses one too.
+FALLBACK="https://clp.7he.dev/releases"
 if [[ $VERSION == "latest" ]]; then
   BASE="https://github.com/${REPO}/releases/latest/download"
 else
@@ -69,12 +72,27 @@ trap cleanup EXIT
 # The checksum catches a broken download. Provenance protects updates, which
 # the installed binary verifies; it cannot protect this one, because a
 # substituted binary would come with a substituted install.sh.
+fetch_from() {
+  local base=$1 expected
+  # A stalled source gives up after a minute below 1 KB/s.
+  local limits=(--connect-timeout 20 --speed-limit 1024 --speed-time 60)
+  curl -fsSL "${limits[@]}" -o "${TMP}/SHA256SUMS" "${base}/SHA256SUMS" || return 1
+  curl -fSL "${limits[@]}" --progress-bar -o "${TMP}/${ARTIFACT}" "${base}/${ARTIFACT}" || return 1
+  expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
+  [[ -n $expected ]] || { warn "SHA256SUMS does not list ${ARTIFACT}"; return 1; }
+  [[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for ${ARTIFACT}"; return 1; }
+}
+
 step "downloading clp-addons ${VERSION}"
-curl -fsSL -o "${TMP}/SHA256SUMS" "${BASE}/SHA256SUMS" || die "download failed: SHA256SUMS"
-curl -fSL --progress-bar -o "${TMP}/${ARTIFACT}" "${BASE}/${ARTIFACT}" || die "download failed: ${ARTIFACT}"
-expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
-[[ -n $expected ]] || die "SHA256SUMS does not list ${ARTIFACT}"
-[[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || die "checksum mismatch for ${ARTIFACT}"
+if ! fetch_from "$BASE"; then
+  warn "GitHub did not answer; downloading from clp.7he.dev"
+  tag=$VERSION
+  if [[ $tag == "latest" ]]; then
+    tag=$(curl -fsS --max-time 20 "${FALLBACK}/latest" || true)
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "neither GitHub nor clp.7he.dev named the latest release"
+  fi
+  fetch_from "${FALLBACK}/${tag}" || die "download failed from GitHub and clp.7he.dev"
+fi
 ok "checksum verified"
 
 install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$CLI_TARGET"

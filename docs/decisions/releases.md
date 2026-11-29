@@ -153,7 +153,7 @@ cannot run on an older CloudPanel, is a separate change made with that release.
 ## Installer
 
 `install.sh` checks the host, downloads the binary for its architecture from
-`/releases/latest/download` or the `--version` tag, checks it against
+GitHub's `/releases/latest/download` or the `--version` tag, checks it against
 `SHA256SUMS`, and installs it. It makes no GitHub API call. It then runs
 `clp-addons install --local=DIR` with the addons from `--addons`, if any. With
 none it installs the manager and its CloudPanel hooks with every addon off,
@@ -169,6 +169,33 @@ a damaged download; provenance protects every update, which the installed
 binary verifies. An operator who verifies `install.sh` itself, which is
 attested with the binary, before running it gets the same assurance for the
 first install. `install` takes no `--version`; changing version is `update`.
+
+## Release fallback
+
+Installs and updates download from GitHub first, so GitHub's download counts
+stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
+at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
+`lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
+GitHub has no IPv6, or answers `403`, `429` or `5xx`. A `404` is an answer and
+is not retried.
+
+- `install.sh` falls back when the checksum or binary download fails or does
+  not match. For `latest` it reads the tag from `/releases/latest`.
+- `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
+  answer. It takes the tag from `/releases/latest` (with
+  `?channel=prerelease` when pre-releases are allowed) or `--version`, and
+  takes the release's files from what its `SHA256SUMS` lists, plus
+  `attestations.jsonl`.
+- Each download from a GitHub release URL that cannot be answered is fetched
+  again from the Worker.
+- The daily check asks `/releases/latest` when both `/check` and GitHub's API
+  fail.
+
+Checksums and provenance are checked exactly as for GitHub: the provenance is
+bound to this repository's workflow and the tag, not to where the bytes came
+from. The Worker can withhold a release from an update, but cannot change one it
+accepts. A first install that falls back trusts the Worker's checksums as it
+trusts GitHub's.
 
 ## Default selection
 
@@ -229,8 +256,9 @@ marks a release between the two as urgent; `usage` is `saved`, `refused` or
 `none` for the opt-in part below. The box shows an update only when `update` is
 true and `latest` is newer than what runs. Any other status or shape, or no
 answer within five seconds, falls back to GitHub's releases API as before
-(`/releases/latest`, or the list of 100 for a pre-release). A custom `repo`
-asks GitHub only. The Worker only decides whether to update: `clp-addons
+(`/releases/latest`, or the list of 100 for a pre-release), and then to the
+Worker's `/releases/latest` ([Release fallback](#release-fallback)). A custom
+`repo` asks GitHub only. The Worker only decides whether to update: `clp-addons
 update` still resolves, downloads and verifies the release from GitHub, so a
 held-back release is still installed by an explicit `clp-addons update`.
 

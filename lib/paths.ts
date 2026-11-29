@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 export const PANEL_IDENTITY_PATH = "/etc/clp-addons/panel-identity.conf";
 
 export const REPO = "7heMech/cloudpanel-addons";
+/** The clp.7he.dev Worker's copies of REPO's releases, for when GitHub cannot answer. */
+export const RELEASE_FALLBACK = "https://clp.7he.dev/releases";
 const CLI_ARTIFACTS: Partial<Record<NodeJS.Architecture, string>> = {
   x64: "clp-addons-linux-x64",
   arm64: "clp-addons-linux-arm64",

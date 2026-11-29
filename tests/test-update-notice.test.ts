@@ -257,7 +257,7 @@ describe("the daily update check", () => {
     fail = true;
     const day2 = new Date("2026-11-29T00:05:00Z");
     const failed = await runDailyCheck(opts({ version: "2.2.0", now: day2, fetch: fetcher }));
-    expect(calls.map((call) => call.url)).toEqual([CHECK_URL, CHECK_URL, CHECK_URL, "https://api.github.com/repos/7heMech/cloudpanel-addons/releases/latest"]);
+    expect(calls.map((call) => call.url)).toEqual([CHECK_URL, CHECK_URL, CHECK_URL, "https://api.github.com/repos/7heMech/cloudpanel-addons/releases/latest", "https://clp.7he.dev/releases/latest"]);
     expect(failed).toMatchObject({ day: "2026-11-28", latest: "2.2.0", failedAt: day2.toISOString() });
     expect(await runDailyCheck(opts({ version: "2.2.0", now: new Date("2026-11-29T00:50:00Z"), fetch: fetcher }))).toBeNull();
     fail = false;
@@ -300,6 +300,18 @@ describe("the daily update check", () => {
     expect(calls.map((call) => call.url)).toEqual(["https://api.github.com/repos/owner/repo/releases?per_page=100"]);
     expect(asked).toBe(false);
     expect(readSavedAnswer(file, uid)).toMatchObject({ latest: "2.2.0-rc.2", source: "github" });
+  });
+
+  test("when GitHub cannot answer either, the Worker's release list names the newest release", async () => {
+    for (const [version, path, tag] of [["2.1.0", "/releases/latest", "v2.2.0"], ["2.2.0-rc.1", "/releases/latest?channel=prerelease", "v2.2.0-rc.2"]] as const) {
+      rmSync(file, { force: true });
+      const { calls, fetcher } = recorder((url) => {
+        if (url.startsWith("https://api.github.com/")) throw new Error("unreachable");
+        return url === CHECK_URL ? new Response("unknown version", { status: 400 }) : new Response(`${tag}\n`);
+      });
+      expect(await runDailyCheck(opts({ version, now: day1, fetch: fetcher }))).toMatchObject({ latest: tag.slice(1), update: true, source: "worker" });
+      expect(calls.at(-1)!.url).toBe(`https://clp.7he.dev${path}`);
+    }
   });
 
   test("the opt-in part rides along, and only a saved answer settles the counts", async () => {

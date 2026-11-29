@@ -7,7 +7,7 @@ import { compareSemver, isPrerelease, newestRelease, VERSION_TAG_RE } from "./se
 import { trustedText } from "./trusted-file";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLock } from "./file-lock";
-import { LOCK_DIR, REPO, STATE_DIR } from "./paths";
+import { LOCK_DIR, RELEASE_FALLBACK, REPO, STATE_DIR } from "./paths";
 
 export interface CliUpdateInfo {
   current: string;
@@ -154,6 +154,20 @@ async function askGithub(repo: string, currentVersion: string, fetcher: typeof f
   }
 }
 
+/** The newest release from the Worker's copy of the release list, for when GitHub cannot answer either. */
+async function askFallback(currentVersion: string, fetcher: typeof fetch): Promise<string | null> {
+  try {
+    const res = await fetcher(`${RELEASE_FALLBACK}/latest${isPrerelease(currentVersion) ? "?channel=prerelease" : ""}`, {
+      headers: { "User-Agent": "clp-addons" },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const tag = res.ok ? (await res.text()).trim() : "";
+    return VERSION_TAG_RE.test(tag) ? bare(tag) : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface DailyCheckOptions {
   now?: Date;
   fetch?: typeof fetch;
@@ -180,7 +194,8 @@ export function checkDue(saved: SavedAnswer, version: string, now: Date): boolea
 
 /**
  * Asks once per UTC day: the Worker for the default repository, GitHub when it
- * fails or for any other repository. Never throws; null when nothing was asked.
+ * fails or for any other repository, and the Worker's release list when GitHub
+ * fails too. Never throws; null when nothing was asked.
  */
 export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<SavedAnswer | null> {
   const version = options.version ?? CLI_VERSION;
@@ -207,9 +222,14 @@ export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<Sa
         }
         next = { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest: answer.latest, update: answer.update, urgent: answer.urgent, source: "worker", failedAt: null };
       } else {
-        const latest = await askGithub(repo, version, fetcher);
+        let latest = await askGithub(repo, version, fetcher);
+        let source: SavedAnswer["source"] = "github";
+        if (!latest && repo === REPO) {
+          latest = await askFallback(version, fetcher);
+          source = "worker";
+        }
         next = latest
-          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, source: "github", failedAt: null }
+          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, source, failedAt: null }
           : { ...saved, failedAt: now.toISOString() };
       }
       writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644, createParent: true });

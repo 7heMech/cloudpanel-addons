@@ -1,0 +1,79 @@
+import { afterEach, expect, test } from "bun:test";
+import { fetchVerified, resolveRelease } from "../cli/release";
+
+const API = "https://api.github.com/repos/7heMech/cloudpanel-addons";
+const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
+const WORKER = "https://clp.7he.dev/releases";
+const binary = Buffer.from("binary");
+const SUMS = `${Bun.CryptoHasher.hash("sha256", binary, "hex")}  clp-addons-linux-x64\n${"0".repeat(64)}  cloudpanel.json\n`;
+
+const realFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = realFetch; });
+
+function serve(answer: (url: string) => Response): string[] {
+  const requests: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    requests.push(String(url));
+    return answer(String(url));
+  }) as unknown as typeof fetch;
+  return requests;
+}
+
+const unreachable = (): Response => { throw new TypeError("fetch failed"); };
+
+const worker = (url: string): Response => {
+  if (url === `${WORKER}/latest`) return new Response("v2.2.0\n");
+  if (url === `${WORKER}/latest?channel=prerelease`) return new Response("v2.3.0-rc.1\n");
+  if (url.endsWith("/SHA256SUMS")) return new Response(SUMS);
+  return new Response(binary);
+};
+
+test("GitHub answers: its release is used and the Worker is never asked", async () => {
+  const requests = serve(() => Response.json({
+    tag_name: "v2.2.0", draft: false, prerelease: false,
+    assets: [{ name: "SHA256SUMS", browser_download_url: `${GITHUB}/v2.2.0/SHA256SUMS` }],
+  }));
+  const release = await resolveRelease();
+  expect(release.tag).toBe("v2.2.0");
+  expect(release.assets.get("SHA256SUMS")).toBe(`${GITHUB}/v2.2.0/SHA256SUMS`);
+  expect(requests).toEqual([`${API}/releases/latest`]);
+});
+
+test("GitHub unreachable or rate limited: the Worker names the release and SHA256SUMS lists its files", async () => {
+  for (const github of [unreachable, () => new Response("", { status: 403 }), () => new Response("", { status: 502 })]) {
+    const requests = serve((url) => url.startsWith(API) ? github() : worker(url));
+    const release = await resolveRelease();
+    expect(release.tag).toBe("v2.2.0");
+    expect([...release.assets.keys()].sort()).toEqual(["SHA256SUMS", "attestations.jsonl", "cloudpanel.json", "clp-addons-linux-x64"]);
+    expect(release.assets.get("clp-addons-linux-x64")).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
+    expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`, `${WORKER}/v2.2.0/SHA256SUMS`]);
+  }
+});
+
+test("a named tag or a pre-release comes from the Worker the same way", async () => {
+  let requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
+  expect((await resolveRelease("v2.1.0")).tag).toBe("v2.1.0");
+  expect(requests).toEqual([`${API}/releases/tags/v2.1.0`, `${WORKER}/v2.1.0/SHA256SUMS`]);
+
+  requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
+  expect((await resolveRelease(undefined, true)).tag).toBe("v2.3.0-rc.1");
+  expect(requests[1]).toBe(`${WORKER}/latest?channel=prerelease`);
+  await expect(resolveRelease("v2.3.0-rc.1")).rejects.toThrow("is a prerelease");
+});
+
+test("GitHub's 404 for a tag is an answer, not a reason to ask the Worker", async () => {
+  const requests = serve(() => new Response("", { status: 404, statusText: "Not Found" }));
+  await expect(resolveRelease("v9.9.9")).rejects.toThrow("returned 404");
+  expect(requests).toEqual([`${API}/releases/tags/v9.9.9`]);
+});
+
+test("a GitHub download that fails comes from the Worker, checked against the same SHA256SUMS", async () => {
+  const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : worker(url));
+  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
+  const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], () => {}, () => {});
+  expect(artifact!.bytes.equals(binary)).toBe(true);
+  expect(requests).toEqual([`${GITHUB}/v2.2.0/SHA256SUMS`, `${GITHUB}/v2.2.0/clp-addons-linux-x64`, `${WORKER}/v2.2.0/clp-addons-linux-x64`]);
+
+  serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : new Response("tampered"));
+  await expect(fetchVerified(release, ["clp-addons-linux-x64"], () => {}, () => {})).rejects.toThrow("checksum mismatch");
+});
