@@ -10,10 +10,10 @@ export const REDIRECTS_ADDON: AddonDefinition = {
   name: "redirects",
   title: "Redirects",
   description: "Forward domains at Cloudflare's edge with Single Redirect rules, or with local stand-in sites.",
-  added: "2.3.0-rc.1",
+  added: "2.2.0",
   changed: [
     {
-      in: "2.3.0-rc.1",
+      in: "2.2.0",
       note: "Redirect domains and local stand-in sites moved out of DNS into this standalone Redirects addon. A CloudPanel site created at a redirect's domain now replaces the redirect: Redirects removes its Cloudflare rule and stand-in site, at once when Automatic and after review in Ask first. Deleting a redirect always removes its Cloudflare rule, after a review; deleting or replacing waits while that rule cannot be read.",
     },
   ],

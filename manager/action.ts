@@ -40,7 +40,7 @@ import {
   type PruneJobsResult,
 } from "../lib/job-store";
 import { archRefusal } from "../lib/addon-definition";
-import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
@@ -142,14 +142,15 @@ function storedNewsSince(file: string): string | null {
 
 /**
  * Called when the binary's release changes: `previous` is the one it replaced,
- * or null on a fresh install, where nothing is new to whoever installed it.
+ * or null on a fresh install, where nothing on the installed release's line is
+ * new to whoever installed it.
  * Only the first record counts, so a notice stays up through later updates
  * until someone reads it.
  */
 export function recordNewsSince(previous: string | null, file = NEWS_SINCE_FILE, version = CLI_VERSION): void {
   if (storedNewsSince(file) !== null) return;
   const current = version.replace(/^v/, "");
-  const since = previous === null ? current : previous.replace(/^v/, "");
+  const since = previous === null ? releaseLine(current) : previous.replace(/^v/, "");
   if (previous !== null && since === current) return;
   try {
     writeFileAtomic(file, `${since}\n`, { mode: 0o644, createParent: true });

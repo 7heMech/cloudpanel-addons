@@ -12,8 +12,8 @@
   `docs/DECISIONS.md` as an index.
 - When a change is something an operator must know, such as a new default, a
   moved setting or a new effect on sites, add an entry to the addon's `changed`
-  list in its `addon.ts`, with the release it ships in. Other changes go only in
-  the release notes.
+  list in its `addon.ts`, tagged with the stable release it ships in, such as
+  `2.2.0`, never an rc. Other changes go only in the release notes.
 - After a pull request merges into `dev`, add one line for it to the open
   release pull request's body (`dev` into `main`); that body becomes the
   release notes.
