@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { TEMPLATES_DIR, addonConfigFile, addonStateDir } from "../lib/paths";
 import { addonSupportsArch, type AddonDefinition, type AddonHandler, type AddonNews, type AddonSpec } from "../lib/addon-definition";
@@ -67,25 +68,45 @@ export function enabledAddons(): AddonSpec[] {
   return Object.values(ADDONS).filter(addonEnabled);
 }
 
+/** The stable release `version` belongs to: 2.2.0-rc.3 is on the 2.2.0 line. */
+export function releaseLine(version: string): string {
+  return version.replace(/^v/, "").split(/[-+]/)[0]!;
+}
+
+function changeKey(name: string, change: { in: string; note: string }): string {
+  return `${name}@${change.in}#${createHash("sha256").update(change.note).digest("hex").slice(0, 8)}`;
+}
+
+function pendingChanges(spec: AddonSpec, version: string, since: string): { key: string; in: string; note: string }[] {
+  const line = releaseLine(version);
+  return (spec.changed ?? [])
+    .filter((change) => compareSemver(change.in, since) > 0 && compareSemver(change.in, line) <= 0)
+    .map((change) => ({ ...change, key: changeKey(spec.name, change) }));
+}
+
+function addedPending(spec: AddonSpec, version: string, since: string): boolean {
+  return spec.added !== undefined && compareSemver(spec.added, since) > 0 && compareSemver(spec.added, releaseLine(version)) <= 0;
+}
+
+/** Notices count from the release after `since` through the stable line `version` is on, so every rc of a release shows its notes. */
 export function addonNoticeKeys(name: string, version: string, since: string): string[] {
   const spec = ADDONS[name];
   if (!spec) return [];
-  const pending = (release: string) => compareSemver(release, since) > 0 && compareSemver(release, version) <= 0;
-  return [spec.added, ...(spec.changed ?? []).map((change) => change.in)]
-    .filter((release): release is string => release !== undefined && pending(release))
-    .map((release) => `${name}@${release}`);
+  return [
+    ...(addedPending(spec, version, since) ? [`${name}@${spec.added}`] : []),
+    ...pendingChanges(spec, version, since).map((change) => change.key),
+  ];
 }
 
 export function addonNews(name: string, version: string, since: string, seen: readonly string[] = []): AddonNews | null {
   const spec = ADDONS[name];
   const keys = addonNoticeKeys(name, version, since);
   if (!spec || !keys.some((key) => !seen.includes(key))) return null;
-  const newKey = spec.added ? `${name}@${spec.added}` : null;
-  if (newKey && keys.includes(newKey) && !seen.includes(newKey)) return { kind: "new", keys, notes: [] };
-  const unread = (spec.changed ?? [])
-    .filter((change) => keys.includes(`${name}@${change.in}`) && !seen.includes(`${name}@${change.in}`))
+  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: [] };
+  const unread = pendingChanges(spec, version, since)
+    .filter((change) => !seen.includes(change.key))
     .sort((a, b) => compareSemver(b.in, a.in));
-  return { kind: "changed", keys: unread.map((change) => `${name}@${change.in}`), notes: unread.map((change) => change.note) };
+  return { kind: "changed", keys: unread.map((change) => change.key), notes: unread.map((change) => change.note) };
 }
 
 export function phpGuardOptedOut(): boolean {

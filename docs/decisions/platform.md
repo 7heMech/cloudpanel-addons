@@ -31,32 +31,38 @@ Both lists follow catalog order, which places server and panel addons before
 site tools. A search above them keeps only the rows whose name and description
 contain every one of its words, and hides a list it empties.
 
-An addon's `added` version (`2.0.0-rc.1`, for example) marks it New on a box
-that started tracking notices before that release and has installed it. Each
-entry in an existing addon's `changed` list marks it Changed on the same terms,
-with one line saying what changed, newest first; an unread New covers them.
-Changed is only for what an operator must know, such as a moved setting or a new
-effect on sites; a new layout or a faster pick-up is the changelog's, which the
-update page links. An entry stays in the list when a later release adds
-another, so a box that skips releases sees every one it missed.
+An addon's `added` release and each entry in its `changed` list name the stable
+release they ship in (`2.2.0`, never an rc), since nobody knows in advance which
+rc a change lands in. A notice is pending on a box when its release is after the
+one tracking started from and no later than the stable line of the installed
+release, so 2.2.0-rc.3 shows the 2.2.0 notices, and so does every later rc and
+2.2.0 itself. An unread `added` marks the addon New; unread `changed` entries
+mark it Changed, with one line each, newest release first, and an unread New
+covers them. Changed is only for what an operator must know, such as a moved
+setting or a new effect on sites; a new layout or a faster pick-up is the
+changelog's, which the update page links. An entry stays in the list when a
+later release adds another, so a box that skips releases sees every one it
+missed.
 
 Where tracking starts is `manager/news-since` under the state directory, written
 once: the first update writes the release it replaced, `install --local` the one
-its artifact manifest named, or the installed release itself on a fresh install,
-where nothing is new to whoever installed it. A box without the file sees every
-notice up to the installed one. Later updates leave the file alone, so a notice
-stays up through any number of updates until it is read, and an update that
-rolls back puts the file back as it found it.
+its artifact manifest named, or the installed release's stable line on a fresh
+install, where nothing on that line is new to whoever installed it. A box
+without the file sees every notice up to the installed line. Later updates leave
+the file alone, so a notice stays up through any number of updates until it is
+read, and an update that rolls back puts the file back as it found it.
 
-Each notice is read on its own key (`dns@2.0.0-rc.1`, the addon and the release
-that declared it), for every administrator and device: the box usually has one
-person who updates it, and a per-user record would need a panel identity for
-nothing. Opening an addon from its row reads its notices; Mark all read, shown
-beside Updates while any are unread, reads every addon's, available ones
-included, without enabling them. Both go through the manager's `mark-news-seen`
-verb, which takes an addon name or none and works out the keys itself.
-`manager/news-seen.json` keeps only keys the catalog still declares in the
-tracked range, so it never outgrows the catalog.
+Each notice is read on its own key, for every administrator and device: the box
+usually has one person who updates it, and a per-user record would need a panel
+identity for nothing. New is `dns@2.0.0`, the addon and its release; a change is
+`dns@2.2.0#1a2b3c4d`, with a short hash of its note, so a note a later rc adds to
+a release still shows after the earlier ones were read. Opening an addon from
+its row reads its notices; Mark all read, shown beside Updates while any are
+unread, reads every addon's, available ones included, without enabling them.
+Both go through the manager's `mark-news-seen` verb, which takes an addon name
+or none and works out the keys itself. `manager/news-seen.json` keeps only keys
+the catalog still declares in the tracked range, so it never outgrows the
+catalog; rewording a note drops its key and shows it again.
 
 ## One catalog, compiled in
 

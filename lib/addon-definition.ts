@@ -138,7 +138,7 @@ export interface AddonDefinition {
   requiresUnits?: string[];
   /** The only architectures it can be enabled on; every one if unset. */
   supportedArches?: readonly AddonArch[];
-  /** The release it first shipped in, such as `2.0.0-rc.1`; the Addons page marks it New for boxes updated past it. */
+  /** The stable release it first ships in, such as `2.0.0`, never an rc; the Addons page marks it New from that release's first rc. */
   added?: string;
   /** Changes an operator must know about, such as moved settings or new effects on sites, each shown as Changed on the same terms as `added`; not for layout or speed. */
   changed?: { in: string; note: string }[];
@@ -220,7 +220,7 @@ export interface AddonSpec extends AddonDefinition {
 /** What the Addons page says is new about an addon until it is read. */
 export interface AddonNews {
   kind: "new" | "changed";
-  /** The notices the badge stands for, such as `dns@2.0.0-rc.1`; reading the badge reads them all. */
+  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.2.0#1a2b3c4d` for one change; reading the badge reads them all. */
   keys: string[];
   /** What changed, newest first. */
   notes: string[];
