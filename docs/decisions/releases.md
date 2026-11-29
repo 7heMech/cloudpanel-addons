@@ -120,6 +120,31 @@ not frozen into the binary: a rotated key would then refuse the very update
 that carries the new one. An update removes the GitHub CLI earlier releases
 kept in `/usr/local/libexec/clp-addons/gh`.
 
+Updates have a second trust root for when GitHub is gone. The maintainer's
+Ed25519 key, held in Bitwarden and used only through its SSH agent, signs
+`SHA256SUMS` as an OpenSSH SSHSIG in the namespace `clp-addons-release`; the
+signature is the release asset `SHA256SUMS.sig`. The binary embeds the trusted
+public keys in `lib/release-keys.ts`, a list so a key can be rotated. The
+update tries GitHub's attestation first. It falls back to the signature only
+when there is no attestation asset, no attestation names these bytes, or
+Sigstore's keys cannot be loaded. An attestation that names the bytes and fails
+to verify is fatal, not a reason to try the signature: it means the release
+carries a forged or damaged bundle, which an operator should see. The signature
+would not weaken the check, since either root alone is enough by design.
+
+The signed message is `clp-addons-release <tag>\n` followed by the exact bytes
+of `SHA256SUMS` (`lib/release-signature.ts`, used by the client and
+`tools/sign-release.ts`), so a signed release cannot be replayed under a newer
+tag. After the signature verifies, every downloaded file must match its
+`SHA256SUMS` line by name and digest. The binary parses the SSHSIG itself and
+verifies it with `node:crypto`; it accepts version 1, that namespace, sha256 or
+sha512, and only an embedded key.
+
+The key can push code to every box, which is why it stays in Bitwarden and is
+never exported. GitHub provenance remains the normal path. The release workflow
+does not sign; the maintainer signs afterwards and uploads the signature
+(`docs/release-without-github.md`). `--skip-attestation` skips both roots.
+
 ## Supported CloudPanel versions
 
 A release states the CloudPanel versions it supports as `CLOUDPANEL_RANGE` in

@@ -10,6 +10,7 @@
 - [Firewall](decisions/firewall.md)
 - [Releases and updates](decisions/releases.md)
   - [Supported CloudPanel versions](decisions/releases.md#supported-cloudpanel-versions) — the range a release declares, and what update and install do with it
+  - [Verified artifacts](decisions/releases.md#verified-artifacts) — GitHub provenance, plus the offline release key for when GitHub is gone
 - [Instatic CMS](decisions/instatic.md)
 - [Stager](decisions/stager.md)
 - [Maintenance Mode](decisions/maintenance.md)
