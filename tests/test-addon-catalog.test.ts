@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ADDONS, ADDON_NAMES, addonHandler, offeredAddonNames, templateWatchPaths } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonHandler, offeredAddonNames, releaseLine, templateWatchPaths } from "../addons/catalog";
 import { addonSupportsArch, archRefusal, type AddonSpec } from "../lib/addon-definition";
 import { dashboardUrlFor, resolveEnableable } from "../cli/addons";
 import { runNewSiteWork } from "../cli/addon-hooks";
@@ -149,4 +149,19 @@ test("the dashboard URL is the custom domain, else port 8443 by hostname or publ
   // IPv6-only, or more than one IPv4 that cannot be told apart.
   expect(dashboardUrlFor({ vhostHost: null, addresses: { ipv4: null, ipv6: "2001:db8::7" } })).toBe("https://[2001:db8::7]:8443/addons/");
   expect(dashboardUrlFor({ vhostHost: null, addresses: { ipv4: null, ipv6: "" } })).toBe("https://<server-ip>:8443/addons/");
+});
+
+test("notices name the stable release they ship in, never an rc", () => {
+  for (const name of ADDON_NAMES) {
+    const spec = ADDONS[name]!;
+    for (const release of [spec.added, ...(spec.changed ?? []).map((change) => change.in)]) {
+      if (release !== undefined) expect(release, name).toMatch(/^\d+\.\d+\.\d+$/);
+    }
+  }
+});
+
+test("a release's rcs are on its line", () => {
+  expect(releaseLine("2.2.0-rc.3")).toBe("2.2.0");
+  expect(releaseLine("v2.2.0")).toBe("2.2.0");
+  expect(releaseLine("2.2.0+build.1")).toBe("2.2.0");
 });

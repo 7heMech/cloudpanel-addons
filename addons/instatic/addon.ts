@@ -21,7 +21,7 @@ export const INSTATIC_ADDON: AddonDefinition = {
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
   changed: [
-    { in: "2.2.0-rc.3", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
+    { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
   ],
   requiresUnits: ["docker"],
   // ghcr.io/corebunch/instatic publishes linux/amd64 images only.

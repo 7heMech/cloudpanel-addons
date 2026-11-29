@@ -9,7 +9,7 @@ export const SECURITY_KEYS_ADDON: AddonDefinition = {
   name: "security-keys",
   title: "Security Keys",
   description: "Sign in to CloudPanel with a passkey or a hardware key such as a YubiKey, instead of a password.",
-  added: "2.0.0-rc.1",
+  added: "2.0.0",
   targets: SECURITY_KEYS_TARGETS,
   setup: SECURITY_KEYS_SETUP,
   handler: handle,
