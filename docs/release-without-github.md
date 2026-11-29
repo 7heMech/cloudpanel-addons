@@ -4,8 +4,7 @@ Boxes accept a release signed with the maintainer's offline key as well as one
 with GitHub's attestation. See [Releases](decisions/releases.md#verified-artifacts).
 
 The embedded key is `clp-addons-release`, fingerprint
-`SHA256:6/Si3hiY0mGz3JNyH3D9jdSybnRNDAwh/FQ+8yZYMTU` (ED25519); check it against
-Bitwarden.
+`SHA256:6/Si3hiY0mGz3JNyH3D9jdSybnRNDAwh/FQ+8yZYMTU` (ED25519);
 
 ## Sign
 
