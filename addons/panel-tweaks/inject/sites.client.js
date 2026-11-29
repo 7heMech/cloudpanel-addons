@@ -204,7 +204,7 @@
       for (var s = 0; s < (data.sites || []).length; s++) {
         if (wantedDomains[data.sites[s].domain]) sites.push(data.sites[s]);
       }
-      return { tweaks: data.tweaks || {}, sites: sites };
+      return { tweaks: data.tweaks || {}, sites: sites, redirectsUrl: data.redirectsUrl || null };
     }
 
     function storedPanel(rows) {
@@ -220,7 +220,7 @@
       for (var s = 0; s < stored.sites.length; s++) have[stored.sites[s].domain] = true;
       for (var r = 0; r < rows.length; r++) if (!have[rows[r].domain]) return null;
       // As cutToRows() gives it, so a reply with nothing new compares equal.
-      return { tweaks: stored.tweaks, sites: stored.sites };
+      return { tweaks: stored.tweaks, sites: stored.sites, redirectsUrl: stored.redirectsUrl || null };
     }
 
     function switchesRevision() {
@@ -228,7 +228,7 @@
     }
 
     function storePanel(data) {
-      var copy = { rev: switchesRevision(), tweaks: data.tweaks, sites: data.sites };
+      var copy = { rev: switchesRevision(), tweaks: data.tweaks, sites: data.sites, redirectsUrl: data.redirectsUrl };
       if (PANEL_KEY) try { window.sessionStorage.setItem(PANEL_KEY, JSON.stringify(copy)); } catch (error) {}
     }
 
@@ -239,6 +239,7 @@
     // The same cells, built again from the reply, where the stored copy had
     // them; the columns, toolbar and menus stay as they were built.
     function refresh(data, rows) {
+      redirectsUrl = data.redirectsUrl;
       var byDomain = {};
       for (var i = 0; i < data.sites.length; i++) byDomain[data.sites[i].domain] = data.sites[i];
       for (var r = 0; r < rows.length; r++) {
@@ -267,9 +268,11 @@
 
     var refilter = null;
     var resort = null;
+    var redirectsUrl = null;
 
     function apply(data, rows) {
       var tweaks = data.tweaks || {};
+      redirectsUrl = data.redirectsUrl;
       var byDomain = {};
       for (var i = 0; i < data.sites.length; i++) byDomain[data.sites[i].domain] = data.sites[i];
       for (var r = 0; r < rows.length; r++) rows[r].site = byDomain[rows[r].domain] || null;
@@ -988,7 +991,7 @@
         var kinds = [];
         for (var i = 0; i < rows.length; i++) {
           var label = applicationName(rows[i].site);
-          if (!label || seen[label]) continue;
+          if (!label || seen[label] || isStandIn(rows[i])) continue;
           seen[label] = true;
           kinds.push(label);
         }
@@ -1014,22 +1017,47 @@
         var needle = search.value.trim().toLowerCase();
         var kind = picker.value;
         var shown = 0;
+        var standIns = paintRedirects(rows, redirectsUrl);
         for (var i = 0; i < rows.length; i++) {
           var row = rows[i];
           var haystack = (row.domain + " " + (row.site ? row.site.user + " " + applicationName(row.site) + " " + row.site.runtime : "")).toLowerCase();
-          var visible = (!needle || haystack.indexOf(needle) !== -1) && (!kind || applicationName(row.site) === kind);
+          var visible = !isStandIn(row) && (!needle || haystack.indexOf(needle) !== -1) && (!kind || applicationName(row.site) === kind);
           row.el.hidden = !visible;
           if (visible) shown++;
         }
+        var total = rows.length - standIns;
+        empty.textContent = total === 0 ? "No sites besides redirects." : "No site matches that search.";
         empty.hidden = shown !== 0;
-        paintCount(shown, rows.length);
+        paintCount(shown, total);
       }
 
       search.addEventListener("input", filter);
       picker.addEventListener("change", filter);
       refilter = function () { fillKinds(); filter(); };
       toolbar.hidden = false;
-      paintCount(rows.length, rows.length);
+      filter();
+    }
+
+    // Redirects' stand-ins are redirects rather than sites, so they are left
+    // out of the table and counted in a control that leads to Redirects for an
+    // administrator.
+    function isStandIn(row) {
+      return Boolean(row.site && row.site.standIn);
+    }
+
+    function paintRedirects(rows, url) {
+      var hidden = 0;
+      for (var i = 0; i < rows.length; i++) if (isStandIn(rows[i])) hidden++;
+      var control = document.getElementById("clp-tweaks-redirects");
+      if (!control) return hidden;
+      control.hidden = hidden === 0;
+      control.textContent = "Redirects (" + hidden + ")";
+      control.title = hidden === 1
+        ? "1 stand-in site that only serves a redirect is hidden"
+        : hidden + " stand-in sites that only serve redirects are hidden";
+      if (url) control.setAttribute("href", url);
+      else control.removeAttribute("href");
+      return hidden;
     }
 
     // --- sorting ----------------------------------------------------------

@@ -385,6 +385,25 @@ PHP site that column holds the vhost template the site was created from, which
 is a set an operator can add to, so only the two run-together names the panel
 ships are respelled and anything else is printed as it was written.
 
+## Redirects' stand-ins are hidden
+
+A stand-in site that Redirects serves a redirect from is a redirect, not a site,
+so with the Sites table enhancement on its row is hidden, as it is from every
+other addon's site list. The reply marks each one `standIn` through
+`standInDomains` in `lib/stand-ins.ts`. The heading's count, the summary, the
+application filter and the CSV leave stand-ins out. A toolbar control counts
+them, for example "Redirects (3)". For an administrator, while Redirects is
+enabled, it links to `/addons/redirects/`. Anyone else sees only the count,
+since Redirects is admin-only, and the reply's `redirectsUrl` is null for any
+request that is not an administrator's. A reply that adds or removes a stand-in
+repaints the rows and the control in place. With the enhancement off, nothing
+is hidden.
+
+CloudPanel's Sites page does not page its list: `SitesController::index` passes
+every site the account may see, ordered by domain, to a template that loops over
+all of them. Hiding rows in the browser therefore cannot drop a site from a
+later page or put a count out of step with the server.
+
 ## Which columns are on is the browser's answer, not the box's
 
 Every column is built for every row and hidden by a rule rather than left out,

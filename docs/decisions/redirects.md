@@ -98,7 +98,20 @@ site:add:static` runs, then records CloudPanel's `siteId` once creation finishes
 `standInDomains` (merging `/var/lib/clp-addons/redirects/standins.json` and any
 pre-migration `/var/lib/clp-addons/dns/standins.json`) so DNS, Firewall, Stager,
 Maintenance, SMTP Relay, Git, and Terminal omit stand-ins from ordinary site
-lists, while Panel Tweaks labels them "Redirect" on CloudPanel's Sites page.
+lists. Panel Tweaks hides them on CloudPanel's Sites page behind a count that
+links to Redirects (see [Panel Tweaks](panel-tweaks.md#redirects-stand-ins-are-hidden)).
+
+A stand-in's site user exists only to own the site's files; a static site has
+no PHP-FPM pool, so nothing needs to sign in as it. Its random password is never
+stored. Once `clpctl site:add:static` succeeds, Redirects runs `usermod --lock
+--shell /usr/sbin/nologin -- <user>` through `runCommand` with fixed
+arguments; a failure fails the creation like any other step. Both halves are
+needed: CloudPanel's ProFTPD sets `RequireValidShell off`, so only the locked
+password stops FTP. sshd runs `sftp-server` through the user's shell, so
+nologin stops SSH and SFTP whatever password or key is used. Each `reconcile`
+pass reads `/etc/passwd` and `/etc/shadow` and locks again any stand-in user
+found unlocked, such as after a password reset in CloudPanel. It does this only
+for sites `ownsStandInSite` confirms, never for a real site's user.
 
 Redirects mutates or deletes a site only when `ownsStandInSite` confirms both
 `siteUser` and `siteId` match. A real CloudPanel site created later at the same
@@ -140,10 +153,10 @@ move through `review-redirect`. Once a Cloudflare rule and placeholder are in
 place on an active zone, Redirects deletes the retired stand-in site.
 
 Deleting a redirect, whether Redirects is Automatic or asks first, always
-removes its Cloudflare rule. The server always shows a review listing the rule
-and any stand-in site it deletes, even with no Cloudflare connection, and
-applies it only on confirmation of that plan's digest, which covers the rule
-itself. The check covers connected Cloudflare zones even when the
+removes its Cloudflare rule and its placeholder records. The server always
+shows a review listing the rule, the placeholder records and any stand-in site
+it deletes, even with no Cloudflare connection, and applies it only on
+confirmation of that plan's digest, which covers the rule and the records. The check covers connected Cloudflare zones even when the
 redirect is currently `mode: "local"` or served by a stand-in. It reads the selected zone, the longest matching zones, and every zone
 where it has seen the redirect's rule (`status.redirectRules`). A check adds
 the selected zone once it finds the rule there, and drops a tracked zone only
@@ -151,9 +164,10 @@ when a read of that zone shows no rule left. If any
 Cloudflare connection fails discovery, no connection lists a tracked zone,
 a zone cannot be read, a zone has conflicting rules, or more than one zone holds
 a rule for the redirect, deletion blocks rather than orphaning a Cloudflare
-rule. On confirmation, Redirects deletes the Cloudflare rule, then any stand-in
-site, while leaving DNS records untouched; deleting a redirect a site has
-replaced also deletes its placeholder records, before the rule.
+rule. A placeholder is a proxied `AAAA 100::` record at a host the redirect
+answers for, in the zone that holds its rule. With no rule found, no record is
+deleted. On confirmation, Redirects deletes the placeholders, then the rule,
+then any stand-in site. Every other DNS record is left as it is.
 
 ## Sites replace redirects
 
