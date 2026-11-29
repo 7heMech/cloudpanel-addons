@@ -104,6 +104,7 @@ export const FIREWALL_ADDON: AddonDefinition = {
   name: "firewall",
   title: "Firewall",
   description: "Cloudflare-only access, visitor IPs, and zone-wide edge defaults for every site, a Cloudflare Access gate in front of the panel, Hetzner Cloud or netcup firewalls that admit only Cloudflare, and TCP, UDP or both for each rule on CloudPanel's Firewall page.",
+  docs: "docs/firewall.md",
   changed: [
     { in: "2.2.0", note: "Switching Cloudflare visitor IPs, the Panel gate or a Hetzner or netcup switch off, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare zone-wide edge defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved here from DNS profiles under the Cloudflare edge tab. Approve your defaults once so new Cloudflare zones inherit them automatically without per-site review holds; destructive changes and rule conflicts still require explicit confirmation. Existing DNS profile zone options migrate automatically; where profiles disagreed, including on WAF skip IPs, the migrated defaults wait for your approval." },

@@ -13,7 +13,7 @@ import { mountPath, splitMount } from "../lib/mount";
 import { gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
-import { checkCliUpdate } from "../lib/update-check";
+import { savedUpdate } from "../lib/update-check";
 import { handleManagerRoute } from "./index";
 import { latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
@@ -92,7 +92,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
     return jsonResponse({ ok: true, service: "clp-addons" });
   }
 
-  const update = await checkCliUpdate(CLI_VERSION);
+  const update = savedUpdate(CLI_VERSION);
   const notice = update?.hasUpdate ? { current: update.current, latest: update.latest } : null;
 
   const managerRoute = await handleManagerRoute(req, path, server, update, gate.auth ?? null);

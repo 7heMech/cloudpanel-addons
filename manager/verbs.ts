@@ -24,7 +24,7 @@ export const MANAGER_VERBS = {
   "cloudflare-save": { web: "admin" },
   "cloudflare-remove": { web: "admin" },
   "cloudflare-check": { web: "admin" },
-  // Root's opt-in to weekly addon usage sharing; no flag reads it.
+  // Root's opt-in to sharing addon usage with the daily update check; no flag reads it.
   "usage-sharing": { web: "admin" },
   // Step-up: a fresh 2FA code or passkey from the caller's own session.
   "step-up-options": { web: "own-account" },

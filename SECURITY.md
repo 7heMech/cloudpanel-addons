@@ -105,7 +105,7 @@ Every tagged release publishes `SHA256SUMS` and GitHub build provenance
 attestations covering the binaries, `install.sh`, and `cloudpanel.json`.
 `install.sh` checks the binary's SHA-256 checksum before installing it. If you
 prefer not to pipe `curl` to `bash`, download `install.sh` first, inspect it,
-optionally verify its attestation with
+optionally verify the copy attached to the release with
 `gh attestation verify install.sh --repo 7heMech/cloudpanel-addons --signer-workflow 7heMech/cloudpanel-addons/.github/workflows/release.yml`,
 and run `bash install.sh` as root. On updates, `clp-addons update` verifies
 both the SHA-256 checksum and the Sigstore build provenance attestation bound
@@ -113,6 +113,22 @@ to this repository's `release.yml` workflow and release tag before replacing
 the binary (unless `--skip-attestation` is passed). It also hard-links the
 previous binary aside so a failed update or restart rolls back automatically.
 [Release verification](docs/decisions/releases.md)
+
+### What does it send, and to whom?
+
+Once a day each server asks `clp.7he.dev`, a Cloudflare Worker this project
+runs, whether to update, sending its version, release channel and architecture.
+Only blocking that host stops it; the check then falls back to GitHub. The
+Worker counts servers with a hash of the address under a random key that changes
+every UTC day and is deleted after two days; it keeps no address and no stable
+hash. Sharing addon usage is off until root turns it on, and then adds a random
+ID, the enabled addons, the CloudPanel version and how often each addon action
+ran. Cloudflare adds the country and network operator. No domains, site names,
+user names or addresses are sent, nothing is shared with third parties, and
+turning sharing off stops further reports. Installs and updates download from
+GitHub, and from the same Worker only when GitHub cannot answer, with the same
+checksum and provenance checks.
+[Update checks and usage sharing](docs/decisions/releases.md#daily-update-check)
 
 ### Can I uninstall, and what happens when CloudPanel updates?
 
@@ -324,7 +340,7 @@ administrator, and `clp`'s own `NOPASSWD: ALL`.
 
 **CloudPanel telemetry.** `clp-agent` sends CloudPanel every site's domain and
 every panel user's name and email once a day, with no opt-out. The setting
-denies the agent every address but the server's own, so it keeps drawing the
+denies the agent every address but loopback, so it keeps drawing the
 dashboard's graphs and sends nothing.
 [Guide](docs/system-tweaks.md#cloudpanel-telemetry)
 

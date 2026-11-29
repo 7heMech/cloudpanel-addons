@@ -12,12 +12,12 @@ Unofficial, not affiliated with or endorsed by CloudPanel.
 Log in to your server as **root** and run:
 
 ```bash
-curl -fsSL https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh | bash
+curl -fsSL https://clp.7he.dev/install.sh | bash
 ```
 
 To inspect the script first, download it with
-`curl -fsSLO https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh`,
-review it, and run `bash install.sh` as root.
+`curl -fsSLO https://clp.7he.dev/install.sh`, review it, and run
+`bash install.sh` as root.
 
 Checks the download's SHA-256 checksum; updates also check build provenance.
 Requires a CloudPanel host that is either x86-64 with AVX2 (Intel 2013+, AMD
@@ -39,7 +39,7 @@ below.
 | Addon | Description |
 | --- | --- |
 | [DNS](docs/dns.md) | Each site's Cloudflare or PowerDNS records kept to a profile, with Mailcow set up for its mail. |
-| Redirects | Domain and subdomain redirects through Cloudflare Single Redirects or local stand-in sites; a site created at a redirect's domain replaces it. |
+| [Redirects](docs/redirects.md) | Domain and subdomain redirects through Cloudflare Single Redirects or local stand-in sites; a site created at a redirect's domain replaces it. |
 | [Firewall](docs/firewall.md) | Cloudflare-only access and visitor IPs for sites, Hetzner Cloud or netcup edge firewalls, a Cloudflare Access gate in front of the panel, and UDP rules on CloudPanel's Firewall page. |
 | [Instatic CMS](https://github.com/CoreBunch/Instatic) | Instatic CMS sites on CloudPanel. |
 | Stager | Staging copies of WordPress, PHP, static and Instatic sites, and promotion back to live. Based on [clp-stager](https://github.com/7heMech/clp-stager). |
@@ -69,7 +69,7 @@ security keys under Account → Security, in the roles an administrator allows.
 | `clp-addons disable <addon>` | Disable an addon and keep its data. |
 | `clp-addons update` | Install the latest verified release. |
 | `clp-addons repair` | Restore managed services and CloudPanel integration. |
-| `clp-addons share-usage on\|off\|status` | Opt in or out of weekly enabled-addon counts, or print the exact payload. |
+| `clp-addons share-usage on\|off\|status` | Opt in to sharing addon usage with the daily update check, opt out, or print what is sent. |
 | `clp-addons maintenance <domain> [on\|off\|status]` | Control or inspect maintenance mode for a site. |
 | `clp-addons terminal root allow <user>` | Let one administrator with 2FA open a root terminal from the panel; `deny` takes it back, and allowing again clears a verification lockout. |
 | `clp-addons lock <addon>` | Let the panel switch an addon's protections on but never off (new installs lock System Tweaks); `unlock` reverses it. |
@@ -128,6 +128,15 @@ non-Cloudflare public proxy lose visitor IPs, site users can no longer run
 block an address from HTTPS on every site for an hour (also starting `fail2ban`
 if it is installed but stopped). Read [System Tweaks](docs/system-tweaks.md)
 before enabling it.
+
+### What does it send?
+
+Once a day, its version, release channel and architecture to `clp.7he.dev` to
+check for updates. If you opt in on the Setup page, also a random ID, the
+enabled addons, the CloudPanel version and how often each addon action ran,
+which decides which addons get maintained. No domains, site names or user
+names, and nothing is shared with third parties. See
+[What does it send?](SECURITY.md#what-does-it-send-and-to-whom)
 
 ### Can I uninstall, and what happens when CloudPanel updates?
 

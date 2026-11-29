@@ -1,0 +1,28 @@
+# Set up the clp.7he.dev Worker
+
+For maintainers, once per Cloudflare account. `wrangler.jsonc` declares the
+domain, bindings and crons, and the first deploy creates the KV namespace, the
+D1 database with its tables and the R2 bucket. These settings cannot be
+declared; set them in the dashboard in this order. The design is in
+[Releases and updates](decisions/releases.md#clp7hedev-worker).
+
+1. **R2:** enable R2 on the account.
+2. **Workers Builds:** Workers → Create → Import a repository → this
+   repository, production branch `main`, build command `bun run site`, deploy
+   command `bun run deploy:worker`. Give the build's API token permission to
+   edit R2, so the first deploy can create the bucket. Set `BUN_VERSION` if the
+   build fails on Bun's version.
+3. **Analytics token:** an API token with Account → Account Analytics: Read
+   only.
+4. **Access:** Zero Trust → Access → Applications → a self-hosted application
+   for `clp.7he.dev/stats` with an Allow policy for the maintainers. Note its
+   Application Audience (AUD) tag.
+5. **Secrets** (Worker → Settings → Variables and Secrets): `CF_ACCOUNT_ID`,
+   `CF_ANALYTICS_TOKEN` (the token from step 3), `ACCESS_TEAM_DOMAIN`
+   (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the tag from step 4).
+   Optional: the secret `GITHUB_TOKEN` and the plain variable
+   `RELEASE_POLICY`, such as
+   `{"hold":["2.3.0"],"stage":{"2.3.0":25},"urgent":["2.2.1"]}`.
+6. **Rate limit:** Security → WAF → Rate limiting rules, matching
+   `http.host eq "clp.7he.dev" and http.request.uri.path eq "/check"`, such as
+   20 requests per 10 minutes per IP, action Block.

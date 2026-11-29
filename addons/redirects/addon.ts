@@ -10,6 +10,7 @@ export const REDIRECTS_ADDON: AddonDefinition = {
   name: "redirects",
   title: "Redirects",
   description: "Forward domains at Cloudflare's edge with Single Redirect rules, or with local stand-in sites.",
+  docs: "docs/redirects.md",
   added: "2.2.0",
   changed: [
     {

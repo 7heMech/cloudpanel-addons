@@ -10,6 +10,7 @@ export const DNS_ADDON: AddonDefinition = {
   name: "dns",
   title: "DNS",
   description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
+  docs: "docs/dns.md",
   added: "2.0.0",
   changed: [
     { in: "2.2.0", note: "DNS profiles now separate a domain's HTTP role (Site, Redirect, or DNS-only) from its independent Mail role (None, Mailcow, Google Workspace, DMARC, or custom record templates). Existing combinatorial profiles such as Web and Mailcow migrate automatically without changing live DNS records, and Mailcow now has its own tab that stays hidden behind a Connect Mailcow card until linked." },
