@@ -60,9 +60,10 @@ a release still shows after the earlier ones were read. Opening an addon from
 its row reads its notices; Mark all read, shown beside Updates while any are
 unread, reads every addon's, available ones included, without enabling them.
 Both go through the manager's `mark-news-seen` verb, which takes an addon name
-or none and works out the keys itself. `manager/news-seen.json` keeps only keys
-the catalog still declares in the tracked range, so it never outgrows the
-catalog; rewording a note drops its key and shows it again.
+or none and works out the keys itself. Reads of `manager/news-seen.json`
+ignore keys the catalog no longer declares in the tracked range, and each write
+keeps only the keys that are still valid; rewording a note changes its key, so
+it shows again.
 
 ## One catalog, compiled in
 
