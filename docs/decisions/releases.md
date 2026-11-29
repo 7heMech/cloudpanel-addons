@@ -328,7 +328,7 @@ site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
 | --- | --- |
 | `/install.sh` | The repository's `install.sh`, a static asset. |
 | `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
-| `/releases/<tag>/<file>` | That release asset, for servers that cannot reach GitHub. |
+| `/releases/<tag>/<file>` | That release asset, from R2 or GitHub, for servers that cannot reach GitHub. |
 | `/check` | `POST`: the daily update check, with or without opt-in usage. |
 | `/stats` | The usage dashboard, behind Cloudflare Access. |
 | anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
@@ -356,17 +356,47 @@ publishes (`SHA256SUMS`, `attestations.jsonl`, `cloudpanel.json`, `install.sh`
 and the two binaries); anything else is a `404` without a request to GitHub, so
 the route is no open proxy. The list holds the newest 100 releases, so when it
 is full, a well-formed tag older than all of them is asked of GitHub by name,
-and the answer kept for an hour. It fetches the file from this repository's release once and keeps it in
-the data center's cache for a year, since a tag's files never change; a GitHub
-`404` passes through and other failures are a `502`, neither cached. Each file
-is stored in the cache and then read back, so a binary streams into the cache
-rather than through the Worker's memory. Checksums, and for updates provenance,
-are checked exactly as for GitHub, so the Worker can withhold a release from an
-update but cannot change one it accepts.
+and the answer kept for an hour. A release the cron has marked complete is served
+from R2, with no request to GitHub. Any other release is fetched from this
+repository's release once and kept in the data center's cache for a year, since
+a tag's files never change; a GitHub `404` passes through and other failures
+are a `502`, neither cached. Each file is stored in the cache and then read
+back, so a binary streams into the cache rather than through the Worker's
+memory. Checksums, and for updates provenance, are checked exactly as for
+GitHub, so the Worker can withhold a release from an update but cannot change
+one it accepts.
+
+**Why R2.** The Cache API is not storage: it is per data center, can evict at
+any time and fills only when a server asks, so a GitHub outage breaks every
+install or update that lands on a cold or evicted colo. A cron every 15 minutes
+(`*/15 * * * *`) therefore keeps, in the R2 bucket bound as `RELEASES`
+(objects `<tag>/<file>`) and in D1, what the Worker needs to run without GitHub:
+
+- `release_list` holds the last release list GitHub answered with. `/check` and
+  `/releases/latest` read it when GitHub and the colo's cached list cannot
+  answer; only the cron writes it, and requests write nothing to D1 or R2.
+- Every asset of the keep set is copied into R2: the latest stable release, the
+  latest pre-release when newer than it, and the stable before the latest, for
+  rollback. Each body streams from GitHub into R2 with no hashing in the
+  Worker, since clients already check `SHA256SUMS` and the attestation. A file
+  counts as stored only when its length equals GitHub's `Content-Length` and the
+  release's asset size. At most 12 files are copied per run, which keeps a run
+  inside the free plan's subrequest limit, and a release too big for one run
+  finishes on the next ones.
+- `mirrored` lists releases with every file stored. Only a recorded release is
+  served from R2, so a half-copied one never is.
+
+GitHub going away (a repository deleted, an account suspended) must not erase
+this. The cron treats anything but a `200` with at least one usable release as
+GitHub being unavailable, not as there being no releases, and then changes
+nothing. It also leaves everything alone when the list's newest stable release
+is older than the saved list's. It prunes only from such a good list and only
+when every release of the keep set is complete, and then removes just releases
+older than the whole keep set.
 
 **Deciding.** `/check` reads GitHub's latest 100 releases, fresh for five
 minutes and kept in the colo's cache for a day so a GitHub outage serves the
-last list; with no list at all it answers `502` and the server falls back to
+last list, then the one saved in D1; with no list at all it answers `502` and the server falls back to
 GitHub. An optional `GITHUB_TOKEN` secret lifts GitHub's rate limit and is sent
 only to GitHub. A `stable` server is offered the newest non-draft release, a
 `prerelease` one the newest non-draft tag. The optional `RELEASE_POLICY`
@@ -423,10 +453,11 @@ Analytics: Read only.
 **Deploying.** Workers Builds runs `bun run site`, then `bun run deploy:worker`:
 `wrangler deploy` with the `wrangler` pinned in `package.json`, then `wrangler d1
 migrations apply DB --remote`. The bindings carry no IDs. The first deploy
-creates the KV namespace (`cloudpanel-addons-site-secrets`) and the D1 database
-(`clp-addons-usage`), and the migration that follows creates the tables. Later
-deploys find both bindings on the deployed Worker and reuse them, and D1 is also
-found by `database_name`. Workers Builds writes no IDs back to the repository,
+creates the KV namespace (`cloudpanel-addons-site-secrets`), the D1 database
+(`clp-addons-usage`) and the R2 bucket, and the migration that follows creates
+the tables. Later deploys find the bindings on the deployed Worker and reuse them, and D1 is also
+found by `database_name`. The release copies start with the first 15-minute
+run after the deploy. Workers Builds writes no IDs back to the repository,
 and none are needed. Until the first migration has run, `/check` answers with
 `usage: "refused"` and `/stats` shows the D1 error.
 
@@ -440,8 +471,10 @@ and none are needed. Until the first migration has run, `/check` answers with
    with an allow policy for the maintainers; copy its AUD tag to `ACCESS_AUD`.
 4. Security → WAF → a rate-limiting rule on `clp.7he.dev/check`, such as 20
    requests per 10 minutes per IP, blocking.
-5. Workers Builds: import this repository with production branch `main`, build
+5. Enable R2 on the account, and give Workers Builds' API token permission to
+   edit R2, so the first deploy can create the bucket.
+6. Workers Builds: import this repository with production branch `main`, build
    command `bun run site` and deploy command `bun run deploy:worker`.
-6. In the 7he.dev zone, a Redirect Rule sending `/cloudpanel-addons*` to
+7. In the 7he.dev zone, a Redirect Rule sending `/cloudpanel-addons*` to
    `https://clp.7he.dev/` with a `301`, so the Worker on 7he.dev needs no
    route for it.

@@ -2,7 +2,7 @@
 // writes to dist/site, and in worker/index.ts the daily update check, opt-in
 // usage, the /stats dashboard and the release-file fallback. Workers Builds
 // deploys it from main with `bun run deploy:worker`. The first deploy creates the
-// KV namespace and the D1 database, later deploys reuse them, and the migrations
+// KV namespace, the D1 database and the R2 bucket, later deploys reuse them, and the migrations
 // in worker/migrations create the tables; see docs/decisions/releases.md.
 {
   "name": "cloudpanel-addons-site",
@@ -27,7 +27,10 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "clp-addons-usage", "migrations_dir": "worker/migrations" }
   ],
+  "r2_buckets": [
+    { "binding": "RELEASES" }
+  ],
   "triggers": {
-    "crons": ["20 0 * * *"]
+    "crons": ["20 0 * * *", "*/15 * * * *"]
   }
 }

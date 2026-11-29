@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   accessAllowed, addressGroup, type Allowlist, collectStats, type D1, dailyHash, decide, type Deps, type Env, handle,
-  latestTag, MAX_BODY_BYTES, parseCheck, readCapped, rollUp, statsHtml, trimReleases,
+  latestTag, MAX_BODY_BYTES, mirror, parseCheck, readCapped, rollUp, statsHtml, trimReleases,
 } from "../worker/index";
 import { countedActions } from "../lib/usage-actions";
 import { ADDON_NAMES } from "../addons/catalog";
@@ -39,6 +39,25 @@ function fakeCache() {
   };
 }
 
+function fakeR2() {
+  const objects = new Map<string, Uint8Array>();
+  const meta = (key: string) => ({ size: objects.get(key)!.byteLength, httpEtag: `"${key}"` });
+  return {
+    objects,
+    puts: [] as string[],
+    deletes: [] as string[],
+    async get(key: string) { return objects.has(key) ? { ...meta(key), body: new Response(objects.get(key)).body! } : null; },
+    async head(key: string) { return objects.has(key) ? meta(key) : null; },
+    async put(key: string, value: ReadableStream) {
+      this.puts.push(key);
+      objects.set(key, new Uint8Array(await new Response(value).arrayBuffer()));
+      return { size: objects.get(key)!.byteLength };
+    },
+    async list() { return { objects: [...objects].map(([key, bytes]) => ({ key, size: bytes.byteLength })), truncated: false }; },
+    async delete(keys: string | string[]) { for (const key of [keys].flat()) { this.deletes.push(key); objects.delete(key); } },
+  };
+}
+
 const RELEASES = [
   { tag_name: "v2.3.0", draft: true, prerelease: false },
   { tag_name: "v2.2.0", draft: false, prerelease: false },
@@ -53,6 +72,7 @@ function setup(options: { now?: string; upstream?: (url: string, init?: RequestI
   const kv = new Map<string, { value: string; ttl?: number }>();
   const { db, sqlite } = fakeD1();
   const cache = fakeCache();
+  const r2 = fakeR2();
   let now = new Date(options.now ?? "2026-11-28T10:00:00Z");
   const env: Env = {
     ASSETS: { fetch: async () => new Response("page") },
@@ -62,6 +82,7 @@ function setup(options: { now?: string; upstream?: (url: string, init?: RequestI
       put: async (key, value, opts) => void kv.set(key, { value, ttl: opts?.expirationTtl }),
     },
     DB: db,
+    RELEASES: r2,
     ...options.env,
   };
   const deps: Deps = {
@@ -81,7 +102,7 @@ function setup(options: { now?: string; upstream?: (url: string, init?: RequestI
     await Promise.all(waiting);
     return res;
   };
-  return { call, points, calls, cache, env, deps, kv, sqlite, setNow: (date: string) => { now = new Date(date); } };
+  return { call, points, calls, cache, r2, env, deps, kv, sqlite, setNow: (date: string) => { now = new Date(date); } };
 }
 
 const post = (body: unknown, extra: Record<string, unknown> = {}) => ({ method: "POST", body: typeof body === "string" ? body : JSON.stringify(body), ...extra });
@@ -427,5 +448,117 @@ describe("statistics", () => {
     const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
     expect(quiet).toContain("<b>4</b><span class=\"muted\">servers, 2026-11-27</span>");
     expect(quiet).toContain("<b>0</b><span class=\"muted\">servers so far today</span>");
+  });
+});
+
+describe("the R2 mirror", () => {
+  const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
+  const FILES = ["SHA256SUMS", "clp-addons-linux-x64"];
+  const release = (tag: string, prerelease = false, draft = false) =>
+    ({ tag_name: tag, draft, prerelease, assets: FILES.map((name) => ({ name, size: `${tag}:${name}`.length })) });
+  const LIST = [release("v2.3.0-rc.1", true), release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+  const bytes = (url: string) => url.slice(GITHUB.length + 1).replace("/", ":");
+  const github = (list: unknown = LIST, status = 200) => (url: string) =>
+    url.startsWith(GITHUB) ? new Response(bytes(url), { headers: { "Content-Length": String(bytes(url).length) } }) : status === 200 ? Response.json(list) : new Response("{}", { status });
+  const complete = (sqlite: Database) => (sqlite.query("SELECT tag FROM mirrored ORDER BY tag").all() as { tag: string }[]).map((row) => row.tag);
+
+  test("copies the keep set, records it complete, and prunes older releases", async () => {
+    const { env, deps, r2, sqlite } = setup({ upstream: github() });
+    r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
+    sqlite.run("INSERT INTO mirrored VALUES ('v1.0.0', 'x')");
+    await mirror(env, deps);
+    await mirror(env, deps);
+    expect([...r2.objects.keys()].sort()).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"].flatMap((tag) => FILES.map((file) => `${tag}/${file}`)).sort());
+    expect(new TextDecoder().decode(r2.objects.get("v2.2.0/clp-addons-linux-x64"))).toBe("v2.2.0:clp-addons-linux-x64");
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    expect(r2.puts).toHaveLength(6);
+    expect(JSON.parse((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list)).toHaveLength(4);
+  });
+
+  test("a release is complete only when every file is stored at GitHub's length, and nothing is pruned before that", async () => {
+    let short = true;
+    const { env, deps, r2, sqlite } = setup({
+      upstream: (url) => short && url.endsWith("v2.2.0/clp-addons-linux-x64") ? new Response("short", { headers: { "Content-Length": "5" } }) : github()(url),
+    });
+    r2.objects.set("v1.0.0/SHA256SUMS", new Uint8Array(1));
+    await mirror(env, deps);
+    expect(complete(sqlite)).not.toContain("v2.2.0");
+    expect(r2.objects.has("v2.2.0/clp-addons-linux-x64")).toBe(false);
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
+    short = false;
+    await mirror(env, deps);
+    expect(complete(sqlite)).toContain("v2.2.0");
+    expect(r2.objects.has("v1.0.0/SHA256SUMS")).toBe(false);
+  });
+
+  test("copies at most a dozen files a run and finishes on later runs", async () => {
+    const list = [release("v2.5.0-rc.1", true), release("v2.4.0"), release("v2.3.0"), release("v2.2.0")].map((entry) => ({ ...entry, assets: [...entry.assets, ...["attestations.jsonl", "cloudpanel.json", "install.sh", "clp-addons-linux-arm64"].map((name) => ({ name, size: `${entry.tag_name}:${name}`.length }))] }));
+    const { env, deps, r2, sqlite } = setup({ upstream: github(list) });
+    await mirror(env, deps);
+    expect(r2.puts).toHaveLength(12);
+    expect(complete(sqlite)).toEqual(["v2.4.0", "v2.5.0-rc.1"]);
+    await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.3.0", "v2.4.0", "v2.5.0-rc.1"]);
+  });
+
+  test("serves a complete release from R2 and falls back to the cache path otherwise", async () => {
+    const { call, env, deps, calls, r2 } = setup({ upstream: github() });
+    await call("/releases/v2.2.0/SHA256SUMS");
+    expect(r2.puts).toHaveLength(0);
+    calls.length = 0;
+    await mirror(env, deps);
+    calls.length = 0;
+    const res = await call("/releases/v2.2.0/clp-addons-linux-x64");
+    expect(await res.text()).toBe("v2.2.0:clp-addons-linux-x64");
+    expect(res.headers.get("Content-Length")).toBe("27");
+    expect((await call("/releases/v2.2.0/clp-addons-linux-x64", { method: "HEAD" })).status).toBe(200);
+    expect((await call("/releases/v2.0.0/SHA256SUMS")).status).toBe(200);
+    expect(calls.some((c) => c.url.startsWith(`${GITHUB}/v2.2.0`))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith(`${GITHUB}/v2.0.0`))).toBe(true);
+    expect((await call("/releases/v9.9.9/SHA256SUMS")).status).toBe(404);
+  });
+
+  test("/check and /releases/latest answer from the saved list while GitHub is down", async () => {
+    let down = false;
+    const { call, env, deps, cache } = setup({ upstream: (url) => down ? new Response("", { status: 503 }) : github()(url) });
+    await mirror(env, deps);
+    cache.store.clear();
+    down = true;
+    expect(await (await call("/releases/latest")).text()).toBe("v2.2.0\n");
+    expect(await (await call("/check", post(checkRequest("2.1.0", "x64")))).json()).toEqual({ latest: "2.2.0", update: true, urgent: false, usage: "none" });
+  });
+
+  test("GitHub disappearing (404, 5xx, empty or short list) changes neither R2 nor the saved list", async () => {
+    let answer: () => Response = () => Response.json(LIST);
+    const { env, deps, r2, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : answer() });
+    await mirror(env, deps);
+    const objects = [...r2.objects.keys()].sort();
+    const saved = (sqlite.query("SELECT list FROM release_list").get() as { list: string }).list;
+    for (const gone of [
+      () => new Response('{"message":"Not Found"}', { status: 404 }),
+      () => new Response("", { status: 500 }),
+      () => Response.json([]),
+      () => Response.json({ message: "gone" }),
+      () => Response.json([release("v2.3.0", false, true), release("v1.0.0")]),
+      () => Response.json([release("v2.0.0")]),
+    ]) {
+      answer = gone;
+      await mirror(env, deps);
+      expect([...r2.objects.keys()].sort()).toEqual(objects);
+      expect((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list).toBe(saved);
+      expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    }
+    expect(r2.deletes).toEqual([]);
+  });
+
+  test("a stored latest stable that vanishes from a 200 list is kept, and the list is not replaced", async () => {
+    let list = [release("v2.3.0"), release("v2.2.0"), release("v2.1.0")];
+    const { env, deps, r2, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
+    await mirror(env, deps);
+    list = [release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+    await mirror(env, deps);
+    expect(r2.objects.has("v2.3.0/SHA256SUMS")).toBe(true);
+    expect(complete(sqlite)).toContain("v2.3.0");
+    expect(JSON.parse((sqlite.query("SELECT list FROM release_list").get() as { list: string }).list)[0].tag_name).toBe("v2.3.0");
   });
 });

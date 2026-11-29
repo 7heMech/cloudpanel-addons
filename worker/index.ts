@@ -30,6 +30,16 @@ export interface D1 {
   batch(statements: D1Statement[]): Promise<unknown[]>;
 }
 
+interface R2Meta { size: number; httpEtag: string }
+
+export interface R2 {
+  get(key: string): Promise<(R2Meta & { body: ReadableStream }) | null>;
+  head(key: string): Promise<R2Meta | null>;
+  put(key: string, value: ReadableStream): Promise<{ size: number }>;
+  list(options?: { cursor?: string }): Promise<{ objects: { key: string; size: number }[]; truncated: boolean; cursor?: string }>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   /** Analytics Engine: one point per check, indexed by the day's address hash. */
@@ -38,6 +48,8 @@ export interface Env {
   SECRETS: KV;
   /** Opt-in rows per install ID and day, and the daily roll-up. */
   DB: D1;
+  /** Release files copied from GitHub by the cron, named `<tag>/<file>`. */
+  RELEASES: R2;
   /** Optional: lifts GitHub's unauthenticated rate limit for the release list. */
   GITHUB_TOKEN?: string;
   /** Optional JSON: `{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`. */
@@ -285,6 +297,15 @@ export function decide(releases: Release[], check: CheckRequest, policy: Release
   return { latest, update, urgent };
 }
 
+async function storedList(env: Env): Promise<Release[] | null> {
+  try {
+    const row = await env.DB.prepare("SELECT list FROM release_list WHERE id = 1").first<{ list: string }>();
+    return row ? trimReleases(JSON.parse(row.list)) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[] | null> {
   const key = new Request("https://clp.7he.dev/__releases");
   const cached = await deps.cache.match(key);
@@ -303,7 +324,7 @@ async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[
     return list;
   } catch {
     // GitHub is down or rate-limiting: the last list is better than none.
-    return cached ? trimReleases(await cached.json()) : null;
+    return cached ? trimReleases(await cached.json()) : storedList(env);
   }
 }
 
@@ -348,11 +369,27 @@ async function latest(request: Request, env: Env, ctx: Context, deps: Deps): Pro
   return tag ? text(200, `${tag}\n`, { "Cache-Control": "public, max-age=300" }) : text(404, "no release\n");
 }
 
+/** The file from R2 when the cron has marked the whole release complete. */
+async function fromMirror(request: Request, env: Env, tag: string, file: string): Promise<Response | null> {
+  try {
+    if (!await env.DB.prepare("SELECT 1 AS ok FROM mirrored WHERE tag = ?").bind(tag).first()) return null;
+    const key = `${tag}/${file}`;
+    const object = request.method === "HEAD" ? await env.RELEASES.head(key) : await env.RELEASES.get(key);
+    if (!object) return null;
+    const headers = { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": String(object.size), ETag: object.httpEtag };
+    return new Response("body" in object ? object.body as ReadableStream : null, { headers });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * A release file fetched from GitHub once and kept in this data center's cache
  * for good, since a tag's files never change. Errors pass through uncached.
  */
 async function releaseFile(request: Request, env: Env, ctx: Context, deps: Deps, tag: string, file: string): Promise<Response> {
+  const stored = await fromMirror(request, env, tag, file);
+  if (stored) return stored;
   const key = new Request(`https://clp.7he.dev/releases/${tag}/${file}`);
   let hit = await deps.cache.match(key);
   if (!hit) {
@@ -766,4 +803,127 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
     default:
       return env.ASSETS.fetch(request);
   }
+}
+
+// ---- The cron that copies releases into R2 ----
+
+export const MIRROR_CRON = "*/15 * * * *";
+/** Files copied per run, so a run stays well inside the free plan's subrequest limit; the rest follow on later runs. */
+const COPIES_PER_RUN = 12;
+
+const isStable = (release: Release) => !release.prerelease && !release.tag_name.includes("-");
+
+/** The latest stable, the latest pre-release when newer than it, and the stable before the latest. */
+export function keepSet(releases: Release[]): string[] {
+  const usable = releases.filter((release) => !release.draft && RELEASE_TAG_RE.test(release.tag_name));
+  const stable = usable.filter(isStable).map((release) => release.tag_name).sort((a, b) => compareSemver(b, a));
+  const newest = latestTag(usable, true);
+  const keep = stable.slice(0, 1);
+  if (newest && (!stable[0] || compareSemver(newest, stable[0]) > 0)) keep.push(newest);
+  if (stable[1]) keep.push(stable[1]);
+  return keep;
+}
+
+function assetsOf(raw: unknown): Map<string, { name: string; size: number }[]> {
+  const assets = new Map<string, { name: string; size: number }[]>();
+  for (const entry of Array.isArray(raw) ? raw as Record<string, unknown>[] : []) {
+    if (!entry || typeof entry.tag_name !== "string" || !Array.isArray(entry.assets)) continue;
+    assets.set(entry.tag_name, (entry.assets as Record<string, unknown>[]).flatMap((asset) =>
+      typeof asset?.name === "string" && RELEASE_FILE_RE.test(asset.name) && Number.isSafeInteger(asset.size) ? [{ name: asset.name, size: asset.size as number }] : []));
+  }
+  return assets;
+}
+
+/**
+ * Keeps the last good release list in D1 and the keep set's files in R2. Any
+ * answer but a 200 with a usable list leaves everything as it was, since GitHub
+ * going away (a 404, a suspended account, an empty list) is not "no releases".
+ * A release is recorded complete once every file is stored at GitHub's length;
+ * only then are releases older than the whole keep set removed.
+ */
+export async function mirror(env: Env, deps: Deps): Promise<void> {
+  const headers: Record<string, string> = { Accept: "application/vnd.github+json", "User-Agent": "clp-addons-worker" };
+  if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
+  let raw: unknown;
+  try {
+    const upstream = await deps.fetch(RELEASES_URL, { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
+    if (upstream.status !== 200) return;
+    raw = await upstream.json();
+  } catch {
+    return;
+  }
+  const list = trimReleases(raw);
+  const keep = list ? keepSet(list) : [];
+  if (!list || !keep.length) return;
+  const now = (deps.now?.() ?? new Date()).toISOString();
+
+  // A list older than the saved one (a stable release gone missing) is not the new truth.
+  const before = await storedList(env);
+  const savedLatest = before ? latestTag(before, false) : null;
+  const regressed = savedLatest !== null && compareSemver(savedLatest, latestTag(list, false) ?? "v0.0.0") > 0;
+  if (regressed) return;
+  await env.DB.prepare("INSERT INTO release_list (id, list, saved_at) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET list = excluded.list, saved_at = excluded.saved_at")
+    .bind(JSON.stringify(list), now).run();
+
+  const stored = new Map<string, number>();
+  let cursor: string | undefined;
+  do {
+    const page = await env.RELEASES.list({ cursor });
+    for (const object of page.objects) stored.set(object.key, object.size);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+
+  const assets = assetsOf(raw);
+  let budget = COPIES_PER_RUN;
+  const complete = new Set<string>();
+  for (const tag of keep) {
+    const files = assets.get(tag) ?? [];
+    let whole = files.length > 0;
+    for (const { name, size } of files) {
+      const key = `${tag}/${name}`;
+      if (stored.get(key) === size) continue;
+      whole = false;
+      if (budget <= 0) continue;
+      budget--;
+      if (await copy(env, deps, key, `https://github.com/${REPO}/releases/download/${tag}/${name}`, size)) {
+        stored.set(key, size);
+        whole = files.every((file) => stored.get(`${tag}/${file.name}`) === file.size);
+      }
+    }
+    if (whole) complete.add(tag);
+  }
+
+  const { results } = await env.DB.prepare("SELECT tag FROM mirrored").all<{ tag: string }>();
+  const recorded = new Set(results.map((row) => row.tag));
+  for (const tag of keep) {
+    if (complete.has(tag) && !recorded.has(tag)) {
+      await env.DB.prepare("INSERT OR IGNORE INTO mirrored (tag, completed_at) VALUES (?, ?)").bind(tag, now).run();
+    } else if (!complete.has(tag) && recorded.has(tag)) {
+      await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(tag).run();
+    }
+  }
+
+  if (!keep.every((tag) => complete.has(tag))) return;
+  const oldest = keep.reduce((a, b) => compareSemver(a, b) <= 0 ? a : b);
+  const older = (tag: string) => RELEASE_TAG_RE.test(tag) && !keep.includes(tag) && compareSemver(tag, oldest) < 0;
+  for (const tag of recorded) if (older(tag)) await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(tag).run();
+  const doomed = [...stored.keys()].filter((key) => older(key.split("/")[0] ?? ""));
+  for (let at = 0; at < doomed.length; at += 1000) await env.RELEASES.delete(doomed.slice(at, at + 1000));
+}
+
+/** One file streamed into R2 at the length GitHub states; anything else removes what was stored. */
+async function copy(env: Env, deps: Deps, key: string, url: string, size: number): Promise<boolean> {
+  try {
+    const upstream = await deps.fetch(url, { redirect: "follow", headers: { "User-Agent": "clp-addons-worker", "Accept-Encoding": "identity" }, signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+    if (!upstream.ok || !upstream.body || Number(upstream.headers.get("Content-Length")) !== size) {
+      await upstream.body?.cancel().catch(() => {});
+      return false;
+    }
+    const put = await env.RELEASES.put(key, upstream.body);
+    if (put.size === size) return true;
+    await env.RELEASES.delete(key);
+  } catch {
+    // The next run tries again.
+  }
+  return false;
 }
