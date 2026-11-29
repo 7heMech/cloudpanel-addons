@@ -960,6 +960,18 @@ esac
     expect(readStandIns(paths)["new.example"]).toBeUndefined();
   });
 
+  test("finishing an incomplete stand-in locks its user first, and stays incomplete when the lock fails", async () => {
+    const sites = { "hazon.uk": { id: 7, user: "hazon" } };
+    const { paths, standIns, calls } = setupStandIns(sites);
+    const saved = readStandIns(paths);
+    saved["hazon.uk"]!.incomplete = true;
+    writeFileSync(paths.file, JSON.stringify(saved), { mode: 0o600 });
+    writeFileSync(paths.accounts.usermod, "#!/bin/sh\necho usermod-refused >&2\nexit 1\n");
+    await expect(standIns.update(makeRedirect("hazon.uk"))).rejects.toThrow("could not lock the site user hazon");
+    expect(readStandIns(paths)["hazon.uk"]?.incomplete).toBe(true);
+    expect(calls()).toBe("");
+  });
+
   test("locks again only an owned stand-in's site user found unlocked", () => {
     const sites = { "hazon.uk": { id: 7, user: "hazon" }, "old.example": { id: 12, user: "old" } };
     const { paths, calls } = setupStandIns(sites);

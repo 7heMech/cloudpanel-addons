@@ -265,6 +265,9 @@ export function clpctlStandIns(
     },
     async update(redirect, hosts) {
       if (!ours(redirect.source)) throw new Error(`${redirect.source} is no longer Redirects' stand-in site`);
+      // Finishing a creation that failed after the site existed still needs its user locked first.
+      const pending = readStandIns(paths)[redirect.source];
+      if (pending?.incomplete) lockUser(paths, pending.siteUser);
       const effectiveHosts = hosts ?? redirect.hosts ?? standInHosts(redirect.source);
       replaceSiteVhost(paths.vhost, redirect.source, standInBody(redirect.source, redirect, effectiveHosts));
       const saved = readStandIns(paths);
