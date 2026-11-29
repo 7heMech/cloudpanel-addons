@@ -8,7 +8,7 @@
  * same plan saves and applies them.
  */
 import { LOCK_DIR, NGINX_CERTIFICATES_DIR, addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, PANEL_DB } from "../../lib/paths";
-import { withPanelDb } from "../../lib/panel-db";
+import { panelTime, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
@@ -438,12 +438,6 @@ function columns(db: Database, table: string): Set<string> {
 }
 
 /** CloudPanel stores UTC without saying so. */
-function panelTime(value: unknown): number {
-  const text = String(value ?? "").replace(" ", "T");
-  const time = Date.parse(/Z$|[+-]\d\d:\d\d$/.test(text) ? text : `${text}Z`);
-  return Number.isFinite(time) ? time : 0;
-}
-
 export function panelSites(panelDb: string): PanelSite[] {
   return withPanelDb(panelDb, (db) => {
     const site = columns(db, "site");

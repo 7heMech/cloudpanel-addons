@@ -244,7 +244,7 @@ describe("the root action", () => {
     expect(passkeyFor("bob", at + 5, mark, paths.stateDir, uid)).toBeNull();
     account("alice", 7, 1, "ROLE_USER", "SECRET2");
     expect(passkeyFor("alice", at + 5, mfaMark(paths.panelDb, "alice"), paths.stateDir, uid)).toBeNull();
-    expect(accountPasskeys(paths.stateDir, "alice", 7, uid)).toEqual([{ id: b64(key.id), name: "YubiKey", pin: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
+    expect(accountPasskeys(paths.stateDir, "alice", 7, uid)).toEqual([{ id: b64(key.id), name: "YubiKey", pin: expect.stringMatching(/^[0-9a-f]{64}$/), createdAt: expect.any(Number) }]);
     expect(accountPasskeys(paths.stateDir, "alice", 8, uid)).toEqual([]);
   });
 
@@ -345,6 +345,15 @@ describe("the root action", () => {
     const [after] = accountPasskeys(paths.stateDir, "alice", 7, paths.stateUid);
     expect(after!.id).toBe(before!.id);
     expect(after!.pin).not.toBe(before!.pin);
+  });
+
+  test("a recreated account's first key retires the old account's key ids", async () => {
+    const owner = new SoftKey();
+    await register("alice", owner);
+    account("alice", 8);
+    expect((await register("alice", new SoftKey())).ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(paths.stateDir, "removed.json"), "utf8")).ids).toEqual([b64(owner.id)]);
+    expect(await register("alice", new SoftKey("es256", true, owner.id))).toMatchObject({ ok: false, error: "a removed key used this credential id; create a new passkey" });
   });
 
   test("a registration is the account's that started it", async () => {

@@ -138,11 +138,12 @@ function cmdStepUp(argv: string[]): void {
       resetStepUp();
       return log.ok("Every administrator's current 2FA counts in 24 hours; clp-addons step-up trust <user> makes one count now");
     }
-    trustStepUp(user!);
+    const trusted = trustStepUp(user!);
+    log.ok(`${user}'s current 2FA can confirm switching protections off from now on`);
+    for (const factor of trusted.length ? trusted : ["no 2FA yet"]) log.plain(`  ${factor}`);
   } catch (error) {
     fatal(errorMessage(error));
   }
-  log.ok(`${user}'s current 2FA can confirm switching protections off from now on`);
 }
 
 function cmdSetup(argv: string[]): void {

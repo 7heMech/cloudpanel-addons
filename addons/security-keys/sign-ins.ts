@@ -101,6 +101,8 @@ export interface Passkey {
   name: string;
   /** passkeyPin of the key: the same id under another public key is another key. */
   pin: string;
+  /** When it was registered, in Unix milliseconds, or null when the store does not say. */
+  createdAt: number | null;
 }
 
 function canonicalJson(value: unknown): string {
@@ -137,9 +139,11 @@ export function accountPasskeys(stateDir: string, user: string, userId: number, 
     const stored = JSON.parse(readFileSync(fd, "utf8")) as { users?: Record<string, { userId?: unknown; keys?: unknown }> };
     const entry = stored?.users?.[user];
     if (!entry || entry.userId !== userId || !Array.isArray(entry.keys)) return [];
-    return entry.keys.flatMap((key: { id?: unknown; name?: unknown; publicKey?: unknown }) =>
-      typeof key?.id === "string" && typeof key.name === "string" && !!key.publicKey && typeof key.publicKey === "object"
-        ? [{ id: key.id, name: key.name, pin: passkeyPin(key.id, key.publicKey) }] : []);
+    return entry.keys.flatMap((key: { id?: unknown; name?: unknown; publicKey?: unknown; createdAt?: unknown }) => {
+      if (typeof key?.id !== "string" || typeof key.name !== "string" || !key.publicKey || typeof key.publicKey !== "object") return [];
+      const created = typeof key.createdAt === "string" ? Date.parse(key.createdAt) : NaN;
+      return [{ id: key.id, name: key.name, pin: passkeyPin(key.id, key.publicKey), createdAt: Number.isFinite(created) ? created : null }];
+    });
   } catch {
     return [];
   } finally {

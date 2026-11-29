@@ -111,11 +111,12 @@ function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () =
   const artifacts = loadLocal(dir, artifactNames());
   ensureServiceUser();
   ensureDirs(specs, true);
-  recordNewsSince(installedTag());
+  const from = installedTag();
+  recordNewsSince(from);
   installArtifacts(artifacts, CLI_VERSION.replace(/^v/, ""));
   onInstalled?.();
   bootstrapProvision(specs);
-  prepareStepUp(log.warn);
+  prepareStepUp(log.warn, from);
   if (!spec) return log.ok("clp-addons installed");
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} installed`);

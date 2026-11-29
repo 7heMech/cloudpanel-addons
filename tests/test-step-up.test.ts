@@ -14,7 +14,7 @@ import { lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
 import { passkeyPin } from "../addons/security-keys/sign-ins";
 import {
-  NEW_FACTOR_MS, observeFactors, personalStepUpNotice, resetStepUp, rootCommandFor, seedLedger, STEP_UP_TTL_MS, stepUpAuth,
+  NEW_FACTOR_MS, observeFactors, personalStepUpNotice, resetStepUp, rootCommandFor, seedLedger, seedsTrusted, STEP_UP_TTL_MS, stepUpAuth,
   stepUpListing, stepUpNotices, stepUpRefusal, trustStepUp, type StepUpPaths,
 } from "../manager/step-up";
 
@@ -53,10 +53,10 @@ beforeEach(() => {
   seedLedger(paths);
 });
 
-/** The ledger as install or update leaves it: every current factor trusted. */
-function seedAgain(): void {
-  rmSync(paths.ledger, { force: true });
-  seedLedger(paths);
+/** The ledger as the first install or update leaves it: every current factor trusted. */
+function seedAgain(now = Date.now()): void {
+  rmSync(dirname(paths.ledger), { recursive: true, force: true });
+  seedLedger(paths, now);
 }
 
 function change(sql: string, ...values: (string | number)[]): void {
@@ -65,15 +65,16 @@ function change(sql: string, ...values: (string | number)[]): void {
   db.close();
 }
 
+const stamp = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 const publicKey = (x: string) => ({ alg: -7, jwk: { kty: "EC", crv: "P-256", x, y: "y" } });
 
-/** Security Keys' store with these keys, each under the public key `keyOf` names. */
-function passkeys(keys: string[], keyOf: (id: string) => string = (id) => id): void {
+/** Security Keys' store with these keys, each under the public key `keyOf` names, registered when `createdAt` says. */
+function passkeys(keys: string[], keyOf: (id: string) => string = (id) => id, createdAt: (id: string) => string = () => ""): void {
   mkdirSync(paths.securityKeys, { recursive: true });
   const file = `${paths.securityKeys}/credentials.json`;
   rmSync(file, { force: true });
   const stored = keys.map((id) => ({
-    id, name: id, publicKey: publicKey(keyOf(id)), origin: "https://panel.example.com", signCount: 0, synced: false, createdAt: "", lastUsedAt: null,
+    id, name: id, publicKey: publicKey(keyOf(id)), origin: "https://panel.example.com", signCount: 0, synced: false, createdAt: createdAt(id), lastUsedAt: null,
   }));
   writeFileSync(file, JSON.stringify({ version: 1, users: { [USER]: { userId: 1, handle: "h", keys: stored } } }), { mode: 0o600 });
 }
@@ -246,13 +247,23 @@ test("a passkey added less than a day ago is not offered, and counts only while 
   expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual([`2FA changed for ${USER}`]);
 });
 
-test("a passkey listed while Security Keys is off says it does not count", () => {
+test("the listing names each passkey and when it was registered, and says one does not count while Security Keys is off", () => {
   const now = Date.now();
-  passkeys(["old"]);
-  seedAgain();
-  expect(stepUpListing(paths, now)).toEqual([`${USER}: 2FA code counts, passkey (counts once Security Keys is enabled)`]);
+  passkeys(["old"], undefined, () => "2026-01-02T03:04:00.000Z");
+  seedAgain(now);
+  expect(stepUpListing(paths, now)).toEqual([
+    `${USER}:`, "  2FA code: counts", `  passkey "old", created 2026-01-02 03:04 UTC: counts once Security Keys is enabled`,
+  ]);
   writeFileSync(paths.factors.securityKeys, "");
-  expect(stepUpListing(paths, now)).toEqual([`${USER}: 2FA code counts, passkey counts`]);
+  passkeys(["old", "new"], undefined, () => "2026-01-02T03:04:00.000Z");
+  change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
+  expect(stepUpListing(paths, now)).toEqual([
+    `${USER}:`,
+    `  2FA code, first seen ${stamp(now)}: counts from ${stamp(now + NEW_FACTOR_MS)}`,
+    `  passkey "old", created 2026-01-02 03:04 UTC: counts`,
+    `  passkey "new", created 2026-01-02 03:04 UTC, first seen ${stamp(now)}: counts from ${stamp(now + NEW_FACTOR_MS)}`,
+  ]);
+  expect(trustStepUp(USER, paths, now)).toEqual(["2FA code", `passkey "old", created 2026-01-02 03:04 UTC`, `passkey "new", created 2026-01-02 03:04 UTC`]);
 });
 
 test("a key registered again under a removed key's credential id is a new passkey", () => {
@@ -265,27 +276,50 @@ test("a key registered again under a removed key's credential id is a new passke
   // A stolen session removes the owner's key and registers its own key pair under the same id.
   passkeys(["K"], () => "intruder");
   expect(options().keys).toEqual([]);
-  expect(stepUpListing(paths, now)[0]).toContain("passkey counts from");
+  expect(stepUpListing(paths, now).join("\n")).toMatch(/passkey "K", first seen .*: counts from/);
   const { challenge } = options();
   const proof = { challenge, id: "K", clientDataJSON: "", authenticatorData: "", signature: "" };
   expect(() => stepUpAuth("verify", USER, { ...hold("live"), seen: 1 }, proof, paths, now)).toThrow("This passkey is not trusted for this check.");
 });
 
-test("update pins a version 1 ledger's passkeys to the keys stored under those ids now; any other look does not", () => {
+test("a ledger of another version counts nothing, even at install or update, until root resets it", () => {
+  const now = Date.now();
   passkeys(["old"]);
-  seedAgain();
-  const v1 = () => {
-    const { accounts } = JSON.parse(readFileSync(paths.ledger, "utf8"));
-    accounts[USER].keys = { old: 0 };
-    writeFileSync(paths.ledger, JSON.stringify({ accounts }), { mode: 0o600 });
-  };
-  const pin = passkeyPin("old", publicKey("old"));
-  v1();
-  observeFactors(() => {}, paths);
-  expect(JSON.parse(readFileSync(paths.ledger, "utf8")).accounts[USER].keys[pin]).toBeGreaterThan(0);
-  v1();
-  seedLedger(paths);
-  expect(JSON.parse(readFileSync(paths.ledger, "utf8"))).toMatchObject({ version: 2, accounts: { [USER]: { keys: { [pin]: 0 } } } });
+  seedAgain(now);
+  const { accounts } = JSON.parse(readFileSync(paths.ledger, "utf8"));
+  writeFileSync(paths.ledger, JSON.stringify({ accounts }), { mode: 0o600 });
+  rmSync(`${dirname(paths.ledger)}/seeded`);
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toStartWith("Step-up has no record of administrators' 2FA");
+  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  resetStepUp(paths, now);
+  expect(JSON.parse(readFileSync(paths.ledger, "utf8"))).toMatchObject({ version: 2, accounts: { [USER]: { since: now, keys: { [passkeyPin("old", publicKey("old"))]: now } } } });
+});
+
+test("only a new box or one from before step-up seeds a missing ledger as trusted", () => {
+  expect(seedsTrusted(null)).toBe(true);
+  expect(seedsTrusted("2.1.2")).toBe(true);
+  expect(seedsTrusted("v2.1.0-rc.5")).toBe(true);
+  expect(seedsTrusted("2.2.0-rc.1")).toBe(false);
+  expect(seedsTrusted("2.2.0")).toBe(false);
+  expect(seedsTrusted("2.3.0")).toBe(false);
+});
+
+test("a seed keeps the real time of a passkey or administrator created in the last day", () => {
+  const now = Date.now();
+  const db = new Database(paths.panelDb);
+  db.run("ALTER TABLE user ADD COLUMN created_at TEXT");
+  db.query("UPDATE user SET created_at = ?").run(new Date(now - 3_600_000).toISOString().slice(0, 19).replace("T", " "));
+  db.close();
+  passkeys(["old", "new"], undefined, (id) => new Date(id === "new" ? now - 60_000 : now - 2 * NEW_FACTOR_MS).toISOString());
+  seedAgain(now);
+  const { accounts } = JSON.parse(readFileSync(paths.ledger, "utf8"));
+  expect(accounts[USER]).toEqual({
+    id: 1, since: Math.floor((now - 3_600_000) / 1000) * 1000, totp: { digest: expect.any(String), since: 0 },
+    keys: { [passkeyPin("old", publicKey("old"))]: 0, [passkeyPin("new", publicKey("new"))]: now - 60_000 },
+  });
+  change("UPDATE user SET created_at = ?", new Date(now - 2 * NEW_FACTOR_MS).toISOString().slice(0, 19).replace("T", " "));
+  seedAgain(now);
+  expect(JSON.parse(readFileSync(paths.ledger, "utf8")).accounts[USER].since).toBe(0);
 });
 
 test("a root lock still wins over a fresh step-up", async () => {
@@ -350,7 +384,10 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   expect(stepUpNotices(paths, now)).toEqual([expect.objectContaining({ title: "Step-up needs root" })]);
   observeFactors(() => {}, paths, now);
   expect(existsSync(paths.ledger)).toBe(false);
-  seedLedger(paths, now);
+  // A ledger was written here before, so even install or update leaves it to root.
+  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  expect(existsSync(paths.ledger)).toBe(false);
+  seedAgain(now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 

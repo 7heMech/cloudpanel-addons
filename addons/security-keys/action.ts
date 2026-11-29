@@ -501,10 +501,16 @@ function register(paths: SecurityKeysPaths, user: string, input: Record<string, 
     if (Object.values(store.users).some((entry) => entry.keys.some((key) => key.id === registration.credentialId))) {
       failAction("this key is already registered");
     }
-    if (readRemoved(paths).includes(registration.credentialId)) failAction("a removed key used this credential id; create a new passkey");
+    const removedIds = readRemoved(paths);
+    if (removedIds.includes(registration.credentialId)) failAction("a removed key used this credential id; create a new passkey");
     spendChallenge(paths, input.challengeId as string, now, () => {});
     let entry = store.users[user];
-    if (!entry || entry.userId !== account.id) entry = store.users[user] = { userId: account.id, handle, keys: [] };
+    if (!entry || entry.userId !== account.id) {
+      // The old account's keys go with it, and their ids stay used.
+      const dropped = (entry?.keys ?? []).map((key) => key.id).filter((id) => !removedIds.includes(id));
+      if (dropped.length) writeRemoved(paths, [...removedIds, ...dropped]);
+      entry = store.users[user] = { userId: account.id, handle, keys: [] };
+    }
     entry.keys.push({
       id: registration.credentialId,
       name,

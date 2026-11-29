@@ -15,6 +15,13 @@ export function withPanelDb<T>(path: string, read: (db: Database) => T): T {
   }
 }
 
+/** A CloudPanel `created_at`, stored as UTC without a zone, in Unix milliseconds; 0 when it does not parse. */
+export function panelTime(value: unknown): number {
+  const text = String(value ?? "").replace(" ", "T");
+  const time = Date.parse(/Z$|[+-]\d\d:\d\d$/.test(text) ? text : `${text}Z`);
+  return Number.isFinite(time) ? time : 0;
+}
+
 export function openPanelDatabase(path: string, readOnly = false, busyTimeoutMs = 5000): Database {
   try {
     const db = new Database(path, { create: false, ...(readOnly ? { readonly: true } : { readwrite: true }) });

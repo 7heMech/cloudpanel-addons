@@ -29,7 +29,7 @@ import { prepareStepUp } from "../manager/step-up";
 import {
   CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
-function finalizeUpdate(beforeManagerRestart?: () => void): AddonSpec[] {
+function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void): AddonSpec[] {
   // A failure from here on makes the binary that started this update restore
   // itself, and an earlier binary knows the renamed addons only by their old
   // names, so they go back first.
@@ -49,7 +49,7 @@ function finalizeUpdate(beforeManagerRestart?: () => void): AddonSpec[] {
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
-    prepareStepUp(log.warn);
+    prepareStepUp(log.warn, updatedFrom);
     startUnits({ beforeManagerRestart });
     // Addon upkeep, such as a changed guard System Tweaks installs, would
     // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.
@@ -224,7 +224,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
     : current;
   const versionChanged = updatedFrom !== target;
   if (versionChanged) recordNewsSince(updatedFrom);
-  const specs = finalizeUpdate(options.beforeManagerRestart);
+  const specs = finalizeUpdate(updatedFrom, options.beforeManagerRestart);
   if (specs.length === 0) {
     log.ok(versionChanged
       ? `clp-addons updated from ${updatedFrom} to ${target}; no addon service is configured`

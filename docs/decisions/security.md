@@ -253,12 +253,15 @@ only makes the wait longer. A `user.id` that changed, a demotion, a
 deactivation and a removed factor are forgotten, so they count as new if they
 come back.
 
-Only install and update seed a missing ledger, with every current factor
-trusted, so nobody is stuck after updating; they also pin the passkeys of a
-ledger written before passkeys were pinned to the keys stored under its ids
-then. Every other look counts nothing while the ledger is missing: step-up
-refuses with the root command, and Setup's Action needed asks root to run
-`clp-addons step-up reset`. That rebuilds the ledger with every administrator
+Only the first install, or an update from a release before 2.2.0 (any 2.2.0
+pre-release counts as having step-up), seeds a missing ledger, with every
+current factor trusted, so nobody is stuck after updating; a passkey or an
+administrator CloudPanel created in the last day keeps that time instead. A
+`seeded` file is written beside every ledger, so once there has been one, a
+missing ledger stays missing whatever runs next, an update an administrator
+starts from the panel included. Then, and with a ledger of another version,
+every look counts nothing: step-up refuses with the root command, and Setup's
+Action needed asks root to run `clp-addons step-up reset`. That rebuilds the ledger with every administrator
 and factor first seen now, so a factor an intruder added does not count
 either, and replaces a ledger or directory root does not own alone, which
 refuses every step-up the same way, as does one that does not parse.
@@ -266,7 +269,9 @@ refuses every step-up the same way, as does one that does not parse.
 its current factors, count at once, and gives back its guess budget; the code
 it used last stays used. When `/var/lib/clp-addons` itself is not root's
 alone, the refusal says to make it so. `clp-addons step-up` lists each
-administrator's factors, a passkey as not counting while Security Keys is off.
+administrator's factors, with when each was first seen and each passkey's name
+and registration time, so root sees what `trust` would approve, and a passkey
+as not counting while Security Keys is off; `trust` lists what it trusted.
 
 An administrator with no TOTP and no passkey that counts is refused, with the
 command that makes the same change from a root shell. Setup's Action needed

@@ -3,7 +3,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
-  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -73,11 +73,11 @@ beforeEach(() => {
 });
 
 const publicKey = (x: string) => ({ alg: -7, jwk: { kty: "EC", crv: "P-256", x, y: "y" } });
-/** Security Keys' store for alice, each key under the public key `keyOf` names. */
-function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id): void {
+/** Security Keys' store for alice, each key under the public key `keyOf` names, registered when `createdAt` says. */
+function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id, createdAt: (id: string) => string = () => "2026-01-01T00:00:00.000Z"): void {
   mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
   writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
-    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)) })) } } }), { mode: 0o600 });
+    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)), createdAt: createdAt(id) })) } } }), { mode: 0o600 });
 }
 
 /** What `terminal root allow` writes: the account's id, a digest of its 2FA secret then, and its passkey "alice-key". */
@@ -431,14 +431,24 @@ test("update pins a 2.1 grant's passkeys to the public keys stored under those i
   const { mfa_secret } = panel.query<{ mfa_secret: string }, []>("SELECT mfa_secret FROM user WHERE user_name = 'alice'").get()!;
   panel.close();
   const mfa = createHash("sha256").update(`clp-addons terminal root\0${mfa_secret}`).digest("hex");
-  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key", "gone"] }] }), { mode: 0o600 });
-  storeKeys(["alice-key"]);
+  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key", "late", "gone"] }] }), { mode: 0o600 });
+  const allowedAt = new Date("2026-06-01T00:00:00Z");
+  utimesSync(paths.rootAccess.grants, allowedAt, allowedAt);
+  storeKeys(["alice-key", "late"], undefined, (id) => id === "late" ? "2026-06-02T00:00:00.000Z" : "2026-05-01T00:00:00.000Z");
   // Until then, the old grant's passkeys open nothing; its code still does.
   expect(access("alice", "passkey:alice-key").problem).toContain("added after root allowed you");
   expect(access("alice")).toEqual({ granted: true, problem: null });
-  migrateRootGrants(paths.rootAccess, `${base}/locks/grants.lock`);
+  const warnings: string[] = [];
+  migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
   expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [passkeyPin("alice-key", publicKey("alice-key"))] }]);
   expect(access("alice", "passkey:alice-key")).toEqual({ granted: true, problem: null });
+  // A key registered after root last wrote the list is one root never saw.
+  expect(access("alice", "passkey:late").problem).toContain("added after root allowed you");
+  expect(access("alice", "passkey:late").granted).toBe(true);
+  expect(warnings).toEqual([`alice's passkey "late" was added after root allowed them, so it does not open a root shell; to trust it, run clp-addons terminal root allow alice`]);
+  // Once pinned, a later look changes nothing.
+  migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);
+  expect(warnings).toHaveLength(1);
 });
 
 

@@ -108,11 +108,13 @@ that is deleted and created again does not inherit the old keys, and a
 deactivated account cannot sign in with one. The administrator page marks
 both.
 
-The client chooses a key's credential id, so a removed or revoked key's id is
-kept in `removed.json` and a registration under it is refused, for any
-account. Step-up and root terminal grants trust a passkey by its id and public
-key together, so a key pair registered under a freed id would not inherit that
-trust either.
+Step-up and root terminal grants trust a passkey by its id and public key
+together, since the client chooses the id, so a key pair registered under a
+freed id does not inherit that trust; that digest is the control that matters.
+On top of it, the id of a key removed or revoked, or dropped with a recreated
+account's old keys when the new account registers its first, is kept in
+`removed.json`, and a registration under it is refused for every account. Keys
+removed under 2.1 were not recorded there.
 
 Challenges are root's too, and cost nothing to issue: a challenge is an HMAC,
 under a root-only `secret`, written in full and linked into place on first use
