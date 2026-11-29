@@ -352,7 +352,8 @@ class Action {
     return this.cachedAddresses;
   }
 
-  run(policy: Policy): RedirectsRun {
+  /** `reviewed`: the redirects an administrator is reviewing in this run. */
+  run(policy: Policy, reviewed: string[] = []): RedirectsRun {
     const connections = readCloudflareConnections(this.files.cfPaths);
     const tokens = readCloudflareSecrets(this.files.cfPaths);
     const { reports, backoffUntil } = readCloudflareStatus(this.files.cfPaths);
@@ -366,6 +367,7 @@ class Action {
       standIns: this.standIns(),
       storedTokens: Object.fromEntries(reports.filter((report) => report.active).map((report) => [report.id, report.token])),
       tracked: this.files.status().redirectRules,
+      reviewed,
     });
     this.runs.push(run);
     return run;
@@ -608,8 +610,9 @@ class Action {
     const status = this.files.status();
     const standIns = this.standIns().current;
     const moving = policy.redirects.filter((redirect) => {
-      if (!sources.includes(redirect.source) || redirect.mode === "local" || policy.held.includes(redirect.source)) return false;
-      if (run.replacingSite(redirect)) return false;
+      if (!sources.includes(redirect.source) || policy.held.includes(redirect.source)) return false;
+      if (run.awaitsReview(redirect.source)) return true;
+      if (redirect.mode === "local" || run.replacingSite(redirect)) return false;
       const before = status.plans[redirect.source];
       if (standIns[redirect.source]) return !before?.zone && Boolean(run.planRedirect(redirect).zone);
       const wasCloudflare = before?.zone
@@ -686,7 +689,7 @@ class Action {
   }
 
   private async review(before: Policy, next: Policy, domains: string[], notice?: string): Promise<RedirectsReply> {
-    const run = this.run(next);
+    const run = this.run(next, domains.filter((domain) => !next.held.includes(domain)));
     await run.discover();
     await run.load(domains);
     const plans = run.planAll(domains);
@@ -734,7 +737,7 @@ class Action {
     const policy = this.files.policy();
     const redirect = policy.redirects.find((candidate) => candidate.source === source)!;
     const tracked = this.files.status().redirectRules?.[source] ?? [];
-    const run = this.run(policy);
+    const run = this.run(policy, [source]);
     if (readCloudflareConnections(this.files.cfPaths).length || tracked.length) {
       await run.discover();
       await run.loadRedirectDeletion(source, tracked);
@@ -847,6 +850,7 @@ class Action {
     const run = this.run(policy);
     await run.discover();
     await run.load(candidates);
+    this.holdTransitions(run, policy, candidates);
     const replacing = run.planAll(candidates).filter((plan) => plan.replacedBy).map((plan) => plan.domain);
     if (policy.automatic) await run.enforce(replacing);
     const replaced = [...run.replaced.keys()];
@@ -868,7 +872,7 @@ class Action {
     if (pending.deleteSource) return this.confirmDeletion(pending);
 
     const next = parsePolicy(pending.policy);
-    const run = this.run(next);
+    const run = this.run(next, pending.domains.filter((domain) => !next.held.includes(domain)));
     await run.discover();
     await run.load(pending.domains);
     const plans = run.planAll(pending.domains);

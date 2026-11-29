@@ -220,8 +220,7 @@ function redirShowDetail(source) {
   html += '</dl>';
   CLP_ROOT.getElementById('redir-detail-body').innerHTML = html;
   const reviewBtn = CLP_ROOT.getElementById('redir-detail-review');
-  const pending = plan && !plan.problems.length && plan.changes.some(function (change) { return change.action !== 'note'; });
-  reviewBtn.hidden = !(redirState.automatic && plan && plan.held && pending);
+  reviewBtn.hidden = !(redirState.automatic && plan && plan.held && !plan.problems.length && plan.changes.length);
   redirOpen('redir-detail-dialog');
 }
 

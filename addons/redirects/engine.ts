@@ -10,7 +10,7 @@
  */
 import { isIP } from "node:net";
 import { grants, targetFor, uncertain, type TokenAccess } from "../../lib/cloudflare/access";
-import { CloudflareApi, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
+import { CloudflareApi, type Verified, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
 import {
   readTokenAccess, type CloudflareConnection, type CloudflareConnectionReport,
 } from "../../lib/cloudflare/store";
@@ -80,7 +80,15 @@ export interface TrackedRedirectRule {
   connectionId: string;
   zoneId: string;
   zoneName: string;
+  accountId?: string;
 }
+
+/**
+ * Why no connection lists a tracked zone: `gone` when it is listed as deleted or a
+ * token that certainly reaches it lists it no more; `unknown` when no token can
+ * show that; `unreachable` when the tokens' own policies leave it out.
+ */
+type Unlisted = "gone" | "unknown" | "unreachable";
 
 export interface RedirectsRunContext {
   policy: Policy;
@@ -95,6 +103,8 @@ export interface RedirectsRunContext {
   storedTokens?: Record<string, TokenAccess | undefined>;
   /** Every zone where each redirect's rule was seen and not yet read gone. */
   tracked?: Record<string, TrackedRedirectRule[]>;
+  /** Redirects an administrator is reviewing now, so a zone no token can show as deleted may be forgotten. */
+  reviewed?: string[];
 }
 
 interface ZoneRef {
@@ -224,8 +234,10 @@ export class RedirectsRun {
   private readonly diffs = new Map<string, PlaceholderDiff>();
   /** The selected zone, for redirects whose last plan found a rule there. */
   private readonly seen = new Map<string, ZoneRef>();
+  private readonly verified = new Map<string, Verified>();
   private hostOwners: Map<string, string[]> | null = null;
   private readonly removals = new Map<string, Removal>();
+  private readonly forgotten = new Set<string>();
   /** Redirects removed in this run because a site replaced them, by source, with that site. */
   readonly replaced = new Map<string, string>();
   private readonly cloudflareBackoff: { until: number };
@@ -262,6 +274,7 @@ export class RedirectsRun {
       try {
         const verified = await api.verify();
         report.status = verified.status;
+        this.verified.set(connection.id, verified);
         if (!verified.active) return { ...report, error: `Cloudflare reports this token as ${verified.status}` };
         const [zones, accounts] = await Promise.all([api.zones(), api.accounts()]);
         const known = new Map(accounts.map((account) => [account.id, account]));
@@ -290,6 +303,23 @@ export class RedirectsRun {
       if (refs) this.zoneRefs.push(...refs);
       this.connections.push(report);
     }
+    if (!readTokens) await this.readTokensForAbsentZones();
+  }
+
+  /** A tracked zone no connection lists is judged by the tokens' current policies, never a cached grant. */
+  private async readTokensForAbsentZones(): Promise<void> {
+    if (this.discoveryFailure()) return;
+    const absent = Object.values(this.context.tracked ?? {}).flat().some((entry) => !this.zoneRefs.some((ref) => ref.zone.id === entry.zoneId));
+    if (!absent) return;
+    await Promise.all(this.connections.map(async (report) => {
+      const api = this.apis.get(report.id);
+      const verified = this.verified.get(report.id);
+      if (!api || !verified || report.token) return;
+      report.token = await readTokenAccess(api, verified, {
+        zones: this.zoneRefs.filter((ref) => ref.connectionId === report.id).map(({ zone }) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })),
+        accounts: report.accounts,
+      });
+    }));
   }
 
   reports(): CloudflareConnectionReport[] {
@@ -375,6 +405,66 @@ export class RedirectsRun {
     }
   }
 
+  /** Null while the zone is listed, or while the inventory is incomplete. */
+  private unlisted(entry: TrackedRedirectRule): Unlisted | null {
+    if (this.connections.length !== this.context.connections.length || this.discoveryFailure()) return null;
+    const listed = this.zoneRefs.filter((ref) => ref.zone.id === entry.zoneId);
+    if (listed.length) return listed.every((ref) => ref.zone.status === "deleted") ? "gone" : null;
+    const tokenOf = (id: string) => this.connections.find((connection) => connection.id === id)?.token ?? this.context.storedTokens?.[id];
+    const owner = tokenOf(entry.connectionId);
+    const accountId = entry.accountId ?? (owner?.owner === "account" ? owner.accountId : null);
+    let unknown = false;
+    for (const connection of this.connections) {
+      const token = tokenOf(connection.id);
+      if (!token?.readable || !accountId) {
+        unknown = true;
+        continue;
+      }
+      if (!connection.accounts.some((account) => account.id === accountId)) continue;
+      for (const permission of [PERMISSIONS.dns, PERMISSIONS.redirects]) {
+        const held = grants(token.grants, permission, { accountId, zoneId: entry.zoneId });
+        if (uncertain(token.grants, permission, held ? "yes" : "no")) unknown = true;
+        else if (held) return "gone";
+      }
+    }
+    return unknown ? "unknown" : "unreachable";
+  }
+
+  /** Whether `source`'s tracked zone is gone, or no token can tell and an administrator is reviewing it. */
+  private forgets(source: string, entry: TrackedRedirectRule): boolean {
+    const unlisted = this.unlisted(entry);
+    return unlisted === "gone" || (unlisted === "unknown" && Boolean(this.context.reviewed?.includes(source)));
+  }
+
+  /** The zones still tracked for `source`, less those it forgets. */
+  private liveTracked(source: string, tracked = this.context.tracked?.[source] ?? []): TrackedRedirectRule[] {
+    return tracked.filter((entry) => !this.forgets(source, entry));
+  }
+
+  /** Whether a tracked zone of `source` no token can show as deleted waits for an administrator's review. */
+  awaitsReview(source: string): boolean {
+    return this.liveTracked(source).some((entry) => this.unlisted(entry) === "unknown");
+  }
+
+  private unlistedNotes(source: string): Change[] {
+    return (this.context.tracked?.[source] ?? []).filter((entry) => this.unlisted(entry) === "unknown").map((entry) => ({
+      action: "note",
+      subject: "Cloudflare redirect rule",
+      detail: `No Cloudflare connection lists ${entry.zoneName} any more, and no token shows whether it was deleted; once reviewed, its rule counts as gone with it`,
+    }));
+  }
+
+  private logForgotten(source: string): void {
+    for (const entry of this.context.tracked?.[source] ?? []) {
+      const key = `${source}:${entry.zoneId}`;
+      if (this.forgotten.has(key) || !this.forgets(source, entry)) continue;
+      this.forgotten.add(key);
+      this.logged([source], entry.zoneName, "delete", "Cloudflare redirect rule", this.unlisted(entry) === "gone"
+        ? `Cloudflare zone ${entry.zoneName} no longer exists; its rule is gone with it`
+        : `No Cloudflare connection lists ${entry.zoneName} any more; reviewed as deleted, with its rule`);
+    }
+  }
+
   async load(domains: string[]): Promise<void> {
     const refs = new Map<string, ZoneRef>();
     for (const domain of domains) {
@@ -387,7 +477,7 @@ export class RedirectsRun {
       const resolved = this.resolve(redirect);
       if (resolved.kind !== "zone") continue;
       refs.set(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id), resolved.ref);
-      for (const tracked of this.context.tracked?.[domain] ?? []) {
+      for (const tracked of this.liveTracked(domain)) {
         if (tracked.zoneId === resolved.ref.zone.id) continue;
         const elsewhere = this.zoneRefs.filter((ref) => ref.zone.id === tracked.zoneId && !INACTIVE_ZONES.has(ref.zone.status));
         const ref = elsewhere.find((candidate) => candidate.connectionId === tracked.connectionId) ?? this.preferred(elsewhere);
@@ -406,15 +496,19 @@ export class RedirectsRun {
   /**
    * Where to track `source`'s rule after this run: the selected zone once a plan
    * found the rule there, plus every earlier zone until a read of that zone
-   * shows its rule is gone.
+   * shows its rule is gone, or the zone itself is.
    */
   trackedRules(source: string): TrackedRedirectRule[] {
     const redirect = this.redirects.get(source);
-    const previous = this.context.tracked?.[source] ?? [];
     const seen = this.seen.get(source);
-    const at = seen && { connectionId: seen.connectionId, zoneId: seen.zone.id, zoneName: seen.zone.name };
-    const kept = previous.filter((tracked) => tracked.zoneId !== at?.zoneId
-      && (!redirect || !this.ruleGone(redirect, tracked.zoneId, tracked.zoneName)));
+    const at = seen && { connectionId: seen.connectionId, zoneId: seen.zone.id, zoneName: seen.zone.name, accountId: seen.zone.account.id };
+    this.logForgotten(source);
+    const kept = this.liveTracked(source)
+      .filter((tracked) => tracked.zoneId !== at?.zoneId && (!redirect || !this.ruleGone(redirect, tracked.zoneId, tracked.zoneName)))
+      .map((tracked) => {
+        const accountId = tracked.accountId ?? this.zoneRefs.find((ref) => ref.zone.id === tracked.zoneId)?.zone.account.id;
+        return accountId ? { ...tracked, accountId } : tracked;
+      });
     return at ? [at, ...kept] : kept;
   }
 
@@ -445,7 +539,7 @@ export class RedirectsRun {
 
   /** The real CloudPanel site at `redirect`'s source or at a host it answers for, here or through a rule still tracked elsewhere. */
   replacingSite(redirect: Redirect): string | null {
-    const tracked = (this.context.tracked?.[redirect.source] ?? []).flatMap((rule) => redirectHosts(redirect.source, rule.zoneName));
+    const tracked = this.liveTracked(redirect.source).flatMap((rule) => redirectHosts(redirect.source, rule.zoneName));
     return [redirect.source, ...this.effectiveHosts(redirect), ...tracked].find((host) => this.context.siteDomains.has(host)) ?? null;
   }
 
@@ -510,12 +604,14 @@ export class RedirectsRun {
       const removal = this.removal(redirect.source);
       this.removals.set(redirect.source, removal);
       plan.replacedBy = site;
+      if (this.awaitsReview(redirect.source)) plan.held = true;
       plan.zone = removal.rule?.zone ?? null;
       plan.changes.push(...removal.changes);
       plan.problems.push(...removal.problems, ...this.failures.get(redirect.source) ?? []);
       return plan;
     }
-    if (this.held.has(redirect.source)) plan.held = true;
+    if (this.held.has(redirect.source) || this.awaitsReview(redirect.source)) plan.held = true;
+    plan.changes.push(...this.unlistedNotes(redirect.source));
     const served = this.effectiveHosts(redirect);
     plan.problems.push(...this.overlaps(redirect, served));
     plan.problems.push(...this.failures.get(redirect.source) ?? []);
@@ -621,7 +717,7 @@ export class RedirectsRun {
   releaseHeld(): string[] {
     return [...this.held].filter((source) => {
       const redirect = this.redirects.get(source);
-      if (!redirect) return false;
+      if (!redirect || this.awaitsReview(source)) return false;
       const plan = this.planRedirect(redirect);
       if (plan.problems.length || plan.changes.some((change) => change.action !== "note")) return false;
       this.held.delete(source);
@@ -850,7 +946,7 @@ export class RedirectsRun {
     if (resolved.kind === "choose") {
       return { problem: `${resolved.name} is reachable through more than one connection; choose which one manages it` };
     }
-    const unreachable = tracked.find((entry) => !this.zoneRefs.some((ref) => ref.zone.id === entry.zoneId));
+    const unreachable = tracked.find((entry) => this.unlisted(entry) === "unreachable");
     if (unreachable) {
       return {
         problem: `${unreachable.zoneName}, where the Cloudflare rule for ${source} was last seen, is not reachable through any Cloudflare connection; connect a token that reaches it so Redirects can check for the rule`,
@@ -879,7 +975,7 @@ export class RedirectsRun {
   removal(source: string): Removal {
     const tracked = this.context.tracked?.[source] ?? [];
     const standIn = Boolean(this.context.standIns?.current[source]);
-    const removal: Removal = { rule: null, records: [], standIn, changes: [], problems: [] };
+    const removal: Removal = { rule: null, records: [], standIn, changes: this.unlistedNotes(source), problems: [] };
     const found = this.redirectRuleOf(source, tracked);
     if (found && "problem" in found) {
       removal.problems.push(found.problem);
@@ -924,6 +1020,7 @@ export class RedirectsRun {
    * stand-in. Never touches a site Redirects does not own.
    */
   async remove(source: string, removal: Removal, detail: string): Promise<void> {
+    this.logForgotten(source);
     for (const { ref, record } of removal.records) {
       await this.apis.get(ref.connectionId)!.deleteRecord(ref.zone.id, record.id);
       const state = this.zones.get(zoneMapKey(ref.connectionId, ref.zone.id));
