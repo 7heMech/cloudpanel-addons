@@ -27,10 +27,10 @@ interface D1Statement {
 
 export interface D1 {
   prepare(sql: string): D1Statement;
-  batch(statements: D1Statement[]): Promise<unknown[]>;
+  batch(statements: D1Statement[]): Promise<{ meta: { changes: number } }[]>;
 }
 
-interface R2Meta { size: number; httpEtag: string }
+interface R2Meta { size: number; httpEtag: string; checksums?: { sha256?: ArrayBuffer } }
 
 export interface R2 {
   get(key: string): Promise<(R2Meta & { body: ReadableStream }) | null>;
@@ -316,7 +316,7 @@ async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[
     if (env.GITHUB_TOKEN) headers.Authorization = `Bearer ${env.GITHUB_TOKEN}`;
     const upstream = await deps.fetch(RELEASES_URL, { headers, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
     const list = upstream.ok ? trimReleases(await upstream.json()) : null;
-    if (!list) throw new Error(`GitHub answered ${upstream.status}`);
+    if (!list || !latestTag(list, true)) throw new Error(`GitHub answered ${upstream.status} with no usable release`);
     const toStore = new Response(JSON.stringify(list), {
       headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${RELEASES_STALE_S}`, "X-Cached-At": String(Date.now()) },
     });
@@ -324,7 +324,8 @@ async function releaseList(env: Env, ctx: Context, deps: Deps): Promise<Release[
     return list;
   } catch {
     // GitHub is down or rate-limiting: the last list is better than none.
-    return cached ? trimReleases(await cached.json()) : storedList(env);
+    const stale = cached ? trimReleases(await cached.json()) : null;
+    return stale?.length ? stale : storedList(env);
   }
 }
 
@@ -385,16 +386,17 @@ async function fromMirror(request: Request, env: Env, tag: string, file: string)
 
 /**
  * A release file fetched from GitHub once and kept in this data center's cache
- * for good, since a tag's files never change. Errors pass through uncached.
+ * for good, since a tag's files never change. Errors pass through uncached. A
+ * cached file is still checked against the release list, so a yank stops it.
  */
 async function releaseFile(request: Request, env: Env, ctx: Context, deps: Deps, tag: string, file: string): Promise<Response> {
   const stored = await fromMirror(request, env, tag, file);
   if (stored) return stored;
+  const releases = await releaseList(env, ctx, deps);
+  if (releases && await isPublished(tag, releases, env, ctx, deps) === false) return text(404, "not found\n");
   const key = new Request(`https://clp.7he.dev/releases/${tag}/${file}`);
   let hit = await deps.cache.match(key);
   if (!hit) {
-    const releases = await releaseList(env, ctx, deps);
-    if (releases && await isPublished(tag, releases, env, ctx, deps) === false) return text(404, "not found\n");
     let upstream: Response;
     try {
       upstream = await deps.fetch(`https://github.com/${REPO}/releases/download/${tag}/${file}`, {
@@ -858,7 +860,8 @@ const OURS = "EXISTS (SELECT 1 FROM release_list WHERE id = 1 AND list = ?)";
  * that cannot take the lease, read D1 or get a 200 with a usable list changes
  * nothing, since GitHub going away is not "no releases". A new list is accepted
  * only if it holds every release of the saved list's keep set, or lacks just the
- * saved newest stable (a yank, removed at once). Anything outside the keep set
+ * saved newest stable (a yank: unserved with the new list, its files removed by
+ * this run or a later one). Anything else outside the keep set
  * is pruned only once every keep-set release is complete.
  */
 export async function mirror(env: Env, deps: Deps): Promise<void> {
@@ -907,10 +910,15 @@ async function mirrorRun(env: Env, deps: Deps, run: Run): Promise<void> {
 
   const ours = JSON.stringify(list);
   const at = new Date(run.now()).toISOString();
-  const written = row
-    ? await env.DB.prepare("UPDATE release_list SET list = ?, saved_at = ? WHERE id = 1 AND list = ?").bind(ours, at, row.list).run()
-    : await env.DB.prepare("INSERT OR IGNORE INTO release_list (id, list, saved_at) VALUES (1, ?, ?)").bind(ours, at).run();
-  if (written.meta.changes !== 1) return;
+  const save = row
+    ? env.DB.prepare("UPDATE release_list SET list = ?, saved_at = ? WHERE id = 1 AND list = ?").bind(ours, at, row.list)
+    : env.DB.prepare("INSERT OR IGNORE INTO release_list (id, list, saved_at) VALUES (1, ?, ?)").bind(ours, at);
+  const [written] = await env.DB.batch(yanked ? [
+    save,
+    env.DB.prepare(`DELETE FROM mirrored WHERE tag = ? AND ${OURS}`).bind(yanked, ours),
+    env.DB.prepare(`INSERT OR IGNORE INTO withdrawn (tag) SELECT ? WHERE ${OURS}`).bind(yanked, ours),
+  ] : [save]);
+  if (written?.meta.changes !== 1) return;
 
   const stored = new Map<string, number>();
   let cursor: string | undefined;
@@ -920,9 +928,10 @@ async function mirrorRun(env: Env, deps: Deps, run: Run): Promise<void> {
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 
-  if (yanked) {
-    await env.DB.prepare("DELETE FROM mirrored WHERE tag = ?").bind(yanked).run();
-    await removeReleases(env, stored, (tag) => tag === yanked);
+  const { results: withdrawn } = await env.DB.prepare("SELECT tag FROM withdrawn").all<{ tag: string }>();
+  for (const { tag } of withdrawn) {
+    if (!keep.includes(tag)) await removeReleases(env, stored, (name) => name === tag);
+    await env.DB.prepare("DELETE FROM withdrawn WHERE tag = ?").bind(tag).run();
   }
 
   const assets = assetsOf(raw);
@@ -946,11 +955,17 @@ async function removeReleases(env: Env, stored: Map<string, number>, doomed: (ta
   for (const key of keys) stored.delete(key);
 }
 
+/** The SHA-256 R2 checked when the object was put, if it was put with one. */
+async function storedSha256(env: Env, key: string): Promise<string | null> {
+  const sum = (await env.RELEASES.head(key))?.checksums?.sha256;
+  return sum ? hex(sum) : null;
+}
+
 /** True only when SHA256SUMS lists every asset it can, and it and every asset are stored and verified. */
 async function mirrorRelease(env: Env, deps: Deps, run: Run, tag: string, files: Asset[], stored: Map<string, number>): Promise<boolean> {
   const store = async ({ name, size }: Asset, sha256?: string) => {
     const key = `${tag}/${name}`;
-    if (stored.get(key) === size) return true;
+    if (stored.get(key) === size && (!sha256 || await storedSha256(env, key) === sha256)) return true;
     if (run.copies <= 0 || run.now() > run.deadline - LAST_COPY_MS) return false;
     run.copies--;
     if (!await copy(env, deps, run.signal, key, `https://github.com/${REPO}/releases/download/${tag}/${name}`, size, sha256)) return false;

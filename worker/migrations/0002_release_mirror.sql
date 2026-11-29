@@ -15,3 +15,7 @@ CREATE TABLE mirror_lease (
   holder TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
+-- Yanked releases whose R2 files are still to be deleted, so a failed delete is retried by the next run.
+CREATE TABLE withdrawn (
+  tag TEXT PRIMARY KEY
+);

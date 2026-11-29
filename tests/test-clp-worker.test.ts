@@ -41,9 +41,11 @@ function fakeCache() {
 
 function fakeR2() {
   const objects = new Map<string, Uint8Array>();
-  const meta = (key: string) => ({ size: objects.get(key)!.byteLength, httpEtag: `"${key}"` });
+  const sums = new Map<string, ArrayBuffer>();
+  const meta = (key: string) => ({ size: objects.get(key)!.byteLength, httpEtag: `"${key}"`, checksums: { sha256: sums.get(key) } });
   return {
     objects,
+    sums,
     puts: [] as string[],
     checked: [] as string[],
     deletes: [] as string[],
@@ -52,15 +54,17 @@ function fakeR2() {
     async put(key: string, value: ReadableStream, options: { sha256?: string } = {}) {
       this.puts.push(key);
       const bytes = new Uint8Array(await new Response(value).arrayBuffer());
+      sums.delete(key);
       if (options.sha256) {
         this.checked.push(key);
         if (new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== options.sha256) throw new Error("put: The SHA-256 checksum you specified did not match what we received. (10037)");
+        sums.set(key, new Bun.CryptoHasher("sha256").update(bytes).digest().buffer as ArrayBuffer);
       }
       objects.set(key, bytes);
       return { size: bytes.byteLength };
     },
     async list() { return { objects: [...objects].map(([key, bytes]) => ({ key, size: bytes.byteLength })), truncated: false }; },
-    async delete(keys: string | string[]) { for (const key of [keys].flat()) { this.deletes.push(key); objects.delete(key); } },
+    async delete(keys: string | string[]) { for (const key of [keys].flat()) { this.deletes.push(key); objects.delete(key); sums.delete(key); } },
   };
 }
 
@@ -188,6 +192,22 @@ describe("/releases", () => {
     expect((await call("/releases/v3.0.50-rc.1/SHA256SUMS")).status).toBe(404);
     expect(calls.filter((c) => c.url.startsWith(TAGS)).map((c) => c.url)).toEqual([`${TAGS}v2.0.0`, `${TAGS}v1.0.0`]);
     expect(calls.filter((c) => c.url.startsWith(GITHUB)).map((c) => c.url)).toEqual([`${GITHUB}/v2.0.0/SHA256SUMS`]);
+  });
+
+  test("a cached file stops being served once the release list drops its release, but not while no list can be had", async () => {
+    let list = RELEASES;
+    let down = false;
+    const { call, cache } = setup({
+      upstream: (url) => url.startsWith(GITHUB) ? new Response("binary") : down ? new Response("", { status: 503 }) : Response.json(list),
+    });
+    expect((await call("/releases/v2.2.0/clp-addons-linux-x64")).status).toBe(200);
+    cache.store.delete("https://clp.7he.dev/__releases");
+    down = true;
+    expect(await (await call("/releases/v2.2.0/clp-addons-linux-x64")).text()).toBe("binary");
+    down = false;
+    list = RELEASES.filter((release) => release.tag_name !== "v2.2.0");
+    expect((await call("/releases/v2.2.0/clp-addons-linux-x64")).status).toBe(404);
+    expect(cache.store.has("https://clp.7he.dev/releases/v2.2.0/clp-addons-linux-x64")).toBe(true);
   });
 
   test("GitHub's 404 passes through and errors are never cached", async () => {
@@ -596,6 +616,20 @@ describe("the R2 mirror", () => {
     expect(await (await call("/check", post(checkRequest("2.1.0", "x64")))).json()).toEqual({ latest: "2.2.0", update: true, urgent: false, usage: "none" });
   });
 
+  test("a 200 with no usable release is not cached; requests use the saved list, else 502", async () => {
+    let empty = false;
+    const { call, env, deps, cache } = setup({ upstream: (url) => empty && !url.startsWith(GITHUB) ? Response.json([release("v2.3.0", false, true)]) : github()(url) });
+    await mirror(env, deps);
+    cache.store.clear();
+    empty = true;
+    expect(await (await call("/releases/latest")).text()).toBe("v2.2.0\n");
+    expect(await (await call("/check", post(checkRequest("2.1.0", "x64")))).json()).toEqual({ latest: "2.2.0", update: true, urgent: false, usage: "none" });
+    expect(cache.store.has("https://clp.7he.dev/__releases")).toBe(false);
+    const bare = setup({ upstream: () => Response.json([]) });
+    expect((await bare.call("/releases/latest")).status).toBe(502);
+    expect((await bare.call("/check", post(checkRequest("2.1.0", "x64")))).status).toBe(502);
+  });
+
   test("GitHub disappearing, or a 200 list missing part of the saved keep set, changes neither R2 nor the saved list", async () => {
     let answer: () => Response = () => new Response('{"message":"Not Found"}', { status: 404 });
     const { env, deps, r2, sqlite } = setup({ upstream: (url) => url.startsWith(GITHUB) ? github()(url) : answer() });
@@ -664,6 +698,39 @@ describe("the R2 mirror", () => {
     await mirror(rc.env, rc.deps);
     expect(complete(rc.sqlite)).toEqual(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]);
     expect(keys(rc.r2)).toEqual(keysOf(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]));
+  });
+
+  test("a yank stops serving with the new list, and its R2 files are removed by a later run when R2 fails", async () => {
+    let list = [release("v2.3.0"), release("v2.2.0"), release("v2.1.0")];
+    let down = false;
+    const { call, env, deps, r2, sqlite } = setup({ upstream: (url) => down && url.startsWith(`${GITHUB}/v2.1.0`) ? new Response("", { status: 502 }) : url.startsWith(GITHUB) ? github()(url) : Response.json(list) });
+    await mirror(env, deps);
+    list = [release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+    down = true;
+    const listObjects = r2.list;
+    r2.list = async () => { throw new Error("R2 down"); };
+    await mirror(env, deps);
+    expect(JSON.parse(saved(sqlite)!)[0].tag_name).toBe("v2.2.0");
+    expect(complete(sqlite)).toEqual(["v2.2.0"]);
+    expect(sqlite.query("SELECT tag FROM withdrawn").all()).toEqual([{ tag: "v2.3.0" }]);
+    expect(r2.objects.has("v2.3.0/SHA256SUMS")).toBe(true);
+    expect((await call("/releases/v2.3.0/SHA256SUMS")).status).toBe(404);
+    r2.list = listObjects;
+    await mirror(env, deps);
+    expect(keys(r2)).toEqual(keysOf(["v2.2.0"]));
+    expect(sqlite.query("SELECT tag FROM withdrawn").all()).toEqual([]);
+  });
+
+  test("an object at the right length is reused only with the SHA-256 R2 checked at its put", async () => {
+    const { env, deps, r2 } = setup({ upstream: github() });
+    await mirror(env, deps);
+    const key = "v2.2.0/clp-addons-linux-x64";
+    r2.objects.set(key, new TextEncoder().encode("v2.2.0:clp-addons-linux-XXX"));
+    r2.sums.delete(key);
+    r2.puts.length = 0;
+    await mirror(env, deps);
+    expect(r2.puts).toEqual([key]);
+    expect(new TextDecoder().decode(r2.objects.get(key))).toBe("v2.2.0:clp-addons-linux-x64");
   });
 
   test("a D1 error reading the saved list or taking the lease makes the run do nothing", async () => {

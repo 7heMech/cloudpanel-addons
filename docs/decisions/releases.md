@@ -360,7 +360,11 @@ and the answer kept for an hour. A release the cron has marked complete is serve
 from R2, with no request to GitHub. Any other release is fetched from this
 repository's release once and kept in the data center's cache for a year, since
 a tag's files never change; a GitHub `404` passes through and other failures
-are a `502`, neither cached. Each file is stored in the cache and then read
+are a `502`, neither cached. A cached file is served only after the same
+release-list check, so once GitHub stops listing a release (yanked, or back to
+draft), its cached files are a `404` within the list's five minutes; with no
+list at all, the cache still serves. The check costs a cache read of the list,
+and a GitHub request only when that list, or a tag lookup, is stale. Each file is stored in the cache and then read
 back, so a binary streams into the cache rather than through the Worker's
 memory. Checksums, and for updates provenance, are checked exactly as for
 GitHub, so the Worker can withhold a release from an update but cannot change
@@ -374,13 +378,16 @@ install or update that lands on a cold or evicted colo. A cron every 15 minutes
 
 - `release_list` holds the last release list GitHub answered with. `/check` and
   `/releases/latest` read it when GitHub and the colo's cached list cannot
-  answer; only the cron writes it, and requests write nothing to D1 or R2.
+  answer. Only the cron writes it, `mirrored` and R2; requests change none of
+  them (an opt-in `/check` writes only `reporters` and `reports`).
 - Every asset of the keep set is copied into R2: the latest stable release, the
   latest pre-release when newer than it, and the stable before the latest, for
   rollback. Each body streams from GitHub into an R2 `put` that carries its
   `SHA256SUMS` hash, so R2 refuses a mismatched file and never stores it. A file
   counts as stored only when its length equals GitHub's `Content-Length`, the
-  asset size and the stored size. `SHA256SUMS`, `SHA256SUMS.sig` and
+  asset size and the stored size. An object already in R2 is reused at the
+  asset's size and, for a file `SHA256SUMS` lists, only when R2 recorded that
+  same SHA-256 at its put; otherwise it is copied again. `SHA256SUMS`, `SHA256SUMS.sig` and
   `attestations.jsonl` cannot be listed in `SHA256SUMS`, so they are checked by
   length only. Clients still check `SHA256SUMS` and the attestation themselves.
 - `mirrored` lists releases with `SHA256SUMS`, every file it names and the
@@ -402,15 +409,19 @@ from D1, or get a `200` with at least one usable release; only a D1 with no
 saved list starts from nothing. A new list is accepted, replacing the saved one
 and allowing pruning, only if it holds every release of the keep set computed
 from the saved list. The one exception is a yank: a list lacking only the saved
-newest stable is accepted, that release leaves `mirrored` and R2 at once, and
-the keep set moves back. Once every keep-set release is complete, the run
+newest stable is accepted, and the keep set moves back. The same D1
+transaction that saves the list removes the release from `mirrored`, so it is
+never served from R2 again, and records it in `withdrawn`; each run deletes the
+R2 files of every `withdrawn` release outside the keep set and then its row, so
+an R2 failure is retried by the next run. Once every keep-set release is complete, the run
 removes every other stored release, `mirrored` row first, including superseded
 pre-releases and keys under no release tag.
 
 **Deciding.** `/check` reads GitHub's latest 100 releases, fresh for five
 minutes and kept in the colo's cache for a day so a GitHub outage serves the
-last list, then the one saved in D1; with no list at all it answers `502` and the server falls back to
-GitHub. An optional `GITHUB_TOKEN` secret lifts GitHub's rate limit and is sent
+last list, then the one saved in D1. A `200` with no usable release counts as
+no answer and is not cached. With no list at all it answers `502` and the
+server falls back to GitHub. An optional `GITHUB_TOKEN` secret lifts GitHub's rate limit and is sent
 only to GitHub. A `stable` server is offered the newest non-draft release, a
 `prerelease` one the newest non-draft tag. The optional `RELEASE_POLICY`
 variable, JSON such as
@@ -444,9 +455,10 @@ version, addons, activity, and Cloudflare's country, ASN and AS organisation.
 No hash or address is in it. `reporters` maps each day's hash to the one
 install ID allowed to report from it that day, so made-up IDs from one address
 count once; the cron empties past days, so an ID sits beside a hash for that
-day only. The ID is random and the rows hold no personal data. Nothing reads or
-deletes rows by ID, so no route tells whether an ID exists: `/check` answers
-the same for a known ID as for a new one.
+day only. The ID is random and the rows hold no personal data. `/check` reads
+the ID's row for the day only to add the new counts to it; no route looks up or
+deletes rows by ID, so none tells whether an ID exists: `/check` answers the
+same for a known ID as for a new one.
 
 **Roll-up and dashboard.** A cron at 00:20 UTC writes the last seven finished
 days into `daily` (distinct servers overall and per version, channel,
@@ -474,20 +486,10 @@ run after the deploy. Workers Builds writes no IDs back to the repository,
 and none are needed. Until the first migration has run, `/check` answers with
 `usage: "refused"` and `/stats` shows the D1 error.
 
-**Manual steps** (dashboard, once):
-
-1. An API token with Account → Account Analytics: Read only.
-2. Secrets: `CF_ACCOUNT_ID`, `CF_ANALYTICS_TOKEN` (that token),
-   `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, optionally `GITHUB_TOKEN`; optional
-   variable `RELEASE_POLICY`.
-3. Zero Trust → Access → a self-hosted application for `clp.7he.dev/stats`
-   with an allow policy for the maintainers; copy its AUD tag to `ACCESS_AUD`.
-4. Security → WAF → a rate-limiting rule on `clp.7he.dev/check`, such as 20
-   requests per 10 minutes per IP, blocking.
-5. Enable R2 on the account, and give Workers Builds' API token permission to
-   edit R2, so the first deploy can create the bucket.
-6. Workers Builds: import this repository with production branch `main`, build
-   command `bun run site` and deploy command `bun run deploy:worker`.
+The account settings `wrangler.jsonc` cannot declare (the Analytics token,
+secrets, the Access application, the `/check` rate limit, R2 and Workers
+Builds) are set once by hand, as [Set up the clp.7he.dev Worker](../worker-setup.md)
+lists.
 
 The old `7he.dev/cloudpanel-addons` page redirects here from 7he.dev's own
 `_redirects` (7heMech/7he.dev#38).
