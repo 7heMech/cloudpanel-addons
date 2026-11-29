@@ -35,6 +35,15 @@ body .sites-container { padding-top: 0; }
   }
 }
 .clp-tweaks-toolbar .clp-tweaks-summary { margin-left: auto; color: #9bacb6; font-size: 14px; }
+/* Redirects' stand-ins, hidden from the table: a link to Redirects for an
+   administrator, the bare count for anyone else. */
+.clp-tweaks-redirects { display: inline-flex; flex: 0 0 auto; align-items: center; align-self: stretch; width: auto;
+  margin-left: auto; white-space: nowrap; }
+.clp-tweaks-redirects[hidden] { display: none; }
+.clp-tweaks-redirects[href]:hover { color: #0078d4; text-decoration: none; }
+.clp-tweaks-toolbar .clp-tweaks-redirects:not([href]),
+html.dark .clp-tweaks-toolbar .clp-tweaks-redirects:not([href]) { padding-left: 0; padding-right: 0; border-color: transparent;
+  background: none; color: #9bacb6; }
 /* The button is one of the panel's own form controls, so it matches the search
    and the filter it stands beside in both themes. The list hangs off it rather
    than opening a dialog: a checkbox is a mode, and the table under it is the
@@ -132,4 +141,5 @@ html.dark .clp-tweaks-columns-menu { border-color: var(--clp-border-color, #a8b3
 .card .card-body-no-padding table.table-sites :is(th, td):not(:last-child) { padding-right: 10px; }
 @media (max-width: 860px) {
   .clp-tweaks-toolbar .clp-tweaks-summary { margin-left: 0; flex-basis: 100%; }
+  .clp-tweaks-redirects { margin-left: 0; }
 }

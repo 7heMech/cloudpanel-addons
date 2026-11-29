@@ -1327,7 +1327,8 @@ function panelPhpPreviewStatus(url: URL): PanelPhpStatus {
  * enabling the addon, `?unmeasured` is the gap before the first sweep,
  * `?measuring` draws a measurement part-way through, and `?nocards` keeps the
  * table on a narrow screen. `?custom-logos` shows uploaded header logos and
- * their Reset buttons beside empty mobile/login slots.
+ * their Reset buttons beside empty mobile/login slots. Two of the sites are
+ * Redirects' stand-ins; `?site-manager` is the reply a non-administrator gets.
  */
 function panelTweaksPreviewState(url: URL): PanelTweaksState {
   const on = !url.searchParams.has("off");
@@ -1404,7 +1405,18 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
         runtime: "", createdAt: "2026-09-01 11:00:00", cloudflareOnly: false, varnish: true, certificate: { type: "2", expiresAt: "2026-12-20 10:00:00" },
         disk: measured ? { bytes: 1_048_576, databaseBytes: 0, measuredAt: at } : null,
       },
+      {
+        domain: "old-name.example.org", user: "old-name-example-org-3f9a1c2e", type: "static", application: "Static",
+        runtime: "", createdAt: "2026-07-14 09:00:00", cloudflareOnly: false, varnish: false, certificate: { type: "2", expiresAt: "2027-01-12 10:00:00" },
+        disk: measured ? { bytes: 4096, databaseBytes: 0, measuredAt: at } : null, standIn: true,
+      },
+      {
+        domain: "promo.example.net", user: "promo-example-net-b71d04aa", type: "static", application: "Static",
+        runtime: "", createdAt: "2026-08-02 15:30:00", cloudflareOnly: false, varnish: false, certificate: { type: "1", expiresAt: "2036-08-02 15:30:00" },
+        disk: measured ? { bytes: 4096, databaseBytes: 0, measuredAt: at } : null, standIn: true,
+      },
     ],
+    redirectsUrl: url.searchParams.has("site-manager") ? null : "/addons/redirects/",
   };
 }
 

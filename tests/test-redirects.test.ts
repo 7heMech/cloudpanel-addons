@@ -22,7 +22,7 @@ import {
 } from "../addons/redirects/rules";
 import { permissionActions } from "../addons/redirects/setup";
 import {
-  clpctlStandIns, readStandIns, retryStandInCertificates, standInBody, type StandIn, type StandInPaths, type StandIns,
+  clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, standInBody, type StandIn, type StandInPaths, type StandIns,
 } from "../addons/redirects/stand-in";
 import { REDIRECTS_VERBS } from "../addons/redirects/verbs";
 import type { CfRule } from "../lib/cloudflare/api";
@@ -885,8 +885,18 @@ describe("stand-in sites in CloudPanel, safe ownership, and certificate coverage
     const clpctl = join(dir, "clpctl");
     writeFileSync(clpctl, `#!/bin/sh\necho "$1" >> ${join(dir, "calls")}\nexit ${clpctlExit}\n`);
     chmodSync(clpctl, 0o755);
+    const accounts = { passwd: join(dir, "passwd"), shadow: join(dir, "shadow"), usermod: join(dir, "usermod") };
+    writeFileSync(accounts.usermod, `#!/bin/sh
+echo "usermod $*" >> ${join(dir, "calls")}
+for user; do :; done
+sed -i "s#^$user:\\([^!]\\)#$user:!\\1#" ${accounts.shadow}
+sed -i "s#^\\($user:.*:\\)[^:]*\\$#\\1/usr/sbin/nologin#" ${accounts.passwd}
+`);
+    chmodSync(accounts.usermod, 0o755);
+    writeFileSync(accounts.passwd, "");
+    writeFileSync(accounts.shadow, "");
     const paths: StandInPaths = {
-      file: join(dir, "standins.json"), clpctl, rootUid: process.getuid!(),
+      file: join(dir, "standins.json"), clpctl, rootUid: process.getuid!(), accounts,
       vhost: { panelDb: join(dir, "db.sq3"), sqlite3: "sqlite3", nginxVhostDir: dir, tempDir: dir },
     };
     const db = new Database(paths.vhost.panelDb);
@@ -942,11 +952,48 @@ esac
       ? { id: 9, user: readFileSync(created, "utf8") } : undefined;
     const standIns = clpctlStandIns(paths, panelSite, () => 0);
     await expect(standIns.create(makeRedirect("new.example"))).rejects.toThrow(/CloudPanel has no vhost stored for new.example;.*fixture deletion failure/);
-    expect(calls()).toBe("site:add:static\nsite:delete\n");
+    const siteUser = readStandIns(paths)["new.example"]!.siteUser;
+    expect(calls()).toBe(`site:add:static\nusermod --lock --shell /usr/sbin/nologin -- ${siteUser}\nsite:delete\n`);
     expect(readStandIns(paths)["new.example"]?.incomplete).toBe(true);
     rmSync(refuseDelete);
     await clpctlStandIns(paths, panelSite, () => 0).remove("new.example");
     expect(readStandIns(paths)["new.example"]).toBeUndefined();
+  });
+
+  test("finishing an incomplete stand-in locks its user first, and stays incomplete when the lock fails", async () => {
+    const sites = { "hazon.uk": { id: 7, user: "hazon" } };
+    const { paths, standIns, calls } = setupStandIns(sites);
+    const saved = readStandIns(paths);
+    saved["hazon.uk"]!.incomplete = true;
+    writeFileSync(paths.file, JSON.stringify(saved), { mode: 0o600 });
+    writeFileSync(paths.accounts.usermod, "#!/bin/sh\necho usermod-refused >&2\nexit 1\n");
+    await expect(standIns.update(makeRedirect("hazon.uk"))).rejects.toThrow("could not lock the site user hazon");
+    expect(readStandIns(paths)["hazon.uk"]?.incomplete).toBe(true);
+    expect(calls()).toBe("");
+  });
+
+  test("locks again only an owned stand-in's site user found unlocked", () => {
+    const sites = { "hazon.uk": { id: 7, user: "hazon" }, "old.example": { id: 12, user: "old" } };
+    const { paths, calls } = setupStandIns(sites);
+    writeFileSync(paths.accounts.passwd, ["hazon:x:1001:1001::/home/hazon:/bin/bash", "old:x:1002:1002::/home/old:/bin/bash", ""].join("\n"));
+    writeFileSync(paths.accounts.shadow, ["hazon:$y$hash:20000:0:99999:7:::", "old:$y$hash:20000:0:99999:7:::", ""].join("\n"));
+    expect(lockStandInUsers(paths, (domain) => sites[domain as keyof typeof sites])).toEqual([]);
+    // old.example is now a real site with another id, so its user is left alone.
+    expect(calls()).toBe("usermod --lock --shell /usr/sbin/nologin -- hazon\n");
+    expect(readFileSync(paths.accounts.passwd, "utf8")).toContain("hazon:x:1001:1001::/home/hazon:/usr/sbin/nologin\nold:x:1002:1002::/home/old:/bin/bash");
+    expect(readFileSync(paths.accounts.shadow, "utf8")).toContain("hazon:!$y$hash:");
+
+    lockStandInUsers(paths, (domain) => sites[domain as keyof typeof sites]);
+    expect(calls()).toBe("usermod --lock --shell /usr/sbin/nologin -- hazon\n");
+    // A password reset in CloudPanel unlocks it; the next pass locks it again.
+    writeFileSync(paths.accounts.shadow, "hazon:$y$new:20000:0:99999:7:::\n");
+    lockStandInUsers(paths, (domain) => sites[domain as keyof typeof sites]);
+    expect(calls().split("\n").filter(Boolean)).toHaveLength(2);
+    // A site user that is gone, or a stand-in whose site is gone, is skipped.
+    writeFileSync(paths.accounts.passwd, "");
+    expect(lockStandInUsers(paths, () => undefined)).toEqual([]);
+    expect(lockStandInUsers(paths, (domain) => sites[domain as keyof typeof sites])).toEqual([]);
+    expect(calls().split("\n").filter(Boolean)).toHaveLength(2);
   });
 
   test("retryStandInCertificates verifies coverage across every effective host before marking done", async () => {
@@ -1211,7 +1258,7 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(env.sites).toEqual([{ id: 45, domain: "keep.example", user: "keep", selfSigned: false }]);
   });
 
-  test("deleting a redirect in Ask first reviews and removes its Cloudflare rule, and blocks while Cloudflare cannot be read", async () => {
+  test("deleting a redirect in Ask first reviews and removes its Cloudflare rule and placeholders, and blocks while Cloudflare cannot be read", async () => {
     const env = setup();
     const nonWeb = seededZone(env.cf, env.account, "gone.example", "https://example.com");
     seededZone(env.cf, env.account, "stuck.example", "https://example.com");
@@ -1221,15 +1268,24 @@ describe("a CloudPanel site replaces a redirect", () => {
       redirects: [found("gone.example", "https://example.com"), found("stuck.example", "https://example.com")],
     }));
     await env.act("set-automatic", { automatic: false });
+    // Only proxied 100:: at the redirect's own hosts is a placeholder.
+    const kept = [
+      env.cf.record("gone.example", { type: "AAAA", name: "gone.example", content: "100::", proxied: false }),
+      env.cf.record("gone.example", { type: "AAAA", name: "shop.gone.example", content: "100::", proxied: true }),
+    ].map((record) => JSON.stringify(record));
 
     const review = await env.act("delete-redirect", { source: "gone.example" });
     expect(review.review).toMatchObject({ blocked: false, confirmLabel: "Delete redirect", danger: true });
-    expect(review.review!.sites[0]!.changes).toEqual([expect.objectContaining({ action: "delete", subject: "Cloudflare redirect rule" })]);
+    expect(review.review!.text).toContain("Its placeholder records are deleted.");
+    expect(review.review!.sites[0]!.changes.map((change) => `${change.action} ${change.subject}`)).toEqual([
+      "delete Cloudflare redirect rule", "delete AAAA gone.example", "delete AAAA www.gone.example",
+    ]);
     expect(env.redirectRules("gone.example")).toHaveLength(1);
     const deleted = await env.act("confirm", { token: review.review!.token });
     expect(deleted.redirects.map((redirect) => redirect.source)).toEqual(["stuck.example"]);
     expect(env.redirectRules("gone.example")).toEqual([]);
-    for (const record of nonWeb) expect(env.cf.recordsOf("gone.example").map((r) => JSON.stringify(r))).toContain(record);
+    expect(env.placeholders("gone.example").sort()).toEqual(["gone.example", "shop.gone.example"]);
+    for (const record of [...nonWeb, ...kept]) expect(env.cf.recordsOf("gone.example").map((r) => JSON.stringify(r))).toContain(record);
 
     env.cf.tokens.get(TOKEN)!.status = "disabled";
     const blocked = await env.act("delete-redirect", { source: "stuck.example" });

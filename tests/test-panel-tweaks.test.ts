@@ -284,6 +284,7 @@ test("the preview frame is the panel's own page, with the injected block over it
     tweaks: { ...DEFAULT_TWEAKS },
     diskMeasuredAt: "",
     measuring: null,
+    redirectsUrl: null,
     sites: Array.from({ length: 7 }, (_, index) => ({
       domain: `site${index}.example.com`, user: `site${index}`, type: "php", application: "WordPress",
       runtime: "PHP 8.3", createdAt: "2026-01-01 00:00:00", cloudflareOnly: false, varnish: false,
@@ -307,10 +308,17 @@ test("the preview frame is the panel's own page, with the injected block over it
   expect(page).toContain('id="clp-preview"');
   expect(page).toContain("new MutationObserver(syncTheme)");
   for (const match of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(match[1]!)).not.toThrow();
+
+  // A stand-in rides along for the table to hide, rather than taking one of the five rows.
+  const standIn = { ...state.sites[0]!, domain: "old.example.org", standIn: true as const };
+  const withStandIn = previewPage({ ...state, sites: [standIn, ...state.sites] });
+  expect(withStandIn).toContain("old.example.org");
+  expect(withStandIn.match(/<tr>/g)?.length).toBe(7);
+  expect(withStandIn).toContain("2 more sites on the real page.");
 });
 
 test("the addon page keeps switches beside wrapping labels on a phone", () => {
-  const page = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS }, diskMeasuredAt: "", measuring: null, sites: [] });
+  const page = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [] });
   expect(page).toContain("CloudPanel mobile layout");
   expect(page).not.toContain("What it adds");
   expect(page).not.toContain("tweak-category");
@@ -319,7 +327,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(page).toContain("Measure now");
   expect(page).not.toContain("<h2>Measured sizes</h2>");
   const measuredOn = panelTweaksDashboardView({
-    tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", measuring: null, sites: [],
+    tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [],
   });
   expect(measuredOn).toContain('class="tweak-row is-nested is-enabled"');
   // The Sites switches come first with their preview under them; the whole-panel
@@ -331,7 +339,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   // Measured sizes is unreachable while the table enhancement it belongs to is off.
   expect(page).toContain('data-tweak-parent="sitesTable" aria-label');
   const tableOff = panelTweaksDashboardView({
-    tweaks: { ...DEFAULT_TWEAKS, sitesTable: false }, diskMeasuredAt: "", measuring: null, sites: [],
+    tweaks: { ...DEFAULT_TWEAKS, sitesTable: false }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [],
   });
   expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
   const html = panelTweaksLayout("Panel Tweaks", page);
@@ -561,6 +569,8 @@ function options(extra: Partial<PanelTweaksActionOptions> = {}): PanelTweaksActi
       actionBinary: "/usr/local/bin/clp-addons",
       mysqlDir: join(panelRoot(), "mysql"),
       passwd: join(panelRoot(), "passwd"),
+      standInsFile: join(panelRoot(), "standins.json"),
+      redirectsConfig: join(panelRoot(), "redirects.conf"),
       rootUid: process.getuid?.() ?? 0,
     },
     ...extra,
@@ -788,6 +798,46 @@ test("a named panel user is answered with their own sites and no others", async 
   await expect(act(["scan", "--as-user=boss"])).rejects.toThrow("takes no --as-user");
 });
 
+// Redirects' stand-ins are hidden from the table; only an administrator is
+// pointed at Redirects, and only while it is enabled.
+test("a stand-in is marked, and only an administrator is given the link to Redirects", async () => {
+  writeFileSync(join(panelRoot(), "standins.json"), JSON.stringify({
+    "docs.example.com": { siteUser: "docs", siteId: 2, createdAt: 0 },
+    "shop.example.com": { siteUser: "someone-else", siteId: 1, createdAt: 0 },
+  }), { mode: 0o600 });
+  const before = await act<PanelTweaksState>(["state"]);
+  expect(before.sites.map((site) => [site.domain, site.standIn ?? false])).toEqual([
+    ["docs.example.com", true], ["shop.example.com", false],
+  ]);
+  expect(before.redirectsUrl).toBeNull();
+
+  writeFileSync(join(panelRoot(), "redirects.conf"), "");
+  expect((await act<PanelTweaksState>(["state"])).redirectsUrl).toBe("/addons/redirects/");
+  const manager = await act<PanelTweaksState>(["state", "--as-user=manager"]);
+  expect(manager.sites.find((site) => site.domain === "docs.example.com")?.standIn).toBe(true);
+  expect(manager.redirectsUrl).toBeNull();
+});
+
+test("the table hides stand-ins and counts them in a link only an administrator gets", () => {
+  const snippet = sites({ sitesTable: true });
+  expect(snippet).toContain('<a class="form-control clp-tweaks-redirects" id="clp-tweaks-redirects" hidden></a>');
+  const control = {
+    hidden: true, textContent: "", title: "", href: null as string | null,
+    setAttribute(_name: string, value: string) { this.href = value; },
+    removeAttribute() { this.href = null; },
+  };
+  const paintRedirects = new Function(
+    "document", `${snippetFunction(snippet, "isStandIn")}\n${snippetFunction(snippet, "paintRedirects")}\nreturn paintRedirects;`,
+  )({ getElementById: () => control });
+  const rows = [{ site: { standIn: true } }, { site: {} }, { site: null }, { site: { standIn: true } }];
+  expect(paintRedirects(rows, "/addons/redirects/")).toBe(2);
+  expect(control).toMatchObject({ hidden: false, textContent: "Redirects (2)", href: "/addons/redirects/" });
+  expect(paintRedirects(rows, null)).toBe(2);
+  expect(control.href).toBeNull();
+  expect(paintRedirects([{ site: {} }], null)).toBe(0);
+  expect(control.hidden).toBe(true);
+});
+
 test("a request that names no tweak, or names one with the wrong type, is refused", async () => {
   await expect(act(["set-tweaks"], { input: "{}" })).rejects.toThrow("no tweak was named");
   await expect(act(["set-tweaks"], { input: '{"diskUsage":"yes"}' })).rejects.toThrow("must be true or false");
@@ -957,7 +1007,7 @@ test("the page starts and follows a measurement through the gateway's job verbs 
 
 test("a running measurement is drawn in its row, and the page follows it", () => {
   const measuring = panelTweaksDashboardView({
-    tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [],
+    tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [], redirectsUrl: null,
     measuring: {
       id: "20260920T150000Z-abcdef", state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
       completed: 11, total: 40, site: "one.example.com", result: null,
@@ -968,7 +1018,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
   expect(measuring).toContain("<strong>Measuring</strong><span class=\"job-progress-step hint\">12 of 40: one.example.com</span>");
   expect(measuring).toContain('<progress class="job-progress-bar" max="40" value="11">');
   expect(measuring).toContain('disabled>Measuring…</button>');
-  const idle = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [], measuring: null });
+  const idle = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [], measuring: null, redirectsUrl: null });
   expect(idle).toContain('<div class="job-progress" data-job="" role="status" hidden>');
   expect(panelTweaksLayout("Panel Tweaks", idle)).toContain("followJobProgress(measurementFinished);");
 });

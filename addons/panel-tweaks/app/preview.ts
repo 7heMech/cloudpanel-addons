@@ -45,8 +45,12 @@ function row(site: TweakSiteView): string {
  * frame is dark exactly when the page around it is.
  */
 export function previewPage(state: PanelTweaksState): string {
-  const sites = state.sites.slice(0, ROWS);
-  const more = state.sites.length - sites.length;
+  // The table hides Redirects' stand-ins, so they come along beside the rows it shows.
+  const hiding = state.tweaks.sitesTable;
+  const listed = hiding ? state.sites.filter((site) => !site.standIn) : state.sites;
+  const sites = listed.slice(0, ROWS);
+  const more = listed.length - sites.length;
+  if (hiding) sites.push(...state.sites.filter((site) => site.standIn));
   const body = sites.length === 0
     ? `<div class="card"><div class="card-body"><p>CloudPanel has no sites to show yet.</p></div></div>`
     : `<div class="card card-table">

@@ -507,7 +507,7 @@ export class RedirectsRun {
     this.seen.delete(redirect.source);
     const site = this.replacingSite(redirect);
     if (site) {
-      const removal = this.removal(redirect.source, true);
+      const removal = this.removal(redirect.source);
       this.removals.set(redirect.source, removal);
       plan.replacedBy = site;
       plan.zone = removal.rule?.zone ?? null;
@@ -873,10 +873,10 @@ export class RedirectsRun {
 
   /**
    * What removing `source` deletes, from zones `loadRedirectDeletion` or `load`
-   * read: its rule, its placeholder records when `placeholders`, and its stand-in.
+   * read: its rule, its placeholder records, and its stand-in.
    * A rule that cannot be read leaves a problem and nothing to delete.
    */
-  removal(source: string, placeholders: boolean): Removal {
+  removal(source: string): Removal {
     const tracked = this.context.tracked?.[source] ?? [];
     const standIn = Boolean(this.context.standIns?.current[source]);
     const removal: Removal = { rule: null, records: [], standIn, changes: [], problems: [] };
@@ -897,7 +897,7 @@ export class RedirectsRun {
     }
     // A placeholder is the redirect's only beside its rule, in the zone that holds it.
     const ruleRef = found && this.deletionRefs(source, tracked).find((ref) => ref.zone.id === found.zone.id);
-    if (placeholders && ruleRef) {
+    if (ruleRef) {
       const hosts = new Set(redirectHosts(source, ruleRef.zone.name));
       const records = this.zones.get(zoneMapKey(ruleRef.connectionId, ruleRef.zone.id))?.records ?? [];
       for (const record of records) {

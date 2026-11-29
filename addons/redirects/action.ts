@@ -41,8 +41,8 @@ import {
 } from "./model";
 import { redirectHosts, standInHosts, type FoundRedirect } from "./rules";
 import {
-  clpctlIssue, clpctlStandIns, readStandIns, retryStandInCertificates,
-  type CertificateIssue, type StandInPaths, type StandIns,
+  clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
+  type CertificateIssue, type StandInAccounts, type StandInPaths, type StandIns,
 } from "./stand-in";
 import { REDIRECTS_VERBS } from "./verbs";
 
@@ -77,6 +77,7 @@ export interface RedirectsPaths {
   nginxVhostDir: string;
   sslCertDir?: string;
   tempDir: string;
+  accounts?: StandInAccounts;
   rootUid: number;
 }
 
@@ -328,6 +329,7 @@ class Action {
       file: `${this.paths.stateDir}/standins.json`,
       clpctl: this.paths.clpctl,
       vhost: { panelDb, sqlite3, nginxVhostDir, tempDir },
+      accounts: this.paths.accounts ?? STAND_IN_ACCOUNTS,
       rootUid: this.paths.rootUid,
     };
   }
@@ -584,7 +586,17 @@ class Action {
     this.forget([...run.replaced.keys()]);
     const plans = run.planAll();
     await this.record(run, plans, "all");
-    if (retryCerts) await this.retryStandInCertificates();
+    if (retryCerts) {
+      this.lockStandInUsers();
+      await this.retryStandInCertificates();
+    }
+  }
+
+  /** Run in the periodic reconcile pass only, like the certificates. */
+  lockStandInUsers(): void {
+    if (this.options.standIns) return;
+    const failed = lockStandInUsers(this.standInPaths(), (domain) => this.panelSites(true).find((site) => site.domain === domain));
+    for (const failure of failed) console.error(`[redirects] stand-in ${failure}`);
   }
 
   /**
@@ -728,7 +740,7 @@ class Action {
       await run.loadRedirectDeletion(source, tracked);
     }
     const replacedBy = run.replacingSite(redirect);
-    const removal = run.removal(source, replacedBy !== null);
+    const removal = run.removal(source);
     const plans: RedirectPlan[] = [{
       domain: source,
       mode: "enforce",
