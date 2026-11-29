@@ -209,7 +209,9 @@ Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
 Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
-packages, asks too, though no lock holds them. The schedule, the reboot option
+packages, asks too, though no lock holds them. A site's Cloudflare only is
+CloudPanel's own setting, so its site form and vhost editor still turn it off
+without step-up; only the addon's path asks. The schedule, the reboot option
 and its time stay free: each leaves security updates installing. Each verb declares
 `stepUp` next to `lock` in its `verbs.ts`, and `weakens` in
 `lib/root-locks.ts` reads the request against it; anything it cannot read as
