@@ -22,7 +22,7 @@ import { cmdServe } from "../manager/server";
 import { runAuthActionStdin } from "./auth-action";
 import { currentUsagePayload, runManagerAction, type ManagerOps } from "../manager/action";
 import { switchSetup } from "../manager/setup";
-import { stepUpListing, trustStepUp } from "../manager/step-up";
+import { resetStepUp, stepUpListing, trustStepUp } from "../manager/step-up";
 import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
 import { runCertificateWork, runFirewallWork } from "./addon-hooks";
 import { runSyncSites } from "./new-sites";
@@ -71,7 +71,7 @@ function usage(): void {
 ${addonUsage()}
   clp-addons lock [<addon>]
   clp-addons unlock <addon>
-  clp-addons step-up [trust <user>]
+  clp-addons step-up [trust <user>|reset]
   clp-addons self-uninstall --yes
   clp-addons --version
 
@@ -125,12 +125,18 @@ function cmdLock(argv: string[], lock: boolean): void {
 
 function cmdStepUp(argv: string[]): void {
   const [verb, user, ...extra] = argv;
-  if (extra.length || (verb !== undefined && verb !== "trust") || (verb === "trust" && !user)) fatal("usage: clp-addons step-up [trust <user>]");
+  if (extra.length || (verb !== undefined && verb !== "trust" && verb !== "reset") || (verb === "trust") !== !!user) {
+    fatal("usage: clp-addons step-up [trust <user>|reset]");
+  }
   requireRoot("step-up");
   try {
     if (!verb) {
       for (const line of stepUpListing()) log.plain(line);
       return;
+    }
+    if (verb === "reset") {
+      resetStepUp();
+      return log.ok("Every administrator's current 2FA counts in 24 hours; clp-addons step-up trust <user> makes one count now");
     }
     trustStepUp(user!);
   } catch (error) {

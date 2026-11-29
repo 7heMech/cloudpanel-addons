@@ -54,7 +54,9 @@ version or disabling System Tweaks asks for your 2FA code or a passkey; the
 check holds for that session for five minutes. 2FA or an administrator set up
 in the last 24 hours does not count until `clp-addons step-up trust <user>`,
 as root, says it does. An administrator without 2FA is refused and told the
-root command that makes the change instead.
+root command that makes the change instead. If step-up says its record is
+missing or damaged, run `clp-addons step-up reset`, then `trust` each
+administrator you vouch for.
 
 If `/etc/clp-addons/locks.json` is damaged or not root's alone, everything
 lockable stays locked and `lock` and `unlock` refuse. Note which addons it

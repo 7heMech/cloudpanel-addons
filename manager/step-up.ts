@@ -6,7 +6,7 @@
  * See docs/decisions/security.md#step-up.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, type Stats } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "../lib/action";
 import type { ActionNeeded } from "../lib/addon-definition";
@@ -14,13 +14,15 @@ import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLockSync } from "../lib/file-lock";
 import { STEP_UP_PROMPT } from "../lib/root-locks";
+import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase } from "../lib/panel-db";
 import { addonStateDir, LOCK_DIR, PANEL_DB, STATE_DIR } from "../lib/paths";
 import {
-  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, openChallenge, stepUpHolds, withFactorState, type FactorStorage,
+  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, migrateLegacyFactorState, openChallenge, stepUpHolds, withFactorState, type FactorStorage,
 } from "../addons/security-keys/second-factor";
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../lib/trusted-file";
-import { accountPasskeys } from "../addons/security-keys/sign-ins";
+import { accountPasskeys, type Passkey } from "../addons/security-keys/sign-ins";
+import { migrateRootGrants } from "../addons/terminal/root-access";
 
 export const STEP_UP_TTL_MS = 5 * 60_000;
 /** How long a factor or an administrator must have been seen before it counts. */
@@ -43,17 +45,25 @@ export const DEFAULT_STEP_UP_PATHS: StepUpPaths = {
   securityKeys: addonStateDir("security-keys"), factors: DEFAULT_FACTOR_STORAGE, rootUid: 0,
 };
 
-/** First-seen times in Unix milliseconds; 0 is trusted, seeded at upgrade or by root. */
+/** First-seen times in Unix milliseconds; 0 is trusted, seeded at install or update, or by root. */
 interface Seen {
   id: number;
   since: number;
   totp: { digest: string; since: number } | null;
+  /** By passkeyPin: the same credential id under another public key is a new passkey. */
   keys: Record<string, number>;
 }
 type Ledger = Record<string, Seen>;
+/** Before 2 the passkeys were keyed by credential id alone. */
+const LEDGER_VERSION = 2;
 
-/** The ledger or its directory is not root's alone, or does not parse; nothing counts until root removes it. */
-export class UntrustedLedger extends Error {}
+/** The ledger or a directory above it is not root's alone, or it does not parse; nothing counts until root acts. */
+export class UntrustedLedger extends Error {
+  constructor(message: string, readonly parent = false) { super(message); }
+}
+
+/** No ledger: only install and update seed one, so nothing counts until root rebuilds it. */
+export class MissingLedger extends Error {}
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 const totpDigest = (secret: string) => createHash("sha256").update(`clp-addons step-up\0${secret}`).digest("hex");
@@ -68,11 +78,11 @@ function validSeen(value: unknown): value is Seen {
 }
 
 /** Null only when the file or its directory is missing. Checked and read through one descriptor. */
-function readLedger(paths: StepUpPaths): Ledger | null {
+function readLedger(paths: StepUpPaths): { accounts: Ledger; legacy: boolean } | null {
   const dir = dirname(paths.ledger);
   let info: Stats;
   try {
-    if (!isTrustedDirectory(lstatSync(dirname(dir)), paths.rootUid)) throw new UntrustedLedger(`${dirname(dir)} is not a directory only root can write`);
+    if (!isTrustedDirectory(lstatSync(dirname(dir)), paths.rootUid)) throw new UntrustedLedger(`${dirname(dir)} is not a directory only root can write`, true);
     info = lstatSync(dir);
   } catch (error) {
     if (errno(error) === "ENOENT") return null;
@@ -89,13 +99,13 @@ function readLedger(paths: StepUpPaths): Ledger | null {
   }
   try {
     if (!isTrustedFile(fstatSync(fd), paths.rootUid, OWNER_ONLY)) throw new UntrustedLedger(`${paths.ledger} is not a trusted regular file`);
-    let stored: { accounts?: unknown } | null;
+    let stored: { version?: unknown; accounts?: unknown } | null;
     try { stored = JSON.parse(readFileSync(fd, "utf8")); } catch { throw new UntrustedLedger(`${paths.ledger} is not valid JSON`); }
     const accounts = stored?.accounts;
     if (!accounts || typeof accounts !== "object" || Array.isArray(accounts) || !Object.values(accounts).every(validSeen)) {
       throw new UntrustedLedger(`${paths.ledger} is not a step-up ledger`);
     }
-    return accounts as Ledger;
+    return { accounts: accounts as Ledger, legacy: stored!.version !== LEDGER_VERSION };
   } finally {
     closeSync(fd);
   }
@@ -104,10 +114,10 @@ function readLedger(paths: StepUpPaths): Ledger | null {
 function writeLedger(paths: StepUpPaths, ledger: Ledger): void {
   const dir = dirname(paths.ledger);
   if (mkdirSync(dir, { recursive: true })) chmodSync(dir, 0o700);
-  writeFileAtomic(paths.ledger, `${JSON.stringify({ accounts: ledger }, null, 2)}\n`, { mode: 0o600 });
+  writeFileAtomic(paths.ledger, `${JSON.stringify({ version: LEDGER_VERSION, accounts: ledger }, null, 2)}\n`, { mode: 0o600 });
 }
 
-interface Admin { user: string; id: number; totp: string | null; keys: string[] }
+interface Admin { user: string; id: number; totp: string | null; keys: Passkey[] }
 
 /** Active administrators and the factors they have now; passkeys whether or not Security Keys is on. */
 function admins(paths: StepUpPaths): Admin[] {
@@ -122,49 +132,90 @@ function admins(paths: StepUpPaths): Admin[] {
     user: String(row.user_name),
     id: Number(row.id),
     totp: Number(row.mfa) === 1 && typeof row.mfa_secret === "string" && row.mfa_secret ? totpDigest(row.mfa_secret) : null,
-    keys: accountPasskeys(paths.securityKeys, String(row.user_name), Number(row.id), paths.rootUid).map((key) => key.id),
+    keys: accountPasskeys(paths.securityKeys, String(row.user_name), Number(row.id), paths.rootUid),
   }));
 }
 
 /**
- * Records what is new since the last look, under the ledger's lock; `edit`
- * may change the result before it is written. A missing ledger is seeded
- * with everything trusted: that is the first look after an upgrade or a
- * fresh install. A name whose `user.id` changed, an administrator demoted or
- * deactivated, and a factor removed are forgotten, so they count as new if
- * they come back.
+ * How a look treats the ledger: `look` refuses a missing one; `seed`, at
+ * install and update, records a missing one with everything trusted and pins
+ * a version 1 one's passkeys to the keys stored under those ids now; `reset`
+ * records everything as new, replacing a ledger or directory root does not
+ * own alone.
  */
-function updateLedger(paths: StepUpPaths, now: number, edit?: (ledger: Ledger) => void): Ledger {
+type LedgerMode = "look" | "seed" | "reset";
+
+function storedLedger(paths: StepUpPaths, mode: LedgerMode): { accounts: Ledger; legacy: boolean } | null {
+  try {
+    const stored = readLedger(paths);
+    if (stored === null && mode === "look") throw new MissingLedger("Step-up has no record of administrators' 2FA");
+    return mode === "reset" ? null : stored;
+  } catch (error) {
+    if (mode !== "reset" || !(error instanceof UntrustedLedger) || error.parent) throw error;
+    rmSync(dirname(paths.ledger), { recursive: true, force: true });
+    return null;
+  }
+}
+
+/**
+ * Records what is new since the last look, under the ledger's lock; `edit`
+ * may change the result before it is written. A name whose `user.id`
+ * changed, an administrator demoted or deactivated, and a factor removed are
+ * forgotten, so they count as new if they come back.
+ */
+function updateLedger(paths: StepUpPaths, now: number, mode: LedgerMode = "look", edit?: (ledger: Ledger) => void): Ledger {
   const current = admins(paths);
   return withFileLockSync(paths.lock, 15, "another step-up change is still running", () => {
-    const stored = readLedger(paths);
-    const first = stored === null ? 0 : now;
+    const stored = storedLedger(paths, mode);
+    const first = stored === null && mode === "seed" ? 0 : now;
+    const byId = stored?.legacy && mode === "seed";
     const next: Ledger = {};
     for (const admin of current) {
-      const known = stored?.[admin.user]?.id === admin.id ? stored[admin.user] : undefined;
+      const known = stored?.accounts[admin.user]?.id === admin.id ? stored.accounts[admin.user] : undefined;
       next[admin.user] = {
         id: admin.id,
         since: known?.since ?? first,
         totp: admin.totp === null ? null : { digest: admin.totp, since: known?.totp?.digest === admin.totp ? known.totp.since : first },
-        keys: Object.fromEntries(admin.keys.map((key) => [key, known?.keys[key] ?? first])),
+        keys: Object.fromEntries(admin.keys.map((key) => [key.pin, known?.keys[key.pin] ?? (byId ? known?.keys[key.id] : undefined) ?? first])),
       };
     }
     edit?.(next);
-    if (stored === null || JSON.stringify(next) !== JSON.stringify(stored)) writeLedger(paths, next);
+    if (stored === null || stored.legacy || JSON.stringify(next) !== JSON.stringify(stored.accounts)) writeLedger(paths, next);
     return next;
   });
 }
 
 /**
- * Run by install and update, which seed the ledger with today's factors as
- * trusted, and by repair, Setup and step-up itself, so a new factor's day
- * starts soon after it appears. A failure is said, never fatal.
+ * Install and update: the root terminal's state and grants from 2.1 carried
+ * over, and the ledger seeded with today's factors as trusted when there is
+ * none. Failures are said, never fatal.
  */
+export function prepareStepUp(warn: (line: string) => void): void {
+  const steps: [string, () => void][] = [
+    ["carry over the root terminal's verification state", () => migrateLegacyFactorState()],
+    ["pin the root terminal's passkeys", () => migrateRootGrants()],
+    ["record administrators' 2FA", () => seedLedger()],
+  ];
+  for (const [what, step] of steps) {
+    try {
+      step();
+    } catch (error) {
+      warn(`step-up could not ${what}: ${errorMessage(error)}`);
+    }
+  }
+}
+
+/** Install and update's look: a missing ledger is recorded with every current factor trusted. */
+export function seedLedger(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): void {
+  updateLedger(paths, now, "seed");
+}
+
+/** Repair's look, so a new factor's day starts soon after it appears; a missing ledger is left to Setup. */
 export function observeFactors(warn: (line: string) => void, paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): void {
   try {
     updateLedger(paths, now);
   } catch (error) {
-    warn(`step-up could not record administrators' 2FA: ${errorMessage(error)}`);
+    if (!(error instanceof MissingLedger)) warn(`step-up could not record administrators' 2FA: ${errorMessage(error)}`);
   }
 }
 
@@ -208,9 +259,24 @@ function problemOf(user: string, found: Standing, rootCommand: string | null, no
   return `${why}, so it cannot confirm switching protections off until ${time(found.until)}. If that was you, root can run: clp-addons step-up trust ${user}`;
 }
 
-function untrusted(error: UntrustedLedger, paths: StepUpPaths): string {
-  return `${error.message}, so nothing can be switched off from the panel. Root can remove it with rm ${paths.ledger}, which trusts every administrator's current 2FA, then check clp-addons step-up`;
+/** Why nothing counts, what root runs to fix it, and the change from a shell when there is one. */
+function ledgerProblem(error: UntrustedLedger | MissingLedger, rootCommand: string | null): string {
+  const fix = error instanceof UntrustedLedger && error.parent
+    ? "Root can chown it root:root and chmod go-w it"
+    : "Root can run clp-addons step-up reset, which records every administrator's current 2FA as new, then clp-addons step-up trust <user> for each it vouches for";
+  return `${error.message}, so nothing can be switched off from the panel. ${fix}${rootCommand ? `, or run: ${rootCommand}` : ""}`;
 }
+
+const ledgerError = (error: unknown): error is UntrustedLedger | MissingLedger => error instanceof UntrustedLedger || error instanceof MissingLedger;
+
+/** The sign-in stamp the gateway passed in SESSION_SIGNED_IN_ENV. */
+export function sessionSignedIn(env: Record<string, string | undefined>): number | null {
+  const at = Number(env[SESSION_SIGNED_IN_ENV] || NaN);
+  return Number.isSafeInteger(at) && at > 0 ? at : null;
+}
+
+/** What step-up holds for: the panel session and the sign-in on it, so signing in again ends it. */
+const holdKey = (binding: string, signedIn: number | null) => `${binding}:${signedIn ?? ""}`;
 
 export interface StepUpRefusal { error: string; data?: { stepUp: true } }
 
@@ -219,19 +285,26 @@ export interface StepUpRefusal { error: string; data?: { stepUp: true } }
  * while this session's step-up holds, otherwise the refusal, which asks for
  * the prompt only when the account has a factor that counts.
  */
-export function stepUpRefusal(user: string, binding: string, rootCommand: string, paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpRefusal | null {
+export function stepUpRefusal(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
+  paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpRefusal | null {
   try {
-    if (stepUpHolds(user, binding, paths.rootUid, now, paths.factors)) return null;
+    if (stepUpHolds(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors)) return null;
     const problem = problemOf(user, standing(updateLedger(paths, now), user, paths, now), rootCommand, now);
     return problem ? { error: problem } : { error: STEP_UP_PROMPT, data: { stepUp: true } };
   } catch (error) {
-    if (error instanceof UntrustedLedger) return { error: untrusted(error, paths) };
+    if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand) };
     return { error: `Step-up could not be checked: ${errorMessage(error)}` };
   }
 }
 
 /** What the gateway says of the panel session behind an own-account request. */
-export interface StepUpSession { binding: string; seen: number | null }
+export interface StepUpSession {
+  binding: string;
+  /** CloudPanel's sign-in stamp on the session, in Unix seconds, if it has one. */
+  signedIn: number | null;
+  /** When the gateway first saw this sign-in. */
+  seen: number | null;
+}
 
 /** The prompt (`options`) and its answer (`verify`), as root, for the caller's own account. */
 export function stepUpAuth(verb: "options" | "verify", user: string, session: StepUpSession, input: Record<string, unknown>,
@@ -242,7 +315,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
   try {
     found = standing(updateLedger(paths, now), user, paths, now);
   } catch (error) {
-    if (error instanceof UntrustedLedger) failAction(untrusted(error, paths));
+    if (ledgerError(error)) failAction(ledgerProblem(error, null));
     throw error;
   }
   const problem = problemOf(user, found, null, now);
@@ -251,7 +324,8 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
     if (verb === "options") {
       const challenge = openChallenge(state, binding, "step-up", now);
       save();
-      return { challenge, keys: found.keys, code: found.totp === "trusted" };
+      const offered = found.keys.length ? accountPasskeys(paths.securityKeys, user, found.record!.id, paths.rootUid).filter((key) => found.keys.includes(key.pin)) : [];
+      return { challenge, keys: offered.map((key) => key.id), code: found.totp === "trusted" };
     }
     const method = checkProof(state, save, {
       user, binding, purpose: "step-up", input, seen, panelDb: paths.panelDb, securityKeys: paths.securityKeys, uid: paths.rootUid,
@@ -263,7 +337,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       },
     }, now);
     const until = now + STEP_UP_TTL_MS;
-    state.stepUp![binding] = until;
+    state.stepUp![holdKey(binding, session.signedIn)] = until;
     save();
     process.stderr.write(`[step-up] ${user} confirmed with ${method}\n`);
     return { until };
@@ -286,9 +360,19 @@ export function rootCommandFor(addon: string, verb: string, args: readonly strin
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;
 }
 
-/** Setup's notice to every administrator while an account or its 2FA is under a day old, so the owner sees a change they did not make. */
+/**
+ * Setup's notice to every administrator while an account or its 2FA is under
+ * a day old, so the owner sees a change they did not make, or while nothing
+ * counts until root acts.
+ */
 export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): ActionNeeded[] {
-  const ledger = updateLedger(paths, now);
+  let ledger: Ledger;
+  try {
+    ledger = updateLedger(paths, now);
+  } catch (error) {
+    if (!ledgerError(error)) throw error;
+    return [{ title: "Step-up needs root", reason: ledgerProblem(error, null), href: "/addons/" }];
+  }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
   return Object.entries(ledger).flatMap(([user, seen]): ActionNeeded[] => {
     const trust = `If that was expected, root can run clp-addons step-up trust ${user}; otherwise remove the account or its 2FA.`;
@@ -310,12 +394,19 @@ export function personalStepUpNotice(user: string, paths = DEFAULT_STEP_UP_PATHS
 
 /** `clp-addons step-up`: each administrator's factors, and when new ones count. */
 export function stepUpListing(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): string[] {
-  const ledger = updateLedger(paths, now);
+  let ledger: Ledger;
+  try {
+    ledger = updateLedger(paths, now);
+  } catch (error) {
+    if (error instanceof MissingLedger) return [ledgerProblem(error, null)];
+    throw error;
+  }
+  const keysOn = existsSync(paths.factors.securityKeys);
   const when = (since: number) => since === 0 || now - since >= NEW_FACTOR_MS ? "counts" : `counts from ${time(since + NEW_FACTOR_MS)}`;
   const lines = Object.entries(ledger).map(([user, seen]) => {
     const parts = [
       ...seen.totp ? [`2FA code ${when(seen.totp.since)}`] : [],
-      ...Object.values(seen.keys).map((since) => `passkey ${when(since)}`),
+      ...Object.values(seen.keys).map((since) => `passkey ${keysOn ? when(since) : `(${when(since)} once Security Keys is enabled)`}`),
     ];
     const account = seen.since > 0 && now - seen.since < NEW_FACTOR_MS ? ` (new admin, ${when(seen.since)})` : "";
     return `${user}${account}: ${parts.length ? parts.join(", ") : "no 2FA"}`;
@@ -323,14 +414,27 @@ export function stepUpListing(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
   return lines.length ? lines : ["No active administrator."];
 }
 
-/** `clp-addons step-up trust <user>`: the account and its current factors count now, and its verification starts afresh. */
+/** `clp-addons step-up trust <user>`: the account and its current factors count now, and its guess budget starts afresh. */
 export function trustStepUp(user: string, paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): void {
-  updateLedger(paths, now, (ledger) => {
-    const seen = Object.hasOwn(ledger, user) ? ledger[user] : undefined;
-    if (!seen) failAction(`${user} is not an active administrator`);
-    seen.since = 0;
-    if (seen.totp) seen.totp.since = 0;
-    for (const key of Object.keys(seen.keys)) seen.keys[key] = 0;
-  });
+  try {
+    updateLedger(paths, now, "look", (ledger) => {
+      const seen = Object.hasOwn(ledger, user) ? ledger[user] : undefined;
+      if (!seen) failAction(`${user} is not an active administrator`);
+      seen.since = 0;
+      if (seen.totp) seen.totp.since = 0;
+      for (const key of Object.keys(seen.keys)) seen.keys[key] = 0;
+    });
+  } catch (error) {
+    if (error instanceof MissingLedger) failAction(`${error.message}: run clp-addons step-up reset first`);
+    throw error;
+  }
   clearFactorState(user, paths.factors);
+}
+
+/**
+ * `clp-addons step-up reset`: the ledger rebuilt with every administrator and
+ * factor first seen now, so none counts for a day unless root trusts it.
+ */
+export function resetStepUp(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): void {
+  updateLedger(paths, now, "reset");
 }

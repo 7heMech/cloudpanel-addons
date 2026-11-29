@@ -6,14 +6,14 @@
  * See docs/decisions/terminal.md#verification-when-opening-root.
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure, failAction } from "../../lib/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
 import { withFileLockSync } from "../../lib/file-lock";
 import { openPanelDatabase } from "../../lib/panel-db";
-import { addonConfigFile, LOCK_DIR, STATE_DIR } from "../../lib/paths";
+import { addonConfigFile, addonStateDir, LOCK_DIR, STATE_DIR } from "../../lib/paths";
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../../lib/trusted-file";
 import { DEFAULT_SECURITY_KEYS_PATHS, verifyAccountKey } from "./action";
 import { WebAuthnError } from "./webauthn";
@@ -60,12 +60,68 @@ export function totp(secret: string, step: number): string {
   return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1000000).padStart(6, "0");
 }
 
+function readState(file: string): FactorState | null {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 /**
- * Root deciding again starts the account's verification afresh: a budget
- * spent by someone holding its session no longer keeps it out.
+ * Root deciding again gives the account its guess budget back, so someone
+ * holding its session no longer keeps it out. The last used step stays, so
+ * the code just used cannot be used again; `tickets` drops unspent root
+ * terminal tickets too.
  */
-export function clearFactorState(user: string, storage: Pick<FactorStorage, "dir" | "lock"> = DEFAULT_FACTOR_STORAGE): void {
-  withFileLockSync(storage.lock, 15, "a verification is still running", () => rmSync(factorFile(storage.dir, user), { force: true }));
+export function clearFactorState(user: string, storage: Pick<FactorStorage, "dir" | "lock"> = DEFAULT_FACTOR_STORAGE, drop: { tickets?: boolean } = {}): void {
+  withFileLockSync(storage.lock, 15, "a verification is still running", () => {
+    const file = factorFile(storage.dir, user);
+    let state: FactorState | null;
+    try {
+      state = readState(file);
+    } catch {
+      return rmSync(file, { force: true });
+    }
+    if (!state) return;
+    state.attempts = [];
+    state.challenges = {};
+    state.openings = {};
+    if (drop.tickets) state.tickets = {};
+    writeFileAtomic(file, JSON.stringify(state), { mode: 0o600 });
+  });
+}
+
+/** Where the root terminal kept this state in 2.1. */
+export const LEGACY_TERMINAL_STATE = `${addonStateDir("terminal")}/root-auth`;
+
+/**
+ * Update's half: carries each account's last used step and failed attempts
+ * from the root terminal's old state into this one, the later step and both
+ * attempt lists, then removes the old directory.
+ */
+export function migrateLegacyFactorState(legacyDir = LEGACY_TERMINAL_STATE, storage: FactorStorage = DEFAULT_FACTOR_STORAGE, uid = 0): void {
+  let info;
+  try { info = lstatSync(legacyDir); } catch { return; }
+  if (info.isDirectory() && isTrustedDirectory(info, uid, OWNER_ONLY)) {
+    mkdirSync(storage.dir, { recursive: true, mode: 0o700 });
+    withFileLockSync(storage.lock, 15, "a verification is still running", () => {
+      for (const name of readdirSync(legacyDir)) {
+        if (!/^[0-9a-f]{64}\.json$/.test(name)) continue;
+        let old: Partial<FactorState> | null;
+        try { old = readState(join(legacyDir, name)); } catch { continue; }
+        const file = join(storage.dir, name);
+        const state = (existsSync(file) ? readState(file) : null) ?? { attempts: [], challenges: {}, tickets: {} };
+        const oldAttempts = Array.isArray(old?.attempts) ? old.attempts.filter((at) => Number.isSafeInteger(at)) : [];
+        state.attempts = [...new Set([...state.attempts, ...oldAttempts])].sort((a, b) => a - b);
+        const steps = [state.usedStep, old?.usedStep].filter((step): step is number => Number.isSafeInteger(step));
+        if (steps.length) state.usedStep = Math.max(...steps);
+        writeFileAtomic(file, JSON.stringify(state), { mode: 0o600 });
+      }
+    });
+  }
+  rmSync(legacyDir, { recursive: true, force: true });
 }
 
 /** One account's attempt budget and replay protection, shared by every worker. */
@@ -167,7 +223,7 @@ export interface ProofRequest {
   /** Security Keys' state directory, and who must own it. */
   securityKeys: string;
   uid: number;
-  /** The passkeys this check accepts. */
+  /** The passkeys this check accepts, by passkeyPin. */
   keys: () => string[];
   /** Refuses the account's authenticator secret, such as one set up too recently to trust. */
   acceptSecret?: (secret: string) => void;

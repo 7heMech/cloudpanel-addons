@@ -123,6 +123,8 @@ export const SESSION_2FA_ENV = "CLP_ADDONS_SESSION_2FA";
  * its two-factor step, so this is the latest it can have been.
  */
 export const SESSION_SEEN_ENV = "CLP_ADDONS_SESSION_SEEN";
+/** Set by the gateway on a session verb's worker: CloudPanel's sign-in stamp on that session, in Unix seconds, or empty. */
+export const SESSION_SIGNED_IN_ENV = "CLP_ADDONS_SESSION_SIGNED_IN";
 
 export interface SanitizedSite {
   domain: string;

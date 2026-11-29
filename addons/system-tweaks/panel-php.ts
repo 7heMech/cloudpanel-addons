@@ -177,6 +177,22 @@ function foreignOverride(ctx: Context, unit: BaseUnit): string | undefined {
     && /^\s*ExecStart\s*=/m.test(trustedText(path, ctx.paths.rootUid) ?? "ExecStart="));
 }
 
+/**
+ * The version the unit starts once this addon's drop-in is gone: CloudPanel's
+ * own, unless another drop-in sets ExecStart. Null when a drop-in cannot be
+ * read or starts something that is not a PHP-FPM version.
+ */
+function versionWithoutDropIn(ctx: Context, unit: BaseUnit): string | null {
+  let binary = join(ctx.paths.fpmBinDir, `php-fpm${unit.stock}`);
+  for (const path of unit.dropIns) {
+    if (path === ctx.paths.dropInFile) continue;
+    const text = trustedText(path, ctx.paths.rootUid);
+    if (text === null) return null;
+    for (const line of text.matchAll(/^[ \t]*ExecStart[ \t]*=[ \t]*[-@:+!]*(\S*)/gm)) binary = line[1]!;
+  }
+  return new RegExp(`^${ctx.paths.fpmBinDir}/php-fpm([0-9]+\\.[0-9]+)$`).exec(binary)?.[1] ?? null;
+}
+
 function installedVersions(ctx: Context): string[] {
   if (!existsSync(ctx.paths.fpmBinDir)) return [];
   return readdirSync(ctx.paths.fpmBinDir)
@@ -387,9 +403,11 @@ export async function setPanelPhp(php: string, options: PanelPhpOptions = {}, ol
     }
     const refusal = olderRefusal?.();
     if (refusal) {
-      // Empty is CloudPanel's own, which can itself be newer than what runs after a fallback.
-      const stock = baseUnit(ctx)?.stock;
-      const target = php || stock;
+      // Empty is what the unit starts without this addon's drop-in: CloudPanel's own, which can
+      // itself be newer than what runs after a fallback, or what another drop-in sets.
+      const unit = baseUnit(ctx);
+      const stock = unit?.stock;
+      const target = php || (unit ? versionWithoutDropIn(ctx, unit) : null);
       const now = runningVersion(ctx) ?? (readChoice(ctx.paths).php || stock);
       if (!target || !now || !installedVersions(ctx).includes(target) || !newerPhp(target, now)) {
         if (typeof refusal === "string") failAction(refusal);

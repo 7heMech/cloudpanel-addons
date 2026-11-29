@@ -447,6 +447,19 @@ test("under root's lock the panel only moves to a newer installed PHP than it ru
   expect(panelPhpStatus(env.options).running).toBe("8.1");
 });
 
+test("a reset is judged by the version it will start, another drop-in's included", async () => {
+  const env = box();
+  const refusal = () => "needs step-up";
+  await setPanelPhp("8.3", env.options);
+  env.setStock("8.4");
+  env.addDropIn("override.conf", `[Service]\nExecStart=\nExecStart=${env.options.paths!.fpmBinDir}/php-fpm7.4 ${ARGS}\n`);
+  await expect(setPanelPhp("", env.options, refusal)).rejects.toThrow("needs step-up");
+  expect(existsSync(env.dropIn)).toBe(true);
+  env.addDropIn("override.conf", `[Service]\nExecStart=\nExecStart=${env.options.paths!.fpmBinDir}/php-fpm8.4 ${ARGS}\n`);
+  await setPanelPhp("", env.options, refusal);
+  expect(existsSync(env.dropIn)).toBe(false);
+});
+
 test("under root's lock the page offers only the version chosen and newer ones", () => {
   const status = {
     wanted: "8.3", stock: "8.1", running: "8.3",

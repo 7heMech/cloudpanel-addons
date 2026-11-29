@@ -230,7 +230,9 @@ CloudPanel TOTP code, checked by the root terminal's own code
 (`addons/security-keys/second-factor.ts`): a single-use challenge bound to the
 session, a code from a step after the sign-in's, each step accepted once, and
 a guess budget the account shares with the root terminal. A success holds for
-that panel session, not the account, for five minutes. The refusal carries
+five minutes for that panel session and the sign-in on it, not the account:
+the hold is keyed by the session's digest and CloudPanel's sign-in stamp, so
+signing in again on the same session id ends it. The refusal carries
 `data.stepUp`, and the page's `call()` opens the prompt, the root terminal's
 markup in a dialog, then sends the request again.
 
@@ -239,20 +241,32 @@ holds the session too. A stolen session could still swap the factor: switch
 2FA off and set up its own, add a passkey, or create an administrator with 2FA
 of its own and sign in as it. So root records when the addons first saw each
 active administrator, a digest of its TOTP secret (CloudPanel makes a new one
-whenever 2FA is set up again) and each passkey's credential id, in
-`/var/lib/clp-addons/step-up/factors.json`, root's alone. A factor or an
+whenever 2FA is set up again) and a digest of each passkey's credential id and
+public key, in `/var/lib/clp-addons/step-up/factors.json`, root's alone. The
+client chooses a credential id, so a key pair registered under the id of one
+removed is a new passkey; Security Keys also refuses any id it has removed. A factor or an
 administrator first seen less than 24 hours ago does not count: long enough
 for the owner to see Setup's notice and act, short enough not to hold up a real
 new administrator for long. Install, update, repair, Setup and every step-up
 check look, so a change is seen within fifteen minutes; a late first sighting
 only makes the wait longer. A `user.id` that changed, a demotion, a
 deactivation and a removed factor are forgotten, so they count as new if they
-come back. A missing ledger is seeded with every current factor trusted, which
-is what the first look after an upgrade or a new install does, so nobody is
-stuck after updating. One that is not root's alone or does not parse refuses
-every step-up until root removes it. `clp-addons step-up` lists each
-administrator's factors, and `clp-addons step-up trust <user>` makes an
-account and its current factors count at once and clears its guess budget.
+come back.
+
+Only install and update seed a missing ledger, with every current factor
+trusted, so nobody is stuck after updating; they also pin the passkeys of a
+ledger written before passkeys were pinned to the keys stored under its ids
+then. Every other look counts nothing while the ledger is missing: step-up
+refuses with the root command, and Setup's Action needed asks root to run
+`clp-addons step-up reset`. That rebuilds the ledger with every administrator
+and factor first seen now, so a factor an intruder added does not count
+either, and replaces a ledger or directory root does not own alone, which
+refuses every step-up the same way, as does one that does not parse.
+`clp-addons step-up trust <user>` then makes an account root vouches for, and
+its current factors, count at once, and gives back its guess budget; the code
+it used last stays used. When `/var/lib/clp-addons` itself is not root's
+alone, the refusal says to make it so. `clp-addons step-up` lists each
+administrator's factors, a passkey as not counting while Security Keys is off.
 
 An administrator with no TOTP and no passkey that counts is refused, with the
 command that makes the same change from a root shell. Setup's Action needed

@@ -28,10 +28,8 @@ export function rootAuth(verb: "options" | "verify" | "consume", user: string, {
   const grant = allowedGrant(user, paths, session);
   const fingerprint = digest(JSON.stringify(grant));
   // Pinned keys the account still has, while Security Keys is on; a ticket's consumption needs none.
-  const pinnedKeys = () => {
-    const held = existsSync(storage.securityKeys) ? accountPasskeys(paths.securityKeys, user, grant.id, paths.rootUid).map(key => key.id) : [];
-    return grant.keys.filter(id => held.includes(id));
-  };
+  const pinnedKeys = () => existsSync(storage.securityKeys)
+    ? accountPasskeys(paths.securityKeys, user, grant.id, paths.rootUid).filter(key => grant.passkeys.includes(key.pin)) : [];
   return withFactorState(user, paths.rootUid, now, storage, (state, save) => {
     if (verb === "consume") {
       const id = digest(typeof input.ticket === "string" ? input.ticket : "");
@@ -44,11 +42,11 @@ export function rootAuth(verb: "options" | "verify" | "consume", user: string, {
     if (verb === "options") {
       const challenge = openChallenge(state, binding, "terminal", now);
       save();
-      return { challenge, keys: pinnedKeys() };
+      return { challenge, keys: pinnedKeys().map(key => key.id) };
     }
     const method = checkProof(state, save, {
       user, binding, purpose: "terminal", input, seen, panelDb: paths.panelDb,
-      securityKeys: paths.securityKeys, uid: paths.rootUid, keys: pinnedKeys, what: "root verification",
+      securityKeys: paths.securityKeys, uid: paths.rootUid, keys: () => pinnedKeys().map(key => key.pin), what: "root verification",
     }, now);
     const ticket = randomBytes(32).toString("base64url");
     state.tickets[digest(ticket)] = { session: binding, expires: now + 60_000, grant: fingerprint, method };

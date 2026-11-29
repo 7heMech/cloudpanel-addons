@@ -144,7 +144,7 @@ describe("what the steps read", () => {
   test("an administrator's keys count only for their own account id, and only active administrators", () => {
     const stateDir = join(dir, "keys");
     mkdirSync(stateDir);
-    const key = { id: "k1", name: "YubiKey" };
+    const key = { id: "k1", name: "YubiKey", publicKey: { alg: -7, jwk: { kty: "EC" } } };
     privateFile(join(stateDir, "credentials.json"), {
       version: 1,
       users: {

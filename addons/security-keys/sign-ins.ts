@@ -99,6 +99,24 @@ export function passkeyFor(user: string, sessionCreatedAt: number, mfa: string |
 export interface Passkey {
   id: string;
   name: string;
+  /** passkeyPin of the key: the same id under another public key is another key. */
+  pin: string;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * What step-up and root's grants trust a passkey by: its credential id and its
+ * public key together, since the client chooses the id.
+ */
+export function passkeyPin(id: string, publicKey: unknown): string {
+  return createHash("sha256").update(`clp-addons passkey\0${id}\0${canonicalJson(publicKey)}`).digest("hex");
 }
 
 /**
@@ -119,8 +137,9 @@ export function accountPasskeys(stateDir: string, user: string, userId: number, 
     const stored = JSON.parse(readFileSync(fd, "utf8")) as { users?: Record<string, { userId?: unknown; keys?: unknown }> };
     const entry = stored?.users?.[user];
     if (!entry || entry.userId !== userId || !Array.isArray(entry.keys)) return [];
-    return entry.keys.flatMap((key: { id?: unknown; name?: unknown }) =>
-      typeof key?.id === "string" && typeof key.name === "string" ? [{ id: key.id, name: key.name }] : []);
+    return entry.keys.flatMap((key: { id?: unknown; name?: unknown; publicKey?: unknown }) =>
+      typeof key?.id === "string" && typeof key.name === "string" && !!key.publicKey && typeof key.publicKey === "object"
+        ? [{ id: key.id, name: key.name, pin: passkeyPin(key.id, key.publicKey) }] : []);
   } catch {
     return [];
   } finally {

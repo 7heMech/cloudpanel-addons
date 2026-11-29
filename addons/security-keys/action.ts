@@ -2,7 +2,7 @@ import { addonStateDir, LOCK_DIR, PANEL_DB, PANEL_VAR_DIR } from "../../lib/path
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile, OWNER_ONLY } from "../../lib/trusted-file";
 import { SECURITY_KEYS_VERBS } from "./verbs";
-import { TOKEN_TTL_SECONDS, accountPasskeys, mfaMark, recordSignIn } from "./sign-ins";
+import { TOKEN_TTL_SECONDS, accountPasskeys, mfaMark, passkeyPin, recordSignIn } from "./sign-ins";
 import { createHmac, randomBytes } from "node:crypto";
 import {
   closeSync, constants as fs, existsSync, fchmodSync, fchownSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync,
@@ -177,6 +177,28 @@ function readStore(paths: SecurityKeysPaths): Store {
 function writeStore(paths: SecurityKeysPaths, store: Store): void {
   const users = Object.fromEntries(Object.entries(store.users).filter(([, user]) => user.keys.length > 0).sort());
   writeFileAtomic(storePath(paths), `${JSON.stringify({ version: STORE_VERSION, users }, null, 2)}\n`, { mode: 0o600, owner: { uid: paths.stateUid, gid: process.getgid?.() ?? 0 }, createParent: true });
+}
+
+function removedPath(paths: SecurityKeysPaths): string {
+  return join(paths.stateDir, "removed.json");
+}
+
+/**
+ * Every credential id removed from this panel. The client chooses a key's id,
+ * so one freed for reuse could stand in for the key that held it.
+ */
+function readRemoved(paths: SecurityKeysPaths): string[] {
+  const path = removedPath(paths);
+  if (!existsSync(path)) return [];
+  trustedFile(path, paths.stateUid);
+  let raw: { ids?: unknown };
+  try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { failAction(`${path} is not valid JSON`); }
+  if (!Array.isArray(raw?.ids) || !raw.ids.every((id) => typeof id === "string")) failAction(`${path} is malformed`);
+  return raw.ids as string[];
+}
+
+function writeRemoved(paths: SecurityKeysPaths, ids: string[]): void {
+  writeFileAtomic(removedPath(paths), `${JSON.stringify({ ids })}\n`, { mode: 0o600, owner: { uid: paths.stateUid, gid: process.getgid?.() ?? 0 }, createParent: true });
 }
 
 function settingsPath(paths: SecurityKeysPaths): string {
@@ -479,6 +501,7 @@ function register(paths: SecurityKeysPaths, user: string, input: Record<string, 
     if (Object.values(store.users).some((entry) => entry.keys.some((key) => key.id === registration.credentialId))) {
       failAction("this key is already registered");
     }
+    if (readRemoved(paths).includes(registration.credentialId)) failAction("a removed key used this credential id; create a new passkey");
     spendChallenge(paths, input.challengeId as string, now, () => {});
     let entry = store.users[user];
     if (!entry || entry.userId !== account.id) entry = store.users[user] = { userId: account.id, handle, keys: [] };
@@ -505,6 +528,9 @@ function removeKey(paths: SecurityKeysPaths, user: string, id: unknown, by = use
     const removed = entry?.keys.find((key) => key.id === id);
     if (!entry || !removed) failAction("that key is not registered");
     entry.keys = entry.keys.filter((key) => key.id !== id);
+    const removedIds = readRemoved(paths);
+    // Recorded first, so a failure cannot leave the id free.
+    if (!removedIds.includes(id)) writeRemoved(paths, [...removedIds, id]);
     writeStore(paths, store);
     audit(by === user ? `${user} removed the key "${removed.name}"` : `${by} removed ${user}'s key "${removed.name}"`);
     return true;
@@ -581,13 +607,13 @@ export async function runSecurityKeysAction(argv: string[], options: SecurityKey
   }
 }
 
-/** A root terminal or step-up check: a challenge bound to its purpose, and the keys it accepts. */
-export function verifyAccountKey(paths: SecurityKeysPaths, user: string, ids: string[], challenge: string, input: Record<string, unknown>, now: number): void {
+/** A root terminal or step-up check: a challenge bound to its purpose, and the keys it accepts, by passkeyPin. */
+export function verifyAccountKey(paths: SecurityKeysPaths, user: string, pins: string[], challenge: string, input: Record<string, unknown>, now: number): void {
   withStoreLock(paths, () => {
     const store = readStore(paths);
     const entry = store.users[user];
     const account = activeAccount(paths, user);
-    const key = entry?.keys.find(key => key.id === input.id && ids.includes(key.id));
+    const key = entry?.keys.find(key => key.id === input.id && pins.includes(passkeyPin(key.id, key.publicKey)));
     if (!entry || entry.userId !== account.id || !key) failAction("This passkey is not trusted for this check.");
     if (input.userHandle != null && input.userHandle !== entry.handle) failAction("The passkey belongs to another account.");
     acceptKey(paths, account, key, keyProof(key, challenge, input), now, "your authenticator code");

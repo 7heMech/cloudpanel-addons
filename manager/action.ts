@@ -47,7 +47,7 @@ import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
-import { stepUpAuth, type StepUpPaths } from "./step-up";
+import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, shareUsageIfDue, usagePayload, usageSharingStatus, type UsagePayload } from "../lib/usage-share";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
@@ -512,7 +512,7 @@ export async function runManagerAction(
         const seen = Number(env[SESSION_SEEN_ENV] || NaN);
         const input = verb === "step-up-verify" ? await readJsonRequest(options.input, 16 * 1024) : {};
         const data = stepUpAuth(verb === "step-up-options" ? "options" : "verify", user,
-          { binding: env[SESSION_BINDING_ENV] ?? "", seen: Number.isSafeInteger(seen) && seen > 0 ? seen : null }, input,
+          { binding: env[SESSION_BINDING_ENV] ?? "", signedIn: sessionSignedIn(env), seen: Number.isSafeInteger(seen) && seen > 0 ? seen : null }, input,
           options.stepUp?.paths, options.stepUp?.now);
         return reply({ ok: true, data }, options.emitReply !== false);
       }

@@ -25,7 +25,7 @@ import { parseFlags } from "./flags";
 import { run, tryRun } from "../lib/command";
 import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
-import { observeFactors } from "../manager/step-up";
+import { prepareStepUp } from "../manager/step-up";
 import {
   CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
@@ -49,7 +49,7 @@ function finalizeUpdate(beforeManagerRestart?: () => void): AddonSpec[] {
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
-    observeFactors(log.warn);
+    prepareStepUp(log.warn);
     startUnits({ beforeManagerRestart });
     // Addon upkeep, such as a changed guard System Tweaks installs, would
     // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.

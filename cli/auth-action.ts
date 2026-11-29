@@ -30,12 +30,13 @@ import {
   SESSION_2FA_ENV,
   SESSION_BINDING_ENV,
   SESSION_SEEN_ENV,
+  SESSION_SIGNED_IN_ENV,
   STEP_UP_ENV,
   TICKET_ENV,
 } from "../lib/gateway-protocol";
 import { getLivePanelInfo } from "../lib/panel-snapshot";
 import { addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, switchesOnOnly, verbLocked, weakens } from "../lib/root-locks";
-import { rootCommandFor, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
+import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
 const MAX_AUTH_REPLY_BYTES = 32 * 1024;
@@ -298,6 +299,7 @@ async function sessionUser(sessionId: string, options: AuthActionOptions, role?:
       [SESSION_BINDING_ENV]: session.binding,
       [SESSION_2FA_ENV]: sessionProof(session, options),
       [SESSION_SEEN_ENV]: session.seen === null ? "" : String(session.seen),
+      [SESSION_SIGNED_IN_ENV]: session.createdAt === null ? "" : String(session.createdAt),
     } };
   } catch {
     return null;
@@ -356,7 +358,7 @@ async function runStreamAction(
   try {
     proc = (options.spawn ?? Bun.spawn)(argv, duplex
       ? { stdin: "pipe", stdout: "pipe", stderr: "inherit", env: { ...DUPLEX_WORKER_ENV, ...duplex.env } }
-      : { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv } });
+      : { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv } });
     if (stopping || socket.destroyed) stop();
 
     if (duplex) {
@@ -561,7 +563,8 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           } else {
             const account = await adminSessionUser(sessionId, options);
             verdict = account
-              ? stepUpRefusal(account.user, account.env[SESSION_BINDING_ENV]!, rootCommandFor(addon, verb, args, input), options.stepUpPaths)
+              ? stepUpRefusal(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
+                rootCommandFor(addon, verb, args, input), options.stepUpPaths)
               : { error: "the panel session is not an active administrator's" };
           }
           if (weak === "action") return { [STEP_UP_ENV]: verdict ? JSON.stringify(verdict) : "1" };
@@ -624,7 +627,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           const stepUpEnv = await stepUpGate(request.addon, request.verb, args, request.input, request.sessionId);
           if (!stepUpEnv) return;
           // The gateway's own environment never carries a session's answer.
-          let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
+          let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
           if (ownAccount) {
             if (args.some((arg) => arg.startsWith("--panel-user"))) {
               socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
