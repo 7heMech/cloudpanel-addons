@@ -177,7 +177,6 @@ describe("/check", () => {
     const fixture = setup({ upstream: () => Response.json(releases) });
     expect(await (await fixture.call("/check", post(contract.request))).json()).toEqual(contract.answer);
     expect(await (await fixture.call("/check", post(contract.requestWithUsage))).json()).toEqual(contract.answerWithUsage);
-    expect(await (await fixture.call("/forget", post(contract.forget))).json()).toEqual(contract.forgetAnswer);
 
     const { call, points } = setup();
     const res = await call("/check", post(checkRequest("2.1.0", "x64")));
@@ -266,16 +265,16 @@ describe("/check", () => {
   });
 });
 
-test("/forget deletes an ID's rows", async () => {
-  const { call, sqlite } = setup();
-  await call("/check", post(checkRequest("2.1.0", "x64", usage)));
-  const res = await call("/forget", post({ id: ID }));
-  expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ deleted: 1 });
-  expect(sqlite.query("SELECT count(*) AS n FROM reports").get()).toEqual({ n: 0 });
-  expect(sqlite.query("SELECT count(*) AS n FROM reporters").get()).toEqual({ n: 0 });
-  expect((await call("/forget", post({ id: "x" }))).status).toBe(400);
-  expect((await call("/forget")).status).toBe(405);
+test("no route tells whether an install ID exists", async () => {
+  const { call } = setup();
+  const answer = async (id: string, ip: string) => {
+    const res = await call("/check", { ...post(checkRequest("2.1.0", "x64", { ...usage, id })), ip });
+    return { status: res.status, body: await res.text() };
+  };
+  await answer(ID, "203.0.113.7");
+  expect(await answer(ID, "203.0.113.8")).toEqual(await answer("e".repeat(32), "203.0.113.9"));
+  const forget = await call("/forget", post({ id: ID }));
+  expect(await forget.text()).toBe("page");
 });
 
 describe("counting servers", () => {

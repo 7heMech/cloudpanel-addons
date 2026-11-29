@@ -1,6 +1,5 @@
 // The Worker on clp.7he.dev: the daily update check every server makes, the
-// opt-in usage it can carry, the deletion of that usage, the private /stats
-// dashboard, and the release files for servers that cannot reach GitHub. The
+// opt-in usage it can carry, the private /stats dashboard, and the release files for servers that cannot reach GitHub. The
 // landing page and install.sh are static assets from dist/site. See
 // docs/decisions/releases.md.
 //
@@ -425,7 +424,7 @@ export async function dailyHash(env: Env, ip: string, day: string): Promise<stri
   return hex(await crypto.subtle.sign("HMAC", await key, new TextEncoder().encode(addressGroup(ip)))).slice(0, 32);
 }
 
-// ---- /check and /forget ----
+// ---- /check ----
 
 interface CfMeta { country?: string; asn?: number; asOrganization?: string }
 
@@ -483,19 +482,6 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   env.USAGE.writeDataPoint({ indexes: [hash], blobs: [check.version, check.channel, check.arch, usage === "saved" ? "opt-in" : "basic"], doubles: [1] });
   const bucket = parseInt(hash.slice(0, 4), 16) % 100;
   return json({ ...decide(releases, check, readPolicy(env.RELEASE_POLICY), bucket), usage } satisfies CheckAnswer);
-}
-
-/** Knowing the ID is the credential: it was only ever on the server that sent it. */
-async function forget(request: Request, env: Env): Promise<Response> {
-  const body = await readJson(request);
-  if (body instanceof Response) return body;
-  const id = (body.value as { id?: unknown } | null)?.id;
-  if (typeof id !== "string" || !ID_RE.test(id)) return text(400, "bad request\n");
-  const [reports] = await env.DB.batch([
-    env.DB.prepare("DELETE FROM reports WHERE id = ?").bind(id),
-    env.DB.prepare("DELETE FROM reporters WHERE id = ?").bind(id),
-  ]) as { meta: { changes: number } }[];
-  return json({ deleted: reports?.meta.changes ?? 0 });
 }
 
 // ---- Statistics: Analytics Engine, the daily roll-up and /stats ----
@@ -766,8 +752,6 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
   switch (pathname) {
     case "/check":
       return check(request, env, ctx, deps);
-    case "/forget":
-      return forget(request, env);
     case "/stats":
       return stats(request, env, deps);
     default:

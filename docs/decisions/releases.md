@@ -330,7 +330,6 @@ site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
 | `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
 | `/releases/<tag>/<file>` | That release asset, for servers that cannot reach GitHub. |
 | `/check` | `POST`: the daily update check, with or without opt-in usage. |
-| `/forget` | `POST { id }`: deletes that install ID's rows. |
 | `/stats` | The usage dashboard, behind Cloudflare Access. |
 | anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
 
@@ -402,8 +401,9 @@ version, addons, activity, and Cloudflare's country, ASN and AS organisation.
 No hash or address is in it. `reporters` maps each day's hash to the one
 install ID allowed to report from it that day, so made-up IDs from one address
 count once; the cron empties past days, so an ID sits beside a hash for that
-day only. `/forget` deletes an ID's rows from both, with the ID as the
-credential.
+day only. The ID is random and the rows hold no personal data. Nothing reads or
+deletes rows by ID, so no route tells whether an ID exists: `/check` answers
+the same for a known ID as for a new one.
 
 **Roll-up and dashboard.** A cron at 00:20 UTC writes the last seven finished
 days into `daily` (distinct servers overall and per version, channel,
@@ -429,8 +429,8 @@ Analytics: Read only.
    `ACCESS_AUD`, optionally `GITHUB_TOKEN`; optional variable `RELEASE_POLICY`.
 4. Zero Trust → Access → a self-hosted application for `clp.7he.dev/stats`
    with an allow policy for the maintainers; copy its AUD tag to `ACCESS_AUD`.
-5. Security → WAF → a rate-limiting rule on `clp.7he.dev/check` and `/forget`,
-   such as 20 requests per 10 minutes per IP, blocking.
+5. Security → WAF → a rate-limiting rule on `clp.7he.dev/check`, such as 20
+   requests per 10 minutes per IP, blocking.
 6. Workers Builds: import this repository with production branch `main`, build
    command `bun run site` and deploy command `npx wrangler deploy`.
 
