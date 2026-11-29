@@ -210,6 +210,16 @@ function problems(provider: Provider, view: ConnectedView): string {
   return blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
 }
 
+/** The addon's own firewall for CloudPanel's rules, while it is on this server; it has no switch of its own. */
+function rulesLine(view: ConnectedView): string {
+  if (!view.rules) return "";
+  const drift = view.rules.current ? "" : `<p class="hint tone-warn">Its rules differ from CloudPanel's Firewall rules; the next repair puts them back.</p>`;
+  return `
+      <div class="hz-row">
+        <div><h3>CloudPanel's Firewall rules</h3><p class="hint">Keeps every rule on CloudPanel's Firewall page open, with its protocol; 80, 443 and 8443 follow the switches.</p><p class="hint hz-fw-name">${esc(view.rules.name)}</p>${drift}</div>
+      </div>`;
+}
+
 function providerCard(provider: Provider, body: string, headerActions = "", dialogs = ""): string {
   return `
     <div class="card hz-card" id="${provider}-card">
@@ -237,7 +247,7 @@ function hetznerCard(view: FirewallPageState["hetzner"]): string {
     return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, view.connected ? tokenButtons : "", view.connected ? connectDialog(null, true) : "");
   }
   const others = view.others.length ? `Also attached to ${esc(view.serverName)}: ${view.others.map(esc).join(", ")}.` : `No other firewall is attached to ${esc(view.serverName)}.`;
-  return card(`${problems("hetzner", view)}${roleRows("hetzner", view)}<p class="hint hz-foot">Connected to the project of ${esc(view.serverName)}. ${others}</p>`,
+  return card(`${problems("hetzner", view)}${roleRows("hetzner", view)}${rulesLine(view)}<p class="hint hz-foot">Connected to the project of ${esc(view.serverName)}. ${others}</p>`,
     tokenButtons, connectDialog(view.serverName, true));
 }
 
@@ -257,7 +267,7 @@ function netcupCard(view: FirewallPageState["netcup"]): string {
   }
   if (view.state === "error") return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, view.connected ? signInButtons : "");
   const others = view.others.length ? `Also on it: ${view.others.map(esc).join(", ")}.` : "No other policy is on it.";
-  return card(`${problems("netcup", view)}${roleRows("netcup", view)}<p class="hint hz-foot">Connected to netcup; this server is ${esc(view.serverName)} there. ${others}</p>`, signInButtons);
+  return card(`${problems("netcup", view)}${roleRows("netcup", view)}${rulesLine(view)}<p class="hint hz-foot">Connected to netcup; this server is ${esc(view.serverName)} there. ${others}</p>`, signInButtons);
 }
 
 function panelGateAttention(view: FirewallPageState["panelGate"]): "bad" | "warn" | undefined {
@@ -281,6 +291,7 @@ function cloudProviderAttention(view: FirewallPageState["hetzner"] | FirewallPag
     view.blocked
     || view.sshClosed.length > 0
     || view.rangesProblem
+    || (view.rules && !view.rules.current)
     || ROLES.some((role) => {
       const info = view.roles[role];
       return info.stillOpen.length > 0 || !info.current || (info.on && Boolean(info.open));
