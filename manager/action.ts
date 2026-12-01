@@ -352,33 +352,38 @@ function enabledDelegatable(override?: readonly string[]): DelegatableAddon[] {
   return DELEGATABLE_ADDONS.filter((addon) => list.includes(addon));
 }
 
-function readPanelSiteDomains(panelDb: string): string[] {
-  try {
-    return withPanelDb(panelDb, (db) => {
-      const rows = withoutStandIns(db.query<{ domain_name: string }, []>("SELECT domain_name FROM site ORDER BY domain_name ASC;").all());
-      return rows.map((row) => row.domain_name);
-    });
-  } catch {
-    return [];
-  }
+interface AccessPanelRecords {
+  accounts: ReturnType<typeof listPanelUsers>;
+  userRoles: Map<string, string>;
+  sites: string[];
 }
 
-function buildAccessAdminView(options: CreateJobOptions["access"]): AccessAdminView {
+/**
+ * Every panel record the Access page and its save use, in one read. A panel
+ * database that cannot be read fails the request: an empty user list would
+ * let the next save drop every per-user override.
+ */
+function readAccessPanel(panelDb: string): AccessPanelRecords {
+  return withPanelDb(panelDb, (db) => {
+    const userRoles = new Map<string, string>();
+    for (const row of db.query<{ user_name: string; role: string | null }, []>("SELECT user_name, role FROM user;").all()) {
+      if (row.role) userRoles.set(row.user_name, row.role);
+    }
+    const sites = withoutStandIns(db.query<{ domain_name: string }, []>("SELECT domain_name FROM site ORDER BY domain_name ASC;").all())
+      .map((row) => row.domain_name);
+    return { accounts: listPanelUsers(db), userRoles, sites };
+  });
+}
+
+function buildAccessAdminView(options: CreateJobOptions["access"], panel: AccessPanelRecords): AccessAdminView {
   const state = readAccessPolicy(options?.file, options?.rootUid);
-  const panelDb = options?.panelDb ?? PANEL_DB;
   const enabledList = enabledDelegatable(options?.enabledAddons);
-  let accounts: ReturnType<typeof listPanelUsers> = [];
-  try {
-    accounts = withPanelDb(panelDb, (db) => listPanelUsers(db));
-  } catch {
-    accounts = [];
-  }
-  const users: AccessUserRow[] = accounts.map((account) => ({
+  const users: AccessUserRow[] = panel.accounts.map((account) => ({
     userName: account.userName,
     role: account.role,
     active: account.active,
     sites: account.sites,
-    overrides: state.policy.users[account.userName] ?? {},
+    overrides: Object.hasOwn(state.policy.users, account.userName) ? state.policy.users[account.userName]! : {},
     effective: effectiveRoleGrants(state, account.active ? account.role : null, account.userName),
   }));
   return {
@@ -386,7 +391,7 @@ function buildAccessAdminView(options: CreateJobOptions["access"]): AccessAdminV
     damaged: state.damaged,
     ...(state.error ? { error: state.error } : {}),
     enabled: enabledList,
-    sites: readPanelSiteDomains(panelDb),
+    sites: panel.sites,
     users,
   };
 }
@@ -645,20 +650,13 @@ export async function runManagerAction(
         return reply({ ok: true, data: buildMyAccessView(user, domain ?? "", options.access) }, options.emitReply !== false);
       }
       case "access-get":
-        return reply({ ok: true, data: buildAccessAdminView(options.access) }, options.emitReply !== false);
+        return reply({ ok: true, data: buildAccessAdminView(options.access, readAccessPanel(options.access?.panelDb ?? PANEL_DB)) }, options.emitReply !== false);
       case "access-save": {
         const body = await readJsonRequest(options.input, 64 * 1024);
-        const panelDb = options.access?.panelDb ?? PANEL_DB;
-        const userRoles = new Map<string, string>();
-        try {
-          withPanelDb(panelDb, (db) => {
-            const rows = db.query<{ user_name: string; role: string | null }, []>("SELECT user_name, role FROM user;").all();
-            for (const row of rows) if (row.role) userRoles.set(row.user_name, row.role);
-          });
-        } catch {}
-        const nextPolicy = parseAccessPolicy(body, { userRoles, requireAllAddons: true });
+        const panel = readAccessPanel(options.access?.panelDb ?? PANEL_DB);
+        const nextPolicy = parseAccessPolicy(body, { userRoles: panel.userRoles, requireAllAddons: true });
         writeAccessPolicy(nextPolicy, options.access);
-        return reply({ ok: true, data: buildAccessAdminView(options.access) }, options.emitReply !== false);
+        return reply({ ok: true, data: buildAccessAdminView(options.access, panel) }, options.emitReply !== false);
       }
       case "usage-sharing": {
         if (flags.enabled !== undefined) {

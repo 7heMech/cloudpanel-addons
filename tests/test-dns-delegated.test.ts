@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,7 +8,7 @@ import {
 } from "../addons/dns/verification-txt";
 import { executeDnsAction, type SiteDnsDetail } from "../addons/dns/action";
 import { writeAccessPolicy } from "../lib/delegated-access";
-import { writeState } from "../lib/root-state";
+import { readState, writeState } from "../lib/root-state";
 import { seededPolicy } from "../addons/dns/presets";
 import type { ApiFetch } from "../lib/provider-http";
 
@@ -69,7 +69,7 @@ interface FakeRecord {
   priority?: number;
 }
 
-function dnsFixture() {
+function dnsFixture(tweak?: (policy: ReturnType<typeof seededPolicy>, db: Database) => void) {
   const dir = tempDir("dns-delegated-");
   const stateDir = join(dir, "dns");
   const cfDir = join(dir, "cloudflare");
@@ -96,7 +96,6 @@ function dnsFixture() {
   // alpha has self-signed cert (type = 1), beta has Let's Encrypt cert (type = 2).
   db.run("INSERT INTO certificate VALUES (1, 1, 1)");
   db.run("INSERT INTO certificate VALUES (2, 2, 1)");
-  db.close();
 
   const policy = seededPolicy();
   policy.automatic = true;
@@ -105,6 +104,8 @@ function dnsFixture() {
   policy.domains = ["dnsonly.example.com"];
   policy.assignments["dnsonly.example.com"] = { http: null, mail: "google" };
   policy.panelHost = "panel.example.com";
+  tweak?.(policy, db);
+  db.close();
   writeState(join(stateDir, "policy.json"), policy, uid());
   writeState(join(cfDir, "connections.json"), {
     version: 1,
@@ -243,7 +244,7 @@ function dnsFixture() {
   };
   writeFileSync(options.paths.configFile, "enabled=1\n");
 
-  return { dir, accessFile, records, issued, options };
+  return { dir, accessFile, records, issued, options, stateDir, dbPath };
 }
 
 describe("delegated DNS root actions", () => {
@@ -273,7 +274,7 @@ describe("delegated DNS root actions", () => {
     await expect(executeDnsAction(["site-detail", "--domain=dnsonly.example.com", "--as-user=claire"], f.options))
       .rejects.toThrow(/CloudPanel has no site|not a CloudPanel site|not one of yours/);
     await expect(executeDnsAction(["site-detail", "--domain=panel.example.com", "--as-user=claire"], f.options))
-      .rejects.toThrow(/CloudPanel has no site|not a CloudPanel site|not one of yours/);
+      .rejects.toThrow(/panel hostname/);
   });
 
   test("site-txt-add / site-txt-delete enforce validation, profile protection, cap, and change-log attribution", async () => {
@@ -338,5 +339,214 @@ describe("delegated DNS root actions", () => {
     // beta already has a non-self-signed certificate -> refused!
     await expect(executeDnsAction(["site-retry-ssl", "--domain=beta.example.com", "--as-user=claire"], f.options))
       .rejects.toThrow(/already has a certificate installed/);
+  });
+});
+
+const SITE_MANAGER_WRITE_USER_WRITE = {
+  version: 1 as const,
+  roles: {
+    ROLE_SITE_MANAGER: { dns: "write", git: "write", maintenance: "off", instatic: "write", stager: "off" },
+    ROLE_USER: { dns: "write", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+  },
+  users: {},
+} as const;
+
+function grantWrite(f: ReturnType<typeof dnsFixture>): void {
+  writeAccessPolicy(SITE_MANAGER_WRITE_USER_WRITE as never, {
+    file: f.accessFile, lockFile: join(f.dir, "access.lock"), rootUid: uid(), serviceGid: null,
+  });
+}
+
+function counting(f: ReturnType<typeof dnsFixture>): { options: typeof f.options; calls: () => number } {
+  let calls = 0;
+  const fetch: ApiFetch = (url, init) => {
+    calls++;
+    return f.options.fetch(url, init);
+  };
+  return { options: { ...f.options, fetch }, calls: () => calls };
+}
+
+/** Fails every write the provider is asked for, with detail a delegated caller must never see. */
+function failingWrites(f: ReturnType<typeof dnsFixture>): typeof f.options {
+  const fetch: ApiFetch = async (url, init) => {
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (method !== "GET") {
+      return new Response(JSON.stringify({ success: false, errors: [{ code: 9999, message: "secret upstream detail zone 1111" }] }), { status: 500 });
+    }
+    return f.options.fetch(url, init);
+  };
+  return { ...f.options, fetch };
+}
+
+describe("delegated DNS review regressions", () => {
+  test("an unmanaged apex site shows only its own name and www, never sibling, panel, or internal records", async () => {
+    const f = dnsFixture((_policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (13, 'tenant.example.com', 'php', 'tenant', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO user_sites VALUES (3, 12)");
+    });
+    f.records.push(
+      { id: "e".repeat(31) + "1", type: "A", name: "example.com", content: "203.0.113.10", ttl: 1, proxied: true },
+      { id: "e".repeat(31) + "2", type: "CNAME", name: "www.example.com", content: "example.com", ttl: 1, proxied: true },
+      { id: "e".repeat(31) + "3", type: "A", name: "tenant.example.com", content: "198.51.100.7", ttl: 1, proxied: false },
+      { id: "e".repeat(31) + "4", type: "A", name: "panel.example.com", content: "198.51.100.8", ttl: 1, proxied: false },
+      { id: "e".repeat(31) + "5", type: "A", name: "vpn.example.com", content: "10.0.0.5", ttl: 300, proxied: false },
+      { id: "e".repeat(31) + "6", type: "A", name: "db.example.com", content: "10.0.0.6", ttl: 300, proxied: false },
+      { id: "e".repeat(31) + "7", type: "TXT", name: "_dmarc.example.com", content: "v=DMARC1; p=reject", ttl: 300 },
+    );
+    const detail = await executeDnsAction(["site-detail", "--domain=example.com", "--as-user=bob"], f.options) as SiteDnsDetail;
+    expect(detail.managed).toBe(false);
+    expect(detail.records.map((r) => r.name).sort()).toEqual(["example.com", "www.example.com"]);
+    const serialized = JSON.stringify(detail);
+    for (const leak of ["tenant.example.com", "panel.example.com", "vpn.example.com", "db.example.com", "_dmarc", "alpha.example.com", "10.0.0.5"]) {
+      expect(serialized).not.toContain(leak);
+    }
+    // Active zones still report their nameservers.
+    expect(detail.zone?.nameServers).toEqual(["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"]);
+  });
+
+  test("site-detail --cached reads no provider, and a delegated wildcard note never names another record", async () => {
+    const f = dnsFixture();
+    const plan = {
+      domain: "alpha.example.com", httpProfileId: "web", mailProfileId: "google", mode: "enforce",
+      zone: { id: "1".repeat(32), name: "example.com", status: "active", nameServers: ["ada.ns.cloudflare.com"], provider: "cloudflare" },
+      changes: [], problems: [], zoneChoices: [], certificateNames: ["alpha.example.com"],
+      wildcardBlocked: "*.example.com does not match alpha.example.com while secret.tenant.example.com exists, so explicit records are needed",
+    };
+    writeState(join(f.stateDir, "status.json"), {
+      checkedAt: null, connections: [], plans: { "alpha.example.com": plan }, backoff: { cloudflare: 0, mailcow: 0, powerdns: 0 },
+    }, uid());
+    const counted = counting(f);
+    const cached = await executeDnsAction(["site-detail", "--domain=alpha.example.com", "--as-user=bob", "--cached"], counted.options) as SiteDnsDetail;
+    expect(counted.calls()).toBe(0);
+    expect(cached.liveRead).toBe(false);
+    expect(cached.wildcardBlocked).toBe("Another DNS record prevents wildcard coverage; explicit records are used for this site.");
+    const admin = await executeDnsAction(["site-detail", "--domain=alpha.example.com", "--cached"], counted.options) as SiteDnsDetail;
+    expect(admin.wildcardBlocked).toContain("secret.tenant.example.com");
+    expect(counted.calls()).toBe(0);
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--cached"], f.options)).rejects.toThrow(/only for site-detail/);
+  });
+
+  test("delegated writes hide provider errors but keep validation refusals", async () => {
+    const f = dnsFixture();
+    grantWrite(f);
+    const failing = failingWrites(f);
+    const add = await executeDnsAction(
+      ["site-txt-add", "--domain=alpha.example.com", "--as-user=claire"],
+      { ...failing, input: JSON.stringify({ name: "_verify", content: "stripe-verification=abc" }) },
+    ).catch((error: Error) => error);
+    expect(add).toBeInstanceOf(Error);
+    expect((add as Error).message).toBe("Could not update DNS right now. Contact an administrator if this continues.");
+
+    const del = await executeDnsAction(
+      ["site-txt-delete", "--domain=alpha.example.com", "--as-user=claire"],
+      { ...failing, input: JSON.stringify({ id: "3".padStart(32, "0") }) },
+    ).catch((error: Error) => error);
+    expect((del as Error).message).toBe("Could not update DNS right now. Contact an administrator if this continues.");
+
+    const sync = await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], failing)
+      .catch((error: Error) => error);
+    expect(JSON.stringify(sync) + String((sync as Error).message ?? "")).not.toContain("secret upstream detail");
+
+    // Validation refusals still read as themselves.
+    await expect(executeDnsAction(
+      ["site-txt-add", "--domain=alpha.example.com", "--as-user=claire"],
+      { ...f.options, input: JSON.stringify({ name: "", content: "google-site-verification=existing" }) },
+    )).rejects.toThrow(/already exists/);
+  });
+
+  test("verification TXT changes honour Ask first and refuse a site whose role could not be planned", async () => {
+    const askFirst = dnsFixture((policy) => { policy.automatic = false; });
+    grantWrite(askFirst);
+    await expect(executeDnsAction(
+      ["site-txt-add", "--domain=alpha.example.com", "--as-user=bob"],
+      { ...askFirst.options, input: JSON.stringify({ name: "_verify", content: "verify=1" }) },
+    )).rejects.toThrow(/Ask first/);
+    await expect(executeDnsAction(
+      ["site-txt-delete", "--domain=alpha.example.com", "--as-user=bob"],
+      { ...askFirst.options, input: JSON.stringify({ id: "3".padStart(32, "0") }) },
+    )).rejects.toThrow(/Ask first/);
+
+    const unplanned = dnsFixture((policy) => {
+      const google = policy.profiles.find((profile) => profile.id === "google")!;
+      google.records.push({ ...google.records[1]!, name: "{domain}", content: "{mailcow.host}" });
+    });
+    grantWrite(unplanned);
+    await expect(executeDnsAction(
+      ["site-txt-delete", "--domain=alpha.example.com", "--as-user=bob"],
+      { ...unplanned.options, input: JSON.stringify({ id: "3".padStart(32, "0") }) },
+    )).rejects.toThrow(/could not be checked/);
+    await expect(executeDnsAction(
+      ["site-txt-add", "--domain=alpha.example.com", "--as-user=bob"],
+      { ...unplanned.options, input: JSON.stringify({ name: "_verify", content: "verify=1" }) },
+    )).rejects.toThrow(/could not be checked/);
+  });
+
+  test("a TXT record another domain's role writes in the zone is never a verification record", async () => {
+    const f = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO user_sites VALUES (3, 12)");
+      policy.profiles.push({
+        ...policy.profiles.find((profile) => profile.id === "dmarc")!,
+        id: "zone-verify", name: "Zone verification",
+        records: [{ proxied: false, ttl: 1, priority: null, apexOnly: false, type: "TXT", name: "{zone}", content: "zone-verification=shared" }],
+      } as never);
+      policy.assignments["dnsonly.example.com"] = { http: null, mail: "zone-verify" };
+    });
+    grantWrite(f);
+    const sharedId = "f".repeat(32);
+    f.records.push({ id: sharedId, type: "TXT", name: "example.com", content: "zone-verification=shared", ttl: 300 });
+    await expect(executeDnsAction(
+      ["site-txt-delete", "--domain=example.com", "--as-user=bob"],
+      { ...f.options, input: JSON.stringify({ id: sharedId }) },
+    )).rejects.toThrow(/cannot be deleted as a verification TXT record/);
+    expect(f.records.some((record) => record.id === sharedId)).toBe(true);
+  });
+
+  test("a manual Let's Encrypt retry waits five minutes and never arms the automatic retries", async () => {
+    const f = dnsFixture();
+    const issued: string[] = [];
+    const options = { ...f.options, issue: async (domain: string) => { issued.push(domain); return false; } };
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], options);
+    await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
+      .rejects.toThrow(/did not issue a certificate/);
+    const ssl = readState<Record<string, { done: boolean; attempts: number; manualAttemptAt?: number }>>(join(f.stateDir, "ssl.json"), uid(), () => ({}));
+    expect(ssl["alpha.example.com"]).toMatchObject({ done: true, attempts: 0 });
+    expect(typeof ssl["alpha.example.com"]!.manualAttemptAt).toBe("number");
+    await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
+      .rejects.toThrow(/just retried/);
+    await executeDnsAction(["reconcile"], options);
+    expect(issued).toEqual(["alpha.example.com"]);
+  });
+
+  test("root refuses conflicting flags and the panel hostname even when a site carries its name", async () => {
+    const f = dnsFixture((_policy, db) => {
+      db.run("INSERT INTO site VALUES (14, 'panel.example.com', 'php', 'panel', '2026-01-01 00:00:00', 2)");
+    });
+    await expect(executeDnsAction(["site-detail", "--domain=alpha.example.com", "--as-user=bob", "--preview-user=claire"], f.options))
+      .rejects.toThrow(/cannot be combined/);
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--preview-user=bob"], f.options))
+      .rejects.toThrow(/only for site-detail/);
+    await expect(executeDnsAction(["site-detail", "--domain=alpha.example.com", "--access-level=write"], f.options))
+      .rejects.toThrow(/needs --as-user/);
+    for (const verb of ["site-detail", "site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]) {
+      await expect(executeDnsAction([verb, "--domain=panel.example.com"], { ...f.options, input: "{}" }))
+        .rejects.toThrow(/panel hostname/);
+    }
+  });
+
+  test("the DNS site tab sends JSON, repaints its content, confirms deletes, and reports failures", () => {
+    const client = readFileSync(join(import.meta.dir, "../addons/dns/app/site.client.js"), "utf8");
+    expect(client).toContain('headers: { "Content-Type": "application/json" }');
+    expect(client).toContain("body: JSON.stringify(payload)");
+    expect(client).toContain('CLP_ROOT.getElementById("clp-content")');
+    expect(client).toContain("repaintView(holder, res.html)");
+    expect(client).toContain("await confirmAction(");
+    expect(client).not.toContain("askConfirm");
+    for (const handler of ["dnsSiteSync", "dnsSiteRetrySsl", "dnsSiteAddTxt", "dnsSiteDeleteTxt"]) {
+      const body = client.slice(client.indexOf(`async function ${handler}(`), client.indexOf("\n}\n", client.indexOf(`async function ${handler}(`)));
+      expect({ handler, request: body.includes("dnsSiteRequest(") }).toEqual({ handler, request: true });
+      expect({ handler, caught: /catch \(err\) \{\s*notify\(\(err && err\.message\)/.test(body) }).toEqual({ handler, caught: true });
+    }
   });
 });

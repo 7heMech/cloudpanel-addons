@@ -8,12 +8,12 @@ function accessSnapshot() {
   // Stager is never delegatable to ROLE_USER; keep it explicitly off in the payload.
   roles.ROLE_USER.stager = 'off';
 
-  const users = {};
+  const users = Object.create(null);
   CLP_ROOT.querySelectorAll('select[data-user-override]').forEach(function (el) {
     const user = el.getAttribute('data-user-override');
     const addon = el.getAttribute('data-addon');
     if (!user || !addon || !el.value) return;
-    if (!users[user]) users[user] = {};
+    if (!Object.prototype.hasOwnProperty.call(users, user)) users[user] = Object.create(null);
     users[user][addon] = el.value;
   });
   return { version: 1, roles: roles, users: users };
@@ -89,3 +89,17 @@ async function saveAccessPolicy() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAccessPage);
 else initAccessPage();
+
+// The preview form navigates itself: the page's CSP has form-action 'none'.
+function openAccessPreview(event) {
+  event.preventDefault();
+  const form = event.target;
+  const field = function (name) {
+    const el = form.querySelector('[name="' + name + '"]');
+    return el ? el.value : '';
+  };
+  window.location.assign('/addons/access/preview?user=' + encodeURIComponent(field('user'))
+    + '&addon=' + encodeURIComponent(field('addon'))
+    + '&domain=' + encodeURIComponent(field('domain')));
+  return false;
+}

@@ -78,9 +78,16 @@ action.
   passwords redacted in `job.result` by the root action (and in admin previews),
   without clone or promote controls.
 - For a Site Manager granted **`Site Write`**, the site Staging tab, Clone row
-  action, `/new`, and `/promote` allow cloning and promoting sites (when
-  Instatic is not granted to that Site Manager, `/new` skips loading Instatic
-  backends).
+  action, `/new`, and `/promote` allow cloning and promoting sites. Cloning or
+  promoting an Instatic site also starts and replaces Instatic instances, so it
+  also requires Instatic **`Site Write`**: root `clone` and `promote` refuse
+  it otherwise, `/new` leaves Instatic sites out of the list, and
+  `POST /api/clones` and `POST /api/promotions` answer 403. Their Back links
+  return a Site Manager to the site's Staging tab (or the panel's site list),
+  never to the administrator-only fleet list, and `/promote` without a job
+  answers 400 rather than redirecting there.
+- The site Staging tab fails closed: a refusal of the job list, such as
+  `access denied`, answers 403 rather than showing no jobs.
 
 It shows the one site's two ends of
 a clone -- whether it is itself a staging copy with a live site to go back to,

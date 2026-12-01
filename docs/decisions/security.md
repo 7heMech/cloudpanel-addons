@@ -40,7 +40,8 @@ addons, verbs, free-form paths, and malformed action replies are rejected.
 
 The gateway's streaming mode is restricted to the verbs declared `stream`: it starts one worker, pipes its output without
 interpreting addon data, and stops the worker when the manager socket closes.
-Session re-authorization remains in the manager that owns the stream.
+The gateway itself re-authorizes the duplex stream and every delegated stream,
+as below; for the other streams that stays with the manager that owns them.
 
 One stream, `terminal:session`, declared `duplex`, also carries bytes from the manager to the
 worker, and it is the one privileged action the gateway does not take on the
@@ -108,11 +109,18 @@ grant for the addon and appends `--as-user=<user>` and
 verifies site ownership in CloudPanel's database via `panelUserOwnsSite` or
 `panelUserSites`, redacts secrets on `Read` and preview (Git push webhook
 tokens and Stager generated database/Instatic passwords), and enforces
-addon-specific boundaries (such as refusing `instatic create` for `ROLE_USER`
-and refusing non-CloudPanel sites, DNS-only domains, and the panel hostname on
-DNS site actions). One-way delegated streams (`watch-job`) recheck both the
-live session and the user's grant in `access.json` every 15 seconds and stop
-the worker if access is revoked.
+addon-specific boundaries: `instatic create` and `instatic delete` (which also
+removes the CloudPanel site) require `ROLE_ADMIN` or `ROLE_SITE_MANAGER`;
+cloning or promoting an Instatic site through Stager also requires Instatic
+`Site Write`; DNS site actions refuse non-CloudPanel sites, DNS-only domains,
+and the panel hostname by name even when a CloudPanel site carries it. One-way
+delegated streams (`watch-job`) recheck both the live session and the user's
+grant in `access.json` every 15 seconds and stop the worker if access is
+revoked or lowered below the level the stream opened with, so a `Site Write`
+stream lowered to `Read` ends. Stager reads the grant again for every job
+snapshot it sends, so a lowered grant redacts generated passwords before the
+gateway's next recheck. The manager never runs a session-bound or delegated
+verb itself when the gateway socket is missing.
 
 Administrators can verify effective access on `/addons/access` and open a
 server-rendered read-only preview at `/addons/access/preview` (`--preview-user`

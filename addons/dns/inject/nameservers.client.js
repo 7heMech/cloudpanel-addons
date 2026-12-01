@@ -8,9 +8,10 @@
 (function () {
   var box = document.currentScript.previousElementSibling;
   if (!box || !box.hasAttribute('data-clp-dns-site')) return;
-  var addonUrl = box.getAttribute('data-addon-url') || '/addons/dns';
+  // Written in by the server when the snippet is rendered, never read from the page.
+  var addonUrl = DNS_ADDON_URL;
   var domain = box.getAttribute('data-domain') || '';
-  var statusUrl = box.getAttribute('data-status-url') || '';
+  var statusUrl = domain ? addonUrl + '/api/site?domain=' + encodeURIComponent(domain) : '';
   var upgraded = false;
 
   function renderPassive(data) {
@@ -189,7 +190,7 @@
         if (!access || access.domainOwned === false) return;
         var level = access.admin ? 'write' : (access.grants && access.grants.dns) || 'off';
         if (level !== 'read' && level !== 'write') return;
-        return fetch(addonUrl + '/api/site/detail?domain=' + encodeURIComponent(domain), { credentials: 'same-origin' })
+        return fetch(addonUrl + '/api/site/detail?cached=1&domain=' + encodeURIComponent(domain), { credentials: 'same-origin' })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (detailReply) {
             if (detailReply && detailReply.ok && detailReply.data) {

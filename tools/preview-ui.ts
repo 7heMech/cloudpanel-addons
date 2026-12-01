@@ -85,7 +85,7 @@ import { setupPanelHtml, setupShows } from "../manager/setup-view";
 import { applyRequestOrigin, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
-import { withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
+import { esc, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { dashboardView as terminalDashboardView, layout as terminalLayout } from "../addons/terminal/app/views";
 import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
@@ -3020,7 +3020,11 @@ const server = Bun.serve({
       const userName = url.searchParams.get("user") ?? "bob";
       const rawAddon = url.searchParams.get("addon") ?? "dns";
       const domain = url.searchParams.get("domain") ?? "www.example.com";
-      const account = data.users.find((u) => u.userName === userName) ?? data.users[0]!;
+      const account = data.users.find((u) => u.userName === userName) ?? data.users[0];
+      if (!account) {
+        const page = accessPreviewPage("Preview", `<div class="card"><h2>No accounts to preview</h2><p class="hint">CloudPanel has no Site Manager or User accounts yet.</p><a class="btn" href="/addons/access#users">Back to Access</a></div>`, "", notice, { csrf: "preview-csrf-token" });
+        return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+      }
       const addon = (rawAddon === "git" || rawAddon === "maintenance" || rawAddon === "stager" ? rawAddon : "dns") as "dns" | "git" | "maintenance" | "stager";
       const eff = account.effective[addon];
       const meta: AccessPreviewMeta = {
@@ -3032,7 +3036,7 @@ const server = Bun.serve({
         effective: eff,
         addonEnabled: true,
       };
-      const owns = account.sites === "all" || account.sites.includes(domain);
+      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.some((site) => site === domain));
       const denied = url.searchParams.has("denied") || !account.active || eff.level === "off" || !owns;
       let page: Response;
       if (denied) {
@@ -3051,12 +3055,16 @@ const server = Bun.serve({
           bodyHtml = dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite, preview: true });
           addonCss = DNS_SITE_CSS;
         } else if (addon === "git") {
-          const gSite = gitPreviewSites(url)[0]!;
-          bodyHtml = gitSiteView(gSite, gitPreviewLog(gSite), { canWrite, preview: true });
+          const gSite = gitPreviewSites(url).find((candidate) => candidate.domain === domain);
+          bodyHtml = gSite
+            ? gitSiteView(gSite, gitPreviewLog(gSite), { canWrite, preview: true })
+            : `<div class="card"><h2>No Git Deploy preview for ${esc(domain)}</h2><p class="hint">The preview data has no Git Deploy site with this name.</p></div>`;
           addonCss = GIT_VIEWS_CSS;
         } else if (addon === "maintenance") {
-          const mSite = maintenancePreviewFleet(url).sites[0]!;
-          bodyHtml = maintenanceSiteView(mSite, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "", false, { canWrite, preview: true, admin: false });
+          const mSite = maintenancePreviewFleet(url).sites.find((candidate) => candidate.domain === domain);
+          bodyHtml = mSite
+            ? maintenanceSiteView(mSite, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "", false, { canWrite, preview: true, admin: false })
+            : `<div class="card"><h2>No Maintenance Mode preview for ${esc(domain)}</h2><p class="hint">The preview data has no site with this name.</p></div>`;
           addonCss = MAINTENANCE_VIEWS_CSS;
         } else {
           bodyHtml = previewSiteStaging(domain, "php", url, { canWrite, preview: true });

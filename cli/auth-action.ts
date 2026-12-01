@@ -642,11 +642,14 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             socket.end(JSON.stringify({ ok: false, error: "access denied" }) + "\n");
             return null;
           }
+          // A stream opened with Site Write ends once the grant drops to Read.
+          const granted = grant.level === "write" ? "write" : "read";
           return {
             args: [...args, `--as-user=${session.user}`, `--access-level=${grant.level}`],
             recheck: async () => {
               const latest = await checkSession(sessionId, options);
-              return Boolean(latest && checkGrant(latest).allowed);
+              const current = latest && checkGrant(latest);
+              return Boolean(current && current.allowed && levelSatisfies(current.level, granted));
             },
           };
         };

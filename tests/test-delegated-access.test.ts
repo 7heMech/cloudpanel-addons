@@ -10,6 +10,7 @@ import {
 import { createAuthActionServer } from "../cli/auth-action";
 import { runManagerAction, type AccessAdminView, type ManagerOps } from "../manager/action";
 import { renderAccessPreview } from "../manager/access-preview";
+import { accessContent } from "../manager/access-view";
 import { accessPreviewPage } from "../manager/views";
 
 const dirs: string[] = [];
@@ -116,6 +117,29 @@ describe("lib/delegated-access policy store", () => {
     expect(visibleAddonTabSlugs(["ROLE_USER"], "bob", state)).toEqual(["dns", "git"]);
     expect(visibleAddonTabSlugs(["ROLE_SITE_MANAGER"], "claire", state)).toEqual(["dns", "maintenance", "stager"]);
     expect(visibleAddonTabSlugs(["ROLE_ADMIN"], "admin", state)).toBeUndefined();
+  });
+
+  test("user names like Object.prototype properties neither pollute nor read the prototype", () => {
+    const raw = JSON.parse(`{
+      "version": 1,
+      "roles": {
+        "ROLE_SITE_MANAGER": { "dns": "read", "git": "read", "maintenance": "read", "instatic": "read", "stager": "read" },
+        "ROLE_USER": { "dns": "read", "git": "off", "maintenance": "off", "instatic": "off", "stager": "off" }
+      },
+      "users": { "__proto__": { "dns": "write" }, "constructor": { "git": "write" } }
+    }`);
+    const policy = parseAccessPolicy(raw);
+    expect(Object.getPrototypeOf(policy.users)).toBeNull();
+    expect(Object.keys(policy.users).sort()).toEqual(["__proto__", "constructor"]);
+    expect(({} as Record<string, unknown>).dns).toBeUndefined();
+    const state = { policy, damaged: false };
+    expect(effectiveAddonAccess(state, "ROLE_USER", "__proto__", "dns")).toEqual({ level: "write", source: "override" });
+    expect(effectiveAddonAccess(state, "ROLE_USER", "constructor", "git")).toEqual({ level: "write", source: "override" });
+    // A user with no override never reads an inherited Object property.
+    expect(effectiveAddonAccess(state, "ROLE_USER", "toString", "dns")).toEqual({ level: "read", source: "role" });
+    expect(effectiveAddonAccess(state, "ROLE_USER", "hasOwnProperty", "git")).toEqual({ level: "off", source: "role" });
+    const plain = { policy: defaultAccessPolicy(), damaged: false };
+    expect(effectiveAddonAccess(plain, "ROLE_SITE_MANAGER", "constructor", "dns").source).toBe("role");
   });
 
   test("readAccessPolicy fails closed on symlink, wrong owner, invalid JSON, or writable directory", () => {
@@ -246,6 +270,54 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const dave = await runManager(["my-access", "--panel-user=dave", "--domain=beta.example.com"], access);
     expect(dave.body.data.role).toBeNull();
     expect(dave.body.data.tabs).toEqual([]);
+  });
+
+  test("access-get and access-save fail when the panel database cannot be read", async () => {
+    const dir = tempDir("mgr-access-nodb-");
+    const file = join(dir, "manager/access.json");
+    const access = {
+      file,
+      lockFile: join(dir, "access.lock"),
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: join(dir, "missing.sqlite"),
+      enabledAddons: ["dns", "git", "maintenance", "instatic", "stager"],
+    };
+    const got = await runManager(["access-get"], access);
+    expect(got.code).toBe(1);
+    expect(got.body.ok).toBe(false);
+
+    const saved = await runManager(["access-save"], access, JSON.stringify({
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "read", git: "read", maintenance: "read", instatic: "read", stager: "read" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: { bob: { stager: "read" } },
+    }));
+    expect(saved.code).toBe(1);
+    expect(saved.body.ok).toBe(false);
+    // Nothing was written without the role check the panel database backs.
+    expect(() => statSync(file)).toThrow();
+  });
+
+  test("the per-user preview form opens itself, since the page's CSP forbids form submission", async () => {
+    const dir = tempDir("mgr-access-form-");
+    const access = {
+      file: join(dir, "manager/access.json"),
+      lockFile: join(dir, "access.lock"),
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: makePanelDb(dir),
+      enabledAddons: ["dns", "git", "maintenance", "instatic", "stager"],
+    };
+    const got = await runManager(["access-get"], access);
+    expect(got.body.ok).toBe(true);
+    const html = accessContent(got.body.data as AccessAdminView);
+    expect(html).toContain('class="access-preview-form"');
+    expect(html).toContain('onsubmit="return openAccessPreview(event)"');
+    const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
+    expect(client).toMatch(/function openAccessPreview\(event\)[\s\S]*event\.preventDefault\(\)[\s\S]*window\.location\.assign\('\/addons\/access\/preview\?user='/);
   });
 });
 
@@ -450,6 +522,101 @@ describe("auth-action gateway delegated enforcement", () => {
                   version: 1,
                   roles: {
                     ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "off" },
+                    ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+                  },
+                  users: {},
+                }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
+              }
+            },
+            close: () => resolve(),
+          },
+        });
+      });
+      expect(revoked).toBe(true);
+      expect(killed).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  test("gateway closes a Site Write stream once access.json lowers the grant to Read", async () => {
+    const dir = tempDir("gw-stream-downgrade-");
+    writeFileSync(join(dir, "sess_live"), authenticatedFixture());
+    const dbPath = join(dir, "panel.sqlite");
+    const db = new Database(dbPath);
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
+    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
+    db.close();
+
+    const accessFile = join(dir, "manager/access.json");
+    const lockFile = join(dir, "access.lock");
+    writeAccessPolicy({
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "write" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: {},
+    }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
+
+    let killed = false;
+    let closeStream: (() => void) | null = null;
+    const fakeSpawn = (() => {
+      let exitResolve!: (code: number) => void;
+      const exited = new Promise<number>((resolve) => { exitResolve = resolve; });
+      const proc = {
+        exitCode: null as number | null,
+        signalCode: null as string | null,
+        stdout: new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(JSON.stringify({ ok: true, line: "started" }) + "\n"));
+            closeStream = () => { try { c.close(); } catch {} };
+          },
+        }),
+        stderr: new ReadableStream({ start(c) { c.close(); } }),
+        stdin: { write() {}, end() {} },
+        exited,
+        kill() {
+          killed = true;
+          proc.signalCode = "SIGTERM";
+          closeStream?.();
+          exitResolve(143);
+        },
+      };
+      return proc;
+    }) as unknown as typeof Bun.spawn;
+
+    const sockPath = join(dir, "gw.sock");
+    const server = createAuthActionServer({
+      sessionDir: dir,
+      ownerUid: uid(),
+      panelDb: dbPath,
+      access: { file: accessFile, rootUid: uid() },
+      sessionRecheckMs: 25,
+      sessionConfirmMs: 10,
+      spawn: fakeSpawn,
+    });
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+    try {
+      let received = "";
+      let revoked = false;
+      await new Promise<void>((resolve) => {
+        Bun.connect({
+          unix: sockPath,
+          socket: {
+            open: (conn) => {
+              conn.write(`${JSON.stringify({
+                kind: "stream-action", addon: "stager", verb: "watch-job", args: ["job-1"], sessionId: "live",
+              })}\n`);
+            },
+            data: (_conn, chunk) => {
+              received += Buffer.from(chunk).toString("utf8");
+              if (!revoked && received.includes("started")) {
+                revoked = true;
+                writeAccessPolicy({
+                  version: 1,
+                  roles: {
+                    ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "read" },
                     ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
                   },
                   users: {},

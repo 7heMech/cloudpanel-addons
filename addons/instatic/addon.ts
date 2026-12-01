@@ -22,7 +22,7 @@ export const INSTATIC_ADDON: AddonDefinition = {
   description: "Instant static site hosting and staging on CloudPanel.",
   docs: "https://github.com/CoreBunch/Instatic",
   changed: [
-    { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create new Instatic sites)." },
+    { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
     { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
   ],
   requiresUnits: ["docker"],
@@ -32,8 +32,8 @@ export const INSTATIC_ADDON: AddonDefinition = {
   handler: handle,
   action: runInstaticAction,
   // Delegatable per role and per user under /addons/access (defaults to Site
-  // Write for Site Managers and Off for Users). Creating new sites always
-  // requires Site Manager or Administrator.
+  // Write for Site Managers and Off for Users). Creating and deleting sites
+  // always requires Site Manager or Administrator.
   delegatable: true,
   commands: { "instatic-mail": { root: true, enabledOnly: true, run: () => runInstaticMail() } },
   // The network exists once a container has been started on it.

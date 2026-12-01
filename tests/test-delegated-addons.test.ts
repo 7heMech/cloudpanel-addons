@@ -334,3 +334,157 @@ describe("Stager delegated access (Site Manager only + password redaction)", () 
     })).status).toBe(403);
   });
 });
+
+/** Stands in for the root action binary, so a service's call fails the way root would refuse it. */
+async function withRefusingAction<T>(error: string, work: () => Promise<T>): Promise<T> {
+  const dir = tempDir("refusing-action-");
+  const bin = join(dir, "action");
+  writeFileSync(bin, `#!/usr/bin/env bash\nprintf '%s\\n' ${JSON.stringify(JSON.stringify({ ok: false, error }))}\nexit 1\n`, { mode: 0o700 });
+  const previous = process.env.CLP_ADDONS_ACTION_TEST_BIN;
+  process.env.CLP_ADDONS_ACTION_TEST_BIN = bin;
+  try {
+    return await work();
+  } finally {
+    if (previous === undefined) delete process.env.CLP_ADDONS_ACTION_TEST_BIN;
+    else process.env.CLP_ADDONS_ACTION_TEST_BIN = previous;
+  }
+}
+
+describe("delegated review regressions", () => {
+  test("Maintenance answers 403, not 404, when a User probes a site that does not exist", async () => {
+    const readAuth = { user: "bob", roles: ["ROLE_USER"], accessLevel: "read" as const };
+    await withRefusingAction("That site is not one of yours", async () => {
+      const fragment = await maintenanceHandle(
+        new Request("https://panel.example/addons/maintenance/fragment?domain=nosuch.example.com"), "/fragment", null, null, readAuth,
+      );
+      expect(fragment.status).toBe(403);
+      const page = await maintenanceHandle(
+        new Request("https://panel.example/addons/maintenance/?domain=nosuch.example.com&embed=0"), "/", null, null, readAuth,
+      );
+      expect(page.status).toBe(403);
+    });
+  });
+
+  test("Instatic delete is refused for a User even with Site Write, at root and over HTTP", async () => {
+    const dir = tempDir("instatic-delete-");
+    const dbPath = makePanelDb(dir);
+    const accessFile = join(dir, "manager/access.json");
+    const dataBaseDir = join(dir, "instatic");
+    mkdirSync(join(dataBaseDir, "alpha.example.com"), { recursive: true });
+    writeFileSync(join(dataBaseDir, "alpha.example.com/meta.json"), JSON.stringify({ domain: "alpha.example.com", port: 39000, tag: "0.0.19", siteUser: "alpha" }));
+    writeAccessPolicy({
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic: "write", stager: "off" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "write", stager: "off" },
+      },
+      users: {},
+    }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
+    const opts = {
+      rootUid: 0,
+      accessRootUid: uid(),
+      domainValidator: (v: string) => v.toLowerCase(),
+      paths: {
+        lockDir: join(dir, "lock"), dataBaseDir, backupDir: join(dir, "bak"), jobsDir: join(dataBaseDir, "jobs"),
+        actionBinary: "/bin/true", panelDb: dbPath, clpctl: "/bin/true", panelIdentityFile: join(dir, "identity"),
+        homeDir: join(dir, "home"), systemdDir: join(dir, "systemd"), accessFile,
+      },
+    };
+    const bobDelete = await captureJson(() => runInstaticAction(
+      ["delete", "--domain=alpha.example.com", "--confirm=alpha.example.com", "--as-user=bob"], opts,
+    ));
+    expect(bobDelete.code).toBe(1);
+    expect(bobDelete.body.error).toContain("Site Manager");
+
+    const userWriteAuth = { user: "bob", roles: ["ROLE_USER"], accessLevel: "write" as const };
+    const http = await instaticHandle(
+      appRequest("/api/instances/alpha.example.com/delete", "POST", {}), "/api/instances/alpha.example.com/delete", null, null, userWriteAuth,
+    );
+    expect(http.status).toBe(403);
+    const { dashboardView } = await import("../addons/instatic/app/views");
+    const instance = { domain: "alpha.example.com", port: 39000, tag: "0.0.19", state: "running", panelSite: true } as Parameters<typeof dashboardView>[0][number];
+    expect(dashboardView([instance], undefined, [], { canWrite: true, canCreate: false })).not.toContain("askDelete(");
+    expect(dashboardView([instance], undefined, [], { canWrite: true, canCreate: true })).toContain("askDelete(");
+  });
+
+  test("Stager refuses an Instatic clone without Instatic Site Write, fails closed on refusals, and keeps Back links on the site", async () => {
+    const dir = tempDir("stager-instatic-");
+    const dbPath = makePanelDb(dir);
+    const db = new Database(dbPath);
+    db.run("INSERT INTO site VALUES (12, 'cms.example.com', 'reverse-proxy', 'cms', '/home/cms/htdocs/cms.example.com', '')");
+    db.close();
+    const accessFile = join(dir, "manager/access.json");
+    const lockFile = join(dir, "access.lock");
+    const grant = (instatic: "read" | "write") => writeAccessPolicy({
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic, stager: "write" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: {},
+    }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
+    const options = {
+      rootUid: 0,
+      accessRootUid: uid(),
+      paths: {
+        lockDir: join(dir, "lock"), dataBaseDir: join(dir, "stager"), jobsDir: join(dir, "stager/jobs"), panelDb: dbPath,
+        clpctl: "/bin/true", panelIdentityFile: join(dir, "id"), nginxVhostDir: join(dir, "vhosts"),
+        instaticDataDir: join(dir, "instatic"), actionBinary: "/bin/true", tempDir: dir, accessFile,
+      },
+    };
+    // The panel identity is trusted only from a root-owned file, so this one seam is stubbed in a child process.
+    const clone = (argv: string[]) => {
+      const script = `
+        import { mock } from "bun:test";
+        mock.module("./lib/panel-identity.ts", async () => {
+          const real = await import("./lib/panel-identity.ts?stubbed-identity");
+          const identity = { primary: "panel.example.test", aliases: [] };
+          return { ...real, readPanelIdentity: () => identity, validateDomain: (value) => value.toLowerCase() };
+        });
+        const { runStagerAction } = await import("./addons/stager/action.ts");
+        process.exit(await runStagerAction(${JSON.stringify(argv)}, ${JSON.stringify(options)}));
+      `;
+      const child = Bun.spawnSync([process.execPath, "-e", script], { cwd: join(import.meta.dir, ".."), stdin: "ignore" });
+      return JSON.parse(child.stdout.toString().trim().split("\n").at(-1)!) as { ok: boolean; error?: string };
+    };
+    const args = ["clone", "--source", "cms.example.com", "--target", "stg.cms.example.com", "--tls", "no",
+      "--port", "39010", "--email", "admin@cms.example.com", "--as-user", "claire", "--access-level", "write"];
+    grant("read");
+    const refused = clone(args);
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toContain("Instatic CMS Site Write");
+    grant("write");
+    const allowed = clone(args);
+    expect(allowed.error ?? "").not.toContain("Instatic CMS Site Write");
+
+    // The site page fails closed when root refuses the job list.
+    const { stagerService } = await import("../addons/stager/app/service");
+    const listJobsOrThrow = stagerService.listJobsOrThrow;
+    stagerService.listJobsOrThrow = async () => { throw new Error("access denied"); };
+    try {
+      const smWrite = { user: "claire", roles: ["ROLE_SITE_MANAGER"], accessLevel: "write" as const };
+      const fragment = await stagerHandle(new Request("https://panel.example/addons/stager/fragment?domain=alpha.example.com"), "/fragment", null, null, smWrite);
+      expect(fragment.status).toBe(403);
+
+      // A promote opened without a job explains itself rather than redirecting to the admin-only fleet.
+      const promote = await stagerHandle(new Request("https://panel.example/addons/stager/promote"), "/promote", null, null, smWrite);
+      expect(promote.status).toBe(400);
+      expect(promote.headers.get("location")).toBeNull();
+    } finally {
+      stagerService.listJobsOrThrow = listJobsOrThrow;
+    }
+
+    const { newCloneView, promoteView } = await import("../addons/stager/app/views");
+    const summary = { domain: "alpha.example.com", siteType: "php", siteUser: "alpha", phpVersion: "8.3", application: "WordPress", databases: 1 };
+    for (const html of [
+      newCloneView(null, [summary], undefined, false),
+      newCloneView(summary, [], undefined, false),
+      promoteView({ id: "20260910T090000Z-abc123", source: "alpha.example.com", target: "stg.alpha.example.com" } as Parameters<typeof promoteView>[0], "blocked", false),
+    ]) {
+      expect(html).not.toContain('href="/addons/stager/"');
+    }
+    expect(newCloneView(null, [summary], undefined, false)).toContain('href="/sites"');
+    expect(newCloneView(summary, [], undefined, false)).toContain('href="/addons/stager/?domain=alpha.example.com"');
+    expect(newCloneView(null, [summary])).toContain('href="/addons/stager/"');
+  });
+});

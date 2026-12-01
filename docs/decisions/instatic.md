@@ -10,11 +10,14 @@ access under `/addons/access` (defaulting to `Site Write` for
 - **`Read`** shows only instances and jobs belonging to sites CloudPanel grants
   the caller (`panelUserSites`), plus read-only container status, logs, and
   site/admin links.
-- **`Site Write`** adds start, stop, restart, update, recreate, snapshot, and
-  delete on those owned instances.
-- **Creating new Instatic sites** (`GET /new`, `POST /api/instances`, and root
-  `create`) requires `ROLE_ADMIN` or `ROLE_SITE_MANAGER` with `Site Write`, and
-  is always refused for `ROLE_USER` even when granted `Site Write`. The New
+- **`Site Write`** adds start, stop, restart, update, recreate, and snapshot
+  on those owned instances.
+- **Creating and deleting Instatic sites** (`GET /new`, `POST /api/instances`,
+  `POST /api/instances/<domain>/delete`, and root `create` and `delete`)
+  requires `ROLE_ADMIN` or `ROLE_SITE_MANAGER` with `Site Write`, and is always
+  refused for `ROLE_USER` even when granted `Site Write`: delete also removes
+  the CloudPanel site the addon created. The dashboard omits Delete for
+  `ROLE_USER`. The New
   Site tile renders hidden in Twig for `ROLE_SITE_MANAGER` and is revealed only
   when `/addons/api/my-access` confirms `Site Write` on Instatic (and is never
   emitted for `ROLE_USER`).

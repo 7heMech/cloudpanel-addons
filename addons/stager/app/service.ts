@@ -212,10 +212,10 @@ export const stagerService = {
 
   /** A tab clicked on a site the panel no longer has says so rather than rendering an empty page. */
   async sitePage(domain: string, previewUser?: string): Promise<{ context: SiteContext; jobs: JobView[]; clonable: boolean }> {
-    const [panel, jobs] = await Promise.all([
-      fetchPanelInfo(),
-      previewUser ? this.listJobsOrThrow(previewUser) : this.listJobs(),
-    ]);
+    // Root answers first: a refusal such as "access denied" must reach the
+    // page rather than read as no jobs, and whether or not the site exists.
+    const jobs = await this.listJobsOrThrow(previewUser);
+    const panel = await fetchPanelInfo();
     const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain.toLowerCase());
     if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
     return {

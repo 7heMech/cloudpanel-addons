@@ -12,6 +12,7 @@ import type { Addresses } from "./addresses";
 import { grants, targetFor, uncertain, type TokenAccess } from "../../lib/cloudflare/access";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { type ApiFetch, ProviderError } from "../../lib/provider-http";
+import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
@@ -1151,15 +1152,21 @@ export class DnsRun {
     return this.diffs.get(domain);
   }
 
-  /** TXT name|value keys managed by `domain`'s DNS roles, so verification TXT actions never touch them. */
-  profileTxtKeys(domain: string): Set<string> {
+  /** TXT name|value keys any planned domain's DNS roles manage, so verification TXT actions never touch them. */
+  profileTxtKeys(): Set<string> {
     const keys = new Set<string>();
-    const diff = this.diffs.get(domain);
-    if (!diff) return keys;
-    for (const record of diff.wanted) {
-      if (record.type === "TXT") keys.add(txtRecordKey(record.name, record.content));
+    for (const diff of this.diffs.values()) {
+      for (const record of diff.wanted) {
+        if (record.type === "TXT") keys.add(txtRecordKey(record.name, record.content));
+      }
     }
     return keys;
+  }
+
+  /** The name of the zone `domain` resolves to after `discover()`, or null when there is no single one. */
+  zoneNameOf(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "zone" ? resolved.ref.zone.name : null;
   }
 
   /**
@@ -1184,15 +1191,14 @@ export class DnsRun {
     profileTxtKeys: ReadonlySet<string>,
   ): Promise<DnsRecord[]> {
     const target = await this.loadSiteZone(domain);
-    if (!target || !target.state.records) {
-      throw new Error(target?.state.error ?? `No DNS zone is connected for ${domain}`);
-    }
+    if (!target) failAction(`No DNS zone is connected for ${domain}`);
+    if (!target.state.records) throw new Error(target.state.error ?? `The DNS zone for ${domain} could not be read`);
     const existing = target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
     if (existing.some((entry) => txtRecordKey(entry.name, entry.content) === txtRecordKey(record.name, record.content))) {
-      throw new Error("That verification TXT record already exists");
+      failAction("That verification TXT record already exists");
     }
     if (existing.length >= MAX_VERIFICATION_TXT_RECORDS) {
-      throw new Error(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
+      failAction(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
     }
     const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
     const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
@@ -1213,13 +1219,12 @@ export class DnsRun {
     profileTxtKeys: ReadonlySet<string>,
   ): Promise<DnsRecord[]> {
     const target = await this.loadSiteZone(domain);
-    if (!target || !target.state.records) {
-      throw new Error(target?.state.error ?? `No DNS zone is connected for ${domain}`);
-    }
+    if (!target) failAction(`No DNS zone is connected for ${domain}`);
+    if (!target.state.records) throw new Error(target.state.error ?? `The DNS zone for ${domain} could not be read`);
     const current = target.state.records.find((entry) => entry.id === id);
-    if (!current) throw new Error("Verification TXT record was not found");
+    if (!current) failAction("Verification TXT record was not found");
     if (!isSafeVerificationTxtRecord(current, domain, profileTxtKeys)) {
-      throw new Error("That DNS record cannot be deleted as a verification TXT record");
+      failAction("That DNS record cannot be deleted as a verification TXT record");
     }
     target.state.records = await target.provider.applyRecords(
       target.ref.zone,

@@ -1714,8 +1714,9 @@ function authorizeInstaticAction(
   const eff = effectiveAddonAccess(state, account.role, action.asUser, "instatic");
   const required = INSTATIC_WRITE_VERBS.has(action.verb) ? "write" : "read";
   if (!levelSatisfies(eff.level, required)) failAction("access denied");
-  if (action.verb === "create" && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
-    failAction("creating new Instatic sites requires Site Manager or Administrator");
+  // Both create or remove a CloudPanel site, which a CloudPanel User may not do.
+  if ((action.verb === "create" || action.verb === "delete") && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
+    failAction(`${action.verb === "create" ? "creating" : "deleting"} Instatic sites requires Site Manager or Administrator`);
   }
   const owns = (domain: string): boolean => account.owned === "all" || account.owned!.has(domain.toLowerCase());
   if (action.domain && action.verb !== "create" && !owns(action.domain)) {

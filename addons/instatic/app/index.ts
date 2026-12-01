@@ -41,8 +41,10 @@ export async function handle(
   const method = req.method;
   const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
   const canWrite = admin || auth?.accessLevel === "write";
+  // Creating or deleting an Instatic site creates or removes a CloudPanel site.
   const canCreate = canWrite && (admin || Boolean(auth?.roles.includes("ROLE_SITE_MANAGER")));
-  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, admin };
+  const canDelete = canCreate;
+  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete, admin };
   const page = (title: string, content: string) =>
     layout(title, content, updateNotice, admin);
 
@@ -184,6 +186,7 @@ export async function handle(
           return jsonResponse(res, res.ok ? 200 : 400);
         }
         case "delete": {
+          if (!canDelete) return jsonResponse({ ok: false, error: "deleting Instatic sites requires Site Manager or Administrator" }, 403);
           const res = await instaticService.deleteInstance(domain);
           return change(res, viewOpts);
         }

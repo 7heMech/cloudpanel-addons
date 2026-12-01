@@ -97,8 +97,8 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
     addon: "instatic",
     title: "Instatic CMS",
     readSummary: "View owned Instatic instances, container status, logs, and jobs.",
-    writeSummary: "Start, stop, restart, update, recreate, snapshot, and delete owned instances; creating new sites requires Site Manager.",
-    userNote: "Users manage assigned Instatic sites only; creating new Instatic sites requires Site Manager.",
+    writeSummary: "Start, stop, restart, update, recreate, and snapshot owned instances; creating and deleting Instatic sites (deleting also removes the CloudPanel site) requires Site Manager or Administrator.",
+    userNote: "Users manage assigned Instatic sites only; creating and deleting Instatic sites requires Site Manager.",
   },
   stager: {
     addon: "stager",
@@ -177,7 +177,7 @@ export function defaultAccessPolicy(): AccessPolicy {
         stager: "off",
       },
     },
-    users: {},
+    users: Object.create(null),
   };
 }
 
@@ -189,7 +189,7 @@ export function allOffAccessPolicy(): AccessPolicy {
       ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
       ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
     },
-    users: {},
+    users: Object.create(null),
   };
 }
 
@@ -255,7 +255,8 @@ export function parseAccessPolicy(
     }
   }
 
-  const users: AccessPolicy["users"] = {};
+  // No prototype, so a user named like an Object property never reads one.
+  const users: AccessPolicy["users"] = Object.create(null);
   if (raw.users !== undefined) {
     if (!isPlainObject(raw.users)) throw new InvalidAccessPolicyError("users must be an object");
     for (const userName of Object.keys(raw.users).sort()) {
@@ -355,7 +356,7 @@ export function effectiveAddonAccess(
   if (!role || !isDelegatedRole(role)) return { level: "off", source: "inactive" };
   if (state.damaged) return { level: "off", source: "damaged" };
   if (!roleMayDelegateAddon(role, addon)) return { level: "off", source: "restricted" };
-  const override = state.policy.users[user]?.[addon];
+  const override = Object.hasOwn(state.policy.users, user) ? state.policy.users[user]![addon] : undefined;
   if (override !== undefined) return { level: override, source: "override" };
   return { level: state.policy.roles[role][addon], source: "role" };
 }

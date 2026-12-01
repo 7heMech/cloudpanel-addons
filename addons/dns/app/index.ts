@@ -59,6 +59,8 @@ export async function handle(
   const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
   const canWrite = admin || auth?.accessLevel === "write";
   const canReadSite = admin || auth?.accessLevel === "read" || auth?.accessLevel === "write";
+  // Cached site reads are kept per viewer and access level, so one person's answer never reaches another.
+  const viewer = admin ? "admin" : `user:${auth?.user ?? ""}:${auth?.accessLevel ?? ""}`;
 
   if (req.method === "GET" && path === "/api/session") return jsonResponse({ ok: true }, { csrf: newCsrfToken() });
   if (req.method === "POST" && path === "/api/provision") return provision(req, auth);
@@ -75,7 +77,7 @@ export async function handle(
     if (!canReadSite) return jsonResponse({ ok: false, error: "access denied" }, { status: 403 });
     const domain = validateDomain(url.searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });
-    const result = await dnsService.siteDetail(domain);
+    const result = await dnsService.siteDetail(domain, { viewer, cached: url.searchParams.get("cached") === "1" });
     return jsonResponse(result, { status: result.ok ? 200 : 400 });
   }
   if (req.method === "POST" && (path === "/api/site/sync" || path === "/api/site/retry-ssl")) {
@@ -120,7 +122,7 @@ export async function handle(
     const csrf = newCsrfToken();
     const domain = validateDomain(url.searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, { status: 400 });
-    const result = await dnsService.siteDetail(domain);
+    const result = await dnsService.siteDetail(domain, { viewer });
     if (!result.ok || !result.data) {
       const message = result.error ?? "DNS status unavailable";
       return jsonResponse({ ok: false, error: message }, { status: /not one of yours|access denied/i.test(message) ? 403 : /no site/i.test(message) ? 404 : 400 });
@@ -140,7 +142,7 @@ export async function handle(
         return htmlResponse(siteLayout("Invalid site", errorBlock("That is not a valid hostname."), notice, undefined, admin), { status: 400, csrf });
       }
       try {
-        const page = await dnsService.sitePage(target);
+        const page = await dnsService.sitePage(target, { viewer });
         const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
         const context = slugs ? { ...page.context, addonSlugs: slugs } : page.context;
         return htmlResponse(

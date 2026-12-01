@@ -64,11 +64,13 @@ export const maintenanceService = {
    * the panel's own site information and tab strip around it.
    */
   async site(domain: string, previewUser?: string): Promise<MaintenanceSitePage> {
+    // Root answers first, so a site that is not the caller's is refused the
+    // same way whether or not it exists.
+    const extra = previewUser ? [`--preview-user=${previewUser}`] : [];
+    const status = await requireResult(await action<MaintenanceStatus>("status", domain, undefined, extra), "maintenance status unavailable");
     const panel = await fetchPanelInfo();
     const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain);
     if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
-    const extra = previewUser ? [`--preview-user=${previewUser}`] : [];
-    const status = await requireResult(await action<MaintenanceStatus>("status", domain, undefined, extra), "maintenance status unavailable");
     return {
       site: { ...status, type: site.type, user: site.user },
       context: {

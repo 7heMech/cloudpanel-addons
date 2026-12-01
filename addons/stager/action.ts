@@ -1616,7 +1616,9 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
   });
 }
 
-function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseLock: () => void): void {
+const INSTATIC_WRITE_REQUIRED = "Cloning or promoting Instatic sites also requires Instatic CMS Site Write access";
+
+function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseLock: () => void, instaticWrite: boolean): void {
   const { source, target, tls, port, email } = action;
   if (source === target) failAction("the source and the target are the same site");
   if (!siteExists(paths, source)) failAction(`no CloudPanel site for ${source}`);
@@ -1638,6 +1640,7 @@ function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseL
   let mfa = "";
   let backend: InstaticBackend | null = null;
   if (type === "reverse-proxy") {
+    if (!instaticWrite) failAction(INSTATIC_WRITE_REQUIRED);
     backend = instaticBackendOf(paths, source);
     if (!backend) failAction(`${source} cannot be cloned: ${instaticReject || "its backend is not an Instatic instance this box manages"}`);
     if (!port) failAction("cloning an Instatic site needs --port for the clone's own instance");
@@ -1681,7 +1684,7 @@ function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseL
  * direction from clone. The live database is never part of this: it holds what
  * the site's visitors created since the clone was taken.
  */
-function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releaseLock: () => void): void {
+function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releaseLock: () => void, instaticWrite: boolean): void {
   const { source, target, email, targetEmail } = action;
   if (source === target) failAction("the staging site and the live site are the same site");
   if (!siteExists(paths, source)) failAction(`no CloudPanel site for ${source}`);
@@ -1709,6 +1712,7 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   let targetPassword = "";
   let targetMfa = "";
   if (staging.type === "reverse-proxy") {
+    if (!instaticWrite) failAction(INSTATIC_WRITE_REQUIRED);
     if (!instaticBackendOf(paths, source)) {
       failAction(`${source} cannot be promoted: ${instaticReject || "its backend is not an Instatic instance this box manages"}`);
     }
@@ -2661,14 +2665,14 @@ function cmdJob(paths: StagerActionPaths, id: string, redactSecrets = false): vo
   }, (data) => emitStagerOk(paths, data));
 }
 
-async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets = false): Promise<void> {
+async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets: () => boolean): Promise<void> {
   // Only a finished clone is checked against the panel, so a running one
   // never opens its database.
   await watchJob(paths.jobsDir, id, (dir) => {
     const panel = jobGet(dir, "state") === "done"
       ? panelDomains(paths)
       : { readable: false, domains: new Set<string>() };
-    return jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets);
+    return jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets());
   }, (data) => emitStagerOk(paths, data));
 }
 
@@ -2707,9 +2711,9 @@ function authorizeStagerAction(
   action: ParsedStagerAction,
   paths: StagerActionPaths,
   options?: StagerActionOptions,
-): { redactSecrets: boolean } {
+): { redactSecrets: () => boolean; instaticWrite: boolean } {
   const targetUser = action.asUser || action.previewUser;
-  if (!targetUser) return { redactSecrets: false };
+  if (!targetUser) return { redactSecrets: () => false, instaticWrite: true };
   const preview = !action.asUser && Boolean(action.previewUser);
   let role: string | null;
   try {
@@ -2727,24 +2731,35 @@ function authorizeStagerAction(
   if (!levelSatisfies(eff.level, required)) {
     failAction(preview ? `${targetUser} does not have Stager access` : "access denied");
   }
-  return { redactSecrets: preview || eff.level === "read" || action.accessLevel === "read" };
+  const fixed = preview || eff.level === "read" || action.accessLevel === "read";
+  return {
+    // Read again for every snapshot of a watched job, so a grant lowered to Read
+    // redacts the next one before the gateway's own recheck ends the stream.
+    redactSecrets: () => {
+      if (fixed) return true;
+      const latest = effectiveAddonAccess(readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0), role, targetUser, "stager");
+      return latest.level !== "write";
+    },
+    instaticWrite: effectiveAddonAccess(state, role, targetUser, "instatic").level === "write",
+  };
 }
 
 async function dispatch(
   action: ParsedStagerAction,
   paths: StagerActionPaths,
   releaseLock: () => void,
-  redactSecrets: boolean,
+  redactSecrets: () => boolean,
+  instaticWrite: boolean,
 ): Promise<void> {
   switch (action.verb) {
     case "sites": cmdSites(paths); return;
-    case "jobs": cmdJobs(paths, redactSecrets); return;
+    case "jobs": cmdJobs(paths, redactSecrets()); return;
     case "prune": cmdPrune(paths); return;
     case "describe": cmdDescribe(paths, action.domain); return;
-    case "clone": cmdClone(action, paths, releaseLock); return;
-    case "promote": cmdPromote(action, paths, releaseLock); return;
+    case "clone": cmdClone(action, paths, releaseLock, instaticWrite); return;
+    case "promote": cmdPromote(action, paths, releaseLock, instaticWrite); return;
     case "run": await cmdRun(action.job, paths); return;
-    case "job": cmdJob(paths, action.job, redactSecrets); return;
+    case "job": cmdJob(paths, action.job, redactSecrets()); return;
     case "watch-job": await cmdWatchJob(paths, action.job, redactSecrets); return;
   }
 }
@@ -2758,7 +2773,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
     if (action.verb === "prune" && !readPanelIdentity(paths.panelIdentityFile)) {
       failAction("the CloudPanel panel identity is missing or malformed");
     }
-    const { redactSecrets } = authorizeStagerAction(action, paths, options);
+    const { redactSecrets, instaticWrite } = authorizeStagerAction(action, paths, options);
     mkdirSync(paths.jobsDir, { recursive: true });
     chmodSync(paths.jobsDir, 0o700);
 
@@ -2785,7 +2800,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
           );
         }
       }
-      await dispatch(action, paths, releaseLock, redactSecrets);
+      await dispatch(action, paths, releaseLock, redactSecrets, instaticWrite);
       return 0;
     } finally {
       releaseLock();

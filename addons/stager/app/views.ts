@@ -237,7 +237,13 @@ function sourceSummary(site: SiteSummary): string {
   return parts.join(", ");
 }
 
-export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], error?: string): string {
+/** Where Back goes: the fleet list for an administrator, the site's own Staging tab otherwise. */
+function backHref(admin: boolean, domain?: string): string {
+  if (admin) return `${BASE}/`;
+  return domain ? `${BASE}/?domain=${encodeURIComponent(domain)}` : "/sites";
+}
+
+export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], error?: string, admin = true): string {
   if (!source) {
     const options = sites
       .map((s) => `<tr data-domain="${esc(s.domain)}" data-find="${esc(`${s.domain} ${s.application}`)}" data-show="${filterWord("type", typeLabel(s.siteType))} ${filterWord("app", s.application || "Generic")}">
@@ -248,7 +254,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       .join("");
     return `
       <div class="page-heading"><div><h1>New staging site</h1><p>Choose the site you want to clone.</p></div>
-        <a class="btn" href="${BASE}/">Back</a></div>
+        <a class="btn" href="${esc(backHref(admin))}">Back</a></div>
       ${error ? `<div class="alert" role="alert">${esc(error)}</div>` : ""}
       <div class="card card-table">
         ${
@@ -317,14 +323,14 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       </div>
 
       <div class="form-actions">
-        <a class="btn btn-lg" href="${BASE}/new">Back</a>
+        <a class="btn btn-lg" href="${esc(admin ? `${BASE}/new` : backHref(false, source.domain))}">Back</a>
         <button class="btn btn-primary btn-lg" type="submit">Create staging site</button>
       </div>
       </form>
     </div></div>`;
 }
 
-export function promoteView(job: JobView, error?: string): string {
+export function promoteView(job: JobView, error?: string, admin = true): string {
   const result = job.result as JobResult | null;
   const isInstatic = result?.siteType === "reverse-proxy";
   const staging = job.target;
@@ -333,7 +339,7 @@ export function promoteView(job: JobView, error?: string): string {
   if (error) {
     return `
     <div class="form-page">
-    <div class="page-heading"><h1>Promote to live</h1><a class="btn" href="${BASE}/">Back</a></div>
+    <div class="page-heading"><h1>Promote to live</h1><a class="btn" href="${esc(backHref(admin, job.source))}">Back</a></div>
     <div class="alert" role="alert">${esc(error)}</div>
     </div>`;
   }
@@ -400,7 +406,7 @@ export function promoteView(job: JobView, error?: string): string {
       <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}">
       ${credentialFields}
       <div class="form-actions">
-        <a class="btn btn-lg" href="${BASE}/">Back</a>
+        <a class="btn btn-lg" href="${esc(backHref(admin, live))}">Back</a>
         <button class="btn btn-primary btn-lg" type="submit">Promote to live</button>
       </div>
       </form>

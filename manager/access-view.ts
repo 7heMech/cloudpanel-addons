@@ -87,7 +87,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
   <div class="card access-admin-only-note">
     <h2>Always administrator-only</h2>
     <p class="hint">Redirects, DNS-only domains, Firewall (including per-site Cloudflare switches), SMTP Relay, Resource Limits, System Tweaks, Terminal, Manager, Panel Tweaks, Security Keys, and WP Tools admin pages are never exposed to non-administrators, even with Site Write.</p>
-    <p class="hint">Delegated tools appear inside CloudPanel's site pages only. Non-administrators never receive an Addons link in the top header.</p>
+    <p class="hint">DNS, Git Deploy, Maintenance Mode, and Staging appear as site tabs inside CloudPanel's site pages. Instatic CMS opens its list of owned sites at /addons/instatic/. Non-administrators never receive an Addons link in the top header.</p>
   </div>`;
 }
 
@@ -155,7 +155,7 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
   }).join("");
 
   const previewForm = view.sites.length
-    ? `<form class="access-preview-form" action="/addons/access/preview" method="get">
+    ? `<form class="access-preview-form" action="/addons/access/preview" method="get" onsubmit="return openAccessPreview(event)">
         <input type="hidden" name="user" value="${esc(user.userName)}">
         <label class="access-preview-field">
           <span class="hint">Addon</span>

@@ -10,8 +10,8 @@ const TAB_LABEL = ADDON_SITE_TABS.find((tab) => tab.slug === "dns")!.label;
 /** Above the certificates card, where flash messages also sit, on every site's SSL/TLS tab. */
 function nameserversSnippet(addonUrl: string): string {
   return `
-        <div data-clp-dns-site data-addon-url="${addonUrl}" data-domain="{{ site.domainName }}" data-status-url="${addonUrl}/api/site?domain={{ site.domainName|url_encode }}"></div>
-        <script>${NAMESERVER_NOTICE_JS}\n${SCRIPT}</script>`;
+        <div data-clp-dns-site data-domain="{{ site.domainName }}"></div>
+        <script>${NAMESERVER_NOTICE_JS}\n${SCRIPT.replaceAll("DNS_ADDON_URL", JSON.stringify(addonUrl))}</script>`;
 }
 
 export const DNS_TARGETS: AddonTarget[] = [

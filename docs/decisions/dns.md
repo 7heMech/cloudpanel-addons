@@ -682,9 +682,13 @@ nameservers only while the zone is pending (nothing a plan's problems would
 reveal about other sites). Without a pending zone the passive banner shows
 nothing. When the signed-in user also has delegated DNS access (`Read` or
 `Site Write`) or is an administrator, the SSL/TLS page script also fetches
-`GET /addons/dns/api/site-detail` and renders a compact DNS & SSL status card
-linking to the site's DNS tab (with a Retry Let's Encrypt button when `Site Write`
-is granted and the site is still on a self-signed certificate with DNS ready).
+`GET /addons/dns/api/site/detail?cached=1` and renders a compact DNS & SSL
+status card linking to the site's DNS tab (with a Retry Let's Encrypt button
+when `Site Write` is granted and the site is still on a self-signed certificate
+with DNS ready). `cached=1` passes `--cached` to `site-detail`, which answers
+from the stored plan in `status.json` with no provider call, so opening the
+SSL/TLS page costs nothing at the provider. The page script's own URL is
+written into it by the server, never read from the page.
 
 ## Site DNS tab and delegated access
 
@@ -698,11 +702,28 @@ them `Read` or `Site Write` on DNS (both default to `Off`).
   names, or API tokens), zone nameservers, live site records compared against
   assigned roles, safe verification TXT records, SSL certificate state, and
   sanitized diagnostics that omit sibling domains and upstream error strings.
+  Records under another CloudPanel site (Redirects' stand-ins included), a
+  DNS-only domain or the panel hostname are left out; a site with no plan (no
+  role assigned) shows only its own name and `www`. A wildcard note naming
+  another record is replaced with a generic one. A live read is reused for 60
+  seconds per viewer by the DNS app and dropped after any site or fleet change;
+  while a provider asks DNS to wait, `site-detail` answers from the stored plan,
+  and a 429 seen during a live read is saved under the DNS lock.
 - **`Site Write`** adds **Sync DNS** (`site-sync`, syncing the site's already
   assigned roles when Automatic sync is on), **Retry Let's Encrypt**
   (`site-retry-ssl`, allowed only on sites still using a self-signed
   placeholder certificate once DNS is ready), and adding or deleting safe
-  verification TXT records (`site-txt-add`, `site-txt-delete`).
+  verification TXT records (`site-txt-add`, `site-txt-delete`). A delegated
+  write that fails at the provider says only that DNS could not be updated; the
+  provider's error goes to the journal. Validation refusals are shown as they are.
+- **Manual Let's Encrypt retry.** One retry per site per five minutes,
+  recorded as `manualAttemptAt` in `ssl.json`. The DNS lock is held only to
+  check readiness and record the attempt, and again to record the outcome;
+  `clpctl` runs outside it under a lock of the site's own, so a slow request
+  never blocks other DNS work and two retries of one site never overlap. An
+  automatic request already under way keeps its attempts and schedule; with
+  none, the record is written finished, so the scheduled check never retries
+  on its own.
 - **Verification TXT guardrails (`addons/dns/verification-txt.ts`).** Delegated
   TXT records may target only the site's exact domain or a single non-reserved
   underscore sub-label directly beneath it (`_<label>.<domain>`), up to 20 per
@@ -710,14 +731,20 @@ them `Read` or `Site Write` on DNS (both default to `Off`).
   `_domainkey`, `_acme-challenge`, `_mta-sts`, `_smtp`, `_tls`, `_bimi`,
   `_spf`, `_dkim`, `_caa`), wildcards, mail-auth values (`v=spf1`, `v=dkim1`,
   `v=dmarc1`, `v=stsv1`, `v=tlsrptv1`, `v=bimi1`, `v=mta-sts`), other record
-  types, and any TXT record owned by an assigned DNS role are rejected on both
-  create and delete.
+  types, and any TXT record a DNS role writes anywhere in the site's zone
+  (another site's or a DNS-only domain's included) are rejected on both create
+  and delete. Delegated TXT changes follow Ask first like Sync DNS, and a site
+  with an assigned role whose records could not be planned refuses them, since
+  which TXT records its roles own is then unknown.
 - **Strictly admin-only.** The fleet DNS page (`/addons/dns/` without
   `?domain=`), shared profiles, role assignment changes, DNS provider
   connections, Mailcow settings, Automatic/Ask-first mode, DNS-only domains,
   and the panel hostname remain strictly administrator-only. Every site-scoped
-  action rejects DNS-only domains and the panel hostname and verifies CloudPanel
-  site ownership for the caller. Delegated writes are recorded in the change
+  action rejects DNS-only domains and verifies CloudPanel site ownership for the
+  caller. It refuses the saved panel hostname by name, even when a CloudPanel
+  site carries it, and the panel's own hostname and aliases from the panel
+  identity file. `--preview-user` is accepted only on `site-detail` and never
+  with `--as-user`. Delegated writes are recorded in the change
   log with cause `delegated:<user>`.
 
 ## Running

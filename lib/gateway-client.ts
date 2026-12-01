@@ -245,11 +245,15 @@ export async function callGatewayAction<A extends GatewayAddon>(
   const socketPath = options.socketPath ?? AUTH_SOCKET_PATH;
   const timeoutMs = options.timeout ?? DEFAULT_GATEWAY_TIMEOUT_MS;
 
-  const direct = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN) || (process.getuid?.() === 0 && !existsSync(socketPath));
-  if (direct && options.sessionId !== undefined) return { ok: false, error: "this action needs the root gateway" };
   const declared = webVerb(addon, verb);
   const needsSession = Boolean(declared && (declared.stepUp || isDelegatedAccess(declared.web)));
   const sessionId = options.sessionId ?? (needsSession ? gatewaySession.getStore() ?? undefined : undefined);
+  // Only the gateway checks a session, so nothing that carries or needs one
+  // runs the action directly. A test's stand-in binary is the one exception
+  // for a verb that needs a session it was not given.
+  const testBin = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN);
+  const direct = testBin || (process.getuid?.() === 0 && !existsSync(socketPath));
+  if (direct && (sessionId !== undefined || (needsSession && !testBin))) return { ok: false, error: "this action needs the root gateway" };
 
   if (process.env.CLP_ADDONS_ACTION_TEST_BIN) {
     return runCommandDirect<never>(
@@ -419,8 +423,9 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
     queueMicrotask(() => finish(refused));
     return stream;
   }
-  const direct = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN) || (process.getuid?.() === 0 && !existsSync(socketPath));
-  if (direct && options.sessionId !== undefined) {
+  const testBin = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN);
+  const direct = testBin || (process.getuid?.() === 0 && !existsSync(socketPath));
+  if (direct && (sessionId !== undefined || (needsSession && !testBin))) {
     queueMicrotask(() => finish("this stream needs the root gateway"));
     return stream;
   }

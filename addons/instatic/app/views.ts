@@ -72,6 +72,8 @@ function mailHint(instances: InstanceView[]): string {
 export interface InstaticDashboardOptions {
   canWrite?: boolean;
   canCreate?: boolean;
+  /** Deleting also removes the CloudPanel site, so it follows create. */
+  canDelete?: boolean;
   admin?: boolean;
 }
 
@@ -83,6 +85,7 @@ export function dashboardView(
 ): string {
   const canWrite = options.canWrite !== false;
   const canCreate = options.canCreate ?? canWrite;
+  const canDelete = options.canDelete ?? canCreate;
   const admin = options.admin !== false;
   // Badging instances against the one-version offline fallback would invent
   // updates that do not exist.
@@ -110,6 +113,7 @@ export function dashboardView(
       const missing = i.panelSite === false;
       const behind = behindOf(i);
       const d = escJs(i.domain);
+      const deleteButton = canDelete ? `<button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>` : "";
       const job = newest.get(i.domain);
       const updating = job?.kind === "update" && active(job) ? job : null;
       // A failed update leaves the instance on its old version.
@@ -123,7 +127,7 @@ export function dashboardView(
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>`
         : missing
           ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`
+    ${deleteButton}`
           : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>
     ${
@@ -135,7 +139,7 @@ export function dashboardView(
     <button class="btn" onclick="takeSnapshot('${d}')" title="Create a backup snapshot of the SQLite database and instance data">Snapshot</button>
     <button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version, preserving data and enabling native backups for older instances">Recreate</button>
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`;
+    ${deleteButton}`;
       // A phone has no room for the menu, so the row carries the common buttons.
       const phoneActions = !canWrite || missing ? actions
         : `${i.state === "running"
@@ -144,7 +148,7 @@ export function dashboardView(
     <button class="btn" onclick="takeSnapshot('${d}')">Snapshot</button>
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`;
+    ${deleteButton}`;
       const state = missing
         ? '<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>'
         : updating

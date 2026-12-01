@@ -71,6 +71,9 @@ export async function handle(
     return jsonResponse({ ok: false, error: "Stager is only available to Site Managers and Administrators" }, 403);
   }
   const canWrite = admin || auth?.accessLevel === "write";
+  // An Instatic site's clone or promote is also Instatic work, so it needs that addon's Site Write too.
+  const canWriteInstatic = () => admin
+    || effectiveAddonAccess(readAccessPolicy(), primaryDelegatedRole(auth?.roles), auth?.user ?? "", "instatic").level === "write";
   const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
   const tabs = slugs ? { addonSlugs: slugs } : {};
 
@@ -109,7 +112,7 @@ export async function handle(
         );
       } catch (err) {
         const message = errorMessage(err);
-        const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
+        const status = /not one of yours|access denied|Site Manager/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
         return htmlResponse(layout("Staging", errorBlock(err), updateNotice, undefined, admin), { status, csrf });
       }
     }
@@ -159,7 +162,7 @@ export async function handle(
       );
     } catch (err) {
       const message = errorMessage(err);
-      const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
+      const status = /not one of yours|access denied|Site Manager/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
       return jsonResponse({ ok: false, error: message }, status);
     }
   }
@@ -175,15 +178,18 @@ export async function handle(
       );
     }
     try {
+      const instaticAllowed = canWriteInstatic();
+      const clonableSites = async () => (await stagerService.listSites())
+        .filter((site) => instaticAllowed || site.siteType !== "reverse-proxy");
       const raw = url.searchParams.get("source");
       if (!raw) {
-        return htmlResponse(layout("New staging site", newCloneView(null, await stagerService.listSites()), updateNotice, undefined, admin), { csrf });
+        return htmlResponse(layout("New staging site", newCloneView(null, await clonableSites(), undefined, admin), updateNotice, undefined, admin), { csrf });
       }
       const source = validateExactDomain(raw.toLowerCase());
       if (!source) {
         return htmlResponse(
           layout("New staging site",
-            newCloneView(null, await stagerService.listSites(), "That is not a valid hostname."),
+            newCloneView(null, await clonableSites(), "That is not a valid hostname.", admin),
             updateNotice, undefined, admin),
           { status: 400, csrf }
         );
@@ -192,14 +198,21 @@ export async function handle(
       // out is one a clone would refuse; describe says which gate.
       const sites = await stagerService.listSites();
       const summary = sites.find((site) => site.domain === source);
+      const allowed = sites.filter((site) => instaticAllowed || site.siteType !== "reverse-proxy");
       if (!summary) {
         const detail = await stagerService.describe(source);
         return htmlResponse(
-          layout("New staging site", newCloneView(null, sites, detail.error ?? `Cannot clone ${source}.`), updateNotice, undefined, admin),
+          layout("New staging site", newCloneView(null, allowed, detail.error ?? `Cannot clone ${source}.`, admin), updateNotice, undefined, admin),
           { status: 400, csrf }
         );
       }
-      return htmlResponse(layout(`Clone ${source}`, newCloneView(summary, []), updateNotice, undefined, admin), { csrf });
+      if (summary.siteType === "reverse-proxy" && !instaticAllowed) {
+        return htmlResponse(
+          layout("New staging site", newCloneView(null, allowed, INSTATIC_WRITE_REQUIRED, admin), updateNotice, undefined, admin),
+          { status: 403, csrf }
+        );
+      }
+      return htmlResponse(layout(`Clone ${source}`, newCloneView(summary, [], undefined, admin), updateNotice, undefined, admin), { csrf });
     } catch (err) {
       return htmlResponse(layout("Error", errorBlock(err), updateNotice, undefined, admin), { status: 500, csrf });
     }
@@ -251,16 +264,22 @@ export async function handle(
     }
     try {
       const id = validateJobId(url.searchParams.get("job") ?? "");
-      if (!id) return redirectResponse(`${mountPath("stager")}/`);
+      if (!id) {
+        if (admin) return redirectResponse(`${mountPath("stager")}/`);
+        return htmlResponse(layout("Promote to live", errorBlock("Open a promote from the staging site's Staging tab."), updateNotice, undefined, admin), { status: 400, csrf });
+      }
       const res = await stagerService.getJob(id);
       if (!res.ok || !res.data) {
         return htmlResponse(layout("Not found", errorBlock(res.error ?? "No such job."), updateNotice, undefined, admin), { status: 404, csrf });
       }
       const problem = promoteBlocked(res.data.job);
       if (problem) {
-        return htmlResponse(layout("Promote to live", promoteView(res.data.job, problem), updateNotice, undefined, admin), { status: 400, csrf });
+        return htmlResponse(layout("Promote to live", promoteView(res.data.job, problem, admin), updateNotice, undefined, admin), { status: 400, csrf });
       }
-      return htmlResponse(layout(`Promote ${res.data.job.target}`, promoteView(res.data.job), updateNotice, undefined, admin), { csrf });
+      if ((res.data.job.result as JobResult | null)?.siteType === "reverse-proxy" && !canWriteInstatic()) {
+        return htmlResponse(layout("Promote to live", promoteView(res.data.job, INSTATIC_WRITE_REQUIRED, admin), updateNotice, undefined, admin), { status: 403, csrf });
+      }
+      return htmlResponse(layout(`Promote ${res.data.job.target}`, promoteView(res.data.job, undefined, admin), updateNotice, undefined, admin), { csrf });
     } catch (err) {
       return htmlResponse(layout("Error", errorBlock(err), updateNotice, undefined, admin), { status: 500, csrf });
     }
@@ -283,7 +302,7 @@ export async function handle(
   if (method === "POST" && path === "/api/promotions") {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
     try {
-      return await postPromote(req);
+      return await postPromote(req, canWriteInstatic());
     } catch (err) {
       const msg = errorMessage(err);
       console.error("[stager] promote request failed:", msg);
@@ -294,9 +313,7 @@ export async function handle(
   if (method === "POST" && path === "/api/clones") {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
     try {
-      const canReadInstatic = admin
-        || effectiveAddonAccess(readAccessPolicy(), primaryDelegatedRole(auth?.roles), auth?.user ?? "", "instatic").level !== "off";
-      return await postClone(req, canReadInstatic);
+      return await postClone(req, canWriteInstatic());
     } catch (err) {
       const msg = errorMessage(err);
       console.error("[stager] clone request failed:", msg);
@@ -307,7 +324,9 @@ export async function handle(
   return jsonResponse({ ok: false, error: "not found" }, 404);
 }
 
-async function postClone(req: Request, canReadInstatic = true): Promise<Response> {
+const INSTATIC_WRITE_REQUIRED = "Cloning or promoting Instatic sites also requires Instatic CMS Site Write access";
+
+async function postClone(req: Request, canWriteInstatic: boolean): Promise<Response> {
   const blocked = guardMutation(req);
   if (blocked) return blocked;
 
@@ -335,6 +354,7 @@ async function postClone(req: Request, canReadInstatic = true): Promise<Response
   }
   let instatic: { port: number; email: string; password: string; mfaCode?: string } | undefined;
   if (summary.siteType === "reverse-proxy") {
+    if (!canWriteInstatic) return jsonResponse({ ok: false, error: INSTATIC_WRITE_REQUIRED }, 403);
     if (typeof instaticEmail !== "string" || !instaticEmail.trim()) {
       return jsonResponse({ ok: false, error: "cloning an Instatic site needs the source's admin email address" }, 400);
     }
@@ -361,7 +381,7 @@ async function postClone(req: Request, canReadInstatic = true): Promise<Response
     // in use.
     const [jobs, instances, { snap: snapshot }] = await Promise.all([
       stagerService.listJobsOrThrow(),
-      canReadInstatic ? instaticService.listInstancesOrThrow() : Promise.resolve([]),
+      instaticService.listInstancesOrThrow(),
       stagerService.snapshot(),
     ]);
     instatic = {
@@ -385,7 +405,7 @@ async function postClone(req: Request, canReadInstatic = true): Promise<Response
  * The request names a clone job, not two sites: accepting two free hostnames
  * would make this a general site-to-site overwrite.
  */
-async function postPromote(req: Request): Promise<Response> {
+async function postPromote(req: Request, canWriteInstatic: boolean): Promise<Response> {
   const blocked = guardMutation(req);
   if (blocked) return blocked;
 
@@ -417,6 +437,7 @@ async function postPromote(req: Request): Promise<Response> {
     | { email: string; password: string; mfaCode?: string; targetEmail: string; targetPassword: string; targetMfaCode?: string }
     | undefined;
   if (isInstatic) {
+    if (!canWriteInstatic) return jsonResponse({ ok: false, error: INSTATIC_WRITE_REQUIRED }, 403);
     const accounts = [
       { what: "staging", email: instaticEmail, password: instaticPassword, code: mfaCode },
       { what: "live", email: liveEmail, password: livePassword, code: liveMfaCode },

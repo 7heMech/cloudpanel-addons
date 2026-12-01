@@ -34,8 +34,9 @@ the heading sits **Access** (`/addons/access`), where administrators configure
 role defaults, per-user overrides, and effective-access inspection for the five
 delegatable site addons, and open server-rendered read-only site previews at
 `/addons/access/preview`. Non-administrators never receive an `Addons` link in
-the panel header; delegated site tools appear only inside CloudPanel's
-`/site/<domain>/...` pages as individual site tabs.
+the panel header. DNS, Git, Maintenance and Staging appear as site tabs inside
+CloudPanel's `/site/<domain>/...` pages; Instatic CMS has no site tab and opens
+its list of owned sites at `/addons/instatic/`.
 
 An addon's `added` release and each entry in its `changed` list name the stable
 release they ship in (`2.2.0`, never an rc), since nobody knows in advance which

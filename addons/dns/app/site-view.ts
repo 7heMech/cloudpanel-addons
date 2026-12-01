@@ -82,14 +82,14 @@ function recordRow(record: SiteDnsRecordRow): string {
   </tr>`;
 }
 
-function txtRow(domain: string, record: VerificationTxtRecord, canWrite: boolean, preview: boolean): string {
+function txtRow(domain: string, record: VerificationTxtRecord, canWrite: boolean, preview: boolean, editable: boolean): string {
   const disabled = preview ? " disabled" : "";
   return `<tr>
     <td class="site-cell" data-label="Name"><strong>${esc(record.name)}</strong></td>
     <td class="wide-cell" data-label="Value"><div class="dns-site-value">${esc(record.content)}</div></td>
     <td class="action-cell" data-label="Actions">${canWrite
       ? `<button class="btn btn-danger" type="button"${disabled} onclick="dnsSiteDeleteTxt('${escJs(domain)}', '${escJs(record.id)}', '${escJs(record.name)}', this)">Delete</button>`
-      : '<span class="hint">Read-only</span>'}</td>
+      : `<span class="hint">${editable ? "Read-only" : "Ask first"}</span>`}</td>
   </tr>`;
 }
 
@@ -206,7 +206,9 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
     </div>`
     : "";
 
-  const txtForm = canWrite
+  // Verification TXT changes are DNS writes, so Ask first holds them for an administrator too.
+  const txtWrite = canWrite && detail.automatic;
+  const txtForm = txtWrite
     ? `<form class="dns-site-txt-form" onsubmit="dnsSiteAddTxt(event, '${domainJs}')">
       <div class="form-field">
         <label for="dns-txt-name">Record name</label>
@@ -218,7 +220,9 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       </div>
       <button class="btn btn-primary" type="submit"${disabled}>Add TXT record</button>
     </form>`
-    : "";
+    : canWrite
+      ? '<p class="hint">DNS is set to Ask first, so an administrator adds and removes TXT records for now.</p>'
+      : "";
 
   const txtCard = detail.zone
     ? `<div class="card card-table">
@@ -231,7 +235,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       ${detail.verificationTxt.length
         ? `<div class="table-scroll"><table class="fleet-table">
           <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col" class="action-cell">Actions</th></tr></thead>
-          <tbody>${detail.verificationTxt.map((record) => txtRow(detail.domain, record, canWrite, preview)).join("")}</tbody>
+          <tbody>${detail.verificationTxt.map((record) => txtRow(detail.domain, record, txtWrite, preview, canWrite)).join("")}</tbody>
         </table></div>`
         : '<div class="empty">No verification TXT records found for this site.</div>'}
       ${txtForm}

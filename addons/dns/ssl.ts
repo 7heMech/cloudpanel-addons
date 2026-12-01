@@ -18,6 +18,8 @@ export interface SslRequest {
   nextAttemptAt: number;
   state: string;
   done: boolean;
+  /** When someone last asked for a certificate by hand, for the cooldown between manual retries. */
+  manualAttemptAt?: number;
 }
 
 export const MAX_ATTEMPTS = 5;
@@ -25,6 +27,8 @@ export const MAX_ATTEMPTS = 5;
 const DELAYS = [5 * 60_000, 15 * 60_000, 60 * 60_000, 6 * 60 * 60_000];
 const FIRST_DELAY = 2 * 60_000;
 export const NEW_SITE_WINDOW = 15 * 60_000;
+/** The least time between two manual Let's Encrypt retries for one site. */
+export const MANUAL_RETRY_COOLDOWN = 5 * 60_000;
 const KEEP_FINISHED = 7 * 24 * 60 * 60_000;
 
 /** Records a request for a site created moments ago that still has its placeholder certificate. */
