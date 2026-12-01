@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import { actionItems } from "../manager/setup";
 import { ADDON_VERBS } from "../lib/gateway-protocol";
-import { lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
+import { ACCESS_STEP_UP_WORDING, lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
 import { passkeyPin } from "../addons/security-keys/sign-ins";
 import {
@@ -154,6 +154,7 @@ test("only switching off needs step-up", () => {
   expect(weakens("manager", "disable", ["--addon", "firewall"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon=dns"], undefined)).toBe("no");
   expect(weakens("manager", "enable", ["--addon=system-tweaks"], undefined)).toBe("no");
+  expect(weakens("manager", "access-save", [], "{}")).toBe("action");
 });
 
 test("the gateway refuses switching off without a fresh step-up, and asks for the prompt", async () => {
@@ -385,6 +386,21 @@ test("the panel's PHP is left to its action, which is told whether the session p
   } finally {
     process.env = process_;
   }
+});
+
+test("delegated access saves are left to the action with access-specific step-up wording", async () => {
+  const request = { kind: "action", addon: "manager", verb: "access-save", input: '{"version":1}', sessionId: "live" };
+  const refused = (await ask(request)).env.CLP_ADDONS_STEP_UP!;
+  expect(JSON.parse(refused)).toEqual({ error: ACCESS_STEP_UP_WORDING.prompt, data: { stepUp: true } });
+  const noSession = (await ask({ ...request, sessionId: undefined })).env.CLP_ADDONS_STEP_UP!;
+  expect(JSON.parse(noSession)).toEqual({ error: "Raising delegated access needs the panel session that asks for it." });
+  change("UPDATE user SET mfa = 0, mfa_secret = NULL");
+  const no2fa = (await ask(request)).env.CLP_ADDONS_STEP_UP!;
+  expect(JSON.parse(no2fa).error).toStartWith(`Raising delegated access needs 2FA, and ${USER} has none.`);
+  change("UPDATE user SET mfa = 1, mfa_secret = ?", SECRET);
+  seedAgain();
+  confirm();
+  expect((await ask(request)).env.CLP_ADDONS_STEP_UP).toBe("1");
 });
 
 test("a ledger or directory root does not own alone refuses every step-up until root resets it", () => {

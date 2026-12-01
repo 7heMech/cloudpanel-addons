@@ -20,7 +20,7 @@
 // and reconnects once the manager is back.
 
 import { errorMessage } from "../lib/errors";
-import { readJsonRequest } from "../lib/action";
+import { ActionFailure, readJsonRequest } from "../lib/action";
 import {
   checkCloudflareConnections, cloudflareConnectionViews, readFirewallEdgeNeeds, removeCloudflareConnection,
   saveCloudflareConnection, type CloudflareStorePaths,
@@ -32,14 +32,14 @@ import { withPanelDb, withoutStandIns } from "../lib/panel-db";
 import { listPanelUsers, PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../lib/panel-users";
 import {
   DELEGATABLE_ADDONS, DELEGATED_ADDON_META, effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
-  readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
+  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
 } from "../lib/delegated-access";
 import { validateDomain } from "../lib/app-http";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock, withFileLockSync } from "../lib/file-lock";
-import { addonLocked } from "../lib/root-locks";
+import { ACCESS_STEP_UP_WORDING, addonLocked, stepUpHeld } from "../lib/root-locks";
 import { JOB_ID_RE } from "../lib/job-id";
 import {
   jobCommonFields, jobDir, jobGet, jobIsLive, jobSet, jobTimestamp, listJobIds, markJobDone,
@@ -312,7 +312,7 @@ export interface CreateJobOptions {
   /** Tests only: JSON stdin for verbs that take a body. */
   input?: string;
   /** Tests only: step-up state and the gateway's environment. */
-  stepUp?: { paths: StepUpPaths; env: Record<string, string | undefined>; now?: number };
+  stepUp?: { paths?: StepUpPaths; env: Record<string, string | undefined>; now?: number };
   /** Tests only: Cloudflare store paths and fetch override. */
   cloudflare?: { paths?: Partial<CloudflareStorePaths>; fetch?: ApiFetch };
   /** Tests only: delegated access policy file, lock, panel database, and enabled addons override. */
@@ -655,7 +655,14 @@ export async function runManagerAction(
         const body = await readJsonRequest(options.input, 64 * 1024);
         const panel = readAccessPanel(options.access?.panelDb ?? PANEL_DB);
         const nextPolicy = parseAccessPolicy(body, { userRoles: panel.userRoles, requireAllAddons: true });
-        writeAccessPolicy(nextPolicy, options.access);
+        writeAccessPolicy(nextPolicy, {
+          ...options.access,
+          beforeWrite: (before) => {
+            if (!policyWidensAccess(before, nextPolicy, panel.userRoles)) return;
+            const held = stepUpHeld(options.stepUp?.env ?? process.env, ACCESS_STEP_UP_WORDING.prompt);
+            if (held) throw held;
+          },
+        });
         return reply({ ok: true, data: buildAccessAdminView(options.access, panel) }, options.emitReply !== false);
       }
       case "usage-sharing": {
@@ -716,6 +723,6 @@ export async function runManagerAction(
         return failReply(`unknown manager verb '${verb ?? ""}'`, undefined, options.emitReply !== false);
     }
   } catch (error) {
-    return failReply(errorMessage(error), undefined, options.emitReply !== false);
+    return failReply(errorMessage(error), error instanceof ActionFailure ? error.data : undefined, options.emitReply !== false);
   }
 }

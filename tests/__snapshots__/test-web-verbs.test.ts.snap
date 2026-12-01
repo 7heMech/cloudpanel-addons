@@ -95,7 +95,7 @@ maintenance:set-template           delegated-write
 maintenance:sites                  admin
 maintenance:status                 delegated-read
 manager:access-get                 admin
-manager:access-save                admin
+manager:access-save                admin step-up raise-access
 manager:cloudflare-check           admin
 manager:cloudflare-list            admin
 manager:cloudflare-remove          admin

@@ -32,6 +32,6 @@ export const MANAGER_VERBS = {
   // Delegated, site-scoped non-admin access policy and caller introspection.
   "my-access": { web: "own-account" },
   "access-get": { web: "admin" },
-  "access-save": { web: "admin" },
+  "access-save": { web: "admin", stepUp: "raise-access" },
   run: { web: false, why: "the job runner, started only by the transient unit enable, disable and update launch" },
 } as const;

@@ -96,7 +96,12 @@ defaults (`git` and `instatic` at `Site Write` for `ROLE_SITE_MANAGER`, and
 `Off` for everything else). Any symlink, untrusted owner or mode, writable
 parent directory, or invalid JSON or schema fails closed to `Off` for every
 non-administrator. Per-user overrides can raise or lower a user's role default,
-including setting `Off`.
+including setting `Off`. Saving a change through `manager:access-save` that
+raises any role default or account grant (including removing a lowering `Off`
+override, adding an override for an account not yet in CloudPanel, or replacing
+a damaged fail-closed file with any non-`Off` grant) requires
+[step-up](#step-up), checked under the access file lock; lowering or revoking
+access stays free without step-up.
 
 Verbs reachable by delegated non-administrators declare `delegated-read` or
 `delegated-write` in their `verbs.ts` table. For both one-shot and streaming
@@ -265,7 +270,9 @@ Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
 Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
-packages, asks too, though no lock holds them. A site's Cloudflare only is
+packages, asks too, though no lock holds them. Raising delegated non-admin
+access via `manager:access-save` (`raise-access`) also requires step-up, while
+lowering or revoking delegated grants stays free. A site's Cloudflare only is
 CloudPanel's own setting, so its site form and vhost editor still turn it off
 without step-up; only the addon's path asks. The schedule, the reboot option
 and its time stay free: each leaves security updates installing. Each verb declares
@@ -282,9 +289,10 @@ addon included, before any prompt. The manager sends a
 step-up verb with the request's CloudPanel session (`gatewaySession` in
 `lib/gateway-client.ts`); the gateway checks it is an active administrator's
 and whether it passed step-up in the last five minutes, and refuses a request
-without one. The panel's PHP is the one rule the gateway cannot read, so it
-passes its answer to the action in `CLP_ADDONS_STEP_UP`, and the action
-refuses a move to an older version without it, as it does under a lock. A
+without one. The panel's PHP (`older`) and delegated access saves
+(`raise-access`) are the two rules the gateway cannot decide alone, so it
+passes its answer to the action in `CLP_ADDONS_STEP_UP`, and each action
+refuses a move to an older PHP version or a widened access policy without it. A
 root shell is held to neither.
 
 The factor is a passkey from Security Keys, while that addon is on, or a

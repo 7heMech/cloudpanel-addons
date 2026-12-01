@@ -38,7 +38,9 @@ import {
 import { getLivePanelInfo } from "../lib/panel-snapshot";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { effectiveAddonAccess, isDelegatableAddon, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
-import { addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, switchesOnOnly, verbLocked, weakens } from "../lib/root-locks";
+import {
+  addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
+} from "../lib/root-locks";
 import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
 
@@ -569,14 +571,15 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             socket.end(JSON.stringify({ ok: false, error: lockRefusal(locked) }) + "\n");
             return null;
           }
+          const wording = stepUpWording(addon, verb);
           let verdict: StepUpRefusal | null;
           if (sessionId === undefined) {
-            verdict = { error: "Switching this off needs the panel session that asks for it." };
+            verdict = { error: `${wording.subject} needs the panel session that asks for it.` };
           } else {
             const account = await adminSessionUser(sessionId, options);
             verdict = account
               ? stepUpRefusal(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
-                rootCommandFor(addon, verb, args, input), options.stepUpPaths)
+                rootCommandFor(addon, verb, args, input), options.stepUpPaths, undefined, wording)
               : { error: "the panel session is not an active administrator's" };
           }
           if (weak === "action") return { [STEP_UP_ENV]: verdict ? JSON.stringify(verdict) : "1" };

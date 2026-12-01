@@ -21,15 +21,22 @@ export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
 export type LockDirection = "on" | "newer";
 
 /**
- * Which requests of a verb switch a protection off, and so need a fresh second
- * factor from the panel session that sends them (step-up):
+ * Which requests of a verb weaken a protection or raise delegated access, and
+ * so need a fresh second factor from the panel session that sends them (step-up):
  * `off`, JSON input that sets anything to other than true;
  * `{ offExcept }`, the same, leaving out the keys it names;
  * `enabled-no`, arguments other than a single `--enabled yes`;
  * `older`, decided by the action, which alone knows the version running now;
+ * `raise-access`, decided by the action, which alone knows the current delegated access policy;
  * `disable-lockable`, disabling an addon root could lock.
  */
-export type StepUpRule = "off" | { readonly offExcept: readonly string[] } | "enabled-no" | "older" | "disable-lockable";
+export type StepUpRule =
+  | "off"
+  | { readonly offExcept: readonly string[] }
+  | "enabled-no"
+  | "older"
+  | "raise-access"
+  | "disable-lockable";
 
 /** Who may ask root for a verb from the web. */
 export type WebAccess =

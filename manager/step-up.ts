@@ -13,7 +13,7 @@ import type { ActionNeeded } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLockSync } from "../lib/file-lock";
-import { STEP_UP_PROMPT } from "../lib/root-locks";
+import { DEFAULT_STEP_UP_WORDING, type StepUpWording } from "../lib/root-locks";
 import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase, panelTime } from "../lib/panel-db";
 import { compareSemver } from "../lib/semver";
@@ -281,27 +281,41 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
 }
 
 /** Why this account cannot confirm a step-up now, or null when it can. `rootCommand` does the change from a shell. */
-function problemOf(user: string, found: Standing, rootCommand: string | null, now: number): string | null {
-  if (!found.record) return "Only an active administrator can switch protections off.";
+function problemOf(
+  user: string,
+  found: Standing,
+  rootCommand: string | null,
+  now: number,
+  wording: StepUpWording = DEFAULT_STEP_UP_WORDING,
+): string | null {
+  if (!found.record) {
+    return wording === DEFAULT_STEP_UP_WORDING
+      ? "Only an active administrator can switch protections off."
+      : `Only an active administrator can confirm ${wording.action}.`;
+  }
   if (!found.any) {
     const fix = found.keysOff
       ? `${user}'s passkeys count only while Security Keys is enabled. Enable Security Keys or set up a 2FA code in Account → Security`
       : `${user} has none. Turn it on in Account → Security`;
-    return `Switching this off needs 2FA, and ${fix}, or run as root: ${rootCommand ?? "the same change from a shell"}`;
+    return `${wording.subject} needs 2FA, and ${fix}, or run as root: ${rootCommand ?? "the same change from a shell"}`;
   }
   if (found.totp === "trusted" || found.keys.length) return null;
   const why = now - found.record.since < NEW_FACTOR_MS
     ? `${user} became an administrator less than 24 hours ago`
     : `${user}'s 2FA changed less than 24 hours ago`;
-  return `${why}, so it cannot confirm switching protections off until ${time(found.until)}. If that was you, root can run: clp-addons step-up trust ${user}`;
+  return `${why}, so it cannot confirm ${wording.action} until ${time(found.until)}. If that was you, root can run: clp-addons step-up trust ${user}`;
 }
 
 /** Why nothing counts, what root runs to fix it, and the change from a shell when there is one. */
-function ledgerProblem(error: UntrustedLedger | MissingLedger, rootCommand: string | null): string {
+function ledgerProblem(
+  error: UntrustedLedger | MissingLedger,
+  rootCommand: string | null,
+  wording: StepUpWording = DEFAULT_STEP_UP_WORDING,
+): string {
   const fix = error instanceof UntrustedLedger && error.parent
     ? "Root can chown it root:root and chmod go-w it"
     : "Root can run clp-addons step-up reset, which records every administrator's current 2FA as new, then clp-addons step-up trust <user> for each it vouches for";
-  return `${error.message}, so nothing can be switched off from the panel. ${fix}${rootCommand ? `, or run: ${rootCommand}` : ""}`;
+  return `${error.message}, so ${wording.ledgerRefusal}. ${fix}${rootCommand ? `, or run: ${rootCommand}` : ""}`;
 }
 
 const ledgerError = (error: unknown): error is UntrustedLedger | MissingLedger => error instanceof UntrustedLedger || error instanceof MissingLedger;
@@ -318,18 +332,19 @@ const holdKey = (binding: string, signedIn: number | null) => `${binding}:${sign
 export interface StepUpRefusal { error: string; data?: { stepUp: true } }
 
 /**
- * The gateway's check before a request that switches something off: null
- * while this session's step-up holds, otherwise the refusal, which asks for
- * the prompt only when the account has a factor that counts.
+ * The gateway's check before a request that weakens a protection or raises
+ * delegated access: null while this session's step-up holds, otherwise the
+ * refusal, which asks for the prompt only when the account has a factor that
+ * counts.
  */
 export function stepUpRefusal(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
-  paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpRefusal | null {
+  paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): StepUpRefusal | null {
   try {
     if (stepUpHolds(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors)) return null;
-    const problem = problemOf(user, standing(updateLedger(paths, now), user, paths, now), rootCommand, now);
-    return problem ? { error: problem } : { error: STEP_UP_PROMPT, data: { stepUp: true } };
+    const problem = problemOf(user, standing(updateLedger(paths, now), user, paths, now), rootCommand, now, wording);
+    return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
   } catch (error) {
-    if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand) };
+    if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
     return { error: `Step-up could not be checked: ${errorMessage(error)}` };
   }
 }
@@ -416,11 +431,11 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
   return Object.entries(ledger).flatMap(([user, seen]): ActionNeeded[] => {
     const trust = `If that was expected, root can run clp-addons step-up trust ${user}; otherwise remove the account or its 2FA.`;
     if (recent(seen.since)) {
-      return [{ title: `New admin ${user}`, reason: `First seen ${time(seen.since)}; it cannot switch protections off for 24 hours. ${trust}`, href: "/admin/users" }];
+      return [{ title: `New admin ${user}`, reason: `First seen ${time(seen.since)}; it cannot switch protections off or raise delegated access for 24 hours. ${trust}`, href: "/admin/users" }];
     }
     const changed = [seen.totp?.since ?? 0, ...Object.values(seen.keys)].filter(recent);
     if (!changed.length) return [];
-    return [{ title: `2FA changed for ${user}`, reason: `Changed ${time(Math.max(...changed))}; the new 2FA cannot switch protections off for 24 hours. ${trust}`, href: "/admin/users" }];
+    return [{ title: `2FA changed for ${user}`, reason: `Changed ${time(Math.max(...changed))}; the new 2FA cannot switch protections off or raise delegated access for 24 hours. ${trust}`, href: "/admin/users" }];
   });
 }
 
@@ -431,11 +446,11 @@ export function personalStepUpNotice(user: string, paths = DEFAULT_STEP_UP_PATHS
   if (found.keysOff) {
     return {
       title: "Enable Security Keys or set up a 2FA code",
-      reason: "Switching a protection off from the panel needs your 2FA code or a passkey, and your passkeys count only while Security Keys is enabled.",
+      reason: "Switching a protection off or raising delegated access from the panel needs your 2FA code or a passkey, and your passkeys count only while Security Keys is enabled.",
       href: "/addons/",
     };
   }
-  return { title: "Set up 2FA", reason: "Switching a protection off from the panel needs your 2FA code or a passkey, and your account has neither.", href: "/security" };
+  return { title: "Set up 2FA", reason: "Switching a protection off or raising delegated access from the panel needs your 2FA code or a passkey, and your account has neither.", href: "/security" };
 }
 
 /** A passkey as root knows it: its name and when it was registered. */

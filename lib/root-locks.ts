@@ -57,30 +57,62 @@ function stepUpRule(addon: string, verb: string): StepUpRule | null {
 
 export const STEP_UP_PROMPT = "Confirm with your 2FA code or a passkey to switch this off.";
 
+export interface StepUpWording {
+  /** Sentence-start phrasing, e.g. "Switching this off". */
+  subject: string;
+  /** Lowercase gerund phrasing, e.g. "switching protections off". */
+  action: string;
+  /** Prompt message returned when data.stepUp is true. */
+  prompt: string;
+  /** Clause explaining what cannot happen from the panel when the ledger is broken. */
+  ledgerRefusal: string;
+}
+
+export const DEFAULT_STEP_UP_WORDING: StepUpWording = {
+  subject: "Switching this off",
+  action: "switching protections off",
+  prompt: STEP_UP_PROMPT,
+  ledgerRefusal: "nothing can be switched off from the panel",
+};
+
+export const ACCESS_STEP_UP_WORDING: StepUpWording = {
+  subject: "Raising delegated access",
+  action: "raising delegated access",
+  prompt: "Confirm with your 2FA code or a passkey to raise delegated access.",
+  ledgerRefusal: "delegated access cannot be raised from the panel",
+};
+
+export function stepUpWording(addon: string, verb: string): StepUpWording {
+  return stepUpRule(addon, verb) === "raise-access" ? ACCESS_STEP_UP_WORDING : DEFAULT_STEP_UP_WORDING;
+}
+
 /**
- * For an action that alone can tell whether a request switches something
- * off: the refusal the gateway passed in STEP_UP_ENV, or null when the
- * session passed step-up or the action runs in a root shell.
+ * For an action that alone can tell whether a request weakens a protection or
+ * raises access: the refusal the gateway passed in STEP_UP_ENV, or null when
+ * the session passed step-up or the action runs in a root shell.
  */
-export function stepUpHeld(env: Record<string, string | undefined> = process.env): ActionFailure | null {
+export function stepUpHeld(
+  env: Record<string, string | undefined> = process.env,
+  fallbackPrompt = STEP_UP_PROMPT,
+): ActionFailure | null {
   const value = env[STEP_UP_ENV];
   if (value === undefined || value === "1") return null;
   try {
     const refusal = JSON.parse(value) as { error?: unknown; data?: unknown };
     if (typeof refusal?.error === "string") return new ActionFailure(refusal.error, refusal.data);
   } catch {}
-  return new ActionFailure(STEP_UP_PROMPT, { stepUp: true });
+  return new ActionFailure(fallbackPrompt, { stepUp: true });
 }
 
 /**
- * Whether this request switches a protection off and so needs step-up: "yes",
- * "action" when only the action can tell, or "no". Anything it cannot read as
- * switching on counts as off.
+ * Whether this request weakens a protection or raises delegated access and so
+ * needs step-up: "yes", "action" when only the action can tell, or "no".
+ * Anything it cannot read as switching on counts as off.
  */
 export function weakens(addon: string, verb: string, args: readonly string[], input: string | undefined): "yes" | "action" | "no" {
   const rule = stepUpRule(addon, verb);
   if (rule === null) return "no";
-  if (rule === "older") return "action";
+  if (rule === "older" || rule === "raise-access") return "action";
   if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
   if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
   if (rule === "enabled-no") {

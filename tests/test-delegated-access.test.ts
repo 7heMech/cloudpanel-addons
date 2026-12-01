@@ -4,9 +4,11 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  InvalidAccessPolicyError, defaultAccessPolicy, effectiveAddonAccess, parseAccessPolicy,
-  readAccessPolicy, visibleAddonTabSlugs, writeAccessPolicy, type AccessPolicy,
+  InvalidAccessPolicyError, allOffAccessPolicy, defaultAccessPolicy, effectiveAddonAccess, parseAccessPolicy,
+  policyWidensAccess, readAccessPolicy, visibleAddonTabSlugs, writeAccessPolicy, type AccessPolicy,
 } from "../lib/delegated-access";
+import { STEP_UP_ENV } from "../lib/gateway-protocol";
+import { ACCESS_STEP_UP_WORDING } from "../lib/root-locks";
 import { createAuthActionServer } from "../cli/auth-action";
 import { runManagerAction, type AccessAdminView, type ManagerOps } from "../manager/action";
 import { renderAccessPreview } from "../manager/access-preview";
@@ -189,6 +191,52 @@ describe("lib/delegated-access policy store", () => {
     expect(readBack.damaged).toBe(false);
     expect(readBack.policy).toEqual(policy);
   });
+
+  test("policyWidensAccess catches raised defaults, overrides, removed Off overrides, unknown accounts, and damaged files", () => {
+    const userRoles = new Map([["admin", "ROLE_ADMIN"], ["claire", "ROLE_SITE_MANAGER"], ["bob", "ROLE_USER"], ["dave", "ROLE_USER"]]);
+    const base = defaultAccessPolicy();
+    const state = { policy: base, damaged: false };
+
+    // Unchanged or lowering grants never require step-up.
+    expect(policyWidensAccess(state, base, userRoles)).toBe(false);
+    expect(policyWidensAccess(state, {
+      ...base,
+      roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, git: "read", instatic: "off" } },
+    }, userRoles)).toBe(false);
+    expect(policyWidensAccess(state, { ...base, users: { claire: { git: "off" } } }, userRoles)).toBe(false);
+
+    // Raising any role default widens access.
+    expect(policyWidensAccess(state, {
+      ...base,
+      roles: { ...base.roles, ROLE_USER: { ...base.roles.ROLE_USER, dns: "read" } },
+    }, userRoles)).toBe(true);
+    expect(policyWidensAccess(state, {
+      ...base,
+      roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, stager: "read" } },
+    }, userRoles)).toBe(true);
+
+    // Raising an active or inactive user override widens access.
+    expect(policyWidensAccess(state, { ...base, users: { bob: { dns: "read" } } }, userRoles)).toBe(true);
+    expect(policyWidensAccess(state, { ...base, users: { dave: { git: "write" } } }, userRoles)).toBe(true);
+
+    // Removing a lowering Off override exposes the higher role default and widens access.
+    const loweredClaire = { policy: { ...base, users: { claire: { git: "off" as const } } }, damaged: false };
+    expect(policyWidensAccess(loweredClaire, base, userRoles)).toBe(true);
+    // Lowering the role default to off while dropping the off override does not widen access.
+    expect(policyWidensAccess(loweredClaire, {
+      ...base,
+      roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, git: "off" } },
+      users: {},
+    }, userRoles)).toBe(false);
+
+    // Pre-staging an override for a username not yet in CloudPanel widens access.
+    expect(policyWidensAccess(state, { ...base, users: { futureuser: { dns: "write" } } }, userRoles)).toBe(true);
+
+    // A damaged policy fails closed to off: replacing it with all-off stays free, any non-off grant widens.
+    const damaged = { policy: allOffAccessPolicy(), damaged: true, error: "bad JSON" };
+    expect(policyWidensAccess(damaged, allOffAccessPolicy(), userRoles)).toBe(false);
+    expect(policyWidensAccess(damaged, base, userRoles)).toBe(true);
+  });
 });
 
 describe("manager access verbs (my-access, access-get, access-save)", () => {
@@ -200,7 +248,12 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     holds: () => [],
   };
 
-  async function runManager(argv: string[], access: NonNullable<Parameters<typeof runManagerAction>[2]>["access"], input?: string) {
+  async function runManager(
+    argv: string[],
+    access: NonNullable<Parameters<typeof runManagerAction>[2]>["access"],
+    input?: string,
+    stepUpEnv?: Record<string, string | undefined>,
+  ) {
     let out = "";
     const origWrite = process.stdout.write.bind(process.stdout);
     const origGetuid = process.getuid;
@@ -210,7 +263,11 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
       return true;
     }) as typeof process.stdout.write;
     try {
-      const code = await runManagerAction(argv, noopOps, { access, input });
+      const code = await runManagerAction(argv, noopOps, {
+        access,
+        input,
+        ...(stepUpEnv ? { stepUp: { env: stepUpEnv } } : {}),
+      });
       return { code, body: JSON.parse(out.trim()) as { ok: boolean; data?: any; error?: string } };
     } finally {
       process.stdout.write = origWrite;
@@ -270,6 +327,76 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const dave = await runManager(["my-access", "--panel-user=dave", "--domain=beta.example.com"], access);
     expect(dave.body.data.role).toBeNull();
     expect(dave.body.data.tabs).toEqual([]);
+  });
+
+  test("access-save enforces step-up when widening access, preserves data.stepUp, and keeps lowering free", async () => {
+    const dir = tempDir("mgr-access-stepup-");
+    const dbPath = makePanelDb(dir);
+    const file = join(dir, "manager/access.json");
+    const lockFile = join(dir, "access.lock");
+    const access = {
+      file,
+      lockFile,
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: dbPath,
+      enabledAddons: ["dns", "git", "maintenance", "instatic", "stager"],
+    };
+    const promptEnv = {
+      [STEP_UP_ENV]: JSON.stringify({ error: ACCESS_STEP_UP_WORDING.prompt, data: { stepUp: true } }),
+    };
+
+    // Widening without step-up is refused with data.stepUp and leaves disk untouched.
+    const widened = {
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "off", instatic: "write", stager: "off" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: {},
+    };
+    const refused = await runManager(["access-save"], access, JSON.stringify(widened), promptEnv);
+    expect(refused.code).toBe(1);
+    expect(refused.body).toEqual({ ok: false, error: ACCESS_STEP_UP_WORDING.prompt, data: { stepUp: true } });
+    expect(() => statSync(file)).toThrow();
+
+    // Lowering access succeeds without step-up.
+    const lowered = {
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "off", git: "read", maintenance: "off", instatic: "write", stager: "off" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: { claire: { instatic: "off" } },
+    };
+    const lowerOk = await runManager(["access-save"], access, JSON.stringify(lowered), promptEnv);
+    expect(lowerOk.code).toBe(0);
+    expect(lowerOk.body.ok).toBe(true);
+    expect(readAccessPolicy(file, uid()).policy.roles.ROLE_SITE_MANAGER.git).toBe("read");
+
+    // Removing claire's Off override widens her access and requires step-up.
+    const dropOverride = await runManager(["access-save"], access, JSON.stringify({ ...lowered, users: {} }), promptEnv);
+    expect(dropOverride.code).toBe(1);
+    expect(dropOverride.body.data).toEqual({ stepUp: true });
+    expect(readAccessPolicy(file, uid()).policy.users.claire?.instatic).toBe("off");
+
+    // With step-up confirmed (CLP_ADDONS_STEP_UP=1), widening succeeds.
+    const confirmed = await runManager(["access-save"], access, JSON.stringify(widened), { [STEP_UP_ENV]: "1" });
+    expect(confirmed.code).toBe(0);
+    expect(confirmed.body.ok).toBe(true);
+    expect(readAccessPolicy(file, uid()).policy.roles.ROLE_SITE_MANAGER.dns).toBe("read");
+
+    // Replacing a damaged policy file with non-off grants requires step-up; replacing with all-off stays free.
+    writeFileSync(file, "{broken-json", { mode: 0o600 });
+    const healWithGrants = await runManager(["access-save"], access, JSON.stringify(widened), promptEnv);
+    expect(healWithGrants.code).toBe(1);
+    expect(healWithGrants.body.data).toEqual({ stepUp: true });
+    expect(readAccessPolicy(file, uid()).damaged).toBe(true);
+
+    const healAllOff = await runManager(["access-save"], access, JSON.stringify(allOffAccessPolicy()), promptEnv);
+    expect(healAllOff.code).toBe(0);
+    expect(healAllOff.body.ok).toBe(true);
+    expect(readAccessPolicy(file, uid()).damaged).toBe(false);
   });
 
   test("access-get and access-save fail when the panel database cannot be read", async () => {
