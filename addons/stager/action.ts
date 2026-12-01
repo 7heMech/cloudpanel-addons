@@ -25,6 +25,8 @@ import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { readable } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
+import { PANEL_USER_NAME_RE, panelUserRole } from "../../lib/panel-users";
+import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
 
@@ -63,6 +65,7 @@ export interface StagerActionPaths {
   sqlite3: string;
   /** Present while SMTP Relay is enabled. */
   smtpConfigFile?: string;
+  accessFile?: string;
   emitReply?: boolean;
 }
 
@@ -91,12 +94,19 @@ interface ParsedStagerAction {
   port: string;
   email: string;
   targetEmail: string;
+  asUser: string;
+  accessLevel: "" | "read" | "write";
+  previewUser: string;
 }
 
 interface StagerActionOptions {
   paths?: Partial<StagerActionPaths>;
   /** Defaults to true for CLI callers. */
   emitReply?: boolean;
+  /** Test-only process identity override; CLI and gateway callers omit it. */
+  rootUid?: number;
+  /** Test-only owner uid override for access.json verification; production always uses 0. */
+  accessRootUid?: number;
 }
 
 interface SiteRow {
@@ -154,11 +164,15 @@ function emitStagerOk(paths: StagerActionPaths, data: unknown): void {
   if (paths.emitReply !== false) emitActionOk(data);
 }
 
-function requireRoot(): void {
-  if (process.getuid?.() !== 0) failAction("stager actions must run as root");
+function requireRoot(options?: StagerActionOptions): void {
+  if ((options?.rootUid ?? process.getuid?.()) !== 0) failAction("stager actions must run as root");
 }
 
 function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerAction {
+  argv = argv.flatMap((arg) => {
+    const eq = arg.indexOf("=");
+    return arg.startsWith("--") && eq !== -1 ? [arg.slice(0, eq), arg.slice(eq + 1)] : [arg];
+  });
   if (argv.length === 0) {
     failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|prune} [options]");
   }
@@ -172,11 +186,15 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
   let port = "";
   let email = "";
   let targetEmail = "";
+  let asUser = "";
+  let accessLevel: "" | "read" | "write" = "";
+  let previewUser = "";
 
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i]!;
     if (flag !== "--source" && flag !== "--target" && flag !== "--domain" && flag !== "--job" &&
-        flag !== "--tls" && flag !== "--port" && flag !== "--email" && flag !== "--target-email") {
+        flag !== "--tls" && flag !== "--port" && flag !== "--email" && flag !== "--target-email" &&
+        flag !== "--as-user" && flag !== "--access-level" && flag !== "--preview-user") {
       failAction(`unknown argument: '${flag}'`);
     }
     const value = argv[i + 1];
@@ -189,8 +207,17 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
     else if (flag === "--tls") tls = value;
     else if (flag === "--port") port = value;
     else if (flag === "--email") email = value;
-    else targetEmail = value;
+    else if (flag === "--as-user") asUser = value;
+    else if (flag === "--preview-user") previewUser = value;
+    else if (flag === "--access-level") {
+      if (value !== "read" && value !== "write") failAction("invalid access level");
+      accessLevel = value;
+    } else targetEmail = value;
   }
+  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
+  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
+  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
+  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
 
   switch (verb) {
     case "sites":
@@ -251,7 +278,12 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
   }
 
-  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail };
+  if (asUser && (verb === "prune" || verb === "run")) failAction(`${verb} does not accept --as-user`);
+  if (previewUser && verb !== "sites" && verb !== "jobs" && verb !== "job") {
+    failAction(`${verb} does not accept --preview-user`);
+  }
+
+  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, asUser, accessLevel, previewUser };
 }
 
 function isRegularFile(path: string): boolean {
@@ -2582,13 +2614,33 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   return removed;
 }
 
-function jobJson(paths: StagerActionPaths, dir: string, id: string, hasPanelDb: boolean, panelSites: Set<string>): JobView {
+function redactJobResult(result: unknown): unknown {
+  if (!result || typeof result !== "object" || Array.isArray(result)) return result;
+  const copy: Record<string, unknown> = { ...(result as Record<string, unknown>) };
+  if (copy.database && typeof copy.database === "object" && !Array.isArray(copy.database)) {
+    copy.database = { ...(copy.database as Record<string, unknown>), password: "" };
+  }
+  if (copy.instatic && typeof copy.instatic === "object" && !Array.isArray(copy.instatic)) {
+    copy.instatic = { ...(copy.instatic as Record<string, unknown>), password: "" };
+  }
+  return copy;
+}
+
+function jobJson(
+  paths: StagerActionPaths,
+  dir: string,
+  id: string,
+  hasPanelDb: boolean,
+  panelSites: Set<string>,
+  redactSecrets = false,
+): JobView {
   const target = jobGet(dir, "target");
   const source = jobGet(dir, "source");
   const done = hasPanelDb && jobGet(dir, "state") === "done";
   const panelSite = done && target ? panelSites.has(target) : null;
   const sourcePanelSite = done && source ? panelSites.has(source) : null;
   const portText = jobGet(dir, "port");
+  const rawResult = readJobResult(dir);
   return {
     id,
     kind: jobGet(dir, "kind") || "clone",
@@ -2596,33 +2648,33 @@ function jobJson(paths: StagerActionPaths, dir: string, id: string, hasPanelDb: 
     target,
     port: /^\d+$/.test(portText) ? Number(portText) || 0 : 0,
     ...jobCommonFields(dir),
-    result: readJobResult(dir),
+    result: redactSecrets ? redactJobResult(rawResult) : rawResult,
     panelSite,
     sourcePanelSite,
   };
 }
 
-function cmdJob(paths: StagerActionPaths, id: string): void {
+function cmdJob(paths: StagerActionPaths, id: string, redactSecrets = false): void {
   emitJob(paths.jobsDir, id, (dir) => {
     const panel = panelDomains(paths);
-    return jobJson(paths, dir, id, panel.readable, panel.domains);
+    return jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets);
   }, (data) => emitStagerOk(paths, data));
 }
 
-async function cmdWatchJob(paths: StagerActionPaths, id: string): Promise<void> {
+async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets = false): Promise<void> {
   // Only a finished clone is checked against the panel, so a running one
   // never opens its database.
   await watchJob(paths.jobsDir, id, (dir) => {
     const panel = jobGet(dir, "state") === "done"
       ? panelDomains(paths)
       : { readable: false, domains: new Set<string>() };
-    return jobJson(paths, dir, id, panel.readable, panel.domains);
+    return jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets);
   }, (data) => emitStagerOk(paths, data));
 }
 
-function cmdJobs(paths: StagerActionPaths): void {
+function cmdJobs(paths: StagerActionPaths, redactSecrets = false): void {
   const panel = panelDomains(paths);
-  const jobs = jobViews(paths.jobsDir, (dir, id) => jobJson(paths, dir, id, panel.readable, panel.domains));
+  const jobs = jobViews(paths.jobsDir, (dir, id) => jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets));
   emitStagerOk(paths, { jobs });
 }
 
@@ -2649,29 +2701,64 @@ function cmdPrune(paths: StagerActionPaths): void {
   emitStagerOk(paths, { removed, stuck, vhostsRecovered, promotionsRecovered, rootsRemoved });
 }
 
-async function dispatch(action: ParsedStagerAction, paths: StagerActionPaths, releaseLock: () => void): Promise<void> {
+const STAGER_WRITE_VERBS = new Set<StagerVerb>(["clone", "promote"]);
+
+function authorizeStagerAction(
+  action: ParsedStagerAction,
+  paths: StagerActionPaths,
+  options?: StagerActionOptions,
+): { redactSecrets: boolean } {
+  const targetUser = action.asUser || action.previewUser;
+  if (!targetUser) return { redactSecrets: false };
+  const preview = !action.asUser && Boolean(action.previewUser);
+  let role: string | null;
+  try {
+    role = withPanelDb(paths.panelDb, (db) => panelUserRole(db, targetUser));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!role) failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+  if (role !== "ROLE_ADMIN" && role !== "ROLE_SITE_MANAGER") {
+    failAction("Stager is only available to Site Managers and Administrators");
+  }
+  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
+  const eff = effectiveAddonAccess(state, role, targetUser, "stager");
+  const required = preview ? "read" : (STAGER_WRITE_VERBS.has(action.verb) ? "write" : "read");
+  if (!levelSatisfies(eff.level, required)) {
+    failAction(preview ? `${targetUser} does not have Stager access` : "access denied");
+  }
+  return { redactSecrets: preview || eff.level === "read" || action.accessLevel === "read" };
+}
+
+async function dispatch(
+  action: ParsedStagerAction,
+  paths: StagerActionPaths,
+  releaseLock: () => void,
+  redactSecrets: boolean,
+): Promise<void> {
   switch (action.verb) {
     case "sites": cmdSites(paths); return;
-    case "jobs": cmdJobs(paths); return;
+    case "jobs": cmdJobs(paths, redactSecrets); return;
     case "prune": cmdPrune(paths); return;
     case "describe": cmdDescribe(paths, action.domain); return;
     case "clone": cmdClone(action, paths, releaseLock); return;
     case "promote": cmdPromote(action, paths, releaseLock); return;
     case "run": await cmdRun(action.job, paths); return;
-    case "job": cmdJob(paths, action.job); return;
-    case "watch-job": await cmdWatchJob(paths, action.job); return;
+    case "job": cmdJob(paths, action.job, redactSecrets); return;
+    case "watch-job": await cmdWatchJob(paths, action.job, redactSecrets); return;
   }
 }
 
 export async function runStagerAction(argv: string[], options?: StagerActionOptions): Promise<number> {
   const emitReply = options?.emitReply !== false;
   try {
-    requireRoot();
+    requireRoot(options);
     const paths = pathsFor(options);
     const action = parseAction(argv, paths);
     if (action.verb === "prune" && !readPanelIdentity(paths.panelIdentityFile)) {
       failAction("the CloudPanel panel identity is missing or malformed");
     }
+    const { redactSecrets } = authorizeStagerAction(action, paths, options);
     mkdirSync(paths.jobsDir, { recursive: true });
     chmodSync(paths.jobsDir, 0o700);
 
@@ -2698,7 +2785,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
           );
         }
       }
-      await dispatch(action, paths, releaseLock);
+      await dispatch(action, paths, releaseLock, redactSecrets);
       return 0;
     } finally {
       releaseLock();

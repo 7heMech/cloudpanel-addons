@@ -113,7 +113,7 @@ test("maintenance actions toggle atomically, manage a passive template, and repl
   const { root, paths } = fixture();
   try {
     const initial = await executeMaintenanceAction(["status", "--domain=example.com"], actionOptions(paths)) as MaintenanceStatus;
-    expect(initial).toEqual({ domain: "example.com", enabled: false, customTemplate: false, bypasses: [], uncovered: null });
+    expect(initial).toEqual({ domain: "example.com", enabled: false, customTemplate: false, bypasses: [], uncovered: null, globalEnabled: false });
 
     const enabled = await executeMaintenanceAction(["enable", "--domain=EXAMPLE.COM."], actionOptions(paths)) as MaintenanceStatus;
     expect(enabled.enabled).toBe(true);

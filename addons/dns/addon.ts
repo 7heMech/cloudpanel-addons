@@ -13,6 +13,7 @@ export const DNS_ADDON: AddonDefinition = {
   docs: "docs/dns.md",
   added: "2.0.0",
   changed: [
+    { in: "2.2.0", note: "Each site now has a DNS tab and an upgraded SSL/TLS status card. Administrators can delegate site-scoped Read or Site Write DNS access (including safe verification TXT records and Let's Encrypt retries on self-signed sites) to Site Managers and Users under Addons -> Access." },
     { in: "2.2.0", note: "DNS profiles now separate a domain's HTTP role (Site, Redirect, or DNS-only) from its independent Mail role (None, Mailcow, Google Workspace, DMARC, or custom record templates). Existing combinatorial profiles such as Web and Mailcow migrate automatically without changing live DNS records, and Mailcow now has its own tab that stays hidden behind a Connect Mailcow card until linked." },
     { in: "2.2.0", note: "Cloudflare zone-wide edge settings (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved out of DNS profiles into Firewall's Cloudflare edge tab. Existing zone options migrate automatically on upgrade." },
     { in: "2.2.0", note: "With Panel Tweaks' automatic SSL on, a new site whose DNS zone was just created now waits for its nameservers (shown to copy) instead of requesting a certificate that would fail. With DNS also on Automatic, self-signed sites made outside Create Site in the last 15 minutes, such as with clpctl, are queued for a certificate request once DNS is ready." },
@@ -30,6 +31,7 @@ export const DNS_ADDON: AddonDefinition = {
   actionNeeded: DNS_ACTIONS,
   handler: handle,
   action: runDnsAction,
+  delegatable: true,
   // From the page a new site lands on and from its SSL/TLS page, by whoever
   // can open them; root refuses a site that is not the caller's.
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],

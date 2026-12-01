@@ -6,9 +6,10 @@ import { ADDON_NAMES } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
 import type { ManagerJobView } from "./action";
 import type { CliUpdateInfo } from "../lib/update-check";
-import { managerAction, setupAction } from "./service";
+import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { setupPanelHtml, setupShows } from "./setup-view";
+import { accessContent } from "./access-view";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { CLOUDFLARE_ACTION_MS } from "../lib/cloudflare/store";
 
@@ -92,6 +93,18 @@ export async function handleManagerRoute(
     if (denied) return denied;
     const result = await managerAction("cloudflare-check", [], undefined, CLOUDFLARE_ACTION_MS);
     return jsonResponse(result, result.ok ? 200 : 400);
+  }
+
+  if (path === "/api/access" && req.method === "GET") {
+    const result = await accessGet();
+    return jsonResponse(result, result.ok ? 200 : 500);
+  }
+  if (path === "/api/access" && req.method === "POST") {
+    const body = await readMutation(req, 64 * 1024);
+    if (body instanceof Response) return body;
+    const result = await accessSave(body);
+    if (!result.ok || !result.data) return jsonResponse(result, 400);
+    return jsonResponse({ ok: true, data: result.data, html: accessContent(result.data) });
   }
 
   if (path === "/api/usage-sharing" && req.method === "POST") {

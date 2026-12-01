@@ -29,7 +29,13 @@ The Addons page is two lists, Enabled and Available, one row per addon with its
 one-line description and its buttons, so the whole catalog fits on a screen.
 Both lists follow catalog order, which places server and panel addons before
 site tools. A search above them keeps only the rows whose name and description
-contain every one of its words, and hides a list it empties.
+contain every one of its words, and hides a list it empties. Beside Updates in
+the heading sits **Access** (`/addons/access`), where administrators configure
+role defaults, per-user overrides, and effective-access inspection for the five
+delegatable site addons, and open server-rendered read-only site previews at
+`/addons/access/preview`. Non-administrators never receive an `Addons` link in
+the panel header; delegated site tools appear only inside CloudPanel's
+`/site/<domain>/...` pages as individual site tabs.
 
 An addon's `added` release and each entry in its `changed` list name the stable
 release they ship in (`2.2.0`, never an rc), since nobody knows in advance which
@@ -710,9 +716,14 @@ to the addon's own page when a deep link is what brought the operator there.
 A direct visit to the addon's own URL
 redirects to the panel's site page carrying `clp-addon`, which the loader reads
 on landing, so the address bar still names the page and a refresh still works.
-`?embed=0` renders the standalone page instead. Git, Maintenance and Staging --
-every addon with a site tab -- are mounted this way while the approach is being
-evaluated; the reproduction above is what it would replace.
+`?embed=0` renders the standalone page instead. DNS, Git, Maintenance and
+Staging (every addon with a site tab) are mounted this way. For
+non-administrators, injected site tabs render with `data-clp-delegated-tab` and
+`hidden` in Twig; `lib/assets/site-embed.client.js` queries
+`GET /addons/api/my-access?domain=<domain>` (an `own-account` endpoint answered
+from root-owned `manager/access.json` and CloudPanel's database) and reveals
+only the tabs that account is granted on that site. Stager's Twig snippet is
+never emitted for `ROLE_USER`.
 
 Such a landing knows which fragment it wants from the URL alone, so the loader
 runs as the page is parsed and asks for it then rather than once the document is

@@ -24,6 +24,9 @@ import {
   describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
+import {
+  isSafeVerificationTxtRecord, MAX_VERIFICATION_TXT_RECORDS, txtRecordKey,
+} from "./verification-txt";
 
 const RECORD_COMMENT = "Managed by CloudPanel DNS";
 
@@ -1130,6 +1133,106 @@ export class DnsRun {
         this.logged([domain], entry.zoneName, "delete", `${op.record.type} ${op.record.name}`, describeRecord(op.record, { proxy: provider.capabilities.proxy }));
       },
     });
+  }
+
+  /** Resolved zone state and provider for `domain`, or null when no unique zone exists. */
+  zoneStateFor(domain: string): { ref: ZoneRef; state: ZoneState; provider: DnsProvider } | null {
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return null;
+    const key = zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id);
+    const state = this.zones.get(key);
+    const provider = this.providers.get(resolved.ref.connectionId);
+    if (!state || !provider) return null;
+    return { ref: resolved.ref, state, provider };
+  }
+
+  /** Diff computed by the most recent plan for `domain`. */
+  diffFor(domain: string): Diff | undefined {
+    return this.diffs.get(domain);
+  }
+
+  /** TXT name|value keys managed by `domain`'s DNS roles, so verification TXT actions never touch them. */
+  profileTxtKeys(domain: string): Set<string> {
+    const keys = new Set<string>();
+    const diff = this.diffs.get(domain);
+    if (!diff) return keys;
+    for (const record of diff.wanted) {
+      if (record.type === "TXT") keys.add(txtRecordKey(record.name, record.content));
+    }
+    return keys;
+  }
+
+  /**
+   * Loads the zone covering `domain` even when the site has no DNS role assigned,
+   * so delegated site views and verification TXT actions can inspect the zone.
+   */
+  async loadSiteZone(domain: string): Promise<{ ref: ZoneRef; state: ZoneState; provider: DnsProvider } | null> {
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return null;
+    const key = zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id);
+    if (!this.zones.has(key)) {
+      this.zones.set(key, { ref: resolved.ref, records: null, error: null });
+      await this.loadZone(resolved.ref);
+    }
+    return this.zoneStateFor(domain);
+  }
+
+  /** Adds one validated verification TXT record for `domain` and logs the write. */
+  async addVerificationTxt(
+    domain: string,
+    record: { name: string; content: string },
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.loadSiteZone(domain);
+    if (!target || !target.state.records) {
+      throw new Error(target?.state.error ?? `No DNS zone is connected for ${domain}`);
+    }
+    const existing = target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
+    if (existing.some((entry) => txtRecordKey(entry.name, entry.content) === txtRecordKey(record.name, record.content))) {
+      throw new Error("That verification TXT record already exists");
+    }
+    if (existing.length >= MAX_VERIFICATION_TXT_RECORDS) {
+      throw new Error(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
+    }
+    const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
+    const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
+    target.state.records = await target.provider.applyRecords(target.ref.zone, [{ action: "create", record: write }], target.state.records, {
+      comment: "Verification TXT via CloudPanel DNS",
+      onApplied: (op, records) => {
+        target.state.records = records;
+        this.logged([domain], target.ref.zone.name, "create", `TXT ${op.record.name}`, describeRecord(op.record, { proxy: false }));
+      },
+    });
+    return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
+  }
+
+  /** Deletes one verification TXT record by provider id after re-checking every safety rule on the live record. */
+  async deleteVerificationTxt(
+    domain: string,
+    id: string,
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.loadSiteZone(domain);
+    if (!target || !target.state.records) {
+      throw new Error(target?.state.error ?? `No DNS zone is connected for ${domain}`);
+    }
+    const current = target.state.records.find((entry) => entry.id === id);
+    if (!current) throw new Error("Verification TXT record was not found");
+    if (!isSafeVerificationTxtRecord(current, domain, profileTxtKeys)) {
+      throw new Error("That DNS record cannot be deleted as a verification TXT record");
+    }
+    target.state.records = await target.provider.applyRecords(
+      target.ref.zone,
+      [{ action: "delete", record: current, current }],
+      target.state.records,
+      {
+        onApplied: (op, records) => {
+          target.state.records = records;
+          this.logged([domain], target.ref.zone.name, "delete", `TXT ${op.record.name}`, describeRecord(op.record, { proxy: false }));
+        },
+      },
+    );
+    return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
   }
 }
 

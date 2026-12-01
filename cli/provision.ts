@@ -389,7 +389,8 @@ export function ensureDirs(
     return value;
   };
 
-  for (const path of [LIBEXEC_DIR, CONFIG_DIR, STATE_DIR, CLOUDFLARE_STATE_DIR, LOCK_DIR, SOCKET_DIR, BACKUP_DIR]) {
+  const managerDir = `${STATE_DIR}/manager`;
+  for (const path of [LIBEXEC_DIR, CONFIG_DIR, STATE_DIR, managerDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, SOCKET_DIR, BACKUP_DIR]) {
     fs.mkdir(path, { recursive: true });
   }
   for (const spec of specs) fs.mkdir(spec.stateDir, { recursive: true });
@@ -403,6 +404,9 @@ export function ensureDirs(
   // An addon whose state directory Nginx workers traverse needs them to pass
   // through this one too; listing stays closed.
   fs.chmod(STATE_DIR, specs.some((spec) => (spec.stateDirMode ?? 0o750) & 0o001) ? 0o751 : 0o750);
+  // Manager state holds access.json (0640 root:clp-addons), readable by the manager process.
+  fs.chown(managerDir, root, resolve("-g", SHARED_GROUP));
+  fs.chmod(managerDir, 0o750);
   fs.chown(CLOUDFLARE_STATE_DIR, root, root);
   fs.chmod(CLOUDFLARE_STATE_DIR, 0o700);
   fs.chown(SOCKET_DIR, resolve("-u", SERVICE_USER), resolve("-g", SERVICE_GROUP));

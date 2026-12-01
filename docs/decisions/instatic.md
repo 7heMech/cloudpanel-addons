@@ -2,16 +2,27 @@
 
 ## Panel access
 
-Administrators and site managers can create and manage Instatic sites. The addon
-declares `siteManager` in its catalog definition, admitting that role to its
-whole mount, including lifecycle actions and job pages. CloudPanel gives site
-managers access to every site, so the instance list is not scoped per account.
-Ordinary users cannot enter the addon, and its New Site tile names only the two
-allowed roles in Twig. The addon header omits Addons and Admin Area links for a
-site manager; the dashboard and its New site button stay available.
+Administrators always have full Instatic access. The addon declares
+`delegatable: true` so administrators can configure per-role and per-user
+access under `/addons/access` (defaulting to `Site Write` for
+`ROLE_SITE_MANAGER` and `Off` for `ROLE_USER`).
 
-Job streams recheck the same roles against the active CloudPanel account every
-15 seconds. Expiry, deactivation, or demotion to an ordinary user closes the
+- **`Read`** shows only instances and jobs belonging to sites CloudPanel grants
+  the caller (`panelUserSites`), plus read-only container status, logs, and
+  site/admin links.
+- **`Site Write`** adds start, stop, restart, update, recreate, snapshot, and
+  delete on those owned instances.
+- **Creating new Instatic sites** (`GET /new`, `POST /api/instances`, and root
+  `create`) requires `ROLE_ADMIN` or `ROLE_SITE_MANAGER` with `Site Write`, and
+  is always refused for `ROLE_USER` even when granted `Site Write`. The New
+  Site tile renders hidden in Twig for `ROLE_SITE_MANAGER` and is revealed only
+  when `/addons/api/my-access` confirms `Site Write` on Instatic (and is never
+  emitted for `ROLE_USER`).
+
+The addon header omits Addons and Admin Area links for non-administrators. Job
+streams recheck both the active CloudPanel session/role and
+`manager/access.json` every 15 seconds in both the manager and the root
+gateway; expiry, deactivation, demotion, or policy revocation closes the
 stream. Installation and addon settings remain on the administrator's manager
 pages. Image selection is limited to exact versions of the fixed Instatic
 registry image; callers cannot supply container commands or mount paths.

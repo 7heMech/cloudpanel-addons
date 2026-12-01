@@ -9,15 +9,16 @@ export const GIT_ADDON: AddonDefinition = {
   title: "Git Deploy",
   description: "Deploy a site from a Git remote and run a command afterwards.",
   changed: [
+    { in: "2.2.0", note: "Site-scoped Git Deploy access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off). The fleet overview at /addons/git/ is now administrator-only." },
     { in: "2.2.0", note: "The push-to-deploy URL now works when the panel has basic auth: basic auth no longer applies to that one route, whose token is its credential. The rest of the addon pages keep basic auth." },
   ],
   targets: GIT_TARGETS,
   handler: handle,
   action: runGitAction,
-  // Deploying is site work, and a site manager manages every site CloudPanel
-  // has. Everything this addon does runs as the site's own user, so it hands
-  // that role no authority the panel has not already given it.
-  siteManager: true,
+  // Site-scoped deployment work is delegatable per role and per user under
+  // /addons/access (defaulting to Site Write for Site Managers and Off for Users).
+  // Everything this addon runs touches only the site's own user via runuser.
+  delegatable: true,
   // Push-to-deploy: the token in the URL is the credential, and only root can read it.
   preGate: { prefix: GIT_HOOK_PREFIX, handle: handleGitHook },
   // Job-record expiry and stale-job recovery. A deployment killed by a reboot

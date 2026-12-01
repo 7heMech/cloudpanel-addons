@@ -29,8 +29,13 @@ interface BulkToggleResult {
   failed: { domain: string; error: string }[];
 }
 
-function action<T>(verb: WebVerb<"maintenance">, domain: string, input?: string): Promise<ActionResult<T>> {
-  return callGatewayAction("maintenance", verb, [`--domain=${domain}`], input, {
+function action<T>(
+  verb: WebVerb<"maintenance">,
+  domain: string,
+  input?: string,
+  extraArgs: string[] = [],
+): Promise<ActionResult<T>> {
+  return callGatewayAction("maintenance", verb, [`--domain=${domain}`, ...extraArgs], input, {
     timeout: 10_000,
     maxBuffer: 1024 * 1024,
   });
@@ -58,11 +63,12 @@ export const maintenanceService = {
    * One site's maintenance status, with what the shell needs to keep drawing
    * the panel's own site information and tab strip around it.
    */
-  async site(domain: string): Promise<MaintenanceSitePage> {
+  async site(domain: string, previewUser?: string): Promise<MaintenanceSitePage> {
     const panel = await fetchPanelInfo();
     const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain);
     if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
-    const status = await requireResult(await action<MaintenanceStatus>("status", domain), "maintenance status unavailable");
+    const extra = previewUser ? [`--preview-user=${previewUser}`] : [];
+    const status = await requireResult(await action<MaintenanceStatus>("status", domain, undefined, extra), "maintenance status unavailable");
     return {
       site: { ...status, type: site.type, user: site.user },
       context: {
@@ -100,8 +106,8 @@ export const maintenanceService = {
     return { enabled, updated: [], failed: domains.map((domain) => ({ domain, error })) };
   },
 
-  template(domain: string): Promise<ActionResult<MaintenanceTemplateView>> {
-    return action("get-template", domain);
+  template(domain: string, previewUser?: string): Promise<ActionResult<MaintenanceTemplateView>> {
+    return action("get-template", domain, undefined, previewUser ? [`--preview-user=${previewUser}`] : []);
   },
 
   setTemplate(domain: string, html: string): Promise<ActionResult<MaintenanceTemplateView>> {

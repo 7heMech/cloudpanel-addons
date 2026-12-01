@@ -8,16 +8,18 @@ import { ADDONS, ADDON_NAMES, addonHandler, addonEnabled, offeredAddonNames } fr
 import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/paths";
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
-import { jsonResponse, newCsrfToken } from "../lib/app-http";
+import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
 import { mountPath, splitMount } from "../lib/mount";
-import { gatewayCaller, gatewaySession } from "../lib/gateway-client";
+import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
+import { effectiveLevelMap, isDelegatableAddon, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { savedUpdate } from "../lib/update-check";
 import { handleManagerRoute } from "./index";
-import { latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
+import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
-import { indexPage, setupErrorPage, setupPage, updatePage } from "./views";
+import { renderAccessPreview } from "./access-preview";
+import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
 function internalPath(path: string): string {
@@ -59,23 +61,42 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
 async function handleSignedIn(req: Request, server: Server<unknown>, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
   if (req.method === "GET") await refreshPanelLogos(mountedAddons().includes("panel-tweaks"));
 
+  // Any signed-in account may ask which delegated tabs and capabilities its
+  // session holds; root verifies the session cookie and checks access.json.
+  if (req.method === "GET" && path === "/api/my-access") {
+    const sessionId = panelSessionId(req);
+    if (!sessionId) return jsonResponse({ ok: false, error: "no panel session" }, 401);
+    const rawDomain = new URL(req.url).searchParams.get("domain");
+    const domain = rawDomain ? validateDomain(rawDomain) : null;
+    if (rawDomain && !domain) return jsonResponse({ ok: false, error: "invalid domain" }, 400);
+    const result = await gatewayCaller.run(
+      { roles: gate.auth?.roles ?? [] },
+      () => callGatewayAction("manager", "my-access", domain ? [`--domain=${domain}`] : [], undefined, { sessionId }),
+    );
+    return jsonResponse(result, result.ok ? 200 : 400);
+  }
+
   // The manager is an administrative surface, so every route meets this gate
   // before update checks or addon code can run. The exceptions: a signed-in
-  // non-administrator reaches an addon's self-scoped routes, and a site
-  // manager all of an addon that declares `siteManager`, and only the verbs
-  // declared for them.
+  // non-administrator reaches an addon's self-scoped routes, or a delegatable
+  // addon for which root-owned manager/access.json grants Read or Site Write.
   const denied = adminGate(gate.auth);
   if (denied) {
     const name = path.split("/")[1] ?? "";
     const addon = Object.hasOwn(ADDONS, name) ? ADDONS[name]! : null;
     const selfScoped = addon?.selfScopedRoutes?.includes(`${req.method} ${path.slice(name.length + 1) || "/"}`) ?? false;
-    const siteManager = addon?.siteManager === true && (gate.auth?.roles.includes("ROLE_SITE_MANAGER") ?? false);
-    if (!selfScoped && !siteManager) return denied;
+    const role = primaryDelegatedRole(gate.auth?.roles);
+    const state = readAccessPolicy();
+    const grants = gate.auth ? effectiveLevelMap(state, role, gate.auth.user) : undefined;
+    const level = addon?.delegatable === true && isDelegatableAddon(name) && grants ? grants[name] : "off";
+    const delegated = level === "read" || level === "write";
+    if (!selfScoped && !delegated) return denied;
     const scoped = splitMount(path, mountedAddons());
     if (!scoped) return denied;
+    const callerAuth = gate.auth ? { ...gate.auth, ...(delegated ? { accessLevel: level } : {}) } : null;
     return await gatewayCaller.run(
-      { roles: gate.auth?.roles ?? [] },
-      () => addonHandler(scoped.addon)!(req, scoped.rest, null, server, gate.auth),
+      { roles: gate.auth?.roles ?? [], grants },
+      () => addonHandler(scoped.addon)!(req, scoped.rest, null, server, callerAuth),
     );
   }
 
@@ -102,6 +123,28 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   if (path === "/update" && req.method === "GET") {
     return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken() });
+  }
+  if ((path === "/access" || path === "/access/") && req.method === "GET") {
+    const csrf = newCsrfToken();
+    const [result, job] = await Promise.all([accessGet(), latestManagerJobView()]);
+    if (!result.ok || !result.data) {
+      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, job, csrf });
+    }
+    return accessPage(result.data, notice, { job, csrf });
+  }
+  if (path === "/access/preview" && req.method === "GET") {
+    const csrf = newCsrfToken();
+    const url = new URL(req.url);
+    const result = await accessGet();
+    if (!result.ok || !result.data) {
+      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, csrf });
+    }
+    const preview = await renderAccessPreview(result.data, {
+      user: url.searchParams.get("user") ?? "",
+      addon: url.searchParams.get("addon") ?? "",
+      domain: url.searchParams.get("domain") ?? "",
+    });
+    return accessPreviewPage(preview.title, preview.html, preview.addonCss, notice, { status: preview.status, csrf });
   }
   if ((path === "/setup" || path === "/setup/") && req.method === "GET") {
     const user = gate.auth?.user ?? "";

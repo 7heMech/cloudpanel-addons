@@ -22,6 +22,7 @@ import {
 } from "../lib/sso-auth";
 import {
   parseGatewayRequest,
+  isDelegatedAccess,
   isGatewayAddon,
   webVerb,
   MAX_GATEWAY_INPUT_BYTES,
@@ -35,6 +36,8 @@ import {
   TICKET_ENV,
 } from "../lib/gateway-protocol";
 import { getLivePanelInfo } from "../lib/panel-snapshot";
+import { PANEL_USER_NAME_RE } from "../lib/panel-users";
+import { effectiveAddonAccess, isDelegatableAddon, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
 import { addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, switchesOnOnly, verbLocked, weakens } from "../lib/root-locks";
 import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
@@ -71,6 +74,8 @@ interface AuthActionOptions {
   sessionConfirmMs?: number;
   /** Test-only; production reads ROOT_LOCKS_FILE, owned by root. */
   locks?: { file: string; rootUid: number };
+  /** Test-only; production reads ACCESS_FILE, owned by root. */
+  access?: { file: string; rootUid: number };
   /** Test-only; production keeps step-up state under STATE_DIR, owned by root. */
   stepUpPaths?: StepUpPaths;
 }
@@ -334,6 +339,7 @@ async function runStreamAction(
   options: AuthActionOptions,
   duplex: DuplexInput | null,
   stepUpEnv: Record<string, string> = {},
+  recheckAuth: (() => Promise<boolean>) | null = null,
 ): Promise<void> {
   let proc: ReturnType<typeof Bun.spawn> | null = null;
   let stopping = false;
@@ -394,7 +400,12 @@ async function runStreamAction(
       duplex.pending.length = 0;
       duplex.attach(write);
       socket.on("end", endInput);
-      const { sessionId } = duplex;
+    }
+
+    const periodicCheck = duplex
+      ? async () => Boolean(await adminSessionUser(duplex.sessionId, options))
+      : recheckAuth;
+    if (periodicCheck) {
       let checking = false;
       recheck = setInterval(async () => {
         if (stopping || checking) return;
@@ -402,9 +413,9 @@ async function runStreamAction(
         try {
           // PHP can truncate a session file before rewriting it, so one failed
           // read is not yet a sign-out; a second look a moment later is.
-          if (await adminSessionUser(sessionId, options)) return;
+          if (await periodicCheck()) return;
           await Bun.sleep(options.sessionConfirmMs ?? SESSION_CONFIRM_MS);
-          if (stopping || await adminSessionUser(sessionId, options)) return;
+          if (stopping || await periodicCheck()) return;
         } finally {
           checking = false;
         }
@@ -574,6 +585,72 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           return null;
         };
 
+        // Delegated-access gate for `delegated-read` and `delegated-write`
+        // verbs on both one-shot and streaming paths. Checks the live panel
+        // session and root-owned manager/access.json itself, rejects spoofed
+        // caller flags, and binds non-admins with `--as-user` and `--access-level`.
+        const delegatedGate = async (
+          addon: string,
+          required: "read" | "write",
+          args: string[],
+          sessionId: string,
+        ): Promise<{ args: string[]; recheck: (() => Promise<boolean>) | null } | null> => {
+          if (args.some((arg) => arg.startsWith("--as-user") || arg.startsWith("--access-level"))) {
+            socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
+            return null;
+          }
+          if (sessionId.length > 128 || !SESSION_ID_RE.test(sessionId)) {
+            socket.end(JSON.stringify({ ok: false, error: "the panel session is not valid" }) + "\n");
+            return null;
+          }
+          const session = await checkSession(sessionId, options);
+          if (!session) {
+            socket.end(JSON.stringify({ ok: false, error: "the panel session is not valid" }) + "\n");
+            return null;
+          }
+          if (session.roles.includes("ROLE_ADMIN")) {
+            const previewArgs = args.filter((arg) => arg.startsWith("--preview-user"));
+            if (previewArgs.length > 0) {
+              if (required !== "read" || previewArgs.length > 1) {
+                socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
+                return null;
+              }
+              const target = previewArgs[0]!.startsWith("--preview-user=") ? previewArgs[0]!.slice("--preview-user=".length) : "";
+              if (!PANEL_USER_NAME_RE.test(target)) {
+                socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
+                return null;
+              }
+            }
+            return { args, recheck: null };
+          }
+          if (args.some((arg) => arg.startsWith("--preview-user"))) {
+            socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
+            return null;
+          }
+          if (!isDelegatableAddon(addon)) {
+            socket.end(JSON.stringify({ ok: false, error: "access denied" }) + "\n");
+            return null;
+          }
+          const checkGrant = (activeSession: ParsedPanelSession): { allowed: boolean; level: "off" | "read" | "write" } => {
+            if (activeSession.roles.includes("ROLE_ADMIN")) return { allowed: true, level: "write" };
+            const state = readAccessPolicy(options.access?.file, options.access?.rootUid);
+            const eff = effectiveAddonAccess(state, primaryDelegatedRole(activeSession.roles), activeSession.user, addon);
+            return { allowed: levelSatisfies(eff.level, required), level: eff.level };
+          };
+          const grant = checkGrant(session);
+          if (!grant.allowed) {
+            socket.end(JSON.stringify({ ok: false, error: "access denied" }) + "\n");
+            return null;
+          }
+          return {
+            args: [...args, `--as-user=${session.user}`, `--access-level=${grant.level}`],
+            recheck: async () => {
+              const latest = await checkSession(sessionId, options);
+              return Boolean(latest && checkGrant(latest).allowed);
+            },
+          };
+        };
+
         if (request.kind === "auth") {
           const reply = await runAuthAction(request.sessionId + "\n", options);
           socket.end(reply);
@@ -616,17 +693,25 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
 
           if (refuseLocked(request.addon, request.verb, request.input)) return;
 
-          // An own-account verb is told whose account by the session it was
-          // sent with, which this checks itself, never by the manager. A
-          // step-up verb's session is only ever checked for its step-up.
+          // An own-account or delegated verb is told whose account by the
+          // session it was sent with, which this checks itself, never by the
+          // manager. A step-up verb's session is checked for its step-up.
           const ownAccount = declared.web === "own-account";
-          if (ownAccount ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: ownAccount ? "a panel session is required" : "invalid verb" }) + "\n");
+          const delegated = isDelegatedAccess(declared.web);
+          const requiresSession = ownAccount || delegated;
+          if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
+            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
             return;
           }
           let args = request.args ?? [];
           const stepUpEnv = await stepUpGate(request.addon, request.verb, args, request.input, request.sessionId);
           if (!stepUpEnv) return;
+          if (delegated) {
+            const required = declared.web === "delegated-write" ? "write" : "read";
+            const checked = await delegatedGate(request.addon, required, args, request.sessionId!);
+            if (!checked) return;
+            args = checked.args;
+          }
           // The gateway's own environment never carries a session's answer.
           let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
           if (ownAccount) {
@@ -712,15 +797,26 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           }
           if (refuseLocked(request.addon, request.verb)) return;
           const duplex = declared.stream === "duplex";
-          if (duplex ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: duplex ? "a panel session is required" : "invalid verb" }) + "\n");
+          const delegated = isDelegatedAccess(declared.web);
+          const requiresSession = duplex || delegated;
+          if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
+            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
             return;
           }
           cleanup();
           if (!duplex) {
-            const stepUpEnv = await stepUpGate(request.addon, request.verb, request.args ?? [], undefined, request.sessionId);
+            let args = request.args ?? [];
+            const stepUpEnv = await stepUpGate(request.addon, request.verb, args, undefined, request.sessionId);
             if (!stepUpEnv) return;
-            await runStreamAction(socket, [CLI_BIN, "action", request.addon, request.verb, ...(request.args ?? [])], options, null, stepUpEnv);
+            let recheck: (() => Promise<boolean>) | null = null;
+            if (delegated) {
+              const required = declared.web === "delegated-write" ? "write" : "read";
+              const checked = await delegatedGate(request.addon, required, args, request.sessionId!);
+              if (!checked) return;
+              args = checked.args;
+              recheck = checked.recheck;
+            }
+            await runStreamAction(socket, [CLI_BIN, "action", request.addon, request.verb, ...args], options, null, stepUpEnv, recheck);
             return;
           }
           const pending: Buffer[] = trailing.byteLength > 0 ? [trailing] : [];

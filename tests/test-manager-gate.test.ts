@@ -154,12 +154,12 @@ test("a non-administrator reaches only the named self-scoped routes", () => {
   }
 });
 
-// The addons that declare `siteManager` are the whole mount, not a route list:
-// CloudPanel does not narrow that role's site list, so the addon's own pages
-// are already what it may see. Everything else stays behind the blanket gate.
-test("a site manager reaches the addons that declare the role and nothing else", () => {
+// With no access.json on disk, defaults grant Git Deploy and Instatic (Site Write)
+// to Site Managers while keeping Git's fleet view and all other addons behind the gate.
+test("a site manager reaches default delegated routes and nothing else", () => {
   const results = probe({ user: "manager", roles: ["ROLE_SITE_MANAGER"] }, [
     { path: "/addons/git/" },
+    { path: "/addons/git/?domain=example.com&embed=0" },
     { path: "/addons/git/api/sites" },
     { path: "/addons/instatic/new" },
     { path: "/addons/instatic/api/instances", method: "POST", headers: {
@@ -169,19 +169,28 @@ test("a site manager reaches the addons that declare the role and nothing else",
     { path: "/addons/instatic/api/instances/example.com/restart", method: "POST" },
     { path: "/addons/instatic/api/jobs/invalid" },
     { path: "/addons/stager/" },
+    { path: "/addons/access" },
+    { path: "/addons/access/preview?user=someone&addon=dns&domain=example.com" },
     { path: "/addons/" },
     { path: "/addons/api/update", method: "POST" },
   ], true);
   const answered = results.filter((result) => result.status !== 403);
   // The addons answer for themselves, even when their data source fails or
-  // their input validation refuses the request.
+  // their input validation refuses the request; Git fleet stays admin-only.
   expect(answered.map((result) => `${result.method} ${result.path}`)).toEqual([
-    "GET /addons/git/",
+    "GET /addons/git/?domain=example.com&embed=0",
     "GET /addons/git/api/sites",
     "GET /addons/instatic/new",
     "POST /addons/instatic/api/instances",
     "GET /addons/instatic/api/jobs/invalid",
   ]);
+  const gitFleet = results.find((result) => result.path === "/addons/git/")!;
+  expect(gitFleet.status).toBe(403);
+  expect(gitFleet.body).toEqual({ ok: false, error: "administrator role required" });
+  const accessPage = results.find((result) => result.path === "/addons/access")!;
+  expect(accessPage.status).toBe(403);
+  const previewPage = results.find((result) => typeof result.path === "string" && result.path.startsWith("/addons/access/preview"))!;
+  expect(previewPage.status).toBe(403);
   const create = results.find((result) => result.path === "/addons/instatic/api/instances")!;
   expect(create.status).toBe(400);
   expect(create.body).toEqual({ ok: false, error: "domain is not a valid hostname" });

@@ -14,6 +14,8 @@ import {
 import { join } from "node:path";
 import { ActionFailure, replyToAction, failAction } from "../../lib/action";
 import { normalizeIdentityHostname, validateDomain } from "../../lib/panel-identity";
+import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
+import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { withFileLock } from "../../lib/file-lock";
 import { maintenanceGap, maintenanceGaps } from "./vhosts";
 import DEFAULT_TEMPLATE from "./default.html" with { type: "text" };
@@ -30,6 +32,8 @@ export interface MaintenanceStatus {
   bypasses: string[];
   /** Why Nginx runs no maintenance check for the site, so its setting does nothing; null when it does. */
   uncovered: string | null;
+  /** Whether the server-wide maintenance override is active (boolean only; never includes global bypasses). */
+  globalEnabled?: boolean;
 }
 
 /** One row of `sites`: a site's status with what the panel says the site is. */
@@ -60,6 +64,7 @@ export interface MaintenanceActionPaths {
   nginxVhostDir: string;
   nginxSettings: string;
   includePath: string;
+  accessFile?: string;
 }
 
 interface MaintenanceActionOptions {
@@ -68,6 +73,8 @@ interface MaintenanceActionOptions {
   emitReply?: boolean;
   /** Test-only process identity override; CLI and gateway callers omit it. */
   rootUid?: number;
+  /** Test-only owner uid override for access.json verification; production always uses 0. */
+  accessRootUid?: number;
   /** Test-only validator override for fixtures that cannot create root-owned identity files. */
   domainValidator?: (value: string) => string;
   /** Test-only write override used to exercise replacement failure handling. */
@@ -91,6 +98,9 @@ type MaintenanceVerb = keyof typeof MAINTENANCE_VERBS;
 interface ParsedAction {
   verb: MaintenanceVerb;
   domain: string;
+  asUser: string;
+  accessLevel: "" | "read" | "write";
+  previewUser: string;
 }
 
 function pathsFor(options?: MaintenanceActionOptions): MaintenanceActionPaths {
@@ -101,9 +111,13 @@ function requireRoot(options: MaintenanceActionOptions): void {
   if ((options.rootUid ?? process.getuid?.()) !== 0) failAction("maintenance actions must run as root");
 }
 
+const MAINTENANCE_WRITE_VERBS = new Set<MaintenanceVerb>([
+  "enable", "disable", "set-template", "reset-template", "set-bypass",
+]);
+
 function parseAction(argv: string[], paths: MaintenanceActionPaths, options: MaintenanceActionOptions): ParsedAction {
-  argv = argv.flatMap((arg) => arg.startsWith("--domain=")
-    ? ["--domain", arg.slice("--domain=".length)]
+  argv = argv.flatMap((arg) => /^--(?:domain|as-user|access-level|preview-user)=/.test(arg)
+    ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]
     : [arg]);
   const verb = argv[0] as MaintenanceVerb | undefined;
   const siteAllowed: MaintenanceVerb[] = [
@@ -115,23 +129,45 @@ function parseAction(argv: string[], paths: MaintenanceActionPaths, options: Mai
   ];
   if (verb && globalAllowed.includes(verb)) {
     if (argv.length > 1) failAction(`action ${verb} takes no arguments`);
-    return { verb, domain: "" };
+    return { verb, domain: "", asUser: "", accessLevel: "", previewUser: "" };
   }
   if (!verb || !siteAllowed.includes(verb)) {
     failAction("usage: clp-addons action maintenance {status|enable|disable|get-template|set-template|reset-template|set-bypass} --domain <domain> | {sites|enable-many|disable-many|global-status|global-enable|global-disable|global-set-bypass|get-default-template|set-default-template|reset-default-template}");
   }
   let domain = "";
+  let asUser = "";
+  let accessLevel: "" | "read" | "write" = "";
+  let previewUser = "";
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
-    if (flag !== "--domain") failAction(`unknown argument: '${flag}'`);
-    if (i + 1 >= argv.length) failAction("--domain needs a value");
-    domain = argv[++i]!;
+    if (flag !== "--domain" && flag !== "--as-user" && flag !== "--access-level" && flag !== "--preview-user") {
+      failAction(`unknown argument: '${flag}'`);
+    }
+    if (i + 1 >= argv.length) failAction(`${flag} needs a value`);
+    const value = argv[++i]!;
+    if (flag === "--domain") domain = value;
+    else if (flag === "--as-user") asUser = value;
+    else if (flag === "--preview-user") previewUser = value;
+    else {
+      if (value !== "read" && value !== "write") failAction("invalid access level");
+      accessLevel = value;
+    }
+  }
+  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
+  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
+  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
+  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
+  if (previewUser && verb !== "status" && verb !== "get-template") {
+    failAction(`${verb} does not accept --preview-user`);
   }
   return {
     verb,
     domain: options.domainValidator
       ? options.domainValidator(domain)
       : validateDomain(domain, paths.panelIdentityFile),
+    asUser,
+    accessLevel,
+    previewUser,
   };
 }
 
@@ -339,7 +375,11 @@ function maintenanceStatus(paths: MaintenanceActionPaths, domain: string): Maint
   } catch {
     // Coverage that cannot be checked is not claimed either way.
   }
-  return savedStatus(paths, domain, uncovered);
+  const globalDir = siteDir(paths, "_global");
+  return {
+    ...savedStatus(paths, domain, uncovered),
+    globalEnabled: safeRegularFile(join(globalDir, "on"), 0),
+  };
 }
 
 /** Every site's status and Nginx coverage, from one read of the panel and of the state directory. */
@@ -562,7 +602,7 @@ export async function executeMaintenanceAction(
 ): Promise<unknown> {
   requireRoot(options);
   const paths = pathsFor(options);
-  const { verb, domain } = parseAction(argv, paths, options);
+  const { verb, domain, asUser, previewUser } = parseAction(argv, paths, options);
 
   if (verb === "sites") return allStatuses(paths);
   if (verb === "enable-many" || verb === "disable-many") {
@@ -633,6 +673,23 @@ export async function executeMaintenanceAction(
     }
 
     return { ok: true, global: enabled };
+  }
+
+  if (asUser || previewUser) {
+    const targetUser = asUser || previewUser;
+    const preview = !asUser && Boolean(previewUser);
+    const check = readPanel(paths, (db) => ({
+      role: panelUserRole(db, targetUser),
+      owns: panelUserOwnsSite(db, targetUser, domain),
+    }));
+    if (!check.role) failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+    if (!check.owns) failAction(preview ? `${targetUser} does not have access to ${domain}` : "That site is not one of yours");
+    const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options.accessRootUid ?? 0);
+    const eff = effectiveAddonAccess(state, check.role, targetUser, "maintenance");
+    const required = preview ? "read" : (MAINTENANCE_WRITE_VERBS.has(verb) ? "write" : "read");
+    if (!levelSatisfies(eff.level, required)) {
+      failAction(preview ? `${targetUser} does not have Maintenance Mode access` : "access denied");
+    }
   }
 
   assertPanelSite(paths, domain);

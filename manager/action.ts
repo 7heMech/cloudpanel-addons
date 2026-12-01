@@ -27,7 +27,14 @@ import {
 } from "../lib/cloudflare/store";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
 import type { ApiFetch } from "../lib/provider-http";
-import { addonStateDir, CLI_BIN, LOCK_DIR } from "../lib/paths";
+import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB } from "../lib/paths";
+import { withPanelDb, withoutStandIns } from "../lib/panel-db";
+import { listPanelUsers, PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../lib/panel-users";
+import {
+  DELEGATABLE_ADDONS, DELEGATED_ADDON_META, effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
+  readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
+} from "../lib/delegated-access";
+import { validateDomain } from "../lib/app-http";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -45,7 +52,6 @@ import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
-import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -309,6 +315,116 @@ export interface CreateJobOptions {
   stepUp?: { paths: StepUpPaths; env: Record<string, string | undefined>; now?: number };
   /** Tests only: Cloudflare store paths and fetch override. */
   cloudflare?: { paths?: Partial<CloudflareStorePaths>; fetch?: ApiFetch };
+  /** Tests only: delegated access policy file, lock, panel database, and enabled addons override. */
+  access?: { file: string; lockFile?: string; rootUid: number; serviceGid?: number | null; panelDb?: string; enabledAddons?: readonly string[] };
+}
+
+export interface MyAccessView {
+  user: string;
+  role: string | null;
+  admin: boolean;
+  grants: Record<DelegatableAddon, AccessLevel>;
+  enabled: DelegatableAddon[];
+  tabs: string[];
+  domainOwned?: boolean;
+}
+
+export interface AccessUserRow {
+  userName: string;
+  role: string;
+  active: boolean;
+  sites: "all" | string[];
+  overrides: Partial<Record<DelegatableAddon, AccessLevel>>;
+  effective: Record<DelegatableAddon, EffectiveAccess>;
+}
+
+export interface AccessAdminView {
+  policy: AccessPolicy;
+  damaged: boolean;
+  error?: string;
+  enabled: DelegatableAddon[];
+  sites: string[];
+  users: AccessUserRow[];
+}
+
+function enabledDelegatable(override?: readonly string[]): DelegatableAddon[] {
+  const list = override ?? enabledAddonNames();
+  return DELEGATABLE_ADDONS.filter((addon) => list.includes(addon));
+}
+
+function readPanelSiteDomains(panelDb: string): string[] {
+  try {
+    return withPanelDb(panelDb, (db) => {
+      const rows = withoutStandIns(db.query<{ domain_name: string }, []>("SELECT domain_name FROM site ORDER BY domain_name ASC;").all());
+      return rows.map((row) => row.domain_name);
+    });
+  } catch {
+    return [];
+  }
+}
+
+function buildAccessAdminView(options: CreateJobOptions["access"]): AccessAdminView {
+  const state = readAccessPolicy(options?.file, options?.rootUid);
+  const panelDb = options?.panelDb ?? PANEL_DB;
+  const enabledList = enabledDelegatable(options?.enabledAddons);
+  let accounts: ReturnType<typeof listPanelUsers> = [];
+  try {
+    accounts = withPanelDb(panelDb, (db) => listPanelUsers(db));
+  } catch {
+    accounts = [];
+  }
+  const users: AccessUserRow[] = accounts.map((account) => ({
+    userName: account.userName,
+    role: account.role,
+    active: account.active,
+    sites: account.sites,
+    overrides: state.policy.users[account.userName] ?? {},
+    effective: effectiveRoleGrants(state, account.active ? account.role : null, account.userName),
+  }));
+  return {
+    policy: state.policy,
+    damaged: state.damaged,
+    ...(state.error ? { error: state.error } : {}),
+    enabled: enabledList,
+    sites: readPanelSiteDomains(panelDb),
+    users,
+  };
+}
+
+function buildMyAccessView(user: string, domain: string, options: CreateJobOptions["access"]): MyAccessView {
+  const panelDb = options?.panelDb ?? PANEL_DB;
+  const state = readAccessPolicy(options?.file, options?.rootUid);
+  const enabledList = enabledDelegatable(options?.enabledAddons);
+  let role: string | null = null;
+  let domainOwned: boolean | undefined;
+  try {
+    withPanelDb(panelDb, (db) => {
+      role = panelUserRole(db, user);
+      if (domain) domainOwned = panelUserOwnsSite(db, user, domain);
+    });
+  } catch {
+    role = null;
+    if (domain) domainOwned = false;
+  }
+  const admin = role === "ROLE_ADMIN";
+  const grants = effectiveLevelMap(state, role, user);
+  const tabs = enabledList
+    .filter((addon) => {
+      const slug = DELEGATED_ADDON_META[addon].tabSlug;
+      if (!slug) return false;
+      if (domain && domainOwned === false) return false;
+      return admin || grants[addon] !== "off";
+    })
+    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  return {
+    user,
+    role,
+    admin,
+    grants,
+    enabled: enabledList,
+    tabs,
+    ...(domain ? { domainOwned: Boolean(domainOwned) } : {}),
+  };
 }
 
 /**
@@ -519,6 +635,30 @@ export async function runManagerAction(
           { binding: env[SESSION_BINDING_ENV] ?? "", signedIn: sessionSignedIn(env), seen: Number.isSafeInteger(seen) && seen > 0 ? seen : null }, input,
           options.stepUp?.paths, options.stepUp?.now);
         return reply({ ok: true, data }, options.emitReply !== false);
+      }
+      case "my-access": {
+        const user = flags["panel-user"] ?? "";
+        if (!PANEL_USER_NAME_RE.test(user)) return failReply("missing panel user", undefined, options.emitReply !== false);
+        const rawDomain = flags.domain ?? "";
+        const domain = rawDomain ? validateDomain(rawDomain) : "";
+        if (rawDomain && !domain) return failReply("invalid domain", undefined, options.emitReply !== false);
+        return reply({ ok: true, data: buildMyAccessView(user, domain ?? "", options.access) }, options.emitReply !== false);
+      }
+      case "access-get":
+        return reply({ ok: true, data: buildAccessAdminView(options.access) }, options.emitReply !== false);
+      case "access-save": {
+        const body = await readJsonRequest(options.input, 64 * 1024);
+        const panelDb = options.access?.panelDb ?? PANEL_DB;
+        const userRoles = new Map<string, string>();
+        try {
+          withPanelDb(panelDb, (db) => {
+            const rows = db.query<{ user_name: string; role: string | null }, []>("SELECT user_name, role FROM user;").all();
+            for (const row of rows) if (row.role) userRoles.set(row.user_name, row.role);
+          });
+        } catch {}
+        const nextPolicy = parseAccessPolicy(body, { userRoles, requireAllAddons: true });
+        writeAccessPolicy(nextPolicy, options.access);
+        return reply({ ok: true, data: buildAccessAdminView(options.access) }, options.emitReply !== false);
       }
       case "usage-sharing": {
         if (flags.enabled !== undefined) {

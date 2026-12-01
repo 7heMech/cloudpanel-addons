@@ -43,3 +43,43 @@ export function panelUserRole(db: Database, userName: string): string | null {
   ).get(userName);
   return account && Number(account.status) === 1 ? account.role : null;
 }
+
+export interface PanelUserAccount {
+  userName: string;
+  role: string;
+  active: boolean;
+  /** `"all"` for active Site Managers, sorted site domains for active Users, empty for inactive accounts. */
+  sites: "all" | string[];
+}
+
+/** Non-admin CloudPanel accounts with their active status and CloudPanel site ownership. */
+export function listPanelUsers(db: Database): PanelUserAccount[] {
+  const accounts = db.query<{ id: number; user_name: string; role: string | null; status: number | null }, []>(
+    "SELECT id, user_name, role, status FROM user WHERE role != 'ROLE_ADMIN' ORDER BY user_name ASC;",
+  ).all();
+  const siteRows = db.query<{ user_id: number; domain_name: string }, []>(
+    `SELECT user_sites.user_id, site.domain_name FROM user_sites
+       JOIN site ON site.id = user_sites.site_id
+      ORDER BY site.domain_name ASC;`,
+  ).all();
+  const byUser = new Map<number, string[]>();
+  for (const row of siteRows) {
+    const list = byUser.get(row.user_id) ?? [];
+    list.push(row.domain_name);
+    byUser.set(row.user_id, list);
+  }
+  return accounts
+    .filter((row) => PANEL_USER_NAME_RE.test(row.user_name))
+    .map((row) => {
+      const role = row.role ?? "";
+      const active = Number(row.status) === 1;
+      const sites: "all" | string[] = !active
+        ? []
+        : role === "ROLE_SITE_MANAGER"
+          ? "all"
+          : role === "ROLE_USER"
+            ? (byUser.get(row.id) ?? [])
+            : [];
+      return { userName: row.user_name, role, active, sites };
+    });
+}

@@ -3,6 +3,7 @@ import { jsonResponse, policyHeaders, safeDecodePathSegment } from "./app-http";
 import { streamGatewayAction, type ActionResult, type GatewayStream } from "./gateway-client";
 import type { GatewayAddon, StreamVerb } from "./gateway-protocol";
 import { isTerminalJobState, validateJobId } from "./job-id";
+import type { DelegatableAddon } from "./delegated-access";
 import { stillAuthorized } from "./sso-auth";
 
 export { isTerminalJobState } from "./job-id";
@@ -76,8 +77,8 @@ interface JobApiRoute<J extends JobProgress> {
   /** Path with the addon's mount prefix already stripped. */
   path: string;
   method: string;
-  /** Also admit site managers when rechecking this addon's stream. */
-  siteManager?: boolean;
+  /** Also admit delegated non-admins with at least Read on this addon when rechecking the stream. */
+  addon?: DelegatableAddon;
   getJob: JobReader<J>;
   watchJob?: JobWatcher<J>;
 }
@@ -100,7 +101,7 @@ export async function jobApiRoute<J extends JobProgress>(route: JobApiRoute<J>):
     return jobEventStream({
       id,
       req: route.req,
-      siteManager: route.siteManager,
+      addon: route.addon,
       getJob: route.getJob,
       watchJob: route.watchJob,
     });
@@ -140,7 +141,7 @@ export async function jobEventStream<J extends JobProgress>(options: {
   getJob: JobReader<J>;
   watchJob?: JobWatcher<J>;
   recheckMs?: number;
-  siteManager?: boolean;
+  addon?: DelegatableAddon;
   stillAuthorized?: typeof stillAuthorized;
 }): Promise<Response> {
   const { id, req, getJob, watchJob } = options;
@@ -227,7 +228,7 @@ export async function jobEventStream<J extends JobProgress>(options: {
         if (closed || authInFlight) return;
         authInFlight = true;
         try {
-          const auth = await recheck(req, { siteManager: options.siteManager });
+          const auth = await recheck(req, { addon: options.addon });
           if (auth === false) {
             send(`event: unauthorized\ndata: ${JSON.stringify({ error: "session is no longer valid" })}\n\n`);
             finish();

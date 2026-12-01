@@ -3,7 +3,7 @@ import { AUTH_SOCKET_PATH, CLI_BIN } from "./paths";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import {
-  callerMay, webVerb, DEFAULT_GATEWAY_TIMEOUT_MS, type ActionResult,
+  callerMay, isDelegatedAccess, webVerb, DEFAULT_GATEWAY_TIMEOUT_MS, type ActionResult,
   type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
 } from "./gateway-protocol";
 
@@ -42,11 +42,14 @@ interface DuplexGatewayStream extends GatewayStream {
  * route that lets a non-administrator through cannot reach a verb that is not
  * theirs. Root checks its own part regardless.
  */
-export const gatewayCaller = new AsyncLocalStorage<{ roles: readonly string[] | null }>();
+export const gatewayCaller = new AsyncLocalStorage<{
+  roles: readonly string[] | null;
+  grants?: Partial<Record<string, "off" | "read" | "write">>;
+}>();
 
 /**
- * The CloudPanel session behind the request being answered. A `stepUp` verb
- * is sent with it, so the gateway can check that session's step-up itself.
+ * The CloudPanel session behind the request being answered. A `stepUp` or
+ * delegated verb is sent with it, so the gateway can check that session itself.
  */
 export const gatewaySession = new AsyncLocalStorage<string | null>();
 
@@ -54,7 +57,9 @@ function refusedForCaller(addon: string, verb: string): string | null {
   const caller = gatewayCaller.getStore();
   if (!caller) return null;
   const declared = webVerb(addon, verb);
-  return declared && callerMay(declared.web, caller.roles) ? null : `${addon} ${verb} is not available to this session`;
+  return declared && callerMay(declared.web, caller.roles, caller.grants?.[addon])
+    ? null
+    : `${addon} ${verb} is not available to this session`;
 }
 
 interface CommandFailure {
@@ -242,7 +247,9 @@ export async function callGatewayAction<A extends GatewayAddon>(
 
   const direct = Boolean(process.env.CLP_ADDONS_ACTION_TEST_BIN) || (process.getuid?.() === 0 && !existsSync(socketPath));
   if (direct && options.sessionId !== undefined) return { ok: false, error: "this action needs the root gateway" };
-  const sessionId = options.sessionId ?? (webVerb(addon, verb)?.stepUp ? gatewaySession.getStore() ?? undefined : undefined);
+  const declared = webVerb(addon, verb);
+  const needsSession = Boolean(declared && (declared.stepUp || isDelegatedAccess(declared.web)));
+  const sessionId = options.sessionId ?? (needsSession ? gatewaySession.getStore() ?? undefined : undefined);
 
   if (process.env.CLP_ADDONS_ACTION_TEST_BIN) {
     return runCommandDirect<never>(
@@ -372,8 +379,12 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
     }
   };
 
+  const declared = webVerb(options.addon, options.verb);
+  const needsSession = Boolean(declared && (declared.stepUp || isDelegatedAccess(declared.web)));
+  const sessionId = options.sessionId ?? (needsSession ? gatewaySession.getStore() ?? undefined : undefined);
+
   const write = (line: string) => {
-    if (closed || options.sessionId === undefined) return;
+    if (closed || declared?.stream !== "duplex" || options.sessionId === undefined) return;
     const bytes = encoder.encode(line.endsWith("\n") ? line : `${line}\n`);
     if (outboxBytes + bytes.byteLength > MAX_GATEWAY_OUTBOX_BYTES) return finish("the stream stopped taking input");
     outbox.push(bytes);
@@ -399,7 +410,7 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
     addon: options.addon,
     verb: options.verb,
     args: options.args,
-    ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
     ...(options.ticket ? { ticket: options.ticket } : {}),
   }) + "\n";
 

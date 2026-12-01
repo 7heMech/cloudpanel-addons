@@ -19,7 +19,9 @@ import { errorMessage } from "../../lib/errors";
 import { nameSlug } from "../../lib/validate";
 import { withFileLock } from "../../lib/file-lock";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
-import { PANEL_USER_NAME_RE, panelUserOwnsSite } from "../../lib/panel-users";
+import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
+import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
+import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
@@ -55,7 +57,10 @@ import { panelUserUid } from "../../lib/sso-auth";
 type DnsVerb = keyof typeof DNS_VERBS;
 
 const VERBS = Object.keys(DNS_VERBS) as DnsVerb[];
-const NO_BODY: DnsVerb[] = ["list", "panel-host-helper", "check", "provision", "site-status", "reconcile", "sync-sites", "sync-panel-host"];
+const NO_BODY: DnsVerb[] = [
+  "list", "panel-host-helper", "check", "provision", "site-status", "site-detail", "site-sync", "site-retry-ssl",
+  "reconcile", "sync-sites", "sync-panel-host",
+];
 const MAX_BODY = 256 * 1024;
 const REVIEW_LIFETIME = 15 * 60_000;
 /** How many writes the change log keeps, newest first; the page is sent the first PAGE_LOG of them. */
@@ -86,6 +91,7 @@ interface DnsPaths {
   nginxVhostDir: string;
   sslCertDir?: string;
   tempDir: string;
+  accessFile?: string;
   rootUid: number;
 }
 
@@ -226,6 +232,56 @@ export interface SiteDnsStatus {
    * the site's own users have to, or it already has a real one.
    */
   certificate: "automatic" | "manual" | "installed";
+}
+
+export interface SiteDnsRecordRow {
+  type: string;
+  name: string;
+  content: string;
+  proxied?: boolean;
+  ttl: number;
+  priority: number | null;
+  status: "ok" | "missing" | "differs" | "extra";
+  current?: string;
+}
+
+export interface VerificationTxtRecord {
+  id: string;
+  name: string;
+  content: string;
+  ttl: number;
+}
+
+export interface SiteDnsDetail {
+  domain: string;
+  siteType: string;
+  httpRole: string | null;
+  mailRole: string | null;
+  managed: boolean;
+  automatic: boolean;
+  connected: boolean;
+  zone: {
+    name: string;
+    status: string;
+    nameServers: string[];
+    provider: string;
+  } | null;
+  status: { label: string; tone: "ok" | "warn" | "bad" | "muted"; hint: string };
+  ready: boolean;
+  readyReason: string;
+  wildcard: string | null;
+  wildcardBlocked: string | null;
+  records: SiteDnsRecordRow[];
+  verificationTxt: VerificationTxtRecord[];
+  ssl: {
+    installed: boolean;
+    state: string;
+    canRetry: boolean;
+    certificateNames: string[];
+  };
+  problems: string[];
+  checkedAt: string | null;
+  liveRead: boolean;
 }
 
 export interface ProvisionReply {
@@ -1183,6 +1239,311 @@ class Action {
     return { zone: zone.name, status: zone.status, nameServers: zone.status === "active" ? [] : zone.nameServers, certificate };
   }
 
+  private siteRoleNames(policy: Policy, domain: string): { httpRole: string | null; mailRole: string | null } {
+    const assigned = policy.assignments[domain];
+    const httpRole = assigned?.http
+      ? policy.profiles.find((profile) => profile.role === "http" && profile.id === assigned.http)?.name ?? null
+      : null;
+    const mailRole = assigned?.mail
+      ? policy.profiles.find((profile) => profile.role === "mail" && profile.id === assigned.mail)?.name ?? null
+      : null;
+    return { httpRole, mailRole };
+  }
+
+  private sanitizeSiteProblems(problems: readonly string[], domain: string, zoneName: string | null, delegated: boolean): string[] {
+    if (!delegated) return [...problems];
+    const out: string[] = [];
+    const safePrefix = [domain, `www.${domain}`, `*.${domain}`];
+    const sensitive = /token|api|secret|mailcow|connection|account|settings|cloudflare|powerdns|http:|https:/i;
+    let genericAdded = false;
+    for (const problem of problems) {
+      const mentionsOwn = safePrefix.some((name) => problem.toLowerCase().includes(name))
+        || (zoneName !== null && problem.toLowerCase().includes(zoneName.toLowerCase()));
+      const safeShape = mentionsOwn && !sensitive.test(problem)
+        && /(?:delegated to other nameservers|cannot share its name|duplicate record|has (?:NS|SOA) records|not a name in the|wildcard)/i.test(problem);
+      if (safeShape) {
+        out.push(problem);
+      } else if (!genericAdded) {
+        genericAdded = true;
+        out.push("DNS configuration needs administrator review. Contact an administrator to check DNS settings.");
+      }
+    }
+    return out;
+  }
+
+  private buildSiteDetail(
+    site: PanelSite,
+    policy: Policy,
+    plan: SitePlan | undefined,
+    run: DnsRun | null,
+    delegated: boolean,
+    liveRead: boolean,
+  ): SiteDnsDetail {
+    const domain = site.domain;
+    const { httpRole, mailRole } = this.siteRoleNames(policy, domain);
+    const managed = Boolean(httpRole || mailRole);
+    const connected = policy.connections.length > 0 || (policy.powerdns?.length ?? 0) > 0;
+    const request = this.files.ssl()[domain];
+    const zoneState = run?.zoneStateFor(domain) ?? null;
+    const zoneInfo = zoneState
+      ? {
+          name: zoneState.ref.zone.name,
+          status: zoneState.ref.zone.status,
+          nameServers: zoneState.ref.zone.status === "active" ? [] : [...zoneState.ref.zone.nameServers],
+          provider: PROVIDER_LABELS[zoneState.ref.provider],
+        }
+      : plan?.zone
+        ? {
+            name: plan.zone.name,
+            status: plan.zone.status,
+            nameServers: plan.zone.status === "active" ? [] : [...plan.zone.nameServers],
+            provider: PROVIDER_LABELS[plan.zone.provider ?? "cloudflare"],
+          }
+        : null;
+
+    const problems = this.sanitizeSiteProblems(plan?.problems ?? [], domain, zoneInfo?.name ?? null, delegated);
+    const readyInfo = readiness(plan);
+    let readyReason = readyInfo.reason;
+    if (delegated && plan?.problems.length) {
+      readyReason = problems[0] ?? "DNS configuration needs administrator review";
+    }
+
+    const ownRecordName = (name: string) => {
+      const lower = name.toLowerCase();
+      return lower === domain || lower === `www.${domain}` || lower === `*.${domain}` || lower.endsWith(`.${domain}`);
+    };
+
+    const records: SiteDnsRecordRow[] = [];
+    const diff = run?.diffFor(domain);
+    const supportsProxy = zoneState?.provider.capabilities.proxy ?? false;
+    if (diff) {
+      for (const matched of diff.matched) {
+        if (!ownRecordName(matched.name)) continue;
+        records.push({
+          type: matched.type,
+          name: matched.name,
+          content: matched.content,
+          ...(supportsProxy ? { proxied: matched.proxied } : {}),
+          ttl: matched.ttl,
+          priority: matched.priority ?? null,
+          status: "ok",
+        });
+      }
+      for (const op of diff.ops) {
+        if (!ownRecordName(op.record.name)) continue;
+        records.push({
+          type: op.record.type,
+          name: op.record.name,
+          content: op.record.content,
+          ...(supportsProxy ? { proxied: op.record.proxied } : {}),
+          ttl: op.record.ttl,
+          priority: op.record.priority ?? null,
+          status: op.action === "create" ? "missing" : op.action === "update" ? "differs" : "extra",
+          ...(op.current && op.action === "update" ? { current: describeRecord(op.current, { proxy: supportsProxy }) } : {}),
+        });
+      }
+    } else if (zoneState?.state.records) {
+      for (const published of zoneState.state.records) {
+        if (!ownRecordName(published.name)) continue;
+        if (published.type === "TXT" && isSafeVerificationTxtRecord(published, domain)) continue;
+        records.push({
+          type: published.type,
+          name: published.name,
+          content: published.content,
+          ...(supportsProxy ? { proxied: published.proxied } : {}),
+          ttl: published.ttl,
+          priority: published.priority ?? null,
+          status: "ok",
+        });
+      }
+    }
+
+    const profileTxtKeys = run?.profileTxtKeys(domain) ?? new Set<string>();
+    const verificationTxt: VerificationTxtRecord[] = (zoneState?.state.records ?? [])
+      .filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys))
+      .map((entry) => ({ id: entry.id, name: entry.name, content: entry.content, ttl: entry.ttl }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.content.localeCompare(b.content));
+
+    const pendingChanges = (plan?.changes ?? []).filter((change) => change.action !== "note" && !change.waits).length;
+    const waitingChanges = (plan?.changes ?? []).filter((change) => change.waits).length;
+    const statusSummary: SiteDnsDetail["status"] = !connected
+      ? { label: "Not configured", tone: "muted", hint: "An administrator has not connected a DNS provider yet." }
+      : !managed
+        ? { label: "Not managed", tone: "muted", hint: "No HTTP or Mail DNS role is assigned to this site." }
+        : problems.length
+          ? { label: "Needs attention", tone: "bad", hint: problems[0]! }
+          : zoneInfo && zoneInfo.status !== "active"
+            ? { label: `Zone ${zoneInfo.status}`, tone: "warn", hint: "Set these nameservers at the registrar." }
+            : waitingChanges
+              ? { label: "Waiting for review", tone: "warn", hint: "Additional zone changes are waiting for an administrator." }
+              : pendingChanges
+                ? { label: `${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} pending`, tone: "warn", hint: policy.automatic ? "Run Sync DNS to apply." : "DNS is set to Ask first." }
+                : { label: "In sync", tone: "ok", hint: plan?.wildcard ? `Covered by ${plan.wildcard}` : (zoneInfo?.name ?? "") };
+
+    const sslInstalled = !site.selfSigned;
+    const sslState = sslInstalled
+      ? "Let's Encrypt or custom certificate installed"
+      : request && request.siteId === site.id && request.state
+        ? request.state
+        : "Using self-signed placeholder certificate";
+    const canRetrySsl = !sslInstalled && Boolean(httpRole) && readyInfo.ready && (plan?.certificateNames.length ?? 0) > 0;
+
+    return {
+      domain,
+      siteType: site.type,
+      httpRole,
+      mailRole,
+      managed,
+      automatic: policy.automatic,
+      connected,
+      zone: zoneInfo,
+      status: statusSummary,
+      ready: readyInfo.ready,
+      readyReason,
+      wildcard: plan?.wildcard ?? null,
+      wildcardBlocked: plan?.wildcardBlocked ?? null,
+      records,
+      verificationTxt,
+      ssl: {
+        installed: sslInstalled,
+        state: sslState,
+        canRetry: canRetrySsl,
+        certificateNames: readyInfo.ready ? [...(plan?.certificateNames ?? [])] : [],
+      },
+      problems,
+      checkedAt: this.files.status().checkedAt,
+      liveRead,
+    };
+  }
+
+  /** Site-scoped DNS view for the embedded DNS tab and SSL/TLS card. Never exposes other sites, connections, or credentials. */
+  async siteDetail(domain: string, delegated: boolean): Promise<SiteDnsDetail> {
+    const site = this.site(domain);
+    const policy = this.files.policy();
+    const connected = policy.connections.length > 0 || (policy.powerdns?.length ?? 0) > 0;
+    if (!connected) {
+      return this.buildSiteDetail(site, policy, undefined, null, delegated, false);
+    }
+    const run = this.run(policy);
+    try {
+      await run.discover(false);
+      await run.load([domain]);
+      await run.loadSiteZone(domain);
+      const plans = run.planAll([domain], true);
+      const plan = plans.find((candidate) => candidate.domain === domain);
+      return this.buildSiteDetail(site, policy, plan, run, delegated, true);
+    } catch {
+      const cached = this.files.status().plans[domain];
+      return this.buildSiteDetail(site, policy, cached, null, delegated, false);
+    }
+  }
+
+  /** Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings and other sites untouched. */
+  async siteSync(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
+    const site = this.site(domain);
+    const policy = this.files.policy();
+    const assigned = policy.assignments[domain];
+    if (!assigned?.http && !assigned?.mail) {
+      failAction("No DNS role is assigned to this site");
+    }
+    if (!policy.automatic) {
+      failAction("DNS is set to Ask first; ask an administrator to apply DNS changes");
+    }
+    const run = this.run(policy);
+    await run.discover(false);
+    await run.load([domain]);
+    await run.enforce([domain]);
+    const plans = run.planAll([domain], true);
+    await this.record(run, plans, [domain]);
+    await run.loadSiteZone(domain);
+    const plan = plans.find((candidate) => candidate.domain === domain);
+    const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
+    const notice = run.log.length
+      ? `Synced DNS for ${domain} (${run.log.length} ${run.log.length === 1 ? "change" : "changes"}).`
+      : `DNS for ${domain} is already in sync.`;
+    return { detail, notice };
+  }
+
+  /** Requests a Let's Encrypt certificate for a self-signed site once its DNS is ready. */
+  async siteRetrySsl(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
+    const site = this.site(domain);
+    if (!site.selfSigned) {
+      failAction(`${domain} already has a certificate installed`);
+    }
+    const policy = this.files.policy();
+    if (!policy.assignments[domain]?.http) {
+      failAction("An HTTP DNS role must be assigned before retrying Let's Encrypt");
+    }
+    const run = this.run(policy);
+    await run.discover(false);
+    await run.load([domain]);
+    await run.loadSiteZone(domain);
+    const plans = run.planAll([domain], true);
+    const plan = plans.find((candidate) => candidate.domain === domain);
+    const ready = readiness(plan);
+    if (!ready.ready || !plan) {
+      const sanitized = this.sanitizeSiteProblems(plan?.problems ?? [], domain, plan?.zone?.name ?? null, delegated);
+      failAction(delegated && plan?.problems.length ? sanitized[0]! : ready.reason);
+    }
+    const alternativeNames = plan.certificateNames.filter((name) => name !== domain);
+    const issue = this.options.issue ?? clpctlIssue(this.paths.clpctl);
+    const issued = await issue(domain, alternativeNames);
+    const refreshedSite = this.sites(true).find((candidate) => candidate.domain === domain) ?? site;
+    const installed = issued && !refreshedSite.selfSigned;
+    const requests = this.files.ssl();
+    requests[domain] = {
+      siteId: site.id,
+      requestedAt: this.now,
+      attempts: (requests[domain]?.attempts ?? 0) + 1,
+      nextAttemptAt: this.now,
+      state: installed ? "Certificate installed" : "Manual retry did not install a certificate",
+      done: installed,
+    };
+    this.files.saveSsl(requests);
+    if (!installed) {
+      failAction(`Let's Encrypt did not issue a certificate for ${domain}. Check that DNS has propagated and try again shortly.`);
+    }
+    const detail = this.buildSiteDetail(refreshedSite, policy, plan, run, delegated, true);
+    return { detail, notice: `Let's Encrypt certificate installed for ${domain}.` };
+  }
+
+  /** Adds a safe verification TXT record under `domain` and logs the change. */
+  async siteTxtAdd(domain: string, body: Record<string, unknown>, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
+    const site = this.site(domain);
+    const input = parseVerificationTxtInput(domain, body.name, body.content);
+    const policy = this.files.policy();
+    const run = this.run(policy);
+    await run.discover(false);
+    await run.load([domain]);
+    await run.loadSiteZone(domain);
+    const plans = run.planAll([domain], true);
+    const profileTxt = run.profileTxtKeys(domain);
+    if (profileTxt.has(`${input.name}|${input.content}`)) {
+      failAction("That TXT record is already managed by this site's DNS role");
+    }
+    await run.addVerificationTxt(domain, input, profileTxt);
+    const plan = plans.find((candidate) => candidate.domain === domain);
+    const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
+    return { detail, notice: `Added verification TXT record at ${input.name}.` };
+  }
+
+  /** Deletes one safe verification TXT record by provider id after re-checking every safety rule. */
+  async siteTxtDelete(domain: string, body: Record<string, unknown>, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
+    const site = this.site(domain);
+    const id = typeof body.id === "string" ? body.id.trim() : "";
+    if (!id || id.length > 256) failAction("Missing verification TXT record id");
+    const policy = this.files.policy();
+    const run = this.run(policy);
+    await run.discover(false);
+    await run.load([domain]);
+    await run.loadSiteZone(domain);
+    const plans = run.planAll([domain], true);
+    await run.deleteVerificationTxt(domain, id, run.profileTxtKeys(domain));
+    const plan = plans.find((candidate) => candidate.domain === domain);
+    const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
+    return { detail, notice: "Removed verification TXT record." };
+  }
+
   async retrySsl(plans: SitePlan[]): Promise<void> {
     const requests = this.files.ssl();
     if (!Object.keys(requests).length) return;
@@ -2019,27 +2380,44 @@ function bodyOf(options: DnsActionOptions): Promise<Record<string, unknown>> {
   return readJsonRequest(options.input, MAX_BODY);
 }
 
-function provisionArguments(args: string[]): { domain: string; asUser: string; ssl: boolean } {
+interface SiteVerbArguments {
+  domain: string;
+  asUser: string;
+  accessLevel: string;
+  previewUser: string;
+  ssl: boolean;
+}
+
+function provisionArguments(args: string[]): SiteVerbArguments {
   let domain = "";
   let asUser = "";
+  let accessLevel = "";
+  let previewUser = "";
   let ssl = false;
   for (const arg of args) {
     if (arg.startsWith("--domain=")) domain = hostname(arg.slice("--domain=".length), "the site");
     else if (arg.startsWith("--as-user=")) asUser = arg.slice("--as-user=".length);
+    else if (arg.startsWith("--access-level=")) accessLevel = arg.slice("--access-level=".length);
+    else if (arg.startsWith("--preview-user=")) previewUser = arg.slice("--preview-user=".length);
     else if (arg === "--ssl") ssl = true;
     else failAction(`unexpected argument '${arg}'`);
   }
   if (!domain) failAction("this needs --domain");
   if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  return { domain, asUser, ssl };
+  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
+  if (accessLevel && accessLevel !== "read" && accessLevel !== "write") failAction("invalid access level");
+  return { domain, asUser, accessLevel, previewUser, ssl };
 }
+
+const DELEGATED_SITE_VERBS = new Set<DnsVerb>(["site-detail", "site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
+const DELEGATED_WRITE_VERBS = new Set<DnsVerb>(["site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
 
 export async function executeDnsAction(argv: string[], options: DnsActionOptions = {}): Promise<unknown> {
   if ((options.processUid ?? process.getuid?.()) !== 0) failAction("DNS actions must run as root");
   const [rawVerb, ...args] = argv;
   const verb = VERBS.find((candidate) => candidate === rawVerb);
   if (!verb) failAction(`usage: clp-addons action dns {${VERBS.join("|")}}`);
-  const forSite = verb === "provision" || verb === "site-status";
+  const forSite = verb === "provision" || verb === "site-status" || DELEGATED_SITE_VERBS.has(verb);
   if (!forSite && args.length) failAction(`'${verb}' takes no arguments`);
   const paths = { ...DEFAULT_DNS_PATHS, ...options.paths };
   const provision = forSite ? provisionArguments(args) : null;
@@ -2048,11 +2426,33 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
   if (verb === "list") return action.state();
   if (verb === "panel-host-helper") return action.panelHostHelper();
 
+  const delegatedUser = provision?.asUser || (verb === "site-detail" ? provision?.previewUser ?? "" : "");
   if (provision?.asUser) {
-    const owns = withPanelDb(paths.panelDb, (db) => panelUserOwnsSite(db, provision.asUser!, provision.domain));
-    if (!owns) failAction("That site is not one of yours");
+    const check = withPanelDb(paths.panelDb, (db) => ({
+      role: panelUserRole(db, provision.asUser),
+      owns: panelUserOwnsSite(db, provision.asUser, provision.domain),
+    }));
+    if (!check.owns) failAction("That site is not one of yours");
+    if (DELEGATED_SITE_VERBS.has(verb)) {
+      const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, paths.rootUid);
+      const eff = effectiveAddonAccess(state, check.role, provision.asUser, "dns");
+      const required = DELEGATED_WRITE_VERBS.has(verb) ? "write" : "read";
+      if (!levelSatisfies(eff.level, required)) failAction("access denied");
+    }
+  } else if (verb === "site-detail" && provision?.previewUser) {
+    const check = withPanelDb(paths.panelDb, (db) => ({
+      role: panelUserRole(db, provision.previewUser),
+      owns: panelUserOwnsSite(db, provision.previewUser, provision.domain),
+    }));
+    if (!check.owns) failAction(`${provision.previewUser} does not have access to ${provision.domain}`);
+    const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, paths.rootUid);
+    const eff = effectiveAddonAccess(state, check.role, provision.previewUser, "dns");
+    if (!levelSatisfies(eff.level, "read")) failAction(`${provision.previewUser} does not have DNS access`);
   }
   if (verb === "site-status") return action.siteStatus(provision!.domain);
+  if (verb === "site-detail") {
+    return action.siteDetail(provision!.domain, Boolean(delegatedUser));
+  }
   // Every certificate CloudPanel writes wakes this, renewals included, so nothing waits for the lock unless there is work.
   if (verb === "sync-panel-host" && (!existsSync(paths.configFile) || !action.panelHostDue())) return { line: null };
 
@@ -2086,7 +2486,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
 }
 
 async function perform(
-  action: Action, verb: DnsVerb, body: Record<string, unknown>, provision: ReturnType<typeof provisionArguments> | null,
+  action: Action, verb: DnsVerb, body: Record<string, unknown>, provision: SiteVerbArguments | null,
 ): Promise<unknown> {
   switch (verb) {
     case "check":
@@ -2105,6 +2505,18 @@ async function perform(
     case "provision":
       action.cause = "New site";
       return action.provision(provision!.domain, provision!.ssl, provision!.asUser);
+    case "site-sync":
+      action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Site sync";
+      return action.siteSync(provision!.domain, Boolean(provision!.asUser));
+    case "site-retry-ssl":
+      action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Retry SSL";
+      return action.siteRetrySsl(provision!.domain, Boolean(provision!.asUser));
+    case "site-txt-add":
+      action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Verification TXT";
+      return action.siteTxtAdd(provision!.domain, body, Boolean(provision!.asUser));
+    case "site-txt-delete":
+      action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Verification TXT";
+      return action.siteTxtDelete(provision!.domain, body, Boolean(provision!.asUser));
     case "confirm":
       return action.confirm(body.token);
     case "save-connection":

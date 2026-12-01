@@ -26,6 +26,8 @@ import {
   runStdoutAsDiagnostic, setJobStep, startJobTranscript, watchJob, type JobTranscript, type PruneJobsResult,
 } from "../../lib/job-store";
 import { INSTATIC_VERBS } from "./verbs";
+import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "../../lib/panel-users";
+import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { ensureMailBridge, ensureMailNetwork, MAIL_HOST, MAIL_NETWORK, seedRelayConnector } from "./mail-bridge";
 
 const REGISTRY_IMAGE = "ghcr.io/corebunch/instatic";
@@ -66,6 +68,7 @@ export interface InstaticActionPaths {
   panelIdentityFile: string;
   homeDir: string;
   systemdDir: string;
+  accessFile?: string;
 }
 
 export const DEFAULT_INSTATIC_ACTION_PATHS: InstaticActionPaths = {
@@ -93,10 +96,18 @@ interface ParsedInstaticAction {
   job: string;
   isAsync: boolean;
   fromBackup?: boolean;
+  asUser: string;
+  accessLevel: "" | "read" | "write";
 }
 
 interface InstaticActionOptions {
   paths?: Partial<InstaticActionPaths>;
+  /** Test-only process identity override; CLI and gateway callers omit it. */
+  rootUid?: number;
+  /** Test-only owner uid override for access.json verification; production always uses 0. */
+  accessRootUid?: number;
+  /** Test-only validator override for fixtures that cannot own a root-owned identity file. */
+  domainValidator?: (value: string) => string;
 }
 
 interface SiteProxyCheck {
@@ -113,8 +124,8 @@ function pathsFor(options?: InstaticActionOptions): InstaticActionPaths {
   return { ...DEFAULT_INSTATIC_ACTION_PATHS, ...options?.paths };
 }
 
-function requireRoot(): void {
-  if (process.getuid?.() !== 0) failAction("instatic actions must run as root");
+function requireRoot(options?: InstaticActionOptions): void {
+  if ((options?.rootUid ?? process.getuid?.()) !== 0) failAction("instatic actions must run as root");
 }
 
 function validateJobId(id: string): string {
@@ -155,8 +166,9 @@ function setStep(dir: string, step: string): void {
   setJobStep("instatic", dir, step);
 }
 
-function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstaticAction {
-  argv = argv.flatMap((arg) => /^--(?:domain|port|tag|confirm|tls|job)=/.test(arg)
+function parseAction(argv: string[], paths: InstaticActionPaths, options?: InstaticActionOptions): ParsedInstaticAction {
+  const checkDomain = (value: string) => (options?.domainValidator ? options.domainValidator(value) : validateDomain(value, paths.panelIdentityFile));
+  argv = argv.flatMap((arg) => /^--(?:domain|port|tag|confirm|tls|job|as-user|access-level)=/.test(arg)
     ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg]);
   if (argv.length === 0) {
     failAction("usage: clp-addons action instatic {list|create|update|recreate|start|stop|restart|delete|snapshot|backup|status|logs|job|watch-job|jobs|prune|run} [options]");
@@ -171,6 +183,8 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
   let job = "";
   let isAsync = false;
   let fromBackup = false;
+  let asUser = "";
+  let accessLevel: "" | "read" | "write" = "";
 
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
@@ -178,7 +192,10 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
       fromBackup = true;
     } else if (flag === "--async") {
       isAsync = true;
-    } else if (flag === "--domain" || flag === "--port" || flag === "--tag" || flag === "--confirm" || flag === "--tls" || flag === "--job") {
+    } else if (
+      flag === "--domain" || flag === "--port" || flag === "--tag" || flag === "--confirm"
+      || flag === "--tls" || flag === "--job" || flag === "--as-user" || flag === "--access-level"
+    ) {
       if (i + 1 >= argv.length) failAction(`${flag} needs a value`);
       const value = argv[++i]!;
       if (flag === "--domain") domain = value;
@@ -186,11 +203,17 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
       else if (flag === "--tag") tag = value;
       else if (flag === "--confirm") confirm = value;
       else if (flag === "--job") job = value;
-      else tls = value;
+      else if (flag === "--as-user") asUser = value;
+      else if (flag === "--access-level") {
+        if (value !== "read" && value !== "write") failAction("invalid access level");
+        accessLevel = value;
+      } else tls = value;
     } else {
       failAction(`unknown argument: '${flag}'`);
     }
   }
+  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
+  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
 
   let normalizedDomain = domain;
   if (fromBackup && verb !== "recreate") failAction("--from-backup is only valid with recreate");
@@ -200,7 +223,7 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
     case "prune":
       break;
     case "backup":
-      if (domain) normalizedDomain = validateDomain(domain, paths.panelIdentityFile);
+      if (domain) normalizedDomain = checkDomain(domain);
       break;
     case "job":
     case "watch-job":
@@ -209,13 +232,13 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
       validateJobId(job);
       break;
     case "create":
-      normalizedDomain = validateDomain(domain, paths.panelIdentityFile);
+      normalizedDomain = checkDomain(domain);
       validatePort(port);
       validateTag(tag);
       validateFlag(tls, "tls");
       break;
     case "update":
-      normalizedDomain = validateDomain(domain, paths.panelIdentityFile);
+      normalizedDomain = checkDomain(domain);
       validateTag(tag);
       break;
     case "start":
@@ -225,10 +248,10 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
     case "snapshot":
     case "status":
     case "logs":
-      normalizedDomain = validateDomain(domain, paths.panelIdentityFile);
+      normalizedDomain = checkDomain(domain);
       break;
     case "delete":
-      normalizedDomain = validateDomain(domain, paths.panelIdentityFile);
+      normalizedDomain = checkDomain(domain);
       break;
     default:
       failAction(`unknown verb: '${verb}'`);
@@ -262,7 +285,10 @@ function parseAction(argv: string[], paths: InstaticActionPaths): ParsedInstatic
   }
 
   if (verb === "backup" && (isAsync || tls !== "no")) failAction("backup takes only --domain");
-  return { verb: verb as InstaticVerb, domain: normalizedDomain, port, tag, confirm, tls, job, isAsync, fromBackup };
+  if (asUser && (verb === "run" || verb === "prune" || verb === "backup")) {
+    failAction(`${verb} does not accept --as-user`);
+  }
+  return { verb: verb as InstaticVerb, domain: normalizedDomain, port, tag, confirm, tls, job, isAsync, fromBackup, asUser, accessLevel };
 }
 
 function containerName(domain: string): string {
@@ -1183,7 +1209,7 @@ async function runUpdateJob(jDir: string, paths: InstaticActionPaths): Promise<v
   markJobRunning(jDir);
   try {
     await replaceInstance(
-      { verb: "update", domain, port: "", tag, confirm: "", tls: "no", job: "", isAsync: false },
+      { verb: "update", domain, port: "", tag, confirm: "", tls: "no", job: "", isAsync: false, asUser: "", accessLevel: "" },
       paths,
       (text) => setStep(jDir, text),
     );
@@ -1488,7 +1514,7 @@ function cmdStatus(action: ParsedInstaticAction): void {
   emitActionOk({ domain, container: name, state: containerState(name) });
 }
 
-function cmdList(paths: InstaticActionPaths): void {
+function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all"): void {
   const panel = panelSiteDomains(paths);
   const instances: Array<Record<string, unknown>> = [];
   let entries: string[] = [];
@@ -1506,6 +1532,7 @@ function cmdList(paths: InstaticActionPaths): void {
     if (!isRegularFile(meta)) continue;
     const domain = readMeta("domain", meta);
     if (!domain) continue;
+    if (owned !== "all" && !owned.has(domain.toLowerCase())) continue;
     const portText = readMeta("port", meta);
     const port = /^\d+$/.test(portText) ? Number(portText) : 0;
     instances.push({
@@ -1663,9 +1690,51 @@ function cmdPrune(paths: InstaticActionPaths): void {
   emitActionOk(pruneInstaticJobs({ paths }));
 }
 
-async function dispatch(action: ParsedInstaticAction, paths: InstaticActionPaths): Promise<void> {
+const INSTATIC_WRITE_VERBS = new Set<InstaticVerb>([
+  "create", "update", "delete", "start", "stop", "restart", "recreate", "snapshot",
+]);
+
+function authorizeInstaticAction(
+  action: ParsedInstaticAction,
+  paths: InstaticActionPaths,
+  options?: InstaticActionOptions,
+): "all" | Set<string> {
+  if (!action.asUser) return "all";
+  let account: { role: string | null; owned: "all" | Set<string> | null };
+  try {
+    account = withPanelDb(paths.panelDb, (db) => ({
+      role: panelUserRole(db, action.asUser),
+      owned: panelUserSites(db, action.asUser),
+    }));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!account.role || account.owned === null) failAction("access denied");
+  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
+  const eff = effectiveAddonAccess(state, account.role, action.asUser, "instatic");
+  const required = INSTATIC_WRITE_VERBS.has(action.verb) ? "write" : "read";
+  if (!levelSatisfies(eff.level, required)) failAction("access denied");
+  if (action.verb === "create" && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
+    failAction("creating new Instatic sites requires Site Manager or Administrator");
+  }
+  const owns = (domain: string): boolean => account.owned === "all" || account.owned!.has(domain.toLowerCase());
+  if (action.domain && action.verb !== "create" && !owns(action.domain)) {
+    failAction("That site is not one of yours");
+  }
+  if (action.verb === "job" || action.verb === "watch-job") {
+    const jobDomain = jobGet(requireJobDir(paths.jobsDir, action.job), "domain");
+    if (!jobDomain || !owns(jobDomain)) failAction("That site is not one of yours");
+  }
+  return account.owned;
+}
+
+async function dispatch(
+  action: ParsedInstaticAction,
+  paths: InstaticActionPaths,
+  owned: "all" | Set<string>,
+): Promise<void> {
   switch (action.verb) {
-    case "list": cmdList(paths); return;
+    case "list": cmdList(paths, owned); return;
     case "create": await cmdCreate(action, paths); return;
     case "update": await cmdUpdate(action, paths); return;
     case "start":
@@ -1679,7 +1748,13 @@ async function dispatch(action: ParsedInstaticAction, paths: InstaticActionPaths
     case "logs": cmdLogs(action); return;
     case "job": emitJob(paths.jobsDir, action.job, jobJson); return;
     case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson); return;
-    case "jobs": emitActionOk({ jobs: jobViews(paths.jobsDir, jobJson) }); return;
+    case "jobs": {
+      const all = jobViews(paths.jobsDir, jobJson);
+      emitActionOk({
+        jobs: owned === "all" ? all : all.filter((entry) => owned.has(entry.domain.toLowerCase())),
+      });
+      return;
+    }
     case "prune": cmdPrune(paths); return;
     case "run": await cmdRun(action, paths); return;
   }
@@ -1690,20 +1765,21 @@ export function validateInstaticDomain(value: string, identityPath = PANEL_IDENT
 }
 
 export function parseInstaticAction(argv: string[], options?: InstaticActionOptions): ParsedInstaticAction {
-  return parseAction(argv, pathsFor(options));
+  return parseAction(argv, pathsFor(options), options);
 }
 
 export async function runInstaticAction(argv: string[], options?: InstaticActionOptions): Promise<number> {
   try {
-    requireRoot();
+    requireRoot(options);
     const paths = pathsFor(options);
-    const action = parseAction(argv, paths);
+    const action = parseAction(argv, paths, options);
     mkdirSync(paths.dataBaseDir, { recursive: true });
+    const owned = authorizeInstaticAction(action, paths, options);
 
     // `job` and `watch-job` read a log the running job is still appending to,
     // so they never take the job lock `run` holds for the whole creation.
     if (action.verb === "list" || action.verb === "jobs" || action.verb === "job" || action.verb === "watch-job" || action.verb === "prune" || action.verb === "backup") {
-      await dispatch(action, paths);
+      await dispatch(action, paths, owned);
     } else if (action.verb === "run") {
       const lock = join(paths.lockDir, `job-${action.job}.lock`);
       await withFileLock(lock, 300, `job ${action.job} is already active`, async () => {
@@ -1712,11 +1788,11 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
         // The job lock prevents duplicate runners; the domain lock also
         // serializes its initial backup with update, restore and deletion.
         await withFileLock(join(paths.lockDir, `${domain}.lock`), 300,
-          `another operation is already running for ${domain}`, () => dispatch(action, paths));
+          `another operation is already running for ${domain}`, () => dispatch(action, paths, owned));
       });
     } else {
       const lock = join(paths.lockDir, `${action.domain}.lock`);
-      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths));
+      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths, owned));
     }
     return 0;
   } catch (error) {

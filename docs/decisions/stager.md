@@ -64,7 +64,25 @@ under the source's domain, without a leading `www.`; `expandTarget` in
 
 Staging is a tab on CloudPanel's own site page, beside Maintenance, on the site
 types Clone works on (PHP, static and reverse proxy); the injected Twig and
-`lib/site-context` apply the same condition. It shows the one site's two ends of
+`lib/site-context` apply the same condition. The addon declares
+`delegatable: true` (defaulting to `Off`), restricted strictly to
+`ROLE_SITE_MANAGER` and `ROLE_ADMIN`: `ROLE_USER` cannot be granted Stager
+access in `manager/access.json`, is refused by the root gateway, root actions,
+and HTTP handler, and never receives Stager's injected Twig tab or Clone row
+action.
+
+- The fleet list (`/addons/stager/` without `?domain=`) is strictly
+  administrator-only.
+- For a Site Manager granted **`Read`**, the site Staging tab and job views
+  show clone/promote status and logs with generated database and Instatic
+  passwords redacted in `job.result` by the root action (and in admin previews),
+  without clone or promote controls.
+- For a Site Manager granted **`Site Write`**, the site Staging tab, Clone row
+  action, `/new`, and `/promote` allow cloning and promoting sites (when
+  Instatic is not granted to that Site Manager, `/new` skips loading Instatic
+  backends).
+
+It shows the one site's two ends of
 a clone -- whether it is itself a staging copy with a live site to go back to,
 which comes first, and what has been staged from it -- rather than the
 fleet list at `/addons/stager/`, which is the wrong altitude for a page reached

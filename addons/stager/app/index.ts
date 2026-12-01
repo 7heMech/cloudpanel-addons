@@ -12,6 +12,7 @@ import { getNextAvailablePort, type SanitizedSite } from "../../../lib/snapshot-
 import { instaticService } from "../../instatic/app/service";
 import { jobApiRoute } from "../../../lib/job-stream";
 import { embedLandingUrl } from "../../../lib/shadow-embed";
+import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy, visibleAddonTabSlugs } from "../../../lib/delegated-access";
 
 /**
  * A clone may reserve a port while the panel-data request runs. A failed clone
@@ -52,9 +53,12 @@ export async function handle(
   path: string,
   updateNotice?: { current: string; latest: string } | null,
   _server?: unknown,
+  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
 ): Promise<Response> {
   const url = new URL(req.url);
   const method = req.method;
+  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
+  const siteManager = Boolean(auth?.roles.includes("ROLE_SITE_MANAGER"));
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS). It
   // reports nothing about any site.
@@ -62,11 +66,20 @@ export async function handle(
     return jsonResponse({ ok: true, service: "stager-manager" });
   }
 
+  // Stager creates CloudPanel sites, so CloudPanel Users may never reach it.
+  if (!admin && !siteManager) {
+    return jsonResponse({ ok: false, error: "Stager is only available to Site Managers and Administrators" }, 403);
+  }
+  const canWrite = admin || auth?.accessLevel === "write";
+  const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
+  const tabs = slugs ? { addonSlugs: slugs } : {};
+
   if (method === "GET" && path === "/") {
     const csrf = newCsrfToken();
     // A site-scoped page belongs to the panel's site page, where the injected
     // loader pulls it in; ?embed=0 keeps the standalone page.
     const selected = url.searchParams.get("domain");
+    if (!selected && !admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
     if (selected && url.searchParams.get("embed") !== "0") {
       const target = validateExactDomain(selected);
       if (target) {
@@ -76,7 +89,7 @@ export async function handle(
     if (selected) {
       const domain = validateExactDomain(selected);
       if (!domain) {
-        return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), updateNotice), { status: 400, csrf });
+        return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), updateNotice, undefined, admin), { status: 400, csrf });
       }
       try {
         const [page, snapshot] = await Promise.all([
@@ -87,16 +100,17 @@ export async function handle(
           layout(
             `Staging — ${domain}`,
             siteStagingView(page.context.domain, page.jobs, page.clonable,
-              snapshot?.ageSeconds ?? Infinity, snapshot?.snap.sites ?? [], snapshot?.snap.updatedAt ?? ""),
+              snapshot?.ageSeconds ?? Infinity, snapshot?.snap.sites ?? [], snapshot?.snap.updatedAt ?? "", { canWrite }),
             updateNotice,
-            page.context,
+            { ...page.context, ...tabs },
+            admin,
           ),
           { csrf },
         );
       } catch (err) {
         const message = errorMessage(err);
-        const status = /not found/i.test(message) ? 404 : 500;
-        return htmlResponse(layout("Staging", errorBlock(err), updateNotice), { status, csrf });
+        const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
+        return htmlResponse(layout("Staging", errorBlock(err), updateNotice, undefined, admin), { status, csrf });
       }
     }
     try {
@@ -114,12 +128,14 @@ export async function handle(
         layout(
           "Staging clones",
           jobsView(await stagerService.listJobs(), snapshotAge, panelSites, snapshotTakenAt),
-          updateNotice
+          updateNotice,
+          undefined,
+          admin,
         ),
         { csrf }
       );
     } catch (err) {
-      return htmlResponse(layout("Error", errorBlock(err), updateNotice), { status: 500, csrf });
+      return htmlResponse(layout("Error", errorBlock(err), updateNotice, undefined, admin), { status: 500, csrf });
     }
   }
 
@@ -137,13 +153,14 @@ export async function handle(
         fragment(
           `Staging — ${domain}`,
           siteStagingView(page.context.domain, page.jobs, page.clonable,
-            snapshot?.ageSeconds ?? Infinity, snapshot?.snap.sites ?? [], snapshot?.snap.updatedAt ?? ""),
+            snapshot?.ageSeconds ?? Infinity, snapshot?.snap.sites ?? [], snapshot?.snap.updatedAt ?? "", { canWrite }),
         ),
         { csrf },
       );
     } catch (err) {
       const message = errorMessage(err);
-      return jsonResponse({ ok: false, error: message }, /not found/i.test(message) ? 404 : 500);
+      const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
+      return jsonResponse({ ok: false, error: message }, status);
     }
   }
 
@@ -151,17 +168,23 @@ export async function handle(
   // action looks it up in the panel's own site table.
   if (method === "GET" && path === "/new") {
     const csrf = newCsrfToken();
+    if (!canWrite) {
+      return htmlResponse(
+        layout("Access denied", errorBlock("Creating a staging site requires Site Write access to Stager."), updateNotice, undefined, admin),
+        { status: 403, csrf },
+      );
+    }
     try {
       const raw = url.searchParams.get("source");
       if (!raw) {
-        return htmlResponse(layout("New staging site", newCloneView(null, await stagerService.listSites()), updateNotice), { csrf });
+        return htmlResponse(layout("New staging site", newCloneView(null, await stagerService.listSites()), updateNotice, undefined, admin), { csrf });
       }
       const source = validateExactDomain(raw.toLowerCase());
       if (!source) {
         return htmlResponse(
           layout("New staging site",
             newCloneView(null, await stagerService.listSites(), "That is not a valid hostname."),
-            updateNotice),
+            updateNotice, undefined, admin),
           { status: 400, csrf }
         );
       }
@@ -172,13 +195,13 @@ export async function handle(
       if (!summary) {
         const detail = await stagerService.describe(source);
         return htmlResponse(
-          layout("New staging site", newCloneView(null, sites, detail.error ?? `Cannot clone ${source}.`), updateNotice),
+          layout("New staging site", newCloneView(null, sites, detail.error ?? `Cannot clone ${source}.`), updateNotice, undefined, admin),
           { status: 400, csrf }
         );
       }
-      return htmlResponse(layout(`Clone ${source}`, newCloneView(summary, []), updateNotice), { csrf });
+      return htmlResponse(layout(`Clone ${source}`, newCloneView(summary, []), updateNotice, undefined, admin), { csrf });
     } catch (err) {
-      return htmlResponse(layout("Error", errorBlock(err), updateNotice), { status: 500, csrf });
+      return htmlResponse(layout("Error", errorBlock(err), updateNotice, undefined, admin), { status: 500, csrf });
     }
   }
 
@@ -187,13 +210,13 @@ export async function handle(
     const csrf = newCsrfToken();
     const decoded = safeDecodePathSegment(jobPage[1]!);
     if (decoded === null) {
-      return htmlResponse(layout("Bad request", errorBlock("That address is not a valid job link."), updateNotice), { status: 400, csrf });
+      return htmlResponse(layout("Bad request", errorBlock("That address is not a valid job link."), updateNotice, undefined, admin), { status: 400, csrf });
     }
     const id = validateJobId(decoded);
-    if (!id) return htmlResponse(layout("Not found", errorBlock("No such job."), updateNotice), { status: 404, csrf });
+    if (!id) return htmlResponse(layout("Not found", errorBlock("No such job."), updateNotice, undefined, admin), { status: 404, csrf });
     const res = await stagerService.getJob(id);
     if (!res.ok || !res.data) {
-      return htmlResponse(layout("Not found", errorBlock(res.error ?? "No such job."), updateNotice), { status: 404, csrf });
+      return htmlResponse(layout("Not found", errorBlock(res.error ?? "No such job."), updateNotice, undefined, admin), { status: 404, csrf });
     }
     let panelSites: SanitizedSite[] = [];
     let snapshotAge = Infinity;
@@ -207,8 +230,10 @@ export async function handle(
     return htmlResponse(
       layout(
         res.data.job.kind === "promote" ? `Promote onto ${res.data.job.target}` : `Clone into ${res.data.job.target}`,
-        jobView(res.data.job, res.data.log, snapshotAge, panelSites, snapshotTakenAt),
-        updateNotice
+        jobView(res.data.job, res.data.log, snapshotAge, panelSites, snapshotTakenAt, { canWrite, admin }),
+        updateNotice,
+        undefined,
+        admin,
       ),
       { csrf }
     );
@@ -218,20 +243,26 @@ export async function handle(
   // promote can only put a staging site back onto the site it was cloned from.
   if (method === "GET" && path === "/promote") {
     const csrf = newCsrfToken();
+    if (!canWrite) {
+      return htmlResponse(
+        layout("Access denied", errorBlock("Promoting a staging site requires Site Write access to Stager."), updateNotice, undefined, admin),
+        { status: 403, csrf },
+      );
+    }
     try {
       const id = validateJobId(url.searchParams.get("job") ?? "");
       if (!id) return redirectResponse(`${mountPath("stager")}/`);
       const res = await stagerService.getJob(id);
       if (!res.ok || !res.data) {
-        return htmlResponse(layout("Not found", errorBlock(res.error ?? "No such job."), updateNotice), { status: 404, csrf });
+        return htmlResponse(layout("Not found", errorBlock(res.error ?? "No such job."), updateNotice, undefined, admin), { status: 404, csrf });
       }
       const problem = promoteBlocked(res.data.job);
       if (problem) {
-        return htmlResponse(layout("Promote to live", promoteView(res.data.job, problem), updateNotice), { status: 400, csrf });
+        return htmlResponse(layout("Promote to live", promoteView(res.data.job, problem), updateNotice, undefined, admin), { status: 400, csrf });
       }
-      return htmlResponse(layout(`Promote ${res.data.job.target}`, promoteView(res.data.job), updateNotice), { csrf });
+      return htmlResponse(layout(`Promote ${res.data.job.target}`, promoteView(res.data.job), updateNotice, undefined, admin), { csrf });
     } catch (err) {
-      return htmlResponse(layout("Error", errorBlock(err), updateNotice), { status: 500, csrf });
+      return htmlResponse(layout("Error", errorBlock(err), updateNotice, undefined, admin), { status: 500, csrf });
     }
   }
 
@@ -243,12 +274,14 @@ export async function handle(
     req,
     path,
     method,
+    addon: "stager",
     getJob: (jobId) => stagerService.getJob(jobId),
     watchJob: (jobId, handlers) => stagerService.watchJob(jobId, handlers),
   });
   if (jobApi) return jobApi;
 
   if (method === "POST" && path === "/api/promotions") {
+    if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
     try {
       return await postPromote(req);
     } catch (err) {
@@ -259,8 +292,11 @@ export async function handle(
   }
 
   if (method === "POST" && path === "/api/clones") {
+    if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
     try {
-      return await postClone(req);
+      const canReadInstatic = admin
+        || effectiveAddonAccess(readAccessPolicy(), primaryDelegatedRole(auth?.roles), auth?.user ?? "", "instatic").level !== "off";
+      return await postClone(req, canReadInstatic);
     } catch (err) {
       const msg = errorMessage(err);
       console.error("[stager] clone request failed:", msg);
@@ -271,7 +307,7 @@ export async function handle(
   return jsonResponse({ ok: false, error: "not found" }, 404);
 }
 
-async function postClone(req: Request): Promise<Response> {
+async function postClone(req: Request, canReadInstatic = true): Promise<Response> {
   const blocked = guardMutation(req);
   if (blocked) return blocked;
 
@@ -325,7 +361,7 @@ async function postClone(req: Request): Promise<Response> {
     // in use.
     const [jobs, instances, { snap: snapshot }] = await Promise.all([
       stagerService.listJobsOrThrow(),
-      instaticService.listInstancesOrThrow(),
+      canReadInstatic ? instaticService.listInstancesOrThrow() : Promise.resolve([]),
       stagerService.snapshot(),
     ]);
     instatic = {

@@ -11,7 +11,8 @@ containment boundary for a compromised manager.
 Most gateway actions rely on the manager's authentication and caller context.
 The root action validates the supplied arguments and any named user's site
 access, but the gateway does not independently require that user's session for
-every action. Terminal, the own-account verbs and a request that needs
+administrator-only actions. Terminal, the own-account verbs, the delegated site
+verbs (`delegated-read` and `delegated-write`), and requests that need
 [step-up](#step-up) do require a session, which the gateway checks itself. The executable check identifies an
 allowed program; it cannot establish that the process has not been compromised.
 
@@ -60,16 +61,63 @@ gets a fixed `PATH` and nothing else from the gateway's environment, and the
 site user's process never inherits the gateway's stderr. See
 [Terminal](terminal.md).
 
-The one-shot actions declared `own-account` -- Security Keys' `keys`,
+The one-shot actions declared `own-account` (Security Keys' `keys`,
 `register-options`, `register` and `remove`, WordPress Tools'
 `my-new-site-defaults` and `save-my-new-site-defaults`, and the manager's
-`step-up-options` and `step-up-verify` -- are checked the same
+`my-access`, `step-up-options` and `step-up-verify`) are checked the same
 way for any active account rather than an administrator: the request carries the session
 id, the gateway appends the `--panel-user` it found, a manager that names one is
 refused, and every other action refuses a session id instead of ignoring it.
 These verbs have no direct-spawn fallback in the client. See
 [Security Keys](security-keys.md) and
 [WordPress Tools](wp-tools.md#defaults).
+
+### Delegated site-scoped access
+
+Administrators can delegate per-site access to five site addons (`dns`, `git`,
+`maintenance`, `instatic`, and `stager`) for CloudPanel Site Managers
+(`ROLE_SITE_MANAGER`) and Users (`ROLE_USER`), each set to `Off`, `Read`, or
+`Site Write`. Server-wide addons (System Tweaks, Firewall, Resource Limits,
+SMTP Relay, Terminal, Manager), Redirects, Panel Tweaks, Security Keys, WP
+Tools administration, shared DNS profiles, API credentials, whole-zone
+Cloudflare or WAF settings, DNS-only domains, and the panel hostname remain
+strictly administrator-only and cannot be stored in the delegated policy.
+Stager is restricted to Site Managers; CloudPanel Users cannot be granted
+Stager access in policy, at the gateway, in actions, or in UI templates.
+
+Policy lives in `/var/lib/clp-addons/manager/access.json`, written atomically
+by root under a file lock at mode `0640 root:clp-addons` (so the manager can
+gate HTTP requests without spawning root while panel usernames stay unreadable
+to site accounts). `lib/delegated-access.ts` opens the file through one
+descriptor without following links and checks owner, mode, and parent
+directory trust. Only a missing file falls back to the backwards-compatible
+defaults (`git` and `instatic` at `Site Write` for `ROLE_SITE_MANAGER`, and
+`Off` for everything else). Any symlink, untrusted owner or mode, writable
+parent directory, or invalid JSON or schema fails closed to `Off` for every
+non-administrator. Per-user overrides can raise or lower a user's role default,
+including setting `Off`.
+
+Verbs reachable by delegated non-administrators declare `delegated-read` or
+`delegated-write` in their `verbs.ts` table. For both one-shot and streaming
+requests, the gateway verifies the live `cloudpanel` session and database role,
+reads `access.json` itself, rejects any caller-supplied `--as-user` or
+`--access-level`, and refuses `--preview-user` for non-administrators or on
+write verbs. For non-administrators, the gateway checks the user's effective
+grant for the addon and appends `--as-user=<user>` and
+`--access-level=<level>` itself. Every root action rechecks `access.json`,
+verifies site ownership in CloudPanel's database via `panelUserOwnsSite` or
+`panelUserSites`, redacts secrets on `Read` and preview (Git push webhook
+tokens and Stager generated database/Instatic passwords), and enforces
+addon-specific boundaries (such as refusing `instatic create` for `ROLE_USER`
+and refusing non-CloudPanel sites, DNS-only domains, and the panel hostname on
+DNS site actions). One-way delegated streams (`watch-job`) recheck both the
+live session and the user's grant in `access.json` every 15 seconds and stop
+the worker if access is revoked.
+
+Administrators can verify effective access on `/addons/access` and open a
+server-rendered read-only preview at `/addons/access/preview` (`--preview-user`
+on `delegated-read` verbs only, with mutation scripts omitted and controls
+disabled).
 
 Maintenance actions also require the normalized domain to exist in
 CloudPanel's site database. The public maintenance directories allow traversal
@@ -357,20 +405,25 @@ prefix or a pattern, so a route cannot join them by being named something simila
 
 The manager also holds such a request to the verbs declared for its caller.
 Each verb declares who may ask for it from the web: `admin`, `site-manager`,
-`panel-user` (any signed-in account, which the route names to root with
-`--as-user`), `own-account` or `pre-gate`. A request that passed the gate as a
-non-administrator, or a route answered ahead of the gate, runs with its caller
-recorded, and the gateway client refuses any verb above it before the socket is
-reached. Root's own checks do not depend on this one.
+`delegated-read`, `delegated-write`, `panel-user` (any signed-in account, which
+the route names to root with `--as-user`), `own-account` or `pre-gate`. A
+request that passed the gate as a non-administrator, or a route answered ahead
+of the gate, runs with its caller and effective delegated grants recorded, and
+the gateway client refuses any verb above them before the socket is reached.
+Root's own checks do not depend on this one.
 
-An addon may also declare `siteManager` in its catalog definition, which admits
-a `ROLE_SITE_MANAGER` session to that addon's whole mount rather than to a named
-route. Git Deploy and Instatic declare it. CloudPanel does not narrow that
-role's site list, so their pages are already the sites it manages. Git commands
-run as the site's own user; Instatic provisions and manages containers from a
-fixed registry image through validated site actions. The declaration is read
-at the gate, so addons without it and the manager's own pages remain
-administrator-only, and `ROLE_USER` is admitted by the route list alone.
+An addon may also declare `delegatable: true` in its catalog definition, which
+lets the gate admit a signed-in `ROLE_SITE_MANAGER` or `ROLE_USER` to that
+addon's mount only when `manager/access.json` grants that account `Read` or
+`Site Write` for that addon. DNS, Git Deploy, Maintenance Mode, Instatic CMS,
+and Stager declare it (with Stager hard-restricted to `ROLE_SITE_MANAGER`).
+Each addon's HTTP handler keeps fleet overviews, global settings, and mutations
+beyond the caller's grant strictly refused, while root actions enforce
+site ownership and policy independently. All other addons and the manager's own
+pages (including `/addons/access` and `/addons/access/preview`) remain strictly
+administrator-only, apart from `GET /addons/api/my-access` (used by injected
+site-tab scripts to reveal only the tabs the signed-in account is granted on
+that site) and the named `selfScopedRoutes`.
 
 One route ahead of it takes a different credential. A `POST` to
 `/addons/git/hook/<domain>/<token>` is a push-to-deploy delivery, and the token
@@ -413,9 +466,11 @@ from the rest of the panel. It still applies to everything behind the gate.
 
 A response can outlive the request that authorized it. The job event stream
 rechecks the session every 15 seconds and closes when the account loses access.
-Git Deploy and Instatic also accept an active site manager during that recheck;
-other job streams and Terminal require an administrator. A Stager clone's job
-record carries the database and Instatic passwords it generated.
+Delegated addon job streams (`git`, `instatic`, `stager`) recheck the live
+session, role, and `manager/access.json` grant in both the manager and the root
+gateway every 15 seconds; other job streams and Terminal require an
+administrator. A Stager clone's job record carries the database and Instatic
+passwords it generated, which root redacts on `Read` and preview responses.
 
 State-changing HTTP requests also require the expected origin and a CSRF token.
 The token cookie is scoped to the whole panel rather than to `/addons`, because

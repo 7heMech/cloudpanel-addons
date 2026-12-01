@@ -140,19 +140,32 @@ selections and named disclosures survive repainting.
 
 ## Who reaches it
 
-Administrators, and CloudPanel's site managers. The addon declares
-`siteManager` in its catalog definition and the manager's gate admits that role
-to the whole mount, because CloudPanel does not narrow a site manager's site
-list -- the fleet page is already the fleet that role manages. Nothing here is
-scoped per caller as a result, and `ROLE_USER` stays behind the blanket gate:
-scoping every verb to one account's sites is work this addon has not done.
+Administrators always reach both the fleet overview (`/addons/git/`) and every
+site's Git tab. The addon declares `delegatable: true` so administrators can
+delegate per-site Git access to CloudPanel Site Managers (`ROLE_SITE_MANAGER`,
+defaulting to `Site Write`) and Users (`ROLE_USER`, defaulting to `Off`) under
+`/addons/access`, with per-user overrides.
 
-Deploying hands a site manager no authority the panel has not: every command
-runs as the site's own user, which is the account CloudPanel already gives that
-role the file manager for. The injected Twig names both roles rather than
-relying on CloudPanel's role hierarchy, which this project does not own, and
-the addon's own reproduction of the site tab strip drops the tabs a
-non-administrator cannot reach so it draws what the panel's strip draws.
+- The fleet overview (`GET /addons/git/` and `GET /addons/git/api/view` without
+  `?domain=`) is strictly administrator-only.
+- On a site tab for an owned site, **`Read`** shows repository settings,
+  checkout state, public deploy key, and deployment output while stripping the
+  push webhook token (`webhook.token`) at the root action so read-only callers
+  cannot trigger deployments through the webhook URL.
+- **`Site Write`** allows configuring the repository, deploying, generating or
+  replacing the deploy key, toggling or rotating push webhooks, and
+  disconnecting Git Deploy on owned sites.
+- Root actions enforce `manager/access.json` and CloudPanel site ownership
+  (`panelUserSites`) independently of the manager, and `domains` (used by the
+  injected Sites-list badge script) filters its answer to the caller's owned
+  sites. Every command still runs as the site's own user via `runuser`.
+
+The injected site tab uses a single hidden element (`data-clp-delegated-tab="git"`)
+for non-administrators and is revealed by `lib/assets/site-embed.client.js`
+only when `/addons/api/my-access` reports a grant for that site; the site-list
+badge script likewise checks `/addons/api/my-access` before requesting
+`/addons/git/api/sites`. The addon's own reproduction of the site tab strip
+drops tabs a non-administrator cannot reach so it matches CloudPanel's strip.
 
 ## Push to deploy
 
