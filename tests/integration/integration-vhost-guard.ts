@@ -16,6 +16,8 @@ interface Case {
   args: string[];
   /** Request path (defaults to `/index.php`). */
   path?: string;
+  /** Optional HTTP method override (for example `PUT` or `PATCH`). */
+  method?: string;
   refused: boolean;
   /** Expected HTTP status when not 200/403 (for example a 302 login redirect). */
   status?: number;
@@ -128,6 +130,12 @@ const CASES: Case[] = [
   { name: "loading logfiles with a dot-dot service", path: "/site/attacker.example/load-logfiles", args: [...query("service", ".."), ...as("user1")], refused: true },
   { name: "loading logfiles with an unknown service", path: "/site/attacker.example/load-logfiles", args: [...query("service", "varnish"), ...as("user1")], refused: true },
   { name: "reading a log file with a POST traversal alongside a safe query", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "access.log"), ...raw("logFile", "../../../etc/passwd"), ...as("user1")], refused: true },
+  { name: "reading a log file via PUT form body traversal", path: "/site/attacker.example/log-file-content", method: "PUT", args: [...raw("service", "nginx"), ...raw("logFile", "../../../victim/logs/nginx/error.log"), ...as("user1")], refused: true },
+  { name: "loading logfiles via PATCH method", path: "/site/attacker.example/load-logfiles", method: "PATCH", args: [...raw("service", ".."), ...as("user1")], refused: true },
+  { name: "reading a log file with trailing space in service", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx "), ...query("logFile", "access.log"), ...as("user1")], refused: true },
+  { name: "reading a log file with newline in service", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx\n"), ...query("logFile", "access.log"), ...as("user1")], refused: true },
+  { name: "reading a log file with NUL byte in logFile", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "access.log\0"), ...as("user1")], refused: true },
+  { name: "reading a log file with whitespace-only logFile", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "   "), ...as("user1")], refused: true },
 ];
 
 // Classes shaped like Symfony's token and CloudPanel's user, so serialize()
@@ -179,8 +187,9 @@ mkdir -p /app && echo '<?php require "/work/vhost-guard.php"; echo "CLOUDPANEL";
 php -d log_errors=0 -S 127.0.0.1:8000 -t /app /app/index.php >/dev/null 2>&1 &
 sleep 1
 failed=0
-while IFS="|" read -r name want path body query cookie; do
+while IFS="|" read -r name want method path body query cookie; do
   set -- -s -g --path-as-is -o /tmp/body -D /tmp/headers -w '%{http_code}'
+  [ -n "$method" ] && set -- "$@" -X "$method"
   [ -n "$body" ] && set -- "$@" --data-raw "$body"
   [ -n "$cookie" ] && set -- "$@" -b "$cookie"
   status=$(curl "$@" "http://127.0.0.1:8000$path$query")
@@ -201,7 +210,7 @@ try {
   writeFileSync(join(dir, "setup.php"), SETUP);
   const part = (c: Case, key: string) => c.args.filter((arg) => arg.startsWith(`${key}=`)).map((arg) => arg.slice(key.length + 1)).join("&");
   writeFileSync(join(dir, "cases.tsv"), CASES.map((c) => [
-    c.name, String(c.status ?? (c.refused ? 403 : 200)), c.path ?? "/index.php", part(c, "body"), part(c, "query") ? `?${part(c, "query")}` : "", part(c, "cookie"),
+    c.name, String(c.status ?? (c.refused ? 403 : 200)), c.method ?? "", c.path ?? "/index.php", part(c, "body"), part(c, "query") ? `?${part(c, "query")}` : "", part(c, "cookie"),
   ].join("|")).join("\n") + "\n");
   for (const version of ["8.1", "8.4", "8.5"]) {
     writeFileSync(join(dir, "run.sh"), shell(version));

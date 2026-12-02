@@ -35,7 +35,8 @@
         $uri = $_SERVER['REQUEST_URI'] ?? '';
         $uriPath = is_string($uri) && str_starts_with($uri, '/file-manager') ? parse_url($uri, PHP_URL_PATH) : false;
         if (!in_array($uriPath, ['/file-manager', '/file-manager/', '/file-manager/index.php'], true)
-            || preg_match('/[\'"`<>\\\\${}\x00-\x1F\x7F]/', $uri) === 1) {
+            || preg_match('/[\'"`<>\\\\${}\x00-\x1F\x7F]/', $uri) === 1
+            || preg_match('/[\'"`<>\\\\${}\x00-\x1F\x7F]/', urldecode($uri)) === 1) {
             $refuse('the File Manager page path is not valid');
         }
         $host = $_SERVER['HTTP_HOST'] ?? '';

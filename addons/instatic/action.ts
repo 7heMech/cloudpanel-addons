@@ -512,12 +512,19 @@ function writeEnvFile(file: string, key: string, port: number, domain: string): 
     const temporary = at(dir, `${basename(file)}.${randomBytes(8).toString("hex")}.tmp`);
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
-      writeFileSync(fd, content);
-      fchmodSync(fd, 0o600);
-    } finally {
-      closeSync(fd);
+      try {
+        writeFileSync(fd, content);
+        fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temporary, at(dir, basename(file)));
+    } catch (error) {
+      try {
+        rmSync(temporary, { force: true });
+      } catch {}
+      throw error;
     }
-    renameSync(temporary, at(dir, basename(file)));
   }, 0o750);
 }
 

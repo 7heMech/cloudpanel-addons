@@ -711,18 +711,20 @@ unauthenticated requests, empty session files, and pre-login sessions without
 pending-2FA sessions receive a 403 refusal. Only a verified authenticated
 session queries `database_user`, `"database"`, and `site` in CloudPanel's
 SQLite database; missing users and users on another site both get the same 403
-refusal, so neither unauthenticated nor authenticated callers get an existence
-oracle.
+refusal, so unauthenticated callers and tenants using their own site URL do not
+get an existence oracle.
 
 It also guards CloudPanel's site log viewer routes
 (`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles`).
 `SitesController::logFileContent` interpolates `logFile` straight into
 `/home/<user>/logs/<service>/<logFile>` for `sudo tail` without `basename()`
 or containment checks, and `loadLogfilesForService` passes `basename($service)`
-(which leaves `..` intact) to `sudo ls`. Across both query and POST inputs on
-those normalized routes, the guard requires any non-empty `service` to be
-`nginx` or `php` and any non-empty `logFile` to be a single safe filename
-without slashes, leading dots, or `..`.
+(which leaves `..` intact) to `sudo ls`. On those normalized routes, the guard
+refuses any HTTP method other than `GET`, `HEAD`, or `POST` (so `PUT`/`PATCH`/`DELETE`
+form bodies cannot bypass `$_POST`), and across both query and POST inputs
+requires any non-empty `service` to be `nginx` or `php` and any non-empty
+`logFile` to be a single safe filename without slashes, leading dots,
+whitespace, control bytes, or `..`.
 
 Switching it on writes both files, config-tests with the binary and arguments
 of the unit's merged `ExecStart`, reloads `clp-php-fpm`, and requires two
@@ -974,11 +976,11 @@ JSON error for backend requests) naming the reason, and a line in the panel's
 PHP error log. It refuses:
 
 - a File Manager page (`index.php`) request whose `REQUEST_URI` path is not
-  `/file-manager`, `/file-manager/`, or `/file-manager/index.php`, whose full
-  `REQUEST_URI` contains `'`, `"`, `` ` ``, `<`, `>`, `\`, `$`, `{`, `}`, or a
-  control byte, or whose `HTTP_HOST` header is not a valid hostname, IPv4, or
-  bracketed IPv6 with an optional port, since CloudPanel echoes both unescaped
-  into `$baseUrl` inside inline JavaScript;
+  `/file-manager`, `/file-manager/`, or `/file-manager/index.php`, whose raw or
+  URL-decoded `REQUEST_URI` contains `'`, `"`, `` ` ``, `<`, `>`, `\`, `$`, `{`,
+  `}`, or a control byte, or whose `HTTP_HOST` header is not a valid hostname,
+  IPv4, or bracketed IPv6 with an optional port, since CloudPanel echoes both
+  unescaped into `$baseUrl` inside inline JavaScript;
 - a `cloudpanel` cookie that is not a session ID, or a session it cannot read,
   on both of CloudPanel's scripts, which put the cookie into a file path;
 - a backend action it does not know, so a CloudPanel update that adds one is
