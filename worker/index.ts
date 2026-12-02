@@ -131,6 +131,8 @@ export interface CheckAnswer {
   latest: string;
   update: boolean;
   urgent: boolean;
+  /** The newest release on the asking stable release's own line, when an urgent one is among them, even if `latest` is a newer line. */
+  patch?: string;
   usage: "saved" | "refused" | "none";
 }
 
@@ -326,7 +328,12 @@ export function decide(releases: Release[], check: CheckRequest, policy: Release
   const latest = update ? newest! : check.version;
   const urgent = update && (policy.urgent ?? []).some((version) =>
     compareSemver(version, check.version) > 0 && compareSemver(version, latest) <= 0);
-  return { latest, update, urgent };
+  const line = /^(\d+\.\d+)\.\d+$/.exec(check.version)?.[1];
+  const sameLine = (version: string) => line !== undefined && version.startsWith(`${line}.`) && !version.includes("-");
+  const patch = offered.find((version) => sameLine(version) && compareSemver(version, check.version) > 0);
+  const patchUrgent = urgent && patch !== undefined && (policy.urgent ?? []).some((version) =>
+    sameLine(version) && compareSemver(version, check.version) > 0 && compareSemver(version, patch) <= 0);
+  return { latest, update, urgent, ...(patchUrgent ? { patch } : {}) };
 }
 
 async function storedList(env: Env): Promise<Release[] | null> {
@@ -897,7 +904,7 @@ async function stats(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (request.method !== "GET") return text(405, "GET only\n", { Allow: "GET" });
   if (!await accessAllowed(request, env, deps)) return text(403, "Cloudflare Access required\n");
   return new Response(statsHtml(await collectStats(env, deps)), {
-    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" },
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
   });
 }
 

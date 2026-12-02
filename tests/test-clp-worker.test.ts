@@ -369,6 +369,11 @@ describe("release policy", () => {
     expect(decide(RELEASES, check, { stage: { "2.2.0": 25 } }, 25)).toMatchObject({ latest: "2.1.0", update: false });
     expect(decide(RELEASES, check, { urgent: ["2.2.0"] }, 0)).toEqual({ latest: "2.2.0", update: true, urgent: true });
     expect(decide(RELEASES, { ...check, version: "2.2.0" }, { urgent: ["2.2.0"] }, 0).urgent).toBe(false);
+    const lines = [{ tag_name: "v2.3.0", draft: false, prerelease: false }, { tag_name: "v2.2.2", draft: false, prerelease: false }, { tag_name: "v2.2.1", draft: false, prerelease: false }, ...RELEASES.slice(1)];
+    const onLine = { ...check, version: "2.2.0" };
+    expect(decide(lines, onLine, { urgent: ["2.2.1"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.2" });
+    expect(decide(lines, onLine, { urgent: ["2.3.0"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
+    expect(decide(lines, onLine, { urgent: ["2.2.1"], hold: ["2.2.1", "2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
   });
 
   const save = (sqlite: Database, policy: string) =>
@@ -514,6 +519,7 @@ describe("statistics", () => {
     const res = await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": good } });
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
     const stats = await collectStats(t.env, t.deps);
     expect(stats.days.find((day) => day.day === "2026-11-27")).toEqual({ day: "2026-11-27", servers: 4, optIn: 1 });
     expect(stats.split.version).toEqual([{ key: "2.2.0", servers: 3 }, { key: "2.1.0", servers: 1 }]);
