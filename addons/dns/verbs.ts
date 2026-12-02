@@ -26,6 +26,13 @@ export const DNS_VERBS = {
   // to their own sites.
   provision: { web: "panel-user" },
   "site-status": { web: "panel-user" },
+  // Site-scoped delegated DNS tab and SSL/TLS actions; gateway verifies
+  // session and root-owned manager/access.json, and root enforces site ownership.
+  "site-detail": { web: "delegated-read" },
+  "site-sync": { web: "delegated-write" },
+  "site-retry-ssl": { web: "delegated-write" },
+  "site-txt-add": { web: "delegated-write" },
+  "site-txt-delete": { web: "delegated-write" },
   reconcile: { web: false, why: "the full check, run by the worker repair queues" },
   "sync-sites": { web: false, why: "run by the new-site watcher" },
   "sync-panel-host": { web: false, why: "run by the certificate watcher" },

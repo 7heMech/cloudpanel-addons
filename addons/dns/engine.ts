@@ -12,6 +12,7 @@ import type { Addresses } from "./addresses";
 import { grants, targetFor, uncertain, type TokenAccess } from "../../lib/cloudflare/access";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { type ApiFetch, ProviderError } from "../../lib/provider-http";
+import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
@@ -24,6 +25,9 @@ import {
   describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
+import {
+  isSafeVerificationTxtRecord, MAX_VERIFICATION_TXT_RECORDS, txtRecordKey,
+} from "./verification-txt";
 
 const RECORD_COMMENT = "Managed by CloudPanel DNS";
 
@@ -911,9 +915,15 @@ export class DnsRun {
 
   /**
    * Makes the given sites and DNS-only domains match once DNS is Automatic.
-   * Those with problems are left alone.
+   * Those with problems are left alone. When `allowRecordName` is provided,
+   * record operations targeting any name it rejects are skipped before calling
+   * the provider (used by delegated site sync so a role cannot touch apex or
+   * sibling records outside the site).
    */
-  async enforce(domains: string[]): Promise<void> {
+  async enforce(
+    domains: string[],
+    options: { allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
+  ): Promise<void> {
     const scope = new Set(domains);
     const ready = () => this.planAll(domains)
       .filter((plan) => plan.mode === "enforce" && !plan.problems.length && scope.has(plan.domain));
@@ -941,7 +951,15 @@ export class DnsRun {
           const fresh = this.planSite(entry);
           if (fresh.problems.length) continue;
           const diff = this.diffs.get(plan.domain)!;
-          const ops = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const scoped = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const ops = options.allowRecordName
+            ? scoped.filter((op) => {
+                const allowed = options.allowRecordName!(op.record.name)
+                  && (!op.current || options.allowRecordName!(op.current.name));
+                if (!allowed) options.onSkippedRecord?.(op);
+                return allowed;
+              })
+            : scoped;
           await this.applyRecords(state, ops, plan.domain, diff);
         } catch (error) {
           this.fail(plan.domain, error);
@@ -1130,6 +1148,110 @@ export class DnsRun {
         this.logged([domain], entry.zoneName, "delete", `${op.record.type} ${op.record.name}`, describeRecord(op.record, { proxy: provider.capabilities.proxy }));
       },
     });
+  }
+
+  /** Resolved zone state and provider for `domain`, or null when no unique zone exists. */
+  zoneStateFor(domain: string): { ref: ZoneRef; state: ZoneState; provider: DnsProvider } | null {
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return null;
+    const key = zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id);
+    const state = this.zones.get(key);
+    const provider = this.providers.get(resolved.ref.connectionId);
+    if (!state || !provider) return null;
+    return { ref: resolved.ref, state, provider };
+  }
+
+  /** Diff computed by the most recent plan for `domain`. */
+  diffFor(domain: string): Diff | undefined {
+    return this.diffs.get(domain);
+  }
+
+  /** TXT name|value keys any planned domain's DNS roles manage, so verification TXT actions never touch them. */
+  profileTxtKeys(): Set<string> {
+    const keys = new Set<string>();
+    for (const diff of this.diffs.values()) {
+      for (const record of diff.wanted) {
+        if (record.type === "TXT") keys.add(txtRecordKey(record.name, record.content));
+      }
+    }
+    return keys;
+  }
+
+  /** The name of the zone `domain` resolves to after `discover()`, or null when there is no single one. */
+  zoneNameOf(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "zone" ? resolved.ref.zone.name : null;
+  }
+
+  /**
+   * Loads the zone covering `domain` even when the site has no DNS role assigned,
+   * so delegated site views and verification TXT actions can inspect the zone.
+   */
+  async loadSiteZone(domain: string): Promise<{ ref: ZoneRef; state: ZoneState; provider: DnsProvider } | null> {
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return null;
+    const key = zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id);
+    if (!this.zones.has(key)) {
+      this.zones.set(key, { ref: resolved.ref, records: null, error: null });
+      await this.loadZone(resolved.ref);
+    }
+    return this.zoneStateFor(domain);
+  }
+
+  /** Adds one validated verification TXT record for `domain` and logs the write. */
+  async addVerificationTxt(
+    domain: string,
+    record: { name: string; content: string },
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.loadSiteZone(domain);
+    if (!target) failAction(`No DNS zone is connected for ${domain}`);
+    if (!target.state.records) throw new Error(target.state.error ?? `The DNS zone for ${domain} could not be read`);
+    const existing = target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
+    if (existing.some((entry) => txtRecordKey(entry.name, entry.content) === txtRecordKey(record.name, record.content))) {
+      failAction("That verification TXT record already exists");
+    }
+    if (existing.length >= MAX_VERIFICATION_TXT_RECORDS) {
+      failAction(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
+    }
+    const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
+    const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
+    target.state.records = await target.provider.applyRecords(target.ref.zone, [{ action: "create", record: write }], target.state.records, {
+      comment: "Verification TXT via CloudPanel DNS",
+      onApplied: (op, records) => {
+        target.state.records = records;
+        this.logged([domain], target.ref.zone.name, "create", `TXT ${op.record.name}`, describeRecord(op.record, { proxy: false }));
+      },
+    });
+    return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
+  }
+
+  /** Deletes one verification TXT record by provider id after re-checking every safety rule on the live record. */
+  async deleteVerificationTxt(
+    domain: string,
+    id: string,
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.loadSiteZone(domain);
+    if (!target) failAction(`No DNS zone is connected for ${domain}`);
+    if (!target.state.records) throw new Error(target.state.error ?? `The DNS zone for ${domain} could not be read`);
+    const current = target.state.records.find((entry) => entry.id === id);
+    if (!current) failAction("Verification TXT record was not found");
+    if (!isSafeVerificationTxtRecord(current, domain, profileTxtKeys)) {
+      failAction("That DNS record cannot be deleted as a verification TXT record");
+    }
+    target.state.records = await target.provider.applyRecords(
+      target.ref.zone,
+      [{ action: "delete", record: current, current }],
+      target.state.records,
+      {
+        onApplied: (op, records) => {
+          target.state.records = records;
+          this.logged([domain], target.ref.zone.name, "delete", `TXT ${op.record.name}`, describeRecord(op.record, { proxy: false }));
+        },
+      },
+    );
+    return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
   }
 }
 

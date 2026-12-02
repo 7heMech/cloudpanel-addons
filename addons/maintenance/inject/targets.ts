@@ -11,10 +11,8 @@ export const MAINTENANCE_TARGETS: AddonTarget[] = [
     anchorAfter: ANCHORS.siteLogsTab,
     required: true,
     snippet: (url) => `
-        {% if is_granted('ROLE_ADMIN') %}
-          <li>
-            <a href="${url}?domain={{ site.domainName|url_encode }}">${LABEL}</a>
-          </li>
-        {% endif %}`,
+        <li{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-tab="maintenance" hidden{% endif %}>
+          <a href="${url}?domain={{ site.domainName|url_encode }}">${LABEL}</a>
+        </li>`,
   },
 ];

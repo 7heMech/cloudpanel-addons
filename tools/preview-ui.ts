@@ -1,6 +1,15 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { indexPage, setupPage, updatePage } from "../manager/views";
+import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage } from "../manager/views";
+import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
+import type { AccessAdminView } from "../manager/action";
+import { defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
+import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
+import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
+import GIT_VIEWS_CSS from "../addons/git/app/views.css" with { type: "text" };
+import MAINTENANCE_VIEWS_CSS from "../addons/maintenance/app/views.css" with { type: "text" };
+import STAGER_VIEWS_CSS from "../addons/stager/app/views.css" with { type: "text" };
+import type { SiteDnsDetail } from "../addons/dns/action";
 import {
   dashboardView as firewallDashboardView, layout as firewallLayout, panelGateCard as firewallPanelGateCard,
 } from "../addons/firewall/app/views";
@@ -76,7 +85,7 @@ import { setupPanelHtml, setupShows } from "../manager/setup-view";
 import { applyRequestOrigin, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
-import { withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
+import { esc, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { dashboardView as terminalDashboardView, layout as terminalLayout } from "../addons/terminal/app/views";
 import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
@@ -742,14 +751,14 @@ function maintenancePreviewMutation(path: string, source: URL, body: Record<stri
   });
 }
 
-function previewSiteStaging(domain: string, siteType: string, url: URL): string {
+function previewSiteStaging(domain: string, siteType: string, url: URL, options?: { canWrite?: boolean; preview?: boolean }): string {
   const base: JobView = {
     id: "preview-clone", kind: "clone", source: "", target: "", port: 0, state: "done",
     step: "", error: "", panelSite: true, sourcePanelSite: true, createdAt: "2026-09-10T09:30:00Z",
     startedAt: "2026-09-10T09:30:02Z", finishedAt: "2026-09-10T09:32:10Z", result: null,
   };
   if (url.searchParams.has("empty") && !url.searchParams.has("staged-from")) {
-    return siteStagingView(domain, [], siteType !== "nodejs" && siteType !== "python");
+    return siteStagingView(domain, [], siteType !== "nodejs" && siteType !== "python", Infinity, [], "", options);
   }
   const jobs: JobView[] = [
     { ...base, id: "preview-clone-1", source: domain, target: `stg.${domain}` },
@@ -762,7 +771,7 @@ function previewSiteStaging(domain: string, siteType: string, url: URL): string 
     jobs.push({ ...base, id: "preview-promote-1", kind: "promote", source: domain, target: "live.example.com", createdAt: "2026-09-12T14:05:00Z" });
     if (url.searchParams.has("empty")) jobs.splice(0, 2);
   }
-  return siteStagingView(domain, jobs, siteType !== "nodejs" && siteType !== "python");
+  return siteStagingView(domain, jobs, siteType !== "nodejs" && siteType !== "python", Infinity, [], "", options);
 }
 const job: JobView = {
   id: "preview-job", kind: "clone", source: "www.example.com", target: "stg.example.com", port: 0,
@@ -2236,8 +2245,122 @@ let previewJobNumber = 0;
  * ?offline is a box that cannot reach ghcr.io; the fleet shows a creation in
  * progress, a failed one, and an instance whose CloudPanel site was deleted.
  */
+let previewAccessPolicy: AccessPolicy = {
+  ...defaultAccessPolicy(),
+  roles: {
+    ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "write", instatic: "write", stager: "write" },
+    ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+  },
+  users: {
+    bob: { dns: "write", maintenance: "read" },
+  },
+};
+
+function accessPreviewData(url: URL): AccessAdminView {
+  const damaged = url.searchParams.has("damaged");
+  const empty = url.searchParams.has("empty");
+  const many = url.searchParams.has("many");
+  const policy = damaged ? defaultAccessPolicy() : previewAccessPolicy;
+  const state = {
+    policy,
+    damaged,
+    ...(damaged ? { error: "/var/lib/clp-addons/manager/access.json is not valid JSON" } : {}),
+  };
+  const allSites = ["www.example.com", "shop.example.com", "static.example.com", "pages.example.com"];
+  const rawAccounts: Array<{ userName: string; role: string; active: boolean; sites: "all" | string[] }> = empty ? [] : [
+    { userName: "claire", role: "ROLE_SITE_MANAGER", active: true, sites: "all" },
+    { userName: "bob", role: "ROLE_USER", active: true, sites: ["www.example.com", "shop.example.com"] },
+    { userName: "dave", role: "ROLE_USER", active: false, sites: ["static.example.com"] },
+    ...(many ? [
+      { userName: "emma", role: "ROLE_USER", active: true, sites: ["pages.example.com"] },
+      { userName: "frank", role: "ROLE_SITE_MANAGER", active: true, sites: "all" as const },
+      { userName: "grace", role: "ROLE_USER", active: true, sites: [] },
+    ] : []),
+  ];
+  return {
+    policy,
+    damaged,
+    ...(state.error ? { error: state.error } : {}),
+    enabled: ["dns", "git", "maintenance", "instatic", "stager"],
+    sites: allSites,
+    users: rawAccounts.map((account) => ({
+      ...account,
+      overrides: damaged ? {} : (policy.users[account.userName] ?? {}),
+      effective: effectiveRoleGrants(state, account.active ? account.role : null, account.userName),
+    })),
+  };
+}
+
+function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
+  if (url.searchParams.has("unconfigured")) {
+    return {
+      domain,
+      siteType: "php",
+      httpRole: null,
+      mailRole: null,
+      managed: false,
+      automatic: false,
+      connected: false,
+      zone: null,
+      status: { label: "Not managed", tone: "muted", hint: "DNS is not connected to a provider yet." },
+      ready: false,
+      readyReason: "DNS is not configured for this site",
+      wildcard: null,
+      wildcardBlocked: null,
+      records: [],
+      verificationTxt: [],
+      ssl: { installed: false, state: "Self-signed", canRetry: false, certificateNames: [] },
+      problems: [],
+      checkedAt: null,
+      liveRead: false,
+    };
+  }
+  const pending = url.searchParams.has("pending");
+  const retry = url.searchParams.has("ssl-retry");
+  return {
+    domain,
+    siteType: "php",
+    httpRole: "Web",
+    mailRole: "Google Workspace",
+    managed: true,
+    automatic: true,
+    connected: true,
+    zone: {
+      name: "example.com",
+      status: pending ? "pending" : "active",
+      nameServers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
+      provider: "Cloudflare",
+    },
+    status: pending
+      ? { label: "Pending nameservers", tone: "warn", hint: "Set the zone nameservers at your registrar before SSL can be issued." }
+      : { label: "In sync", tone: "ok", hint: "Records match the assigned HTTP and Mail roles." },
+    ready: !pending,
+    readyReason: pending ? "Zone example.com is pending; set its nameservers at the registrar" : "DNS is in place",
+    wildcard: null,
+    wildcardBlocked: null,
+    records: [
+      { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
+      { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
+      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, status: "ok" },
+    ],
+    verificationTxt: [
+      { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
+      { id: "t2", name: `_verify.${domain}`, content: "stripe-verification=example-preview-5678", ttl: 300 },
+    ],
+    ssl: pending
+      ? { installed: false, state: "Self-signed (waiting for DNS)", canRetry: false, certificateNames: [domain] }
+      : retry
+        ? { installed: false, state: "Self-signed", canRetry: true, certificateNames: [domain] }
+        : { installed: true, state: "Let's Encrypt active", canRetry: false, certificateNames: [domain] },
+    problems: [],
+    checkedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+    liveRead: true,
+  };
+}
+
 function instaticDashboard(url?: URL): string {
   const offline = url?.searchParams.has("offline");
+  const readOnly = url?.searchParams.get("access") === "read";
   const available: AvailableTags = offline ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions;
   const jobs: InstaticJobView[] = [
     { ...instaticCreationJob, id: "preview-instatic-job", domain: "blog.example.com", state: "running", step: "pulling ghcr.io/corebunch/instatic:0.0.19" },
@@ -2248,7 +2371,12 @@ function instaticDashboard(url?: URL): string {
       { ...instaticCreationJob, kind: "update" as const, id: "preview-update-failed", domain: "preview.example.com", tag: "0.0.19", fromTag: "0.0.18", state: "failed" as const, step: "", error: "health check failed for preview.example.com at 0.0.19; previous instance preserved" },
     ] : [],
   ];
-  return dashboardView([...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }], available, jobs);
+  return dashboardView(
+    [...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
+    available,
+    jobs,
+    readOnly ? { canWrite: false, canCreate: false, admin: false } : {},
+  );
 }
 
 async function repaintPreviewMutation(req: Request, url: URL): Promise<Response | null> {
@@ -2256,6 +2384,15 @@ async function repaintPreviewMutation(req: Request, url: URL): Promise<Response 
   const path = url.pathname;
   const source = new URL(req.headers.get("referer") || url);
   const body = await req.json().catch(() => ({})) as Record<string, any>;
+  if (path === "/addons/api/access" && req.method === "POST") {
+    try {
+      previewAccessPolicy = parseAccessPolicy(body, { requireAllAddons: true });
+      const data = accessPreviewData(source);
+      return Response.json({ ok: true, data, html: accessContent(data) });
+    } catch (error) {
+      return Response.json({ ok: false, error: error instanceof Error ? error.message : "invalid policy" }, { status: 400 });
+    }
+  }
   if (path === "/addons/system-tweaks/api/panel-php") {
     panelPhpChoice = String(body.php ?? "");
     const state = { ...systemTweaksPreviewState(source), panelPhp: panelPhpPreviewStatus(source) };
@@ -2795,10 +2932,22 @@ const server = Bun.serve({
       }, job.kind === "update" ? "failed" : "done");
     }
     if (path === "/addons/git/api/view") {
+      const source = req.headers.get("referer");
+      let sourceUrl = url;
+      if (source) {
+        try { sourceUrl = new URL(source); } catch {}
+      }
       const selected = url.searchParams.get("domain");
-      const all = gitPreviewSites(url);
+      const all = gitPreviewSites(sourceUrl);
       const site = all.find((site) => site.domain === selected);
-      return Response.json({ ok: true, html: site ? gitSiteView(site, gitPreviewLog(site)) : gitFleetView(all.filter((site) => site.configured)) });
+      const canWrite = (url.searchParams.get("access") ?? sourceUrl.searchParams.get("access")) !== "read";
+      const viewSite = site && !canWrite && site.config?.webhook
+        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } }
+        : site;
+      return Response.json({
+        ok: true,
+        html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((site) => site.configured)),
+      });
     }
     // The job the Git pages watch, so ?state=running can be reviewed as a live
     // view rather than as a stream that never answers.
@@ -2874,6 +3023,83 @@ const server = Bun.serve({
       const page = setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" });
       return new Response(previewTheme(await page.text(), url), { headers: page.headers });
     }
+    if (path === "/addons/access" || path === "/addons/access/") {
+      const page = accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" });
+      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+    }
+    if (path === "/addons/access/preview") {
+      const data = accessPreviewData(url);
+      const userName = url.searchParams.get("user") ?? "bob";
+      const rawAddon = url.searchParams.get("addon") ?? "dns";
+      const domain = url.searchParams.get("domain") ?? "www.example.com";
+      const account = data.users.find((u) => u.userName === userName) ?? data.users[0];
+      if (!account) {
+        const page = accessPreviewPage("Preview", `<div class="card"><h2>No accounts to preview</h2><p class="hint">CloudPanel has no Site Manager or User accounts yet.</p><a class="btn" href="/addons/access#users">Back to Access</a></div>`, "", notice, { csrf: "preview-csrf-token" });
+        return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+      }
+      const addon = (rawAddon === "git" || rawAddon === "maintenance" || rawAddon === "stager" ? rawAddon : "dns") as "dns" | "git" | "maintenance" | "stager";
+      const eff = account.effective[addon];
+      const meta: AccessPreviewMeta = {
+        userName: account.userName,
+        role: account.role,
+        active: account.active,
+        addon,
+        domain,
+        effective: eff,
+        addonEnabled: true,
+      };
+      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.some((site) => site === domain));
+      const denied = url.searchParams.has("denied") || !account.active || eff.level === "off" || !owns;
+      let page: Response;
+      if (denied) {
+        const reasons: string[] = [];
+        if (!account.active) reasons.push("This CloudPanel account is inactive.");
+        if (eff.source === "restricted") reasons.push("Stager is restricted to Site Managers and cannot be granted to CloudPanel Users.");
+        else if (eff.level === "off") reasons.push(`Effective ${addon.toUpperCase()} access for ${account.userName} is Off.`);
+        if (!owns) reasons.push(`${domain} is not assigned to ${account.userName} in CloudPanel.`);
+        if (!reasons.length) reasons.push("Preview denial state.");
+        page = accessPreviewPage(`Preview: ${addon} on ${domain} as ${account.userName}`, accessPreviewDenied(meta, reasons), "", notice, { csrf: "preview-csrf-token" });
+      } else {
+        const canWrite = eff.level === "write";
+        let bodyHtml = "";
+        let addonCss = "";
+        if (addon === "dns") {
+          bodyHtml = dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite, preview: true });
+          addonCss = DNS_SITE_CSS;
+        } else if (addon === "git") {
+          const gSite = gitPreviewSites(url).find((candidate) => candidate.domain === domain);
+          bodyHtml = gSite
+            ? gitSiteView(gSite, gitPreviewLog(gSite), { canWrite, preview: true })
+            : `<div class="card"><h2>No Git Deploy preview for ${esc(domain)}</h2><p class="hint">The preview data has no Git Deploy site with this name.</p></div>`;
+          addonCss = GIT_VIEWS_CSS;
+        } else if (addon === "maintenance") {
+          const mSite = maintenancePreviewFleet(url).sites.find((candidate) => candidate.domain === domain);
+          bodyHtml = mSite
+            ? maintenanceSiteView(mSite, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "", false, { canWrite, preview: true, admin: false })
+            : `<div class="card"><h2>No Maintenance Mode preview for ${esc(domain)}</h2><p class="hint">The preview data has no site with this name.</p></div>`;
+          addonCss = MAINTENANCE_VIEWS_CSS;
+        } else {
+          bodyHtml = previewSiteStaging(domain, "php", url, { canWrite, preview: true });
+          addonCss = STAGER_VIEWS_CSS;
+        }
+        page = accessPreviewPage(
+          `Preview: ${addon} on ${domain} as ${account.userName}`,
+          `${accessPreviewBanner(meta, true)}<div class="access-preview-frame">${bodyHtml}</div>`,
+          addonCss,
+          notice,
+          { csrf: "preview-csrf-token" },
+        );
+      }
+      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+    }
+    if (path === "/addons/dns/fragment") {
+      const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
+      const canWrite = url.searchParams.get("access") !== "read";
+      return Response.json(
+        dnsSiteFragment(`DNS — ${domain}`, dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite })),
+        { headers: withCsrfCookie({}, "preview-token") },
+      );
+    }
     if (path === "/addons/") {
       // ?enabled= picks which addons are on, so the Available section and the
       // enable/disable buttons can be reviewed without a CloudPanel install.
@@ -2922,13 +3148,16 @@ const server = Bun.serve({
       const globalEnabled = fleet.global.global;
       const selected = url.searchParams.get("domain");
       const site = fleet.sites.find((candidate) => candidate.domain === selected);
+      const accessMode = url.searchParams.get("access");
+      const canWrite = accessMode !== "read";
+      const isAdmin = accessMode === null;
       html = maintenanceLayout(
         site ? `Maintenance — ${site.domain}` : "Maintenance Mode",
         site
           ? maintenanceSiteView(site, {
               domain: site.domain, custom: site.customTemplate,
               html: site.customTemplate ? PREVIEW_CUSTOM_PAGE : maintenancePreviewDefault(url).html,
-            }, "203.0.113.8", globalEnabled)
+            }, "203.0.113.8", globalEnabled, { canWrite, admin: isAdmin })
           : maintenanceFleetView(fleet, "203.0.113.8"),
         notice,
         site
@@ -2937,9 +3166,11 @@ const server = Bun.serve({
               user: site.user,
               type: site.type,
               varnishCache: siteVarnish[site.domain] === true,
+              ...(isAdmin ? {} : { addonSlugs: ["dns", "maintenance"] }),
               ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
             }
           : undefined,
+        isAdmin,
       );
     } else if (path === "/addons/panel-tweaks/preview") {
       return new Response(panelTweaksPreviewPage(panelTweaksPreviewState(url)), {
@@ -3003,6 +3234,29 @@ const server = Bun.serve({
       html = resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), notice)
         .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener}})</script></body>` : "</body>");
     } else if (path === "/addons/dns/" || path === "/addons/dns") {
+      const selected = url.searchParams.get("domain");
+      if (selected) {
+        const accessMode = url.searchParams.get("access");
+        const canWrite = accessMode !== "read";
+        const isAdmin = accessMode === null;
+        const site = sites.find((candidate) => candidate.domain === selected) ?? {
+          domain: selected, siteType: "php", siteUser: "site", phpVersion: "8.2", application: "WordPress", databases: 1,
+        };
+        html = dnsSiteLayout(
+          `DNS — ${site.domain}`,
+          dnsSiteView(dnsSitePreviewDetail(site.domain, url), { canWrite }),
+          notice,
+          {
+            domain: site.domain,
+            user: site.siteUser,
+            type: site.siteType,
+            varnishCache: siteVarnish[site.domain] === true,
+            ...(isAdmin ? {} : { addonSlugs: ["dns", "git"] }),
+            ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
+          },
+          isAdmin,
+        );
+      } else {
       // ?dialog=profile|advanced|new|review|site|pending|choose|connection|powerdns|mailcow|server
       // opens that dialog on load; ?ask shows DNS before Automatic is turned on;
       // ?at=<selector> hides the cards above that one, for a phone screenshot of
@@ -3029,6 +3283,7 @@ const server = Bun.serve({
       const opener = (dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "");
       html = dnsLayout("DNS", dnsDashboardView(state), notice)
         .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener.replaceAll("<", "\\u003c")}})</script></body>` : "</body>");
+      }
     } else if (path === "/addons/redirects/" || path === "/addons/redirects") {
       // ?setup shows the first-run card, ?ask shows Ask-first mode, ?local omits
       // Cloudflare connections, ?many passes the phone cut, and
@@ -3115,14 +3370,21 @@ const server = Bun.serve({
       const gitSites = gitPreviewSites(url);
       const selected = url.searchParams.get("domain");
       const site = gitSites.find((candidate) => candidate.domain === selected);
-      html = site
-        ? gitLayout(`Git — ${site.domain}`, gitSiteView(site, gitPreviewLog(site)), notice, {
-            domain: site.domain,
-            user: site.siteUser,
-            type: site.siteType,
-            varnishCache: siteVarnish[site.domain] === true,
+      const accessMode = url.searchParams.get("access");
+      const canWrite = accessMode !== "read";
+      const isAdmin = accessMode === null;
+      const viewSite = site && !canWrite && site.config?.webhook
+        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } }
+        : site;
+      html = viewSite
+        ? gitLayout(`Git — ${viewSite.domain}`, gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }), notice, {
+            domain: viewSite.domain,
+            user: viewSite.siteUser,
+            type: viewSite.siteType,
+            varnishCache: siteVarnish[viewSite.domain] === true,
+            ...(isAdmin ? {} : { addonSlugs: ["dns", "git"] }),
             ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
-          })
+          }, isAdmin)
         : gitLayout("Git Deploy", gitFleetView(empty ? [] : gitSites.filter((site) => site.configured)
           .map((site) => ({ ...site, publicKey: "", keyMissing: site.domain === "www.example.com" && url.searchParams.has("no-key") }))), notice);
     } else if (path === "/addons/stager/" || path === "/addons/stager") {
@@ -3131,18 +3393,23 @@ const server = Bun.serve({
       // is; the fragment route above is the same content with no document.
       const selected = url.searchParams.get("domain");
       const site = sites.find((candidate) => candidate.domain === selected);
+      const accessMode = url.searchParams.get("access");
+      const canWrite = accessMode !== "read";
+      const isAdmin = accessMode === null;
       html = site
         ? stagerLayout(
             `Staging — ${site.domain}`,
-            previewSiteStaging(site.domain, site.siteType, url),
+            previewSiteStaging(site.domain, site.siteType, url, { canWrite }),
             notice,
             {
               domain: site.domain,
               user: site.siteUser,
               type: site.siteType,
               varnishCache: siteVarnish[site.domain] === true,
+              ...(isAdmin ? {} : { addonSlugs: ["dns", "git", "stager"] }),
               ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
             },
+            isAdmin,
           )
         : stagerLayout("Staging sites", jobsView(empty ? [] : [
           currentJob,

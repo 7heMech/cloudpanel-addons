@@ -8,16 +8,19 @@ import { mountPath } from "../lib/mount";
 import { type LockState, lockState } from "../lib/root-locks";
 import { UPDATE_PATH, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
-import type { ManagerJobView } from "./action";
+import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
 import { setupPanelHtml } from "./setup-view";
+import { accessContent } from "./access-view";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
 import MANAGER_INDEX_CSS from "./views.css" with { type: "text" };
 import SETUP_PAGE_CSS from "./setup-page.css" with { type: "text" };
+import ACCESS_PAGE_CSS from "./access-page.css" with { type: "text" };
 
 import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
+import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
 function addonRow(name: string, enabled: boolean, job: ManagerJobView | null, news: { version: string; since: string; seen: string[] }, locks: (addon: string) => LockState): string {
   const spec = ADDONS[name];
@@ -147,7 +150,7 @@ export function indexPage(
     : "";
   const unread = [...enabled, ...available].some((name) => addonNews(name, news.version, news.since, news.seen));
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
@@ -225,6 +228,51 @@ export function setupErrorPage(
     activeNav: "setup",
     status: options.status ?? 502,
   });
+}
+
+export function accessPage(
+  view: AccessAdminView,
+  update?: { current: string; latest: string } | null,
+  options: ManagerPageOptions = {},
+): Response {
+  const content = `<div id="access-page-root"${view.damaged ? ' data-access-damaged="1"' : ""}>${accessContent(view)}</div>`;
+  return managerPage("Delegated access · CloudPanel Addons", content, update, {
+    ...options,
+    extraCss: ACCESS_PAGE_CSS,
+    extraScript: ACCESS_PAGE_JS,
+  });
+}
+
+export function accessErrorPage(
+  error: unknown,
+  update?: { current: string; latest: string } | null,
+  options: ManagerPageOptions & { status?: number } = {},
+): Response {
+  const content = `<div class="page-heading"><div><h1>Delegated access</h1></div><a class="btn" href="/addons/">Back to Addons</a></div>${errorBlock(error)}`;
+  return managerPage("Delegated access · CloudPanel Addons", content, update, {
+    ...options,
+    extraCss: ACCESS_PAGE_CSS,
+    status: options.status ?? 502,
+  });
+}
+
+/**
+ * Renders an admin-only read-only site-tab preview with zero addon mutation
+ * scripts so preview buttons or forms can never trigger actions.
+ */
+export function accessPreviewPage(
+  title: string,
+  content: string,
+  addonCss: string,
+  update?: { current: string; latest: string } | null,
+  options: ManagerPageOptions & { status?: number } = {},
+): Response {
+  return htmlResponse(renderLayout(title, content, {
+    base: "/addons",
+    css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
+    script: "",
+    updateNotice: update,
+  }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
 }
 
 function managerPage(

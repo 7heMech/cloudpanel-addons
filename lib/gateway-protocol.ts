@@ -21,28 +21,43 @@ export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
 export type LockDirection = "on" | "newer";
 
 /**
- * Which requests of a verb switch a protection off, and so need a fresh second
- * factor from the panel session that sends them (step-up):
+ * Which requests of a verb weaken a protection or raise delegated access, and
+ * so need a fresh second factor from the panel session that sends them (step-up):
  * `off`, JSON input that sets anything to other than true;
  * `{ offExcept }`, the same, leaving out the keys it names;
  * `enabled-no`, arguments other than a single `--enabled yes`;
  * `older`, decided by the action, which alone knows the version running now;
+ * `raise-access`, decided by the action, which alone knows the current delegated access policy;
  * `disable-lockable`, disabling an addon root could lock.
  */
-export type StepUpRule = "off" | { readonly offExcept: readonly string[] } | "enabled-no" | "older" | "disable-lockable";
+export type StepUpRule =
+  | "off"
+  | { readonly offExcept: readonly string[] }
+  | "enabled-no"
+  | "older"
+  | "raise-access"
+  | "disable-lockable";
 
 /** Who may ask root for a verb from the web. */
-type WebAccess =
+export type WebAccess =
   /** An administrator, behind the manager's gate. */
   | "admin"
   /** An administrator or a site manager; CloudPanel does not narrow a site manager's sites. */
   | "site-manager"
+  /** An administrator, or a non-admin with at least Read on this addon in manager/access.json; gateway checks the session itself. */
+  | "delegated-read"
+  /** An administrator, or a non-admin with Site Write on this addon in manager/access.json; gateway checks the session itself. */
+  | "delegated-write"
   /** Any signed-in panel user; the route names a non-administrator with --as-user and root holds them to their own sites. */
   | "panel-user"
   /** Any signed-in panel user, on their own account: the gateway reads whose from the session itself. */
   | "own-account"
   /** Before there is a session, on a credential root checks, such as a webhook token or a passkey's signature. */
   | "pre-gate";
+
+export function isDelegatedAccess(access: WebAccess): access is "delegated-read" | "delegated-write" {
+  return access === "delegated-read" || access === "delegated-write";
+}
 
 /**
  * One verb of `clp-addons action <addon>`. A root-only verb says why the web
@@ -99,10 +114,16 @@ export function webVerb(addon: string, verb: string): Exclude<VerbDeclaration, {
   return declared.web === false ? null : declared;
 }
 
-export function callerMay(access: WebAccess, roles: readonly string[] | null): boolean {
+export function callerMay(
+  access: WebAccess,
+  roles: readonly string[] | null,
+  delegatedLevel?: "off" | "read" | "write",
+): boolean {
   if (access === "pre-gate") return true;
   if (roles === null) return false;
   if (roles.includes("ROLE_ADMIN")) return true;
+  if (access === "delegated-read") return delegatedLevel === "read" || delegatedLevel === "write";
+  if (access === "delegated-write") return delegatedLevel === "write";
   if (access === "site-manager") return roles.includes("ROLE_SITE_MANAGER");
   return access === "panel-user" || access === "own-account";
 }

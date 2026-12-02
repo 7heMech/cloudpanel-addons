@@ -30,10 +30,12 @@ export function layout(
   content: string,
   updateNotice?: { current: string; latest: string } | null,
   site?: SiteContext,
+  admin = true,
 ): string {
   return renderLayout(title, content, {
     ...CHROME,
     updateNotice,
+    admin,
     ...(site ? { site: { ...site, activeSlug: "stager" } } : {}),
   });
 }
@@ -104,7 +106,7 @@ export function jobsView(
     .join("");
 
   return `
-    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div>
+    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn" href="/addons/access">Access</a><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>
     <div class="card card-table">
       ${
         jobs.length === 0
@@ -117,6 +119,11 @@ export function jobsView(
     </div>`;
 }
 
+export interface StagerSiteViewOptions {
+  canWrite?: boolean;
+  preview?: boolean;
+}
+
 /** A site can be either end of a clone, and occasionally both. */
 export function siteStagingView(
   domain: string,
@@ -125,7 +132,10 @@ export function siteStagingView(
   snapshotAge = Infinity,
   panelSites: SanitizedSite[] = [],
   snapshotTakenAt = "",
+  options: StagerSiteViewOptions = {},
 ): string {
+  const canWrite = options.canWrite !== false;
+  const preview = options.preview === true;
   const newest = (a: JobView, b: JobView) => b.createdAt.localeCompare(a.createdAt);
   const clonesFrom = jobs.filter((j) => j.kind !== "promote" && j.source === domain);
   // A site cloned twice is the second clone.
@@ -136,20 +146,28 @@ export function siteStagingView(
 
   const row = (j: JobView): string => {
     const missing = isSiteMissing(j, snapshotAge, panelSites, snapshotTakenAt);
+    const jobLink = preview ? esc(j.target) : `<a href="${BASE}/jobs/${esc(j.id)}">${esc(j.target)}</a>`;
+    const promoteCell = !canWrite || !canPromote(j, missing)
+      ? ""
+      : preview
+        ? `<button class="btn" type="button" disabled>Promote</button>`
+        : `<a href="${promoteHref(j)}">Promote</a>`;
     return `
         <tr>
-          <td class="site-cell wide-cell"><a href="${BASE}/jobs/${esc(j.id)}">${esc(j.target)}</a></td>
+          <td class="site-cell wide-cell">${jobLink}</td>
           <td data-label="State">
             ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">deleted</span>' : ""}
             ${j.state === "queued" || j.state === "running" ? `<div class="hint">${esc(j.step)}</div>` : ""}
           </td>
           <td class="step wide-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
-          <td class="action-cell">${canPromote(j, missing) ? `<a href="${promoteHref(j)}">Promote</a>` : ""}</td>
+          <td class="action-cell">${promoteCell}</td>
         </tr>`;
   };
 
-  const cloneAction = clonable
-    ? `<a class="btn${cloneOf ? "" : " btn-primary"}" href="${BASE}/new?source=${encodeURIComponent(domain)}">+ New staging site</a>`
+  const cloneAction = clonable && canWrite
+    ? preview
+      ? `<button class="btn${cloneOf ? "" : " btn-primary"}" type="button" disabled>+ New staging site</button>`
+      : `<a class="btn${cloneOf ? "" : " btn-primary"}" href="${BASE}/new?source=${encodeURIComponent(domain)}">+ New staging site</a>`
     : "";
   const heading = `
     <div class="page-heading">
@@ -165,18 +183,24 @@ export function siteStagingView(
   let promote = "";
   if (cloneOf) {
     const blocked = promoteBlocked(cloneOf);
+    const lastLink = (label: string, id: string) => preview ? esc(label) : `<a href="${BASE}/jobs/${esc(id)}">${esc(label)}</a>`;
     const last = !lastPromote
       ? ""
       : lastPromote.state === "done"
-        ? ` <a href="${BASE}/jobs/${esc(lastPromote.id)}">Last promoted</a> ${esc(whenText(lastPromote.createdAt))}.`
-        : ` <a href="${BASE}/jobs/${esc(lastPromote.id)}">Last promote</a>: ${esc(jobStateLabel(lastPromote.state).toLowerCase())}, ${esc(whenText(lastPromote.createdAt))}.`;
+        ? ` ${lastLink("Last promoted", lastPromote.id)} ${esc(whenText(lastPromote.createdAt))}.`
+        : ` ${lastLink("Last promote", lastPromote.id)}: ${esc(jobStateLabel(lastPromote.state).toLowerCase())}, ${esc(whenText(lastPromote.createdAt))}.`;
+    const promoteButton = !canWrite || blocked
+      ? ""
+      : preview
+        ? `<button class="btn btn-primary" type="button" disabled>Promote</button>`
+        : `<a class="btn btn-primary" href="${promoteHref(cloneOf)}">Promote</a>`;
     promote = `
     <div class="card split-card">
       <div>
         <h2>Promote to ${esc(cloneOf.source)}</h2>
         <p class="hint">${blocked ? esc(blocked) : `Moves ${esc(domain)}'s files onto ${esc(cloneOf.source)}.${last}`}</p>
       </div>
-      ${blocked ? "" : `<a class="btn btn-primary" href="${promoteHref(cloneOf)}">Promote</a>`}
+      ${promoteButton}
     </div>`;
   }
 
@@ -213,7 +237,13 @@ function sourceSummary(site: SiteSummary): string {
   return parts.join(", ");
 }
 
-export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], error?: string): string {
+/** Where Back goes: the fleet list for an administrator, the site's own Staging tab otherwise. */
+function backHref(admin: boolean, domain?: string): string {
+  if (admin) return `${BASE}/`;
+  return domain ? `${BASE}/?domain=${encodeURIComponent(domain)}` : "/sites";
+}
+
+export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], error?: string, admin = true): string {
   if (!source) {
     const options = sites
       .map((s) => `<tr data-domain="${esc(s.domain)}" data-find="${esc(`${s.domain} ${s.application}`)}" data-show="${filterWord("type", typeLabel(s.siteType))} ${filterWord("app", s.application || "Generic")}">
@@ -224,7 +254,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       .join("");
     return `
       <div class="page-heading"><div><h1>New staging site</h1><p>Choose the site you want to clone.</p></div>
-        <a class="btn" href="${BASE}/">Back</a></div>
+        <a class="btn" href="${esc(backHref(admin))}">Back</a></div>
       ${error ? `<div class="alert" role="alert">${esc(error)}</div>` : ""}
       <div class="card card-table">
         ${
@@ -293,14 +323,14 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       </div>
 
       <div class="form-actions">
-        <a class="btn btn-lg" href="${BASE}/new">Back</a>
+        <a class="btn btn-lg" href="${esc(admin ? `${BASE}/new` : backHref(false, source.domain))}">Back</a>
         <button class="btn btn-primary btn-lg" type="submit">Create staging site</button>
       </div>
       </form>
     </div></div>`;
 }
 
-export function promoteView(job: JobView, error?: string): string {
+export function promoteView(job: JobView, error?: string, admin = true): string {
   const result = job.result as JobResult | null;
   const isInstatic = result?.siteType === "reverse-proxy";
   const staging = job.target;
@@ -309,7 +339,7 @@ export function promoteView(job: JobView, error?: string): string {
   if (error) {
     return `
     <div class="form-page">
-    <div class="page-heading"><h1>Promote to live</h1><a class="btn" href="${BASE}/">Back</a></div>
+    <div class="page-heading"><h1>Promote to live</h1><a class="btn" href="${esc(backHref(admin, job.source))}">Back</a></div>
     <div class="alert" role="alert">${esc(error)}</div>
     </div>`;
   }
@@ -376,7 +406,7 @@ export function promoteView(job: JobView, error?: string): string {
       <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}">
       ${credentialFields}
       <div class="form-actions">
-        <a class="btn btn-lg" href="${BASE}/">Back</a>
+        <a class="btn btn-lg" href="${esc(backHref(admin, live))}">Back</a>
         <button class="btn btn-primary btn-lg" type="submit">Promote to live</button>
       </div>
       </form>
@@ -388,8 +418,11 @@ export function jobView(
   logText: string,
   snapshotAge = Infinity,
   panelSites: SanitizedSite[] = [],
-  snapshotTakenAt = ""
+  snapshotTakenAt = "",
+  options: { canWrite?: boolean; admin?: boolean } = {},
 ): string {
+  const canWrite = options.canWrite !== false;
+  const admin = options.admin !== false;
   const finished = job.state === "done" || job.state === "failed";
   const promote = job.kind === "promote";
   const result = promote ? null : (job.result as JobResult | null);
@@ -410,7 +443,7 @@ export function jobView(
         <dl class="kv">
           <dt>Name</dt><dd>${esc(result.database.name)}</dd>
           <dt>User</dt><dd>${esc(result.database.user)}</dd>
-          <dt>Password</dt><dd>${esc(result.database.password)}</dd>
+          <dt>Password</dt><dd>${result.database.password ? esc(result.database.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
           <dt>Copied from</dt><dd>${esc(result.database.source)}</dd>
         </dl>
         <p class="hint">Already written into the clone's own configuration file. Shown because it is the one
@@ -461,7 +494,7 @@ export function jobView(
           <dt>Port</dt><dd>127.0.0.1:${esc(String(result.instatic.port))}</dd>
           <dt>Version</dt><dd>${esc(result.instatic.tag)}</dd>
           <dt>Owner</dt><dd>${esc(result.instatic.email)}</dd>
-          <dt>Password</dt><dd>${esc(result.instatic.password)}</dd>
+          <dt>Password</dt><dd>${result.instatic.password ? esc(result.instatic.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
         </dl>
         <p class="hint">A new owner on a new instance with a secret key of its own — the source's users and
           secrets are deliberately not part of a site bundle. This record is deleted after 14 days.</p>
@@ -496,13 +529,16 @@ export function jobView(
       </div>`
     : "";
 
-  const promoteAction = !promote && canPromote(job, missing)
+  const promoteAction = canWrite && !promote && canPromote(job, missing)
     ? `<a class="btn" href="${promoteHref(job)}">Promote to live</a>`
     : "";
+  const backLink = admin
+    ? `<a class="btn" href="${BASE}/">Back to staging sites</a>`
+    : `<a class="btn" href="${BASE}/?domain=${encodeURIComponent(promote ? job.target : job.source)}">Back to site staging</a>`;
 
   return `
     <div class="page-heading"><h1>${promote ? "Promote details" : "Staging site details"}</h1>
-      <div class="page-actions">${promoteAction}<a class="btn" href="${BASE}/">Back to staging sites</a></div></div>
+      <div class="page-actions">${promoteAction}${backLink}</div></div>
     <div class="card">
       <div class="card-header"><h2>${promote ? "Promote status" : "Clone status"}</h2></div>
       <div class="job-summary">

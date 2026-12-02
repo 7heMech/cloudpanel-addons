@@ -89,27 +89,35 @@ describe("the manager refuses a verb its caller may not ask for", () => {
   const refused = (addon: string, verb: string) => ({ ok: false, error: `${addon} ${verb} is not available to this session` });
 
   test.each([
-    [null, "git", "sites"],
-    [null, "security-keys", "users"],
-    [["ROLE_USER"], "dns", "list"],
-    [["ROLE_USER"], "wp-tools", "new-site"],
-    [["ROLE_SITE_MANAGER"], "wp-tools", "sites"],
-    [["ROLE_SITE_MANAGER"], "manager", "update"],
-  ] as const)("%p may not ask for %s %s", async (roles, addon, verb) => {
-    const result = await gatewayCaller.run({ roles }, () => callGatewayAction(addon, verb, [], undefined, options));
+    [null, undefined, "git", "sites"],
+    [null, undefined, "security-keys", "users"],
+    [["ROLE_USER"], undefined, "dns", "list"],
+    [["ROLE_USER"], undefined, "wp-tools", "new-site"],
+    [["ROLE_USER"], { dns: "read" as const }, "dns", "site-sync"],
+    [["ROLE_USER"], { git: "off" as const }, "git", "status"],
+    [["ROLE_SITE_MANAGER"], undefined, "wp-tools", "sites"],
+    [["ROLE_SITE_MANAGER"], undefined, "manager", "update"],
+    [["ROLE_SITE_MANAGER"], { instatic: "read" as const }, "instatic", "create"],
+    [["ROLE_SITE_MANAGER"], { stager: "off" as const }, "stager", "jobs"],
+  ] as const)("%p with grants %p may not ask for %s %s", async (roles, grants, addon, verb) => {
+    const result = await gatewayCaller.run({ roles, grants }, () => callGatewayAction(addon, verb, [], undefined, options));
     expect(result).toEqual(refused(addon, verb));
   });
 
   test.each([
-    [null, "git", "hook"],
-    [null, "security-keys", "sign-in"],
-    [["ROLE_USER"], "dns", "provision"],
-    [["ROLE_USER"], "security-keys", "keys"],
-    [["ROLE_SITE_MANAGER"], "wp-tools", "new-site"],
-    [["ROLE_SITE_MANAGER"], "instatic", "create"],
-    [["ROLE_ADMIN"], "manager", "update"],
-  ] as const)("%p may ask for %s %s", async (roles, addon, verb) => {
-    const result = await gatewayCaller.run({ roles }, () => callGatewayAction(addon, verb, [], undefined, options));
+    [null, undefined, "git", "hook"],
+    [null, undefined, "security-keys", "sign-in"],
+    [["ROLE_USER"], undefined, "dns", "provision"],
+    [["ROLE_USER"], undefined, "security-keys", "keys"],
+    [["ROLE_USER"], undefined, "manager", "my-access"],
+    [["ROLE_USER"], { dns: "read" as const }, "dns", "site-detail"],
+    [["ROLE_USER"], { dns: "write" as const }, "dns", "site-sync"],
+    [["ROLE_SITE_MANAGER"], undefined, "wp-tools", "new-site"],
+    [["ROLE_SITE_MANAGER"], { instatic: "write" as const }, "instatic", "create"],
+    [["ROLE_SITE_MANAGER"], { stager: "read" as const }, "stager", "jobs"],
+    [["ROLE_ADMIN"], undefined, "manager", "update"],
+  ] as const)("%p with grants %p may ask for %s %s", async (roles, grants, addon, verb) => {
+    const result = await gatewayCaller.run({ roles, grants }, () => callGatewayAction(addon, verb, [], undefined, options));
     expect(result).not.toEqual(refused(addon, verb));
   });
 

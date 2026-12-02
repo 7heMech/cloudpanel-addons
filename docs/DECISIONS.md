@@ -5,7 +5,7 @@
   - [Setup checklist](decisions/platform.md#setup-checklist) — how addons declare steps, and why checks read local state only
 - [Security](decisions/security.md)
   - [Root locks](decisions/security.md#root-locks) — protections only root can switch off
-  - [Step-up](decisions/security.md#step-up) — a fresh 2FA code or passkey to switch a protection off
+  - [Step-up](decisions/security.md#step-up) — a fresh 2FA code or passkey to switch a protection off or raise delegated access
 - [DNS](decisions/dns.md)
 - [Redirects](decisions/redirects.md)
 - [Firewall](decisions/firewall.md)

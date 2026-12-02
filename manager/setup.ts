@@ -17,6 +17,7 @@ import { readState } from "../lib/root-state";
 import { panelUserUid } from "../lib/sso-auth";
 import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
+import { DELEGATABLE_ADDONS } from "../lib/delegated-access";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 
@@ -108,9 +109,9 @@ export const CORE_SETUP: SetupStep[] = [
   },
 ];
 
-/** Whether anything on this box asks for step-up: the addons a lock or step-up holds. */
+/** Whether anything on this box asks for step-up: lockable or delegatable addons. */
 function stepUpApplies(): boolean {
-  return LOCKABLE_ADDONS.some((name) => Object.hasOwn(ADDONS, name) && addonEnabled(ADDONS[name]!));
+  return [...LOCKABLE_ADDONS, ...DELEGATABLE_ADDONS].some((name) => Object.hasOwn(ADDONS, name) && addonEnabled(ADDONS[name]!));
 }
 
 /** What the manager itself raises: a new administrator or 2FA, which cannot confirm step-up for a day. */

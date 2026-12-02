@@ -22,7 +22,12 @@ dns:save-server                    admin
 dns:set-automatic                  admin
 dns:set-default                    admin
 dns:set-panel-host                 admin
+dns:site-detail                    delegated-read
+dns:site-retry-ssl                 delegated-write
 dns:site-status                    panel-user
+dns:site-sync                      delegated-write
+dns:site-txt-add                   delegated-write
+dns:site-txt-delete                delegated-write
 dns:zone-account                   admin
 firewall:edge-check                admin
 firewall:edge-confirm              admin
@@ -45,50 +50,52 @@ firewall:set                       admin step-up enabled-no
 firewall:set-protocol              admin
 firewall:set-protocols             admin
 firewall:set-visitor-ip            admin step-up off
-git:configure                      site-manager
-git:deploy                         site-manager
-git:domains                        site-manager
-git:forget                         site-manager
+git:configure                      delegated-write
+git:deploy                         delegated-write
+git:domains                        delegated-read
+git:forget                         delegated-write
 git:hook                           pre-gate
-git:job                            site-manager
-git:jobs                           site-manager
-git:keygen                         site-manager
-git:sites                          site-manager
-git:status                         site-manager
-git:watch-job                      site-manager stream
-git:webhook-disable                site-manager
-git:webhook-enable                 site-manager
-instatic:create                    site-manager
-instatic:delete                    site-manager
-instatic:job                       site-manager
-instatic:jobs                      site-manager
-instatic:list                      site-manager
-instatic:logs                      site-manager
-instatic:recreate                  site-manager
-instatic:restart                   site-manager
-instatic:snapshot                  site-manager
-instatic:start                     site-manager
-instatic:status                    site-manager
-instatic:stop                      site-manager
-instatic:update                    site-manager
-instatic:watch-job                 site-manager stream
-maintenance:disable                admin
+git:job                            delegated-read
+git:jobs                           admin
+git:keygen                         delegated-write
+git:sites                          admin
+git:status                         delegated-read
+git:watch-job                      delegated-read stream
+git:webhook-disable                delegated-write
+git:webhook-enable                 delegated-write
+instatic:create                    delegated-write
+instatic:delete                    delegated-write
+instatic:job                       delegated-read
+instatic:jobs                      delegated-read
+instatic:list                      delegated-read
+instatic:logs                      delegated-read
+instatic:recreate                  delegated-write
+instatic:restart                   delegated-write
+instatic:snapshot                  delegated-write
+instatic:start                     delegated-write
+instatic:status                    delegated-read
+instatic:stop                      delegated-write
+instatic:update                    delegated-write
+instatic:watch-job                 delegated-read stream
+maintenance:disable                delegated-write
 maintenance:disable-many           admin
-maintenance:enable                 admin
+maintenance:enable                 delegated-write
 maintenance:enable-many            admin
 maintenance:get-default-template   admin
-maintenance:get-template           admin
+maintenance:get-template           delegated-read
 maintenance:global-disable         admin
 maintenance:global-enable          admin
 maintenance:global-set-bypass      admin
 maintenance:global-status          admin
 maintenance:reset-default-template admin
-maintenance:reset-template         admin
-maintenance:set-bypass             admin
+maintenance:reset-template         delegated-write
+maintenance:set-bypass             delegated-write
 maintenance:set-default-template   admin
-maintenance:set-template           admin
+maintenance:set-template           delegated-write
 maintenance:sites                  admin
-maintenance:status                 admin
+maintenance:status                 delegated-read
+manager:access-get                 admin
+manager:access-save                admin step-up raise-access
 manager:cloudflare-check           admin
 manager:cloudflare-list            admin
 manager:cloudflare-remove          admin
@@ -98,6 +105,7 @@ manager:enable                     admin
 manager:holds                      admin
 manager:job                        admin
 manager:mark-news-seen             admin
+manager:my-access                  own-account
 manager:news-seen                  admin
 manager:reconcile                  admin
 manager:setup                      admin
@@ -153,14 +161,14 @@ smtp:save-grants                   admin
 smtp:save-profile                  admin
 smtp:set-default                   admin
 smtp:test                          admin
-stager:clone                       admin
-stager:describe                    admin
-stager:job                         admin
-stager:jobs                        admin
-stager:promote                     admin
+stager:clone                       delegated-write
+stager:describe                    delegated-read
+stager:job                         delegated-read
+stager:jobs                        delegated-read
+stager:promote                     delegated-write
 stager:prune                       admin
-stager:sites                       admin
-stager:watch-job                   admin stream
+stager:sites                       delegated-read
+stager:watch-job                   delegated-read stream
 system-tweaks:install-fail2ban     admin
 system-tweaks:install-updates      admin
 system-tweaks:lock-settings        admin
@@ -210,8 +218,11 @@ exports[`the routes that do not need an administrator 1`] = `
 "before the gate: /git/hook/
 before the gate: /panel-tweaks/branding/
 before the gate: /security-keys/login/
-site managers: /git/
-site managers: /instatic/
+delegatable: /dns/
+delegatable: /git/
+delegatable: /instatic/
+delegatable: /maintenance/
+delegatable: /stager/
 any panel user: GET /dns/api/session
 any panel user: GET /dns/api/site
 any panel user: GET /panel-tweaks/api/panel

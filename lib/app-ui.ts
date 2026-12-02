@@ -186,7 +186,7 @@ export function secondFactorFormHtml(prefix: string, title: string, className: s
 }
 
 const STEP_UP_HTML = `<dialog class="factor-dialog" id="clp-step-up" aria-labelledby="clp-step-up-title">
-  ${secondFactorFormHtml("clp-step-up", "Confirm to switch this off", "factor-form")}
+  ${secondFactorFormHtml("clp-step-up", "Confirm this change", "factor-form")}
 </dialog>`;
 
 export const SETUP_PATH = "/addons/setup";

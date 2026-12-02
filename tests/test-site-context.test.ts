@@ -6,6 +6,7 @@ import { ADDON_SITE_TABS, siteInfoHtml, siteTabs } from "../lib/site-context";
 import { renderLayout } from "../lib/app-ui";
 import { siteLayoutTarget } from "../lib/panel-nav";
 import { TEMPLATES } from "../lib/panel-anchors";
+import { DNS_TARGETS } from "../addons/dns/inject/nameservers";
 import { GIT_TARGETS } from "../addons/git/inject/targets";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MAINTENANCE_TARGETS } from "../addons/maintenance/inject/targets";
@@ -17,7 +18,7 @@ test("the reproduced tab strip applies CloudPanel's own conditions", () => {
   const withVarnish = siteTabs({ ...php, varnishCache: true }).map((tab) => tab.label);
   expect(withVarnish).toEqual([
     "Settings", "Vhost", "Databases", "Varnish Cache", "SSL/TLS", "Security",
-    "SSH/FTP", "File Manager", "Cron Jobs", "Logs", "Git", "Maintenance", "Staging",
+    "SSH/FTP", "File Manager", "Cron Jobs", "Logs", "DNS", "Git", "Maintenance", "Staging",
   ]);
 
   // Varnish Cache is a PHP-with-Varnish tab; Databases is for anything but static.
@@ -148,6 +149,7 @@ test("every injected tab label matches the strip the addon reproduces", () => {
   // renderings of ADDON_SITE_TABS; a label typed into either by hand is how
   // they drift.
   const injected = [
+    { slug: "dns", targets: DNS_TARGETS, url: "/addons/dns" },
     { slug: "git", targets: GIT_TARGETS, url: "/addons/git" },
     { slug: "maintenance", targets: MAINTENANCE_TARGETS, url: "/addons/maintenance" },
     { slug: "stager", targets: STAGER_TARGETS, url: "/addons/stager" },

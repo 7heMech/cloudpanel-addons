@@ -7,8 +7,8 @@ export type AddonHandler = (
   path: string,
   updateNotice?: { current: string; latest: string } | null,
   server?: Server<unknown> | null,
-  /** The session behind the request, for the few routes a non-admin reaches. */
-  auth?: { user: string; roles: string[] } | null,
+  /** The session behind the request, for routes a non-admin reaches. */
+  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
 ) => Promise<Response>;
 
 export interface AddonHook {
@@ -159,11 +159,10 @@ export interface AddonDefinition {
   /** Reapply the kept state outside addon state once enabled; `wasEnabled` when it already was, as on a re-run of the installer. */
   activate?: (wasEnabled: boolean) => void;
   /**
-   * Whether a `ROLE_SITE_MANAGER` session reaches this addon's routes.
-   * CloudPanel does not narrow that role's site list, so an addon whose pages
-   * are about sites is already the right page for it.
+   * Whether this addon participates in delegated, site-scoped non-admin access
+   * controlled by root-owned `manager/access.json` (`Off`, `Read`, `Site Write`).
    */
-  siteManager?: boolean;
+  delegatable?: true;
   /**
    * Routes under the mount, as `METHOD /path`, that any signed-in panel user
    * reaches. Each scopes itself: its handler decides whom it answers for and

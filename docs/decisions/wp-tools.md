@@ -726,7 +726,7 @@ from anywhere.
 
 The picker's three routes are named in WP Tools' `selfScopedRoutes`:
 `GET /api/plugin-search`, `POST /api/new-site` and `GET /api/new-site-status`.
-WP Tools' whole mount must not become `siteManager`, since its page signs in to
+WP Tools' whole mount must not become `delegatable`, since its page signs in to
 and installs into every site. The handler turns away anyone but an administrator
 or a site manager, and names a site manager to root with `--as-user`, as DNS's
 provision route does. Root then reads the switch, and the account's role and

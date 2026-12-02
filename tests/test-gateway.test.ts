@@ -94,7 +94,7 @@ describe("Gateway Protocol & Server", () => {
           unix: sockPath,
           socket: {
             open(conn) {
-              conn.write(JSON.stringify({ kind: "stream-action", addon: "stager", verb: "watch-job" }) + "\n");
+              conn.write(JSON.stringify({ kind: "stream-action", addon: "wp-tools", verb: "watch-job" }) + "\n");
             },
             data(_conn, chunk) { reply += Buffer.from(chunk).toString("utf8"); },
             close() { resolve(); },
@@ -125,7 +125,7 @@ describe("Gateway Protocol & Server", () => {
           unix: sockPath,
           socket: {
             open(conn) {
-              conn.write(JSON.stringify({ kind: "stream-action", addon: "stager", verb: "watch-job" }) + "\n");
+              conn.write(JSON.stringify({ kind: "stream-action", addon: "wp-tools", verb: "watch-job" }) + "\n");
             },
             data(conn) { conn.end(); },
             close() { resolve(); },

@@ -594,7 +594,15 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
         : '<div class="empty">No Mail profiles yet. Create one from Google Workspace, DMARC, or your own record templates.</div>'}
     </div>`;
 
-  const settingsPanel = `${connectionsCard(state)}${syncModeCard(state)}${panelHostCard(state)}${serverAddressesCard(state)}`;
+  const accessCard = `<div class="card split-card">
+    <div>
+      <h2>Delegated site access</h2>
+      <p class="hint">Grant Site Managers or Users Read or Site Write access to the per-site DNS tab and SSL card for their own sites.</p>
+    </div>
+    <a class="btn" href="/addons/access">Manage access</a>
+  </div>`;
+
+  const settingsPanel = `${connectionsCard(state)}${syncModeCard(state)}${panelHostCard(state)}${serverAddressesCard(state)}${accessCard}`;
 
   const logPanel = `<div class="card card-table"><div class="card-header"><div><h2>Change log</h2>
       <p class="hint">Record, zone and Mailcow writes, newest first.</p></div></div>

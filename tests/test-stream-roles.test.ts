@@ -22,30 +22,30 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : new TextDecoder().decode(value as Uint8Array);
 }
 
-test("stream role opt-in admits site managers while keeping the default administrator-only", async () => {
-  for (const [value, adminOnly, siteManager] of [
+test("stream delegation admits roles granted in access.json while keeping the default administrator-only", async () => {
+  for (const [value, adminOnly, instaticDefault] of [
     ["ROLE_ADMIN", true, true],
     ["ROLE_SITE_MANAGER", false, true],
     ["ROLE_USER", false, false],
   ] as const) {
     role(value);
     expect(await stillAuthorized(req)).toBe(adminOnly);
-    expect(await stillAuthorized(req, { siteManager: true })).toBe(siteManager);
+    expect(await stillAuthorized(req, { addon: "instatic" })).toBe(instaticDefault);
   }
   reply = { valid: false };
-  expect(await stillAuthorized(req, { siteManager: true })).toBe(false);
+  expect(await stillAuthorized(req, { addon: "instatic" })).toBe(false);
   reply = { valid: true, user: "operator", roles: ["ROLE_SITE_MANAGER"], expiresAt: 1 };
-  expect(await stillAuthorized(req, { siteManager: true })).toBe(false);
+  expect(await stillAuthorized(req, { addon: "instatic" })).toBe(false);
   reply = null;
-  expect(await stillAuthorized(req, { siteManager: true })).toBe("unavailable");
+  expect(await stillAuthorized(req, { addon: "instatic" })).toBe("unavailable");
 });
 
-test("an opted-in site manager keeps progress until demotion revokes the stream", async () => {
+test("a delegated site manager keeps progress until demotion revokes the stream", async () => {
   role("ROLE_SITE_MANAGER");
   let closed = false;
   let emit: (next: typeof snapshot) => void = () => {};
   const res = await jobEventStream({
-    req, id: "20260910T093000Z-a1b2c3", siteManager: true, recheckMs: 10,
+    req, id: "20260910T093000Z-a1b2c3", addon: "instatic", recheckMs: 10,
     getJob: async () => ({ ok: true, data: snapshot }),
     watchJob: (_id, handlers) => {
       emit = handlers.onSnapshot;

@@ -1,15 +1,8 @@
 import type { AddonTarget } from "../../../lib/addon-target";
 import { TEMPLATES } from "../../../lib/panel-anchors";
 
-export const INSTATIC_TARGETS: AddonTarget[] = [
-  {
-    slug: "new-site-card",
-    template: TEMPLATES.newSite,
-    anchorAfter: '<div class="site-type-container">',
-    required: false,
-    snippet: (url) => `
-          {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
-          <div class="application">
+function cardMarkup(url: string, extraAttrs = ""): string {
+  return `<div class="application"${extraAttrs}>
             <div class="application-image" style="height:160px;display:flex;align-items:center;justify-content:center">
               <svg role="img" aria-label="Instatic CMS" width="80" height="80" style="display:block;max-width:100%;max-height:100%;margin:auto" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <rect width="256" height="256" fill="white"/>
@@ -20,7 +13,34 @@ export const INSTATIC_TARGETS: AddonTarget[] = [
             <div class="deploy-application-container">
               <a href="${url}/new?from=new-site" class="btn btn-white">Create an Instatic site</a>
             </div>
-          </div>
+          </div>`;
+}
+
+const DELEGATED_NEW_SITE_SCRIPT = `(function () {
+  var card = document.querySelector('[data-clp-delegated-instatic-new]');
+  if (!card) return;
+  fetch('/addons/api/my-access', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    .then(function (res) { return res.ok ? res.json() : null; })
+    .then(function (reply) {
+      if (reply && reply.ok && reply.data && reply.data.grants && reply.data.grants.instatic === 'write') {
+        card.removeAttribute('hidden');
+      } else {
+        card.remove();
+      }
+    })
+    .catch(function () { card.remove(); });
+})();`;
+
+export const INSTATIC_TARGETS: AddonTarget[] = [
+  {
+    slug: "new-site-card",
+    template: TEMPLATES.newSite,
+    anchorAfter: '<div class="site-type-container">',
+    required: false,
+    snippet: (url) => `
+          {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
+          ${cardMarkup(url, "{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-instatic-new=\"1\" hidden{% endif %}")}
+          {% if not is_granted('ROLE_ADMIN') %}<script>${DELEGATED_NEW_SITE_SCRIPT}</script>{% endif %}
           {% endif %}`,
   },
 ];

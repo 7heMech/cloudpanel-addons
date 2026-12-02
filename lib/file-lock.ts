@@ -151,6 +151,29 @@ export function acquireFileLockSync(
   }
 }
 
+/** Attempts to acquire the exclusive lock immediately without waiting; returns null if already held. */
+export function tryAcquireFileLockSync(
+  path: string,
+  options: FileLockOptions = {},
+): FileLockHandle | null {
+  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const fd = openLockFile(path);
+  const state = { locked: false };
+  let handedOff = false;
+  try {
+    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) return null;
+    state.locked = true;
+    takeLock(fd, options);
+    handedOff = true;
+    return lockHandle(fd, state);
+  } finally {
+    if (!handedOff) {
+      if (state.locked) libc.symbols.flock(fd, LOCK_UN);
+      closeSync(fd);
+    }
+  }
+}
+
 export async function withFileLock<T>(
   path: string,
   timeoutSeconds: number,

@@ -71,6 +71,7 @@ const NATIVE_TABS: TabSpec[] = [
  * here keeps the injected Twig and the reproduced strip from drifting apart.
  */
 export const ADDON_SITE_TABS: { slug: string; label: string; url: string; applies?: (site: SiteContext) => boolean }[] = [
+  { slug: "dns", label: "DNS", url: mountPath("dns") },
   { slug: "git", label: "Git", url: mountPath("git") },
   { slug: "maintenance", label: "Maintenance", url: mountPath("maintenance") },
   // The types Stager clones, as its injected tab's Twig condition has them.

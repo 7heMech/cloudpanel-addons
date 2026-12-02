@@ -1,12 +1,12 @@
 // Every verb `clp-addons action stager` takes, and who may ask root for it from the web.
 export const STAGER_VERBS = {
-  sites: { web: "admin" },
-  clone: { web: "admin" },
-  promote: { web: "admin" },
-  describe: { web: "admin" },
-  jobs: { web: "admin" },
+  sites: { web: "delegated-read" },
+  clone: { web: "delegated-write" },
+  promote: { web: "delegated-write" },
+  describe: { web: "delegated-read" },
+  jobs: { web: "delegated-read" },
   prune: { web: "admin" },
-  job: { web: "admin" },
-  "watch-job": { web: "admin", stream: "one-way" },
+  job: { web: "delegated-read" },
+  "watch-job": { web: "delegated-read", stream: "one-way" },
   run: { web: false, why: "the job runner, started only by the transient unit the create path launches" },
 } as const;
