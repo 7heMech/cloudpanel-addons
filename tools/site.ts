@@ -153,7 +153,7 @@ ${addonRows}
       <a href="${GITHUB}/releases" rel="noopener noreferrer">Releases</a>
       <a href="https://7he.dev/blog/">Blog</a>
     </div>
-    <p>I run these addons on a netcup server. If you sign up at netcup, code <code>${NETCUP_CODE}</code> takes €5 off, and I get a credit.</p>
+    <p>I run my servers on netcup. If you sign up at netcup, code <code>${NETCUP_CODE}</code> takes €5 off, and I get a credit.</p>
     <p class="muted">Unofficial. Not affiliated with or endorsed by CloudPanel. Apache-2.0.</p>
   </footer>
 </div>
