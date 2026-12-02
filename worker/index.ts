@@ -652,28 +652,35 @@ const b64url = (part: string) => Uint8Array.from(atob(part.replace(/-/g, "+").re
 
 /** The verified Access token's identity, or null when the request carries no valid one. */
 export async function accessIdentity(request: Request, env: Env, deps: Deps): Promise<{ email: string | null } | null> {
+  // The reason goes to Workers Logs; never the token itself.
+  const deny = (reason: string) => (console.warn(`access refused: ${reason}`), null);
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null;
+  if (!token) return deny("no Cf-Access-Jwt-Assertion header");
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return deny("ACCESS_TEAM_DOMAIN or ACCESS_AUD is not set");
   const [head, body, signature] = token.split(".");
-  if (!head || !body || !signature) return null;
+  if (!head || !body || !signature) return deny("the token is not a JWT");
   try {
     const header = JSON.parse(new TextDecoder().decode(b64url(head))) as { kid?: string; alg?: string };
     const claims = JSON.parse(new TextDecoder().decode(b64url(body))) as { aud?: string | string[]; exp?: number; iss?: string; email?: unknown };
-    if (header.alg !== "RS256") return null;
+    if (header.alg !== "RS256") return deny(`alg ${header.alg}`);
     const now = (deps.now?.() ?? new Date()).getTime();
-    if (!certs || now - certs.at > 3_600_000) {
+    if (!certs || now - certs.at > 3_600_000 || !certs.keys.some((key) => key.kid === header.kid)) {
       const res = await deps.fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5000) });
-      certs = { at: now, keys: ((await res.json()) as { keys: Jwk[] }).keys };
+      const keys = res.ok ? ((await res.json()) as { keys?: Jwk[] }).keys : undefined;
+      if (!Array.isArray(keys)) return deny(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs answered ${res.status} with no keys`);
+      certs = { at: now, keys };
     }
     const jwk = certs.keys.find((key) => key.kid === header.kid);
-    if (!jwk) return null;
+    if (!jwk) return deny(`no signing key ${header.kid} for ${env.ACCESS_TEAM_DOMAIN}`);
     const key = await crypto.subtle.importKey("jwk", jwk as never, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-    if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(signature), new TextEncoder().encode(`${head}.${body}`))) return null;
+    if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(signature), new TextEncoder().encode(`${head}.${body}`))) return deny("bad signature");
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (!audiences.includes(env.ACCESS_AUD) || (claims.exp ?? 0) * 1000 <= now || claims.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) return null;
+    if (!audiences.includes(env.ACCESS_AUD)) return deny(`aud ${JSON.stringify(claims.aud)} does not include ACCESS_AUD`);
+    if ((claims.exp ?? 0) * 1000 <= now) return deny("expired");
+    if (claims.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) return deny(`iss ${JSON.stringify(claims.iss)} is not https://${env.ACCESS_TEAM_DOMAIN}`);
     return { email: typeof claims.email === "string" && EMAIL_RE.test(claims.email) ? claims.email : null };
-  } catch {
-    return null;
+  } catch (error) {
+    return deny(error instanceof Error ? error.message : String(error));
   }
 }
 
