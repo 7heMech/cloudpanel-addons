@@ -3,10 +3,8 @@ description: >-
   Install the Bun pinned by packageManager in package.json, from its npm
   package, checked against the sha512 recorded here.
 
-# Bun's dated canary builds are published to npm under fixed versions, while
-# GitHub only keeps the latest canary under a tag that moves, so setup-bun
-# cannot install a pinned canary. npm versions cannot be republished, and the
-# sha512 below pins the exact tarball besides.
+# npm versions cannot be republished, and the sha512 below pins the exact
+# tarball besides.
 #
 # To change Bun: set packageManager in package.json, then set BUN_VERSION here
 # and BUN_INTEGRITY to what npm gives for @oven/bun-linux-x64 at that version,
@@ -18,8 +16,8 @@ runs:
     - name: Download and verify Bun
       shell: bash
       env:
-        BUN_VERSION: 1.4.5-canary.20261119.1
-        BUN_INTEGRITY: sha512-vJbB1ztmmJNeETDB914osXj8hTCv63TRaILXtvFpXV9IQEjdWPYs2UhlHvSCqHtxSxFOJObG1PG+k1UvsDJmUA==
+        BUN_VERSION: 1.4.5
+        BUN_INTEGRITY: sha512-IWX9BELoGHAUtMonkeSaNaZwXzRk+oDw6Mk+HBFXd3KHYIBNBsIGRupMZPcgNoDbJpLu6gAJjIoIVPZtt1aJ1g==
       run: |
         set -euo pipefail
         pinned="$(jq -r .packageManager package.json)"
