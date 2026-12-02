@@ -373,6 +373,9 @@ describe("release policy", () => {
     const onLine = { ...check, version: "2.2.0" };
     expect(decide(lines, onLine, { urgent: ["2.2.1"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.2" });
     expect(decide(lines, onLine, { urgent: ["2.3.0"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
+    const marked = lines.map((release) => release.tag_name === "v2.2.1" ? { ...release, urgent: true } : release);
+    expect(decide(marked, onLine, {}, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.2" });
+    expect(decide(marked, onLine, { hold: ["2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.1" });
     expect(decide(lines, onLine, { urgent: ["2.2.1"], hold: ["2.2.1", "2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
   });
 
@@ -430,6 +433,8 @@ describe("release policy", () => {
 test("parseCheck and trimReleases keep only what they read", () => {
   expect(parseCheck({ version: "2.1.0", channel: "stable", arch: "x64", extra: "x" }, allowlist)).toEqual({ check: { version: "2.1.0", channel: "stable", arch: "x64" }, usageMalformed: false });
   expect(trimReleases([{ tag_name: "v1.0.0", draft: false, prerelease: false, body: "notes" }, { nope: 1 }])).toEqual([{ tag_name: "v1.0.0", draft: false, prerelease: false }]);
+  expect(trimReleases([{ tag_name: "v1.0.1", name: "v1.0.1 Urgent", draft: false, prerelease: false }, { tag_name: "v1.0.0", name: "v1.0.0", body: "urgent updates", draft: false, prerelease: false }]))
+    .toEqual([{ tag_name: "v1.0.1", draft: false, prerelease: false, urgent: true }, { tag_name: "v1.0.0", draft: false, prerelease: false }]);
 });
 
 test("readCapped stops reading a body without Content-Length once it passes the cap", async () => {
