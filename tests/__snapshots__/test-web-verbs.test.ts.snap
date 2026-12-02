@@ -108,11 +108,13 @@ manager:mark-news-seen             admin
 manager:my-access                  own-account
 manager:news-seen                  admin
 manager:reconcile                  admin
+manager:set-urgent-updates         admin step-up enabled-no
 manager:setup                      admin
 manager:setup-pref                 admin
 manager:step-up-options            own-account
 manager:step-up-verify             own-account
 manager:update                     admin
+manager:urgent-updates             admin
 manager:usage-sharing              admin
 manager:watch-job                  admin stream
 panel-tweaks:branding              admin

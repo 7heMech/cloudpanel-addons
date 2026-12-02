@@ -172,16 +172,16 @@ const when = (at: string) => esc(at.replace("T", " ").slice(0, 16)) + " UTC";
 export function urgentUpdatesCard(view: UrgentUpdatesView | null, error?: string): string {
   const attempt = view?.attempt ?? null;
   const result = !attempt ? ""
-    : attempt.outcome === "installed" ? `<p class="urgent-result">v${esc(attempt.version)} was installed automatically on ${when(attempt.at)}.</p>`
-    : attempt.outcome === "running" ? `<p class="urgent-result">Installing urgent update v${esc(attempt.version)}, started ${when(attempt.at)}.</p>`
-    : `<p class="urgent-result is-error">The automatic install of v${esc(attempt.version)} failed on ${when(attempt.at)}: ${esc(attempt.error ?? "no reason was recorded")}. It is not tried again; Install update still is.</p>`;
+    : attempt.outcome === "installed" ? `<p class="urgent-result">Installed v${esc(attempt.version)} on ${when(attempt.at)}.</p>`
+    : attempt.outcome === "running" ? `<p class="urgent-result">Installing v${esc(attempt.version)} since ${when(attempt.at)}.</p>`
+    : `<p class="urgent-result is-error">v${esc(attempt.version)} failed on ${when(attempt.at)}: ${esc(attempt.error ?? "no reason was recorded")}. It is not retried automatically.</p>`;
   const control = view
     ? `<label class="switch"><input id="urgent-updates-switch" type="checkbox" onchange="setUrgentUpdates(this)"${view.enabled ? " checked" : ""}><span></span></label>`
     : "";
   return `<article class="card urgent-updates" id="urgent-updates">
     <div class="urgent-row">
       <div><label for="urgent-updates-switch"><h2>Install urgent updates automatically</h2></label>
-      <p class="hint">When the daily check marks a patch of this release urgent, such as a security fix from 2.2.0 to 2.2.1, it installs by itself the way Install update does. Other releases wait for you. Switching this off asks for your 2FA.</p></div>
+      <p class="hint">Only patches of this release marked urgent, such as 2.2.0 to 2.2.1.</p></div>
       ${control}
     </div>
     ${view ? result : `<p class="urgent-result is-error">${esc(error ?? "This setting could not be read.")}</p>`}
@@ -196,13 +196,7 @@ export function updatePage(
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const live = liveManagerJob(options.job ?? null);
-  const development = currentVersion === DEV_VERSION;
-  const status = update ? "Update available" : info ? "Up to date" : development ? "Development build" : "Unable to check";
-  const message = update
-    ? "Install the latest release of CloudPanel Addons. The Addons manager will restart briefly during the update."
-    : info ? "No newer release is available for this installation."
-    : development ? "Update checks are disabled for development builds."
-    : "We could not check for a new release. Try again later or view the changelog on GitHub.";
+  const status = update ? "Update available" : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
   ${managerJobFailure(options.job ?? null)}
@@ -213,13 +207,13 @@ export function updatePage(
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
-    <p>${message}</p>
+    ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
     <div class="actions update-actions">
       <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
       ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
     </div>
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
-    ${live && live.kind !== "update" ? '<p class="hint">Another addon operation is in progress; the update can start once it finishes.</p>' : ""}
+    ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
   ${options.urgent ? `<div id="urgent-updates-holder">${urgentUpdatesCard(options.urgent.view, options.urgent.error)}</div>` : ""}
 </div>`;

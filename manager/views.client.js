@@ -160,7 +160,7 @@ async function setUrgentUpdates(input) {
     });
     busy(false);
     repaintView(CLP_ROOT.getElementById('urgent-updates-holder'), reply.html);
-    notify(on ? 'Urgent updates now install automatically.' : 'Urgent updates now wait for you.', 'ok');
+    notify('Saved.', 'ok');
   } catch (error) {
     input.checked = !on;
     busy(false);

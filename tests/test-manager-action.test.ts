@@ -679,7 +679,7 @@ describe("the dedicated update page", () => {
       job: { ...job, kind: "enable", addon: "stager", step: "enabling stager" },
     }).text();
     expect(enabling).toContain('data-manager-job-card="stager"');
-    expect(enabling).toContain("Another addon operation is in progress");
+    expect(enabling).toContain("Waiting for another addon operation to finish.");
     expect(enabling.indexOf('data-manager-job-status')).toBeLessThan(enabling.indexOf('onclick="updateNow(this)" disabled'));
     const failure = await updatePage(release, "1.0.0", { job: { ...job, state: "failed", error: "checksum mismatch" } }).text();
     expect(failure).toContain("checksum mismatch");

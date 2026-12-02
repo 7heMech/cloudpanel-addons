@@ -189,12 +189,12 @@ function cmdUrgentUpdates(argv: string[]): void {
   try {
     if (state !== "status") saveUrgentUpdates(state === "on");
     const { enabled, attempt } = urgentUpdatesView();
-    if (state === "on") log.ok("Urgent updates are on: an urgent patch of this release, such as 2.2.0 to 2.2.1, installs by itself at the next quarter-hour repair run");
-    else if (state === "off") log.ok("Urgent updates are off: every update waits for Install update or clp-addons update");
-    else log.plain(`Urgent updates install automatically: ${enabled ? "on" : "off"}`);
+    if (state === "on") log.ok("Urgent updates are on");
+    else if (state === "off") log.ok("Urgent updates are off");
+    else log.plain(`Urgent updates: ${enabled ? "on" : "off"}`);
     if (attempt) {
       const result = attempt.outcome === "failed" ? `failed: ${attempt.error}` : attempt.outcome;
-      log.plain(`Last automatic install: ${attempt.from} to ${attempt.version}, ${attempt.at}, ${result}`);
+      log.plain(`Last: ${attempt.from} to ${attempt.version}, ${attempt.at}, ${result}`);
     }
   } catch (error) {
     fatal(errorMessage(error));

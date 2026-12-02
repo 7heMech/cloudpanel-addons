@@ -154,7 +154,7 @@ describe("the automatic install", () => {
 test("the card draws the switch and the last attempt; POST /api/urgent-updates needs CSRF and a boolean", async () => {
   const card = urgentUpdatesCard({ enabled: true, attempt: { version: "2.2.1", from: "2.2.0", at: "2026-12-02T04:15:00.000Z", jobId: null, error: "<x>", outcome: "failed" } });
   expect(card).toContain('id="urgent-updates-switch" type="checkbox" onchange="setUrgentUpdates(this)" checked');
-  expect(card).toContain("The automatic install of v2.2.1 failed on 2026-12-02 04:15 UTC: &lt;x&gt;.");
+  expect(card).toContain("v2.2.1 failed on 2026-12-02 04:15 UTC: &lt;x&gt;.");
   expect(urgentUpdatesCard(null, "gateway down")).not.toContain('id="urgent-updates-switch"');
   expect(urgentUpdatesCard(null, "gateway down")).toContain("gateway down");
 
