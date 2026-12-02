@@ -151,8 +151,8 @@ type RealIpState = RealIpStatus & { blockForged: boolean };
 
 function realIpLine(state: RealIpState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (!state.trustsAnyAddress) return `${badge("Blocked", "ok")} <span>Only CloudPanel's own proxying and private-network proxies can set the visitor IP.</span>`;
-  return `${badge("Trusted", state.blockForged ? "warn" : "plain")} <span>Any client can set its own IP with a header.${
+  if (!state.trustsAnyAddress) return `${badge("Blocked", "ok")} <span>Forwarded visitor IPs are trusted only from local and private proxies.</span>`;
+  return `${badge("Trusted", state.blockForged ? "warn" : "plain")} <span>Forwarded visitor IP protection is off.${
     state.blockForged ? " Run clp-addons repair." : ""}</span>`;
 }
 
@@ -179,8 +179,8 @@ export const REAL_IP_TWEAK = tweak<{ blockForgedRealIp: boolean }, { realIp?: Re
     key: "blockForgedRealIp",
     title: "Block forged visitor IPs",
     description: [
-      "Stops any client from naming its own IP with a header to PHP, logs, basic auth and Cloudflare-only access.",
-      "CloudPanel's own proxying and private-network proxies stay trusted, and the panel also trusts Cloudflare. Switch it off only behind another public proxy.",
+      "Protects PHP, logs, basic auth, and Cloudflare-only access against forged visitor IP headers.",
+      "Keeps local proxies, private networks, and Cloudflare for the panel trusted. Switch this off only behind another public proxy.",
     ],
     checked: realIp.blockForged,
     extra: statusLine(realIpLine(realIp)),

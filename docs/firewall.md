@@ -19,12 +19,9 @@ without it.
 
 **Cloudflare visitor IPs** sits on the **Cloudflare only** tab and is on by
 default. Sites behind Cloudflare's proxy or a Cloudflare Tunnel on this server
-get the visitor's IP in their access logs and in PHP from `CF-Connecting-IP`.
-The header is trusted only from Cloudflare and from the tunnel, so nobody else
-can set it. Visitors coming through a tunnel can no longer set their IP with
-`X-Real-IP`. Point the tunnel at port 80 or 443 on this server: a tunnel to a
-site's port 8080 skips CloudPanel's front server, and its visitors can still set
-their IP.
+read the visitor's IP in access logs and PHP from Cloudflare, and ignore
+untrusted headers from other clients. Point a Cloudflare Tunnel at port 80 or
+443 on this server, not a site's port 8080, so visitor IP handling applies.
 
 Error logs, **Allow traffic from Cloudflare only**, and CloudPanel's blocked IPs
 and basic-auth allowlist still see the connecting address: Cloudflare's, the
