@@ -1,5 +1,10 @@
 # Security model and hardening
 
+> [!NOTE]
+> Please stop sending security reports to CloudPanel for issues that System
+> Tweaks already mitigates. We are working directly with the CloudPanel team to
+> get everything System Tweaks patches fixed upstream.
+
 CloudPanel Addons limits which requests can reach root and adds protections to
 CloudPanel. These controls address specific risks; they do not make the server
 unhackable. Implementation details are in [Security decisions](docs/decisions/security.md).
