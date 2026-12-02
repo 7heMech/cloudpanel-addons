@@ -147,6 +147,27 @@ function updateNow(source) {
   startManagerJob('/api/update', 'Updating clp-addons', source, 'update');
 }
 
+// Switching off comes back asking for step-up, which call() opens and retries.
+async function setUrgentUpdates(input) {
+  const on = input.checked;
+  clearNotice();
+  busy(true);
+  try {
+    const reply = await call('/api/urgent-updates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: on }),
+    });
+    busy(false);
+    repaintView(CLP_ROOT.getElementById('urgent-updates-holder'), reply.html);
+    notify(on ? 'Urgent updates now install automatically.' : 'Urgent updates now wait for you.', 'ok');
+  } catch (error) {
+    input.checked = !on;
+    busy(false);
+    notify(error.message, 'error');
+  }
+}
+
 // A failure is worth showing once; the dismissal is remembered per browser, by
 // job id, so the server need not record who has read it.
 function dismissFailure(id) {

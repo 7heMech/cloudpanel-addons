@@ -8,7 +8,7 @@ import { mountPath } from "../lib/mount";
 import { type LockState, lockState } from "../lib/root-locks";
 import { UPDATE_PATH, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
-import type { AccessAdminView, ManagerJobView } from "./action";
+import type { AccessAdminView, ManagerJobView, UrgentUpdatesView } from "./action";
 import type { SetupView } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
@@ -166,11 +166,33 @@ export function indexPage(
   return managerPage("CloudPanel Addons", content, update, options);
 }
 
+const when = (at: string) => esc(at.replace("T", " ").slice(0, 16)) + " UTC";
+
+/** The switch, and what the last automatic install did; repainted from the POST's answer. */
+export function urgentUpdatesCard(view: UrgentUpdatesView | null, error?: string): string {
+  const attempt = view?.attempt ?? null;
+  const result = !attempt ? ""
+    : attempt.outcome === "installed" ? `<p class="urgent-result">v${esc(attempt.version)} was installed automatically on ${when(attempt.at)}.</p>`
+    : attempt.outcome === "running" ? `<p class="urgent-result">Installing urgent update v${esc(attempt.version)}, started ${when(attempt.at)}.</p>`
+    : `<p class="urgent-result is-error">The automatic install of v${esc(attempt.version)} failed on ${when(attempt.at)}: ${esc(attempt.error ?? "no reason was recorded")}. It is not tried again; Install update still is.</p>`;
+  const control = view
+    ? `<label class="switch"><input id="urgent-updates-switch" type="checkbox" onchange="setUrgentUpdates(this)"${view.enabled ? " checked" : ""}><span></span></label>`
+    : "";
+  return `<article class="card urgent-updates" id="urgent-updates">
+    <div class="urgent-row">
+      <div><label for="urgent-updates-switch"><h2>Install urgent updates automatically</h2></label>
+      <p class="hint">When the daily check marks a patch of this release urgent, such as a security fix from 2.2.0 to 2.2.1, it installs by itself the way Install update does. Other releases wait for you. Switching this off asks for your 2FA.</p></div>
+      ${control}
+    </div>
+    ${view ? result : `<p class="urgent-result is-error">${esc(error ?? "This setting could not be read.")}</p>`}
+  </article>`;
+}
+
 /** A GET only shows the release; installation still requires a guarded POST. */
 export function updatePage(
   info: CliUpdateInfo | null,
   currentVersion = CLI_VERSION,
-  options: ManagerPageOptions = {},
+  options: ManagerPageOptions & { urgent?: { view: UrgentUpdatesView | null; error?: string } } = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const live = liveManagerJob(options.job ?? null);
@@ -199,6 +221,7 @@ export function updatePage(
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
     ${live && live.kind !== "update" ? '<p class="hint">Another addon operation is in progress; the update can start once it finishes.</p>' : ""}
   </article>
+  ${options.urgent ? `<div id="urgent-updates-holder">${urgentUpdatesCard(options.urgent.view, options.urgent.error)}</div>` : ""}
 </div>`;
   return managerPage("Update CloudPanel Addons", content, update, options);
 }
@@ -296,7 +319,7 @@ watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data
 }
 
 function describeJob(job: ManagerJobView): string {
-  if (job.kind === "update") return "Updating clp-addons";
+  if (job.kind === "update") return job.urgent ? `Installing urgent update v${job.urgent}` : "Updating clp-addons";
   const verb = job.kind === "disable" ? "Disabling" : "Enabling";
   return `${verb} ${job.addon || "an addon"}`;
 }

@@ -8,7 +8,7 @@ import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork }
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { observeFactors } from "../manager/step-up";
 import { runAddonRepairs } from "./addon-hooks";
-import { dailyCheck, pruneManagerJobs } from "../manager/action";
+import { dailyCheck, installUrgentUpdate, pruneManagerJobs } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
 import { conffilesReleased } from "./conffiles";
 import { CERTIFICATES_PATH, FIREWALL_PATH, MANAGER_UNIT, NEW_SITES_PATH, SYSTEMD_DIR } from "../lib/paths";
@@ -148,4 +148,5 @@ async function runManagerRepair(): Promise<void> {
     log.warn(`manager (prune) failed: ${errorMessage(error)}`);
   }
   await dailyCheck();
+  await installUrgentUpdate();
 }

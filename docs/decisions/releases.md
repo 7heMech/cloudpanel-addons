@@ -335,10 +335,27 @@ status` prints both parts with this server's values.
 
 ## Update behavior
 
-Updates are manual. The manager shows an available release and starts the same
-verified update path as `clp-addons update` only after an administrator selects
-**Install update**. The work runs in a transient systemd job because replacing
-the binary restarts the manager.
+Updates are manual unless root allows one kind. The manager shows an available
+release and starts the same verified update path as `clp-addons update` after
+an administrator selects **Install update**. The work runs in a transient
+systemd job because replacing the binary restarts the manager.
+
+**Urgent updates.** "Install urgent updates automatically" on the Updates page,
+or `clp-addons urgent-updates on|off|status`, is off by default and kept in
+`/var/lib/clp-addons/manager/urgent-updates.json`, root-owned `0600`. While it
+is on, the repair timer, after the daily check, starts the same update job
+itself, as `clp-addons update --version=vX.Y.Z`, when the saved answer came
+from the Worker for the running version with `update` and `urgent` true, the
+running version is a stable release and `latest` is a stable patch of its
+line (2.2.0 to 2.2.1, never 2.3.0 or a pre-release). The GitHub fallback has
+no urgent flag, so it never starts one. Each release is attempted once: the
+file records the version, the job and, if the job could not start, why. A
+failed attempt is shown on the Updates page and as the job's failure on the
+Addons page, and only Install update tries again; a successful one is shown
+until a later release runs. The web route is admin-only at the gateway
+(`manager:urgent-updates`, `manager:set-urgent-updates`); switching it off
+needs step-up (`enabled-no`), since a stolen session could otherwise keep a
+server off a security fix, and switching it on never asks.
 
 The native CloudPanel header asks the manager for update state; it does not
 depend on the updater process's compile-time version. That process can reconcile

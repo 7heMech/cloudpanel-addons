@@ -1,8 +1,8 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage } from "../manager/views";
+import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage, urgentUpdatesCard } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
-import type { AccessAdminView } from "../manager/action";
+import type { AccessAdminView, UrgentUpdatesView } from "../manager/action";
 import { defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -1084,7 +1084,7 @@ let previewStepUpUntil = 0;
 const PREVIEW_WEAKENING = new Set([
   ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp !== "older" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
   "/addons/firewall/api/visitor-ip", "/addons/firewall/api/panel-gate", "/addons/firewall/api/hetzner/switch", "/addons/firewall/api/netcup/switch",
-  "/addons/firewall/api/sites", "/addons/firewall/api/policy",
+  "/addons/firewall/api/sites", "/addons/firewall/api/policy", "/addons/api/urgent-updates",
 ]);
 
 async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
@@ -2648,6 +2648,31 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
   return scenario === "tunnel" ? applyRequestOrigin(base, "clp-stg.example.dev") : base;
 }
 
+/** `?urgent=on|installed|running|failed` on the Updates page; a switch flipped in the preview wins. */
+let previewUrgentEnabled: boolean | null = null;
+
+function previewUrgentView(params: URLSearchParams): UrgentUpdatesView {
+  const scenario = params.get("urgent");
+  const enabled = previewUrgentEnabled ?? (scenario !== null && scenario !== "off");
+  const outcome = scenario === "installed" || scenario === "running" || scenario === "failed" ? scenario : null;
+  return {
+    enabled,
+    attempt: outcome ? {
+      version: "0.9.4", from: "0.9.3", at: "2026-12-02T04:15:00.000Z", jobId: "20261202T041500Z-abc123", outcome,
+      error: outcome === "failed" ? "SHA256SUMS does not match clp-addons-linux-x64" : null,
+    } : null,
+  };
+}
+
+async function urgentPreview(req: Request, url: URL): Promise<Response | null> {
+  if (url.pathname !== "/addons/api/urgent-updates" || req.method !== "POST") return null;
+  const body = await req.json().catch(() => null) as Record<string, unknown> | null;
+  if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
+  previewUrgentEnabled = body.enabled;
+  const view = previewUrgentView(new URL(req.headers.get("referer") ?? url.href).searchParams);
+  return Response.json({ ok: true, data: view, html: urgentUpdatesCard(view) });
+}
+
 async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/usage-sharing" && req.method === "POST") {
     const body = await req.json().catch(() => null) as Record<string, unknown> | null;
@@ -2807,6 +2832,8 @@ const server = Bun.serve({
     if (panelTweaksApi) return panelTweaksApi;
     const setupReply = await setupPreview(req, url);
     if (setupReply) return setupReply;
+    const urgentReply = await urgentPreview(req, url);
+    if (urgentReply) return urgentReply;
     const repaintReply = await repaintPreviewMutation(req, url);
     if (repaintReply) return repaintReply;
     if (req.method !== "GET") return Response.json({ ok: false, error: "UI preview only; no changes were made." }, { status: 409 });
@@ -3008,7 +3035,7 @@ const server = Bun.serve({
     let html: string;
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
-      return updatePage(url.searchParams.has("offline") ? null : {
+      const page = updatePage(url.searchParams.has("offline") ? null : {
         current: "0.9.3", latest: url.searchParams.has("current") ? "0.9.3" : "0.9.4", hasUpdate: !url.searchParams.has("current"),
       }, "0.9.3", {
         csrf: "preview-csrf-token",
@@ -3017,7 +3044,9 @@ const server = Bun.serve({
           step: "Downloading release", error: jobState === "failed" ? "Could not download the release. Try again later." : "",
           createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
         } : null,
+        urgent: { view: previewUrgentView(url.searchParams) },
       });
+      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
     }
     if (path === "/addons/setup" || path === "/addons/setup/") {
       const page = setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" });

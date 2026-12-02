@@ -4,7 +4,8 @@ import { panelSessionId } from "../lib/sso-auth";
 import { jobEventStream, type JobWatcher } from "../lib/job-stream";
 import { ADDON_NAMES } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
-import type { ManagerJobView } from "./action";
+import type { ManagerJobView, UrgentUpdatesView } from "./action";
+import { urgentUpdatesCard } from "./views";
 import type { CliUpdateInfo } from "../lib/update-check";
 import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
@@ -113,6 +114,15 @@ export async function handleManagerRoute(
     if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
     const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`]);
     return jsonResponse(result, result.ok ? 200 : 400);
+  }
+
+  if (path === "/api/urgent-updates" && req.method === "POST") {
+    const body = await readMutation(req, 1024);
+    if (body instanceof Response) return body;
+    if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
+    const result = await managerAction<UrgentUpdatesView>("set-urgent-updates", ["--enabled", body.enabled ? "yes" : "no"]);
+    if (!result.ok || !result.data) return jsonResponse(result, 400);
+    return jsonResponse({ ok: true, data: result.data, html: urgentUpdatesCard(result.data) });
   }
 
   if (path === "/api/update" && req.method === "GET") {

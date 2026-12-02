@@ -273,8 +273,9 @@ factor from the session that asks: a System Tweaks protection or Firewall's
 Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
 Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
-default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
-packages, asks too, though no lock holds them. Raising delegated non-admin
+default for new sites, automatic updates or their Nginx, MySQL or CloudPanel
+packages, or automatic urgent updates of the addons themselves, asks too,
+though no lock holds them. Raising delegated non-admin
 access via `manager:access-save` (`raise-access`) also requires step-up, while
 lowering or revoking delegated grants stays free. A site's Cloudflare only is
 CloudPanel's own setting, so its site form and vhost editor still turn it off

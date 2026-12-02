@@ -20,10 +20,11 @@ import { withOperationLockSync } from "../lib/operation-lock";
 import { runRecon } from "./recon";
 import { cmdServe } from "../manager/server";
 import { runAuthActionStdin } from "./auth-action";
-import { enabledAddonNames, runManagerAction, type ManagerOps } from "../manager/action";
+import { enabledAddonNames, runManagerAction, urgentUpdatesView, type ManagerOps } from "../manager/action";
 import { switchSetup } from "../manager/setup";
 import { resetStepUp, stepUpListing, trustStepUp } from "../manager/step-up";
 import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
+import { saveUrgentUpdates } from "../lib/urgent-updates";
 import { runCertificateWork, runFirewallWork } from "./addon-hooks";
 import { runSyncSites } from "./new-sites";
 
@@ -35,7 +36,8 @@ import { runSyncSites } from "./new-sites";
 const MANAGER_OPS: ManagerOps = {
   enable: applyEnable,
   disable: applyDisable,
-  update: (beforeManagerRestart, onStep, onProgress) => cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
+  update: (beforeManagerRestart, onStep, onProgress, version) =>
+    cmdUpdate(version ? [`--version=v${version}`] : [], { beforeManagerRestart, onStep, onProgress }),
   // Short: this one answers a live request from the panel, so it refuses and
   // names the operation in the way rather than making the page wait it out.
   reconcile: () => withOperationLockSync("reconcile", () => {
@@ -68,6 +70,7 @@ function usage(): void {
   clp-addons status
   clp-addons setup on|off
   clp-addons share-usage on|off|status
+  clp-addons urgent-updates on|off|status
 ${addonUsage()}
   clp-addons lock [<addon>]
   clp-addons unlock <addon>
@@ -179,6 +182,25 @@ async function cmdShareUsage(argv: string[]): Promise<void> {
   log.ok("Usage sharing is off: the daily update check no longer sends usage");
 }
 
+function cmdUrgentUpdates(argv: string[]): void {
+  const [state, ...extra] = argv;
+  if (extra.length || (state !== "on" && state !== "off" && state !== "status")) fatal("usage: clp-addons urgent-updates on|off|status");
+  requireRoot("urgent-updates");
+  try {
+    if (state !== "status") saveUrgentUpdates(state === "on");
+    const { enabled, attempt } = urgentUpdatesView();
+    if (state === "on") log.ok("Urgent updates are on: an urgent patch of this release, such as 2.2.0 to 2.2.1, installs by itself at the next quarter-hour repair run");
+    else if (state === "off") log.ok("Urgent updates are off: every update waits for Install update or clp-addons update");
+    else log.plain(`Urgent updates install automatically: ${enabled ? "on" : "off"}`);
+    if (attempt) {
+      const result = attempt.outcome === "failed" ? `failed: ${attempt.error}` : attempt.outcome;
+      log.plain(`Last automatic install: ${attempt.from} to ${attempt.version}, ${attempt.at}, ${result}`);
+    }
+  } catch (error) {
+    fatal(errorMessage(error));
+  }
+}
+
 async function cmdOverview(): Promise<void> {
   log.plain(`CloudPanel Addons v${CLI_VERSION.replace(/^v/, "")}`);
   log.plain(`Dashboard: ${dashboardUrl()}`);
@@ -236,6 +258,7 @@ async function main(): Promise<number> {
     case "status": await cmdStatus(); return 0;
     case "setup": cmdSetup(rest); return 0;
     case "share-usage": await cmdShareUsage(rest); return 0;
+    case "urgent-updates": cmdUrgentUpdates(rest); return 0;
     case "self-uninstall": cmdSelfUninstall(rest); return 0;
     case "lock": cmdLock(rest, true); return 0;
     case "unlock": cmdLock(rest, false); return 0;
