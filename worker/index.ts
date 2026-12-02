@@ -218,7 +218,11 @@ export interface Release {
   tag_name: string;
   draft: boolean;
   prerelease: boolean;
+  /** The release's title on GitHub has the word "urgent", as in "v2.2.1 urgent". */
+  urgent?: boolean;
 }
+
+const URGENT_TITLE_RE = /\burgent\b/i;
 
 /** Just what the check reads, so a GitHub change cannot leak through. */
 export function trimReleases(data: unknown): Release[] | null {
@@ -226,7 +230,8 @@ export function trimReleases(data: unknown): Release[] | null {
   const releases: Release[] = [];
   for (const entry of data as Record<string, unknown>[]) {
     if (!entry || typeof entry.tag_name !== "string") continue;
-    releases.push({ tag_name: entry.tag_name, draft: entry.draft === true, prerelease: entry.prerelease === true });
+    const urgent = entry.urgent === true || (typeof entry.name === "string" && URGENT_TITLE_RE.test(entry.name));
+    releases.push({ tag_name: entry.tag_name, draft: entry.draft === true, prerelease: entry.prerelease === true, ...(urgent ? { urgent } : {}) });
   }
   return releases;
 }
@@ -313,6 +318,11 @@ async function checkPolicy(env: Env): Promise<ReleasePolicy> {
 }
 
 /** `bucket` is 0–99, from the day's hash, so a staged release reaches a stable share of servers each day. */
+/** Releases marked urgent in their GitHub title, alongside the ones /stats marks. */
+export function githubUrgent(releases: Release[]): string[] {
+  return releases.filter((release) => release.urgent && !release.draft && TAG_RE.test(release.tag_name)).map((release) => release.tag_name.replace(/^v/, ""));
+}
+
 export function decide(releases: Release[], check: CheckRequest, policy: ReleasePolicy, bucket: number): Omit<CheckAnswer, "usage"> {
   const bare = (tag: string) => tag.replace(/^v/, "");
   const offered = releases.filter((release) => {
@@ -326,12 +336,13 @@ export function decide(releases: Release[], check: CheckRequest, policy: Release
   const newest = offered[0];
   const update = newest !== undefined && compareSemver(newest, check.version) > 0;
   const latest = update ? newest! : check.version;
-  const urgent = update && (policy.urgent ?? []).some((version) =>
+  const urgentVersions = [...policy.urgent ?? [], ...githubUrgent(releases)];
+  const urgent = update && urgentVersions.some((version) =>
     compareSemver(version, check.version) > 0 && compareSemver(version, latest) <= 0);
   const line = /^(\d+\.\d+)\.\d+$/.exec(check.version)?.[1];
   const sameLine = (version: string) => line !== undefined && version.startsWith(`${line}.`) && !version.includes("-");
   const patch = offered.find((version) => sameLine(version) && compareSemver(version, check.version) > 0);
-  const patchUrgent = urgent && patch !== undefined && (policy.urgent ?? []).some((version) =>
+  const patchUrgent = urgent && patch !== undefined && urgentVersions.some((version) =>
     sameLine(version) && compareSemver(version, check.version) > 0 && compareSemver(version, patch) <= 0);
   return { latest, update, urgent, ...(patchUrgent ? { patch } : {}) };
 }
@@ -696,6 +707,7 @@ export interface Stats {
   countries: { key: string; servers: number }[];
   networks: { key: string; servers: number }[];
   policy: StoredPolicy | null;
+  githubUrgent: string[];
   errors: string[];
 }
 
@@ -728,6 +740,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   } catch (error) {
     errors.push(`Release policy: ${error instanceof Error ? error.message : String(error)}`);
   }
+  const marked = githubUrgent(await storedList(env) ?? []);
   const split: Stats["split"] = { version: [], channel: [], arch: [] };
   try {
     for (const row of await serverCounts(env, deps, from, tomorrow)) days.set(row.day, { ...days.get(row.day) ?? { optIn: 0 }, servers: row.servers });
@@ -772,6 +785,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     countries: ranked("country"),
     networks: ranked("network").slice(0, 25),
     policy,
+    githubUrgent: marked,
     errors,
   };
 }
@@ -838,7 +852,7 @@ export function parsePolicyForm(form: URLSearchParams): ReleasePolicy | string {
   return policy;
 }
 
-function policySection(stored: StoredPolicy | null): string {
+function policySection(stored: StoredPolicy | null, marked: string[]): string {
   const policy = stored?.policy ?? {};
   const versions = [...new Set([...policy.hold ?? [], ...Object.keys(policy.stage ?? {}), ...policy.urgent ?? []])].sort((a, b) => compareSemver(b, a));
   const box = (name: string, index: number, on: boolean, label: string) =>
@@ -856,7 +870,8 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
   const saved = stored ? ` Saved by ${esc(stored.updatedBy)}, ${esc(stored.updatedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
   const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
   return `<section id="policy"><h2>Release policy</h2>
-<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install it by themselves when it is a patch of their release.${saved}</p>
+<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install it by themselves when it is a patch of their release; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
+<p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : ""}
 <form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
 <tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;
 }
@@ -896,7 +911,7 @@ ${split("Architecture", stats.split.arch)}
 <div class="grid">${shareTable("Addons enabled", ["Addon", "Share", ""], stats.addons.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share)] })))}
 ${shareTable("Activity per addon", ["Addon", "Servers using", "Median actions", ""], stats.activity.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share), String(row.median)] })))}</div>
 <div class="grid">${split("Country", stats.countries)}${split("Network", stats.networks)}</div>
-${policySection(stats.policy)}
+${policySection(stats.policy, stats.githubUrgent)}
 </main></body></html>`;
 }
 
