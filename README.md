@@ -1,9 +1,8 @@
 # CloudPanel Addons
 
 Security hardening and extra features for [CloudPanel](https://www.cloudpanel.io/).
-[System Tweaks](docs/system-tweaks.md) fixes CloudPanel security weaknesses such
-as nginx config injection and forged visitor IPs. See the
-[security model and hardening](SECURITY.md).
+[System Tweaks](docs/system-tweaks.md) adds server hardening, automatic updates,
+and panel controls. See the [security model and hardening](SECURITY.md).
 
 Unofficial, not affiliated with or endorsed by CloudPanel.
 
@@ -108,7 +107,7 @@ No addons are enabled unless you pass `--addons`. Base install adds the
 proxy block in CloudPanel's panel vhost (tested with `nginx -t` and rolled back
 on failure), and `99-clp-addons-upload-progress.ini` in every
 `/etc/php/<ver>/fpm/conf.d` (`session.upload_progress.enabled = Off`,
-mitigating CVE-2026-109619 and CVE-2026-115560, tested with `php-fpm -t` and
+mitigating PHP advisories CVE-2026-109619 and CVE-2026-115560, tested with `php-fpm -t` and
 rolled back on failure before a graceful reload). Site vhosts, MySQL, firewall
 rules, SSH config, Docker and Postfix stay untouched.
 

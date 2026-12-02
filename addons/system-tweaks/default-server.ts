@@ -126,7 +126,7 @@ export async function defaultServerCheck(options: { dump?: () => string | null |
   if (!problems.length) return [];
   return [{
     title: "Unknown hostnames reach a site",
-    reason: `${problems.join("; ")}, so any domain pointed at this server, even another Cloudflare account's, reaches that site's PHP`,
+    reason: `${problems.join("; ")}, so unknown domains pointed at this server reach that site`,
     href: DEFAULT_SERVER_GUIDE,
   }];
 }

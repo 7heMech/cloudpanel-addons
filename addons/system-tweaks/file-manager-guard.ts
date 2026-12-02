@@ -113,7 +113,7 @@ interface FileManagerGuardState { enabled: boolean; active: boolean }
 function fileManagerGuardLine(state: FileManagerGuardState): string {
   if (state.active) return `${badge("On", "ok")} <span>File Manager access is limited to each site's files.</span>`;
   if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>Any panel account with a site can read and change files anywhere on the server through the File Manager, which runs as root.</span>`;
+  return `${badge("Off", "plain")} <span>File Manager restrictions are off.</span>`;
 }
 
 type Options = { fileManagerGuard?: FileManagerGuardOptions };
@@ -160,8 +160,8 @@ export const FILE_MANAGER_GUARD_TWEAK = tweak<{ confineFileManager: boolean }, O
     key: "confineFileManager",
     title: "Restrict File Manager to site files",
     description: [
-      "Refuses File Manager requests that reach outside the site's home through .. or a symbolic link, and archives that would extract device files or setuid programs.",
-      "Only the panel's own nginx can reach the File Manager's PHP.",
+      "Confines File Manager access and file operations to each site's own directory and user permissions.",
+      "Ordinary browsing, editing, uploads, and archives work as before. Files the site user cannot access need ownership fixed first.",
     ],
     checked: fileManagerGuard.enabled,
     extra: statusLine(fileManagerGuardLine(fileManagerGuard)),

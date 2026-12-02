@@ -10,7 +10,8 @@ panel before it reaches a release. A pull request into `dev` is not deployed:
 several are often open at once, and the one box should hold `dev` rather than
 whichever of them pushed last. A push to `dev` of a commit already on `main` is
 not deployed either: that is `dev` reset to a merged release, which its pull
-request already installed. Trying one first is
+request already installed. A change only to the clp.7he.dev Worker, its page
+or docs is not deployed, since it does not change the binary. Trying one first is
 `bun run deploy:stg` from its branch. There is one box, so it holds whatever
 deployed last; a pull request from a fork is skipped, because it cannot be
 given credentials that authenticate as root on a live machine. Some of this project's behaviour has nowhere else to be
@@ -420,6 +421,8 @@ deploys from `main`, so the paths below describe what `main` ships, not `dev`.
 `worker/index.ts` imports nothing from the addons, because wrangler bundles it;
 `worker/main.ts`, the entry, adds `dist/usage-allowlist.json`, which `bun run
 site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
+Cloudflare's Workers Logs keep the Worker's console output and an invocation
+log of each request; the Worker itself stores no IP address.
 
 | Path | Answer |
 | --- | --- |

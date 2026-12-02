@@ -167,7 +167,7 @@ test("the page names the certificate and a custom domain", () => {
   writeFileSync(join(b.dir, "clp_custom_domain"), "cp.example.com");
   const shared = panelCertLine({ ...panelCertStatus(b.options), replace: true });
   expect(shared).toContain("Shared");
-  expect(shared).toContain("whose private key is public. Run clp-addons repair.");
+  expect(shared).toContain("CloudPanel's default certificate. Run clp-addons repair.");
   expect(shared).toContain("Your custom domain cp.example.com serves its own certificate on port 443");
   replacePanelCert(b.options);
   const generated = panelCertLine({ ...panelCertStatus(b.options), replace: true });

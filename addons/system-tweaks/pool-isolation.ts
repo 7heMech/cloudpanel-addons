@@ -333,9 +333,9 @@ type PhpPoolsState = PoolIsolationStatus & { enabled: boolean };
 
 function phpPoolsLine(state: PhpPoolsState): string {
   if (state.problem) return `${badge("Not applied", "warn")} <span>${esc(state.problem)}</span>`;
-  if (state.active) return `${badge("On", "ok")} <span>Each pool's port answers only nginx and the pool's own user.</span>`;
+  if (state.active) return `${badge("On", "ok")} <span>Each PHP-FPM pool accepts connections only from Nginx and its own site user.</span>`;
   if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>Any account on the server can run PHP as any site through its pool's port.</span>`;
+  return `${badge("Off", "plain")} <span>PHP-FPM pool isolation is off.</span>`;
 }
 
 type Options = { phpPools?: PoolIsolationOptions };
@@ -364,8 +364,8 @@ export const PHP_POOLS_TWEAK = tweak<{ isolatePhpPools: boolean }, Options, { ph
     key: "isolatePhpPools",
     title: "Isolate PHP pools",
     description: [
-      "Lets only nginx and each site's own user connect to the site's PHP-FPM port, so one site's user cannot run PHP as another site's.",
-      "A tool that reaches another site's pool from its own account, such as a monitoring agent, stops working.",
+      "Limits each site's PHP-FPM pool to Nginx and that site's own user to prevent cross-site PHP execution.",
+      "Tools that connect to a site's PHP-FPM pool from another account, such as a monitoring agent, stop working.",
     ],
     checked: phpPools.enabled,
     extra: statusLine(phpPoolsLine(phpPools)),

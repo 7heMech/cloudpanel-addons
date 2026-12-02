@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   accessAllowed, addressGroup, type Allowlist, collectStats, type D1, dailyHash, decide, type Deps, type Env, handle,
-  latestTag, MAX_BODY_BYTES, MAX_POLICY_VERSIONS, mirror, parseCheck, parsePolicy, parsePolicyForm, readCapped, rollUp, statsHtml, trimReleases,
+  latestTag, MAX_BODY_BYTES, MAX_POLICY_VERSIONS, mirror, parseCheck, parsePolicy, parsePolicyForm, readCapped, rollUp, runtimeDeps, statsHtml, trimReleases,
 } from "../worker/index";
 import { countedActions } from "../lib/usage-actions";
 import { ADDON_NAMES } from "../addons/catalog";
@@ -896,4 +896,41 @@ describe("the R2 mirror", () => {
     expect(complete(run.sqlite)).toEqual([]);
     expect(run.r2.objects.has("v1.0.0/SHA256SUMS")).toBe(true);
   });
+});
+
+test("runtimeDeps calls globalThis.fetch with globalThis as `this`, not `deps`", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = (globalThis as Record<string, unknown>).caches;
+  const store = fakeCache();
+  const cache = {
+    async match(this: unknown, request: Request) {
+      if (this !== cache) throw new TypeError("Illegal invocation");
+      return store.match(request);
+    },
+    async put(this: unknown, request: Request, response: Response) {
+      if (this !== cache) throw new TypeError("Illegal invocation");
+      return store.put(request, response);
+    },
+  };
+  const seen: string[] = [];
+  function strictFetch(this: unknown, input: string | URL | Request): Promise<Response> {
+    if (this !== globalThis) throw new TypeError("Illegal invocation: function called with incorrect `this` reference.");
+    seen.push(String(input));
+    return Promise.resolve(Response.json(RELEASES));
+  }
+  try {
+    globalThis.fetch = strictFetch as unknown as typeof fetch;
+    (globalThis as Record<string, unknown>).caches = { default: cache };
+    const { env } = setup();
+    const waiting: Promise<unknown>[] = [];
+    const res = await handle(new Request("https://clp.7he.dev/releases/latest"), env, { waitUntil: (promise) => void waiting.push(promise) }, runtimeDeps(allowlist));
+    await Promise.all(waiting);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("v2.2.0\n");
+    expect(seen).toHaveLength(1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalCaches === undefined) delete (globalThis as Record<string, unknown>).caches;
+    else (globalThis as Record<string, unknown>).caches = originalCaches;
+  }
 });

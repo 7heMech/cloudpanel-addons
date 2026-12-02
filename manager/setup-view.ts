@@ -26,7 +26,7 @@ const STATE_WORD: Record<SetupItem["state"], string> = {
 
 const PATH_INTRO: Record<SetupLevel, string> = {
   domain: "An HTTPS hostname for CloudPanel. Passkeys and Cloudflare Access need one.",
-  secure: "Close the gaps a fresh CloudPanel install ships with.",
+  secure: "Enable server hardening and automatic updates.",
   sites: "Give new sites DNS, SSL, PHP limits, outgoing mail, and offsite backups.",
 };
 
@@ -39,7 +39,7 @@ export const INLINE_ACTIONS: Record<string, InlineAction> = {
   },
   "real-ip": {
     url: "/addons/system-tweaks/api/real-ip", body: { enabled: true },
-    label: "Block forged visitor IPs", doneMessage: "Blocked untrusted X-Real-IP headers.",
+    label: "Block forged visitor IPs", doneMessage: "Restricted trusted visitor IP headers.",
   },
   phpmyadmin: {
     url: "/addons/system-tweaks/api/phpmyadmin", body: { enabled: true },

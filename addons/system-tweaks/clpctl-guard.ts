@@ -252,14 +252,14 @@ type ClpctlGuardState = ClpctlGuardStatus | { error: string };
 function clpctlGuardLine(state: ClpctlGuardState): string {
   if ("error" in state) return `${badge("Unknown", "warn")} <span>${esc(state.error)}</span>`;
   const where = state.version ? ` (CloudPanel ${esc(state.version)})` : "";
-  if (state.active) return `${badge("On", "ok")} <span>The clpctlWrapper is the hardened one${where}.</span>`;
+  if (state.active) return `${badge("On", "ok")} <span>The hardened clpctl wrapper is active${where}.</span>`;
   if (state.enabled && state.wrapper === "ours") {
-    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's clpctlWrapper, then run clp-addons repair.</span>`;
+    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's original wrapper, then run clp-addons repair.</span>`;
   }
   if (state.enabled) {
     return `${badge("Paused", "warn")} <span>${esc(state.reason ?? "the wrapper was left in place")}. CloudPanel's own wrapper is untouched.</span>`;
   }
-  return `${badge("Off", "plain")} <span>A site's own user can reach root through clpctlWrapper${where}.</span>`;
+  return `${badge("Off", "plain")} <span>Hardened clpctl restrictions are off${where}.</span>`;
 }
 
 type Options = { clpctlGuard?: ClpctlGuardOptions };
@@ -323,10 +323,10 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
   restore: { run: ({ options, settings }) => { if (settings.blockClpctlInjection) applyClpctlGuard(options.clpctlGuard); } },
   row: ({ clpctlGuard }, locked) => switchRow("set-clpctl-guard", {
     key: "blockClpctlInjection",
-    title: "Block clpctl injection",
+    title: "Restrict clpctl for site users",
     description: [
-      "Replaces CloudPanel's clpctlWrapper so a site's own Unix user cannot break out of clpctl's shell and run commands as root.",
-      "Root and the panel are unaffected. Sites can still export their database, reset their own permissions and purge Varnish with ordinary values; they import with their own database user.",
+      "Restricts clpctl calls from site users to prevent privilege escalation and cross-site access.",
+      "Root and the panel are unaffected. Site users can still export databases, reset home permissions, and purge Varnish, but must import databases with their own database user.",
     ],
     checked: "error" in clpctlGuard ? true : clpctlGuard.enabled,
     extra: statusLine(clpctlGuardLine(clpctlGuard)),
