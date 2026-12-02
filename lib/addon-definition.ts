@@ -5,7 +5,7 @@ import type { PanelHold } from "./panel-holds";
 export type AddonHandler = (
   req: Request,
   path: string,
-  updateNotice?: { current: string; latest: string } | null,
+  updateNotice?: { current: string; latest: string; urgent?: boolean } | null,
   server?: Server<unknown> | null,
   /** The session behind the request, for routes a non-admin reaches. */
   auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,

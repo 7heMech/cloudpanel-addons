@@ -114,7 +114,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   }
 
   const update = savedUpdate(CLI_VERSION);
-  const notice = update?.hasUpdate ? { current: update.current, latest: update.latest } : null;
+  const notice = update?.hasUpdate ? { current: update.current, latest: update.latest, ...(update.urgent ? { urgent: true } : {}) } : null;
 
   const managerRoute = await handleManagerRoute(req, path, server, update, gate.auth ?? null);
   if (managerRoute) return managerRoute;

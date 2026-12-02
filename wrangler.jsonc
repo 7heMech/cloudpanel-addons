@@ -13,7 +13,7 @@
   "assets": {
     "directory": "dist/site",
     "binding": "ASSETS",
-    "run_worker_first": ["/releases/*", "/check", "/stats"]
+    "run_worker_first": ["/releases/*", "/check", "/stats", "/stats/policy"]
   },
   "routes": [
     { "pattern": "clp.7he.dev", "custom_domain": true }

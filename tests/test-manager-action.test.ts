@@ -679,11 +679,19 @@ describe("the dedicated update page", () => {
       job: { ...job, kind: "enable", addon: "stager", step: "enabling stager" },
     }).text();
     expect(enabling).toContain('data-manager-job-card="stager"');
-    expect(enabling).toContain("Another addon operation is in progress");
+    expect(enabling).toContain("Waiting for another addon operation to finish.");
     expect(enabling.indexOf('data-manager-job-status')).toBeLessThan(enabling.indexOf('onclick="updateNow(this)" disabled'));
     const failure = await updatePage(release, "1.0.0", { job: { ...job, state: "failed", error: "checksum mismatch" } }).text();
     expect(failure).toContain("checksum mismatch");
     expect(failure).toContain('onclick="updateNow(this)">Install update</button>');
+  });
+
+  test("highlights an urgent release on the update page and in its header", async () => {
+    const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
+    expect(html).toContain('class="badge tone-warn">Urgent update</span>');
+    expect(html).toContain('class="notice">This release is marked urgent. Review the changelog and update soon.</p>');
+    expect(html).toContain('id="clp-addons-update-notice" class="is-urgent"');
+    expect(html).toContain("Addons · v1.1.0 urgent");
   });
 });
 
