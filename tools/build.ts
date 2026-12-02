@@ -3,10 +3,9 @@ import { minifyAssetsPlugin } from "./browser-assets";
 import { CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET } from "../lib/cloudpanel-version";
 import { CLI_ARTIFACT } from "../lib/paths";
 
-// aot compiles only for the platform the build runs on, so this builds for the
-// host and releases build each architecture on its own runner. recon showed
-// avx2 on the x64 target CPU, so the standard glibc x64 target applies, not
-// the baseline.
+// This builds for the host, and releases build each architecture on its own
+// runner. recon showed avx2 on the x64 target CPU, so the standard glibc x64
+// target applies, not the baseline.
 // VERSION, set by the release workflow, is the version the binary reports.
 
 const version = process.env.VERSION;
@@ -18,9 +17,6 @@ await Bun.build({
   compile: {
     target,
     outfile: `dist/${CLI_ARTIFACT}`,
-    aot: true,
-    trim: true,
-    functionSource: false,
   },
   minify: true,
   format: "esm",
