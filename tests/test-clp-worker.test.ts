@@ -460,10 +460,11 @@ test("the allowlist is the catalog's addons and lib/usage-actions.ts's actions",
 
 describe("statistics", () => {
   const analyticsRows = (sql: string) => {
-    if (sql.includes("blob4")) return [{ day: "2026-11-27 00:00:00", key: "opt-in", servers: 1 }, { day: "2026-11-27 00:00:00", key: "basic", servers: 3 }];
-    if (sql.includes("blob1")) return [{ day: "2026-11-27 00:00:00", key: "2.2.0", servers: 3 }, { day: "2026-11-27 00:00:00", key: "2.1.0", servers: 1 }];
-    if (sql.includes("blob2")) return [{ day: "2026-11-27 00:00:00", key: "stable", servers: 4 }];
-    if (sql.includes("blob3")) return [{ day: "2026-11-27 00:00:00", key: "x64", servers: 4 }];
+    if (sql.includes("blob4 = 'install-script'")) return [{ day: "2026-11-27 00:00:00", visits: 12, unique_visitors: 7 }, { day: "2026-11-28 00:00:00", visits: 3, unique_visitors: 2 }];
+    if (sql.includes("blob4 AS key")) return [{ day: "2026-11-27 00:00:00", key: "opt-in", servers: 1 }, { day: "2026-11-27 00:00:00", key: "basic", servers: 3 }];
+    if (sql.includes("blob1 AS key")) return [{ day: "2026-11-27 00:00:00", key: "2.2.0", servers: 3 }, { day: "2026-11-27 00:00:00", key: "2.1.0", servers: 1 }];
+    if (sql.includes("blob2 AS key")) return [{ day: "2026-11-27 00:00:00", key: "stable", servers: 4 }];
+    if (sql.includes("blob3 AS key")) return [{ day: "2026-11-27 00:00:00", key: "x64", servers: 4 }];
     return [{ day: "2026-11-27 00:00:00", servers: 4 }];
   };
   const upstream = async (url: string, init?: RequestInit) => {
@@ -481,6 +482,8 @@ describe("statistics", () => {
     const daily = t.sqlite.query("SELECT metric, key, value FROM daily WHERE day = '2026-11-27' ORDER BY metric, key").all();
     expect(daily).toContainEqual({ metric: "servers", key: "", value: 4 });
     expect(daily).toContainEqual({ metric: "tier", key: "opt-in", value: 1 });
+    expect(daily).toContainEqual({ metric: "install_script", key: "", value: 12 });
+    expect(daily).toContainEqual({ metric: "install_script", key: "unique", value: 7 });
     expect(daily).toContainEqual({ metric: "addon", key: "dns", value: 1 });
     expect(daily).toContainEqual({ metric: "country", key: "DE", value: 1 });
     expect(daily).toContainEqual({ metric: "network", key: "AS24940 Hetzner", value: 1 });
@@ -488,7 +491,9 @@ describe("statistics", () => {
     expect(t.sqlite.query("SELECT count(*) AS n FROM reporters").get()).toEqual({ n: 0 });
     const sql = t.calls.filter((c) => c.url.includes("analytics_engine")).map((c) => String(c.init?.body));
     expect(sql[0]).toContain("count(DISTINCT index1)");
+    expect(sql[0]).toContain("blob4 IN ('basic', 'opt-in')");
     expect(sql[0]).toContain("toDateTime('2026-11-21 00:00:00')");
+    expect(sql.some((q) => q.includes("blob4 = 'install-script'") && q.includes("SUM(_sample_interval)"))).toBe(true);
   });
 
   // One key for the file: the Worker keeps the certs it fetched for an hour.
@@ -535,6 +540,9 @@ describe("statistics", () => {
     expect(stats.countries).toContainEqual({ key: "DE", servers: 1 });
     const html = await res.text();
     expect(html).toContain("Servers per day");
+    expect(html).toContain("install.sh visits per day");
+    expect(html).toContain("<b>15</b><span class=\"muted\">install.sh visits, 30 days (3 today)</span>");
+    expect(html).toContain("2026-11-27: 12 visits (7 unique)");
     expect(html).toContain("25%");
     expect(statsHtml({ ...stats, errors: ["<x>"] })).toContain("&lt;x&gt;");
     const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
@@ -578,6 +586,22 @@ describe("statistics", () => {
     // Removing every version saves an empty policy.
     expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&remove.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&remove.1=on"))).status).toBe(303);
     expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
+  });
+
+  test("GET /install.sh serves the static asset and counts visits with the daily hash, ignoring HEAD", async () => {
+    const t = setup({ now: "2026-11-28T10:00:00Z" });
+    const getRes = await t.call("/install.sh", { ip: "203.0.113.10" });
+    expect(getRes.status).toBe(200);
+    expect(await getRes.text()).toBe("page");
+    expect(t.points).toHaveLength(1);
+    expect(t.points[0]!.blobs).toEqual(["", "", "", "install-script"]);
+    expect(t.points[0]!.doubles).toEqual([1]);
+    expect(t.points[0]!.indexes?.[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(t.points[0]!.indexes?.[0]).not.toContain("203.0.113.10");
+
+    const headRes = await t.call("/install.sh", { method: "HEAD", ip: "203.0.113.10" });
+    expect(headRes.status).toBe(200);
+    expect(t.points).toHaveLength(1);
   });
 });
 
