@@ -15,8 +15,10 @@ declared; set them in the dashboard in this order. The design is in
 3. **Analytics token:** an API token with Account → Account Analytics: Read
    only.
 4. **Access:** Zero Trust → Access → Applications → a self-hosted application
-   for `clp.7he.dev/stats` with an Allow policy for the maintainers. Note its
-   Application Audience (AUD) tag.
+   for the public hostname `clp.7he.dev` with path `stats`, and an Allow policy
+   for the maintainers. Only `/stats` goes behind Access: `install.sh`,
+   `/check` and `/releases` must stay open. Note its Application Audience (AUD)
+   tag; the Worker checks it, and refuses `/stats` until it is set.
 5. **Secrets** (Worker → Settings → Variables and Secrets): `CF_ACCOUNT_ID`,
    `CF_ANALYTICS_TOKEN` (the token from step 3), `ACCESS_TEAM_DOMAIN`
    (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the tag from step 4).
@@ -24,5 +26,7 @@ declared; set them in the dashboard in this order. The design is in
    `RELEASE_POLICY`, such as
    `{"hold":["2.3.0"],"stage":{"2.3.0":25},"urgent":["2.2.1"]}`.
 6. **Rate limit:** Security → WAF → Rate limiting rules, matching
-   `http.host eq "clp.7he.dev" and http.request.uri.path eq "/check"`, such as
-   20 requests per 10 minutes per IP, action Block.
+   `http.host eq "clp.7he.dev" and http.request.uri.path eq "/check"`, 1
+   request per 10 seconds per IP, action Block for 10 seconds (the most a free
+   zone allows). A server checks at most once a day, and a blocked check asks
+   GitHub instead.
