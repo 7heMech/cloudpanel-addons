@@ -543,12 +543,19 @@ function writeEnvFile(file: string, key: string, port: number, domain: string): 
     const temporary = at(dir, `${basename(file)}.${randomBytes(8).toString("hex")}.tmp`);
     const fd = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
     try {
-      writeFileSync(fd, content);
-      fchmodSync(fd, 0o600);
-    } finally {
-      closeSync(fd);
+      try {
+        writeFileSync(fd, content);
+        fchmodSync(fd, 0o600);
+      } finally {
+        closeSync(fd);
+      }
+      renameSync(temporary, at(dir, basename(file)));
+    } catch (error) {
+      try {
+        rmSync(temporary, { force: true });
+      } catch {}
+      throw error;
     }
-    renameSync(temporary, at(dir, basename(file)));
   }, 0o750);
 }
 
@@ -835,12 +842,19 @@ function publishSnapshot(archive: string, out: string): void {
   withDirNoFollow(dirname(out), (dir) => {
     const temporary = at(dir, `.${basename(out)}.${randomBytes(6).toString("hex")}.tmp`);
     try {
-      renameSync(archive, temporary);
+      try {
+        renameSync(archive, temporary);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+        copyFileSync(archive, temporary, constants.COPYFILE_EXCL);
+      }
+      renameSync(temporary, at(dir, basename(out)));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      copyFileSync(archive, temporary, constants.COPYFILE_EXCL);
+      try {
+        rmSync(temporary, { force: true });
+      } catch {}
+      throw error;
     }
-    renameSync(temporary, at(dir, basename(out)));
   });
 }
 

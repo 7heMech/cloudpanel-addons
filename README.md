@@ -151,7 +151,7 @@ unrecognized upstream file changes pause only the affected block until checked.
 
 ## Develop
 
-Requires Bun 1.4.5-canary.20261119.1 (`npm install -g bun@1.4.5-canary.20261119.1`) and ShellCheck.
+Requires Bun 1.4.5-canary.20261202.1 (`npm install -g bun@1.4.5-canary.20261202.1`) and ShellCheck.
 
 ```bash
 bun install
