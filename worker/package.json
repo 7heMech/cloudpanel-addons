@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "build": "cd .. && bun install --frozen-lockfile && bun run site",
+    "deploy": "cd .. && bun run deploy:worker",
+    "upload": "cd .. && bunx wrangler versions upload"
+  }
+}
