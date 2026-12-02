@@ -8,12 +8,10 @@ declared; set them in the dashboard in this order. The design is in
 
 1. **R2:** enable R2 on the account.
 2. **Workers Builds:** Workers → Create → Import a repository → this
-   repository, production branch `main`, root directory `worker`, build command
-   `bun run build`, deploy command `bun run deploy`, preview command
-   `bun run upload`. `worker/package.json` pins a stable Bun for the build
-   image, which cannot install the canary the repository pins, and its scripts
-   run from the repository root. Give the build's API token permission to edit
-   R2, D1 and KV, so the first deploy can create them.
+   repository, production branch `main`, build command `bun run site`, deploy
+   command `bun run deploy:worker`, preview command
+   `bunx wrangler versions upload`. Give the build's API token permission to
+   edit R2, D1 and KV, so the first deploy can create them.
 3. **Analytics token:** an API token with Account → Account Analytics: Read
    only.
 4. **Access:** Zero Trust → Access → Applications → a self-hosted application
