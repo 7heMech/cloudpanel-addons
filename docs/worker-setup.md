@@ -10,8 +10,10 @@ declared; set them in the dashboard in this order. The design is in
 2. **Workers Builds:** Workers → Create → Import a repository → this
    repository, production branch `main`, build command `bun run site`, deploy
    command `bun run deploy:worker`. Give the build's API token permission to
-   edit R2, so the first deploy can create the bucket. Set `BUN_VERSION` if the
-   build fails on Bun's version.
+   edit R2, D1 and KV, so the first deploy can create them. Set the build
+   variables `BUN_VERSION` to a stable Bun release, such as `1.4.5`, since the
+   canary `package.json` pins is not available there, and `NODE_VERSION` to `22`
+   or newer for wrangler.
 3. **Analytics token:** an API token with Account → Account Analytics: Read
    only.
 4. **Access:** Zero Trust → Access → Applications → a self-hosted application
