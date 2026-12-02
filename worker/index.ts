@@ -1040,6 +1040,22 @@ async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Respo
   return new Response(null, { status: 303, headers: { Location: "/stats#policy", "Cache-Control": "no-store" } });
 }
 
+const INSTALL_SCRIPT_GITHUB_URL = `https://github.com/${REPO}/releases/latest/download/install.sh`;
+const INSTALL_SCRIPT_REDIRECT_PREFIX = `https://github.com/${REPO}/releases/download/`;
+
+/** Best-effort background hit so GitHub's release download counter tracks /install.sh visits. */
+async function pingGithubInstallScript(deps: Deps): Promise<void> {
+  const init = () => ({ redirect: "manual" as const, headers: { "User-Agent": "clp-addons-worker" }, signal: AbortSignal.timeout(5_000) });
+  const first = await deps.fetch(INSTALL_SCRIPT_GITHUB_URL, init());
+  await first.body?.cancel().catch(() => {});
+  const next = first.status >= 300 && first.status < 400 ? first.headers.get("Location") : null;
+  if (!next) return;
+  const resolved = new URL(next, INSTALL_SCRIPT_GITHUB_URL).href;
+  if (!resolved.startsWith(INSTALL_SCRIPT_REDIRECT_PREFIX)) return;
+  const second = await deps.fetch(resolved, init());
+  await second.body?.cancel().catch(() => {});
+}
+
 async function installScript(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
   const res = await env.ASSETS.fetch(request);
   if (request.method === "GET" && res.status === 200) {
@@ -1053,6 +1069,11 @@ async function installScript(request: Request, env: Env, ctx: Context, deps: Dep
         .catch((error) => {
           console.error("install.sh: analytics", error);
         }),
+    );
+    ctx.waitUntil(
+      pingGithubInstallScript(deps).catch((error) => {
+        console.error("install.sh: github ping", error);
+      }),
     );
   }
   return res;

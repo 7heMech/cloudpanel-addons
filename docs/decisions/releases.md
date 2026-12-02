@@ -568,9 +568,13 @@ yet, and each count is clamped to 10,000. A malformed `usage` is answered
 **Counting.** Each check writes one Analytics Engine point: index the day's
 hash, blobs version, channel, arch and `opt-in` or `basic`. `GET /install.sh`
 also runs through the Worker (`run_worker_first`) before serving the static
-asset and writes a point with `blob4 = "install-script"` and the day's hash
-(in `waitUntil`, for HTTP 200 responses only); server queries filter on
-`blob4 IN ('basic', 'opt-in')` so script visits never inflate server counts.
+asset and, in `waitUntil` for HTTP 200 responses only, writes a point with
+`blob4 = "install-script"` and the day's hash and sends a best-effort
+`redirect: "manual"` ping to GitHub's `releases/latest/download/install.sh`
+(following only a `releases/download/` redirect on this repository, with no
+token and discarding bodies) so GitHub's download counter tracks visits too;
+server queries filter on `blob4 IN ('basic', 'opt-in')` so script visits never
+inflate server counts.
 The hash is
 HMAC-SHA-256 of `CF-Connecting-IP`, IPv6 cut to its /64, under a random 32-byte
 key made by the first check of each UTC day and stored in KV as `hmac:<day>`
