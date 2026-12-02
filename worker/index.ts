@@ -870,7 +870,7 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
   const saved = stored ? ` Saved by ${esc(stored.updatedBy)}, ${esc(stored.updatedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
   const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
   return `<section id="policy"><h2>Release policy</h2>
-<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install it by themselves when it is a patch of their release; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
+<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install the newest offered patch of their own line by themselves, if that includes it; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
 <p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : ""}
 <form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
 <tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;
