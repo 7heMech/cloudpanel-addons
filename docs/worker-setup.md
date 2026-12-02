@@ -16,15 +16,15 @@ declared; set them in the dashboard in this order. The design is in
    only.
 4. **Access:** Zero Trust → Access → Applications → a self-hosted application
    for the public hostname `clp.7he.dev` with path `stats`, and an Allow policy
-   for the maintainers. Only `/stats` goes behind Access: `install.sh`,
-   `/check` and `/releases` must stay open. Note its Application Audience (AUD)
-   tag; the Worker checks it, and refuses `/stats` until it is set.
+   for the maintainers. Only `/stats` and the release policy form under it go
+   behind Access: `install.sh`, `/check` and `/releases` must stay open. Note
+   its Application Audience (AUD) tag; the Worker checks it, and refuses
+   `/stats` until it is set.
 5. **Secrets** (Worker → Settings → Variables and Secrets): `CF_ACCOUNT_ID`,
    `CF_ANALYTICS_TOKEN` (the token from step 3), `ACCESS_TEAM_DOMAIN`
    (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the tag from step 4).
-   Optional: the secret `GITHUB_TOKEN` and the plain variable
-   `RELEASE_POLICY`, such as
-   `{"hold":["2.3.0"],"stage":{"2.3.0":25},"urgent":["2.2.1"]}`.
+   Optional: the secret `GITHUB_TOKEN`. The release policy (held, staged and
+   urgent versions) is not a variable: edit it on `/stats`.
 6. **Rate limit:** Security → WAF → Rate limiting rules, matching
    `http.host eq "clp.7he.dev" and http.request.uri.path eq "/check"`, 1
    request per 10 seconds per IP, action Block for 10 seconds (the most a free

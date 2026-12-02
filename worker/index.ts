@@ -1,5 +1,6 @@
 // The Worker on clp.7he.dev: the daily update check every server makes, the
-// opt-in usage it can carry, the private /stats dashboard, and the release files for servers that cannot reach GitHub. The
+// opt-in usage it can carry, the private /stats dashboard with the release
+// policy it edits, and the release files for servers that cannot reach GitHub. The
 // landing page and install.sh are static assets from dist/site. See
 // docs/decisions/releases.md.
 //
@@ -52,8 +53,6 @@ export interface Env {
   RELEASES: R2;
   /** Optional: lifts GitHub's unauthenticated rate limit for the release list. */
   GITHUB_TOKEN?: string;
-  /** Optional JSON: `{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`. */
-  RELEASE_POLICY?: string;
   /** For /stats and the roll-up: the account and a token with Account Analytics: Read. */
   CF_ACCOUNT_ID?: string;
   CF_ANALYTICS_TOKEN?: string;
@@ -269,11 +268,44 @@ export interface ReleasePolicy {
   urgent?: string[];
 }
 
-export function readPolicy(raw: string | undefined): ReleasePolicy {
+/** The most versions a policy names. */
+export const MAX_POLICY_VERSIONS = 50;
+const POLICY_VERSION_RE = /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$/;
+const isShare = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 100;
+
+/** A stored policy, or null when it is not one this Worker would have saved. */
+export function parsePolicy(value: unknown): ReleasePolicy | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { hold = [], stage = {}, urgent = [], ...rest } = value as Record<string, unknown>;
+  if (Object.keys(rest).length) return null;
+  const versions = (list: unknown) => Array.isArray(list) && list.every((version) => typeof version === "string" && POLICY_VERSION_RE.test(version));
+  if (!versions(hold) || !versions(urgent) || !stage || typeof stage !== "object" || Array.isArray(stage)) return null;
+  if (!versions(Object.keys(stage)) || !Object.values(stage).every(isShare)) return null;
+  return { hold: hold as string[], stage: Object.assign(nullObject<number>(), stage), urgent: urgent as string[] };
+}
+
+export interface StoredPolicy {
+  policy: ReleasePolicy;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+/** The saved policy; null when none is saved, and an error when D1 or the row cannot be read. */
+async function storedPolicy(env: Env): Promise<StoredPolicy | null> {
+  const row = await env.DB.prepare("SELECT policy, updated_by, updated_at FROM release_policy WHERE id = 1")
+    .first<{ policy: string; updated_by: string; updated_at: string }>();
+  if (!row) return null;
+  const policy = parsePolicy(JSON.parse(row.policy));
+  if (!policy) throw new Error("the saved release policy is malformed");
+  return { policy, updatedBy: row.updated_by, updatedAt: row.updated_at };
+}
+
+/** What /check applies: with D1 down or the row unreadable, no policy at all. */
+async function checkPolicy(env: Env): Promise<ReleasePolicy> {
   try {
-    const value = JSON.parse(raw ?? "{}") as ReleasePolicy;
-    return value && typeof value === "object" ? value : {};
-  } catch {
+    return (await storedPolicy(env))?.policy ?? {};
+  } catch (error) {
+    console.error("check: release policy", error);
     return {};
   }
 }
@@ -521,7 +553,7 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   // Only the day's hash, never the address: the dashboard counts distinct hashes per day.
   env.USAGE.writeDataPoint({ indexes: [hash], blobs: [check.version, check.channel, check.arch, usage === "saved" ? "opt-in" : "basic"], doubles: [1] });
   const bucket = parseInt(hash.slice(0, 4), 16) % 100;
-  return json({ ...decide(releases, check, readPolicy(env.RELEASE_POLICY), bucket), usage } satisfies CheckAnswer);
+  return json({ ...decide(releases, check, await checkPolicy(env), bucket), usage } satisfies CheckAnswer);
 }
 
 // ---- Statistics: Analytics Engine, the daily roll-up and /stats ----
@@ -607,30 +639,38 @@ let certs: { at: number; keys: Jwk[] } | null = null;
 
 const b64url = (part: string) => Uint8Array.from(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "=")), (c) => c.charCodeAt(0));
 
-export async function accessAllowed(request: Request, env: Env, deps: Deps): Promise<boolean> {
+/** The verified Access token's identity, or null when the request carries no valid one. */
+export async function accessIdentity(request: Request, env: Env, deps: Deps): Promise<{ email: string | null } | null> {
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
-  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return false;
+  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null;
   const [head, body, signature] = token.split(".");
-  if (!head || !body || !signature) return false;
+  if (!head || !body || !signature) return null;
   try {
     const header = JSON.parse(new TextDecoder().decode(b64url(head))) as { kid?: string; alg?: string };
-    const claims = JSON.parse(new TextDecoder().decode(b64url(body))) as { aud?: string | string[]; exp?: number; iss?: string };
-    if (header.alg !== "RS256") return false;
+    const claims = JSON.parse(new TextDecoder().decode(b64url(body))) as { aud?: string | string[]; exp?: number; iss?: string; email?: unknown };
+    if (header.alg !== "RS256") return null;
     const now = (deps.now?.() ?? new Date()).getTime();
     if (!certs || now - certs.at > 3_600_000) {
       const res = await deps.fetch(`https://${env.ACCESS_TEAM_DOMAIN}/cdn-cgi/access/certs`, { signal: AbortSignal.timeout(5000) });
       certs = { at: now, keys: ((await res.json()) as { keys: Jwk[] }).keys };
     }
     const jwk = certs.keys.find((key) => key.kid === header.kid);
-    if (!jwk) return false;
+    if (!jwk) return null;
     const key = await crypto.subtle.importKey("jwk", jwk as never, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-    if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(signature), new TextEncoder().encode(`${head}.${body}`))) return false;
+    if (!await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(signature), new TextEncoder().encode(`${head}.${body}`))) return null;
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    return audiences.includes(env.ACCESS_AUD) && (claims.exp ?? 0) * 1000 > now && claims.iss === `https://${env.ACCESS_TEAM_DOMAIN}`;
+    if (!audiences.includes(env.ACCESS_AUD) || (claims.exp ?? 0) * 1000 <= now || claims.iss !== `https://${env.ACCESS_TEAM_DOMAIN}`) return null;
+    return { email: typeof claims.email === "string" && EMAIL_RE.test(claims.email) ? claims.email : null };
   } catch {
-    return false;
+    return null;
   }
 }
+
+export async function accessAllowed(request: Request, env: Env, deps: Deps): Promise<boolean> {
+  return await accessIdentity(request, env, deps) !== null;
+}
+
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
 
 const median = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -648,6 +688,7 @@ export interface Stats {
   activity: { addon: string; share: number; median: number }[];
   countries: { key: string; servers: number }[];
   networks: { key: string; servers: number }[];
+  policy: StoredPolicy | null;
   errors: string[];
 }
 
@@ -673,6 +714,12 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     if (row.metric === "servers") entry.servers = row.value;
     else entry.optIn = row.value;
     days.set(row.day, entry);
+  }
+  let policy: StoredPolicy | null = null;
+  try {
+    policy = await storedPolicy(env);
+  } catch (error) {
+    errors.push(`Release policy: ${error instanceof Error ? error.message : String(error)}`);
   }
   const split: Stats["split"] = { version: [], channel: [], arch: [] };
   try {
@@ -717,6 +764,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
       .sort((a, b) => b.share - a.share),
     countries: ranked("country"),
     networks: ranked("network").slice(0, 25),
+    policy,
     errors,
   };
 }
@@ -744,6 +792,68 @@ function serversChart(days: Stats["days"]): string {
   <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
 }
 
+const POLICY_FIELD_RE = /^(version|hold|stage|urgent|remove)\.([0-9]{1,3})$/;
+
+/** The policy the /stats form posts, or why it is refused. */
+export function parsePolicyForm(form: URLSearchParams): ReleasePolicy | string {
+  const rows = new Map<number, Record<string, string>>();
+  for (const [name, value] of form) {
+    const match = POLICY_FIELD_RE.exec(name);
+    if (!match) return `unknown field ${name}`;
+    const index = Number(match[2]);
+    if (index > MAX_POLICY_VERSIONS) return `at most ${MAX_POLICY_VERSIONS} versions`;
+    const row = rows.get(index) ?? nullObject<string>();
+    if (Object.hasOwn(row, match[1]!)) return `${name} is sent twice`;
+    row[match[1]!] = value;
+    rows.set(index, row);
+  }
+  const policy: Required<ReleasePolicy> = { hold: [], stage: nullObject<number>(), urgent: [] };
+  const seen = new Set<string>();
+  for (const [, row] of [...rows].sort(([a], [b]) => a - b)) {
+    for (const flag of ["hold", "urgent", "remove"]) if (row[flag] !== undefined && row[flag] !== "on") return `${flag} must be on or absent`;
+    const version = (row.version ?? "").trim();
+    const stage = (row.stage ?? "").trim();
+    if (stage && (!/^[0-9]{1,3}$/.test(stage) || Number(stage) > 100)) return "a staged share is a whole percentage from 0 to 100";
+    if (row.remove) continue;
+    if (!version) {
+      if (row.hold || row.urgent || stage) return "a row with a setting needs a version";
+      continue;
+    }
+    if (!POLICY_VERSION_RE.test(version)) return `${version} is not a version such as 2.3.0`;
+    if (seen.has(version)) return `${version} is listed twice`;
+    if (!row.hold && !row.urgent && !stage) return `${version} sets nothing; tick Remove to drop it`;
+    seen.add(version);
+    if (row.hold) policy.hold.push(version);
+    if (stage) policy.stage[version] = Number(stage);
+    if (row.urgent) policy.urgent.push(version);
+  }
+  if (seen.size > MAX_POLICY_VERSIONS) return `at most ${MAX_POLICY_VERSIONS} versions`;
+  return policy;
+}
+
+function policySection(stored: StoredPolicy | null): string {
+  const policy = stored?.policy ?? {};
+  const versions = [...new Set([...policy.hold ?? [], ...Object.keys(policy.stage ?? {}), ...policy.urgent ?? []])].sort((a, b) => compareSemver(b, a));
+  const box = (name: string, index: number, on: boolean, label: string) =>
+    `<td class="flag"><input type="checkbox" name="${name}.${index}" aria-label="${esc(label)}"${on ? " checked" : ""}></td>`;
+  const row = (version: string, index: number) => {
+    const share = policy.stage?.[version];
+    const versionCell = version
+      ? `<td><input type="hidden" name="version.${index}" value="${esc(version)}"><code>${esc(version)}</code></td>`
+      : `<td><input name="version.${index}" placeholder="Add a version" aria-label="Version to add" pattern="[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}" size="10"></td>`;
+    const subject = version || "the new version";
+    return `<tr>${versionCell}${box("hold", index, policy.hold?.includes(version) ?? false, `Hold ${subject}`)}
+<td><input type="number" name="stage.${index}" min="0" max="100" step="1" value="${share ?? ""}" aria-label="Staged percentage for ${esc(subject)}"></td>
+${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is urgent`)}${version ? box("remove", index, false, `Remove ${version}`) : "<td></td>"}</tr>`;
+  };
+  const saved = stored ? ` Saved by ${esc(stored.updatedBy)}, ${esc(stored.updatedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
+  const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
+  return `<section id="policy"><h2>Release policy</h2>
+<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install it by themselves when it is a patch of their release.${saved}</p>
+<form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
+<tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;
+}
+
 export function statsHtml(stats: Stats): string {
   const yesterday = dayOffset(stats.today, -1);
   const today = stats.days.find((entry) => entry.day === stats.today);
@@ -764,7 +874,9 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}td.bar{width:35%}td.bar span{display:block;height:8px;border-radius:4px;background:var(--mark)}
 td.bar{background:linear-gradient(var(--track),var(--track)) center/100% 8px no-repeat}
 .chart{width:100%;height:auto;display:block}.chart rect{fill:var(--mark)}.axis{display:flex;justify-content:space-between;font-size:12px;margin:4px 0 0}
-.error{color:#c62828}</style></head><body><main>
+.error{color:#c62828}.policy td,.policy th{white-space:nowrap}.policy .flag{width:1%}.policy input[type=number]{width:5em}
+input,button{font:inherit;color:inherit}input:not([type=checkbox]){background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 6px}
+button{background:var(--mark);color:#fff;border:0;border-radius:6px;padding:7px 14px;cursor:pointer}</style></head><body><main>
 <h1>Addon usage</h1><p class="muted">Distinct servers per UTC day, counted by a daily hash; opt-in breakdowns cover the last ${STATS_DAYS} days, one row per install ID.</p>
 ${stats.errors.map((error) => `<p class="error">${esc(error)}</p>`).join("")}
 <div class="tiles"><div class="tile"><b>${finished?.servers ?? 0}</b><span class="muted">servers, ${esc(yesterday)}</span></div>
@@ -777,6 +889,7 @@ ${split("Architecture", stats.split.arch)}
 <div class="grid">${shareTable("Addons enabled", ["Addon", "Share", ""], stats.addons.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share)] })))}
 ${shareTable("Activity per addon", ["Addon", "Servers using", "Median actions", ""], stats.activity.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share), String(row.median)] })))}</div>
 <div class="grid">${split("Country", stats.countries)}${split("Network", stats.networks)}</div>
+${policySection(stats.policy)}
 </main></body></html>`;
 }
 
@@ -786,6 +899,35 @@ async function stats(request: Request, env: Env, deps: Deps): Promise<Response> 
   return new Response(statsHtml(await collectStats(env, deps)), {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex" },
   });
+}
+
+export const ORIGIN = "https://clp.7he.dev";
+
+/**
+ * The /stats form's save: the same Access token /stats needs, with an email to
+ * record, and an Origin of this site, so a page elsewhere cannot post it.
+ */
+async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (request.method !== "POST") return text(405, "POST only\n", { Allow: "POST" });
+  if (request.headers.get("Origin") !== ORIGIN) return text(403, "cross-origin request refused\n");
+  const identity = await accessIdentity(request, env, deps);
+  if (!identity) return text(403, "Cloudflare Access required\n");
+  if (!identity.email) return text(403, "only a signed-in maintainer can change the release policy\n");
+  if (request.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/x-www-form-urlencoded") return text(415, "form data only\n");
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BODY_BYTES) return text(413, "too large\n");
+  const bytes = await readCapped(request, MAX_BODY_BYTES).catch(() => null);
+  if (!bytes) return text(413, "too large\n");
+  const policy = parsePolicyForm(new URLSearchParams(new TextDecoder().decode(bytes)));
+  if (typeof policy === "string") return text(400, `${policy}\n`);
+  try {
+    await env.DB.prepare(`INSERT INTO release_policy (id, policy, updated_by, updated_at) VALUES (1, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET policy = excluded.policy, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
+      .bind(JSON.stringify(policy), identity.email, (deps.now?.() ?? new Date()).toISOString()).run();
+  } catch (error) {
+    console.error("stats: saving the release policy", error);
+    return text(502, "the release policy could not be saved\n");
+  }
+  return new Response(null, { status: 303, headers: { Location: "/stats#policy", "Cache-Control": "no-store" } });
 }
 
 export async function handle(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
@@ -802,6 +944,8 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
       return check(request, env, ctx, deps);
     case "/stats":
       return stats(request, env, deps);
+    case "/stats/policy":
+      return savePolicy(request, env, deps);
     default:
       return env.ASSETS.fetch(request);
   }

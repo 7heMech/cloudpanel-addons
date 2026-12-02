@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   accessAllowed, addressGroup, type Allowlist, collectStats, type D1, dailyHash, decide, type Deps, type Env, handle,
-  latestTag, MAX_BODY_BYTES, mirror, parseCheck, readCapped, rollUp, statsHtml, trimReleases,
+  latestTag, MAX_BODY_BYTES, MAX_POLICY_VERSIONS, mirror, parseCheck, parsePolicy, parsePolicyForm, readCapped, rollUp, statsHtml, trimReleases,
 } from "../worker/index";
 import { countedActions } from "../lib/usage-actions";
 import { ADDON_NAMES } from "../addons/catalog";
@@ -322,7 +322,7 @@ test("before the first migration, /check still answers and /stats reports D1", a
   logged.mockRestore();
   expect(reported).toBeGreaterThan(0);
   expect(res.status).toBe(200);
-  expect(await res.json()).toMatchObject({ update: true, usage: "refused" });
+  expect(await res.json()).toMatchObject({ latest: "2.2.0", update: true, usage: "refused" });
   expect(points[0]!.blobs![3]).toBe("basic");
   const stats = await collectStats(env, { ...deps, fetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch });
   expect(stats.errors.some((error) => error.startsWith("D1:"))).toBe(true);
@@ -369,6 +369,56 @@ describe("release policy", () => {
     expect(decide(RELEASES, check, { stage: { "2.2.0": 25 } }, 25)).toMatchObject({ latest: "2.1.0", update: false });
     expect(decide(RELEASES, check, { urgent: ["2.2.0"] }, 0)).toEqual({ latest: "2.2.0", update: true, urgent: true });
     expect(decide(RELEASES, { ...check, version: "2.2.0" }, { urgent: ["2.2.0"] }, 0).urgent).toBe(false);
+  });
+
+  const save = (sqlite: Database, policy: string) =>
+    sqlite.query("INSERT INTO release_policy (id, policy, updated_by, updated_at) VALUES (1, ?, 'a@example.com', '2026-11-28T09:00:00Z')").run(policy);
+
+  test("/check applies the policy saved in D1, and none when the row is malformed or D1 fails", async () => {
+    const t = setup();
+    save(t.sqlite, JSON.stringify({ hold: ["2.2.0"] }));
+    expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.1.0", update: false });
+    t.sqlite.query("UPDATE release_policy SET policy = ?").run(JSON.stringify({ urgent: ["2.2.0"] }));
+    expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: true });
+
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    t.sqlite.query("UPDATE release_policy SET policy = ?").run(JSON.stringify({ hold: ["2.2.0"], extra: 1 }));
+    expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: false });
+    t.sqlite.query("DROP TABLE release_policy").run();
+    expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: false });
+    logged.mockRestore();
+  });
+
+  test("parsePolicy accepts only what the form saves", () => {
+    expect(parsePolicy({ hold: ["2.3.0"], stage: { "2.3.0": 25 }, urgent: ["2.2.1"] })).toEqual({ hold: ["2.3.0"], stage: { "2.3.0": 25 }, urgent: ["2.2.1"] });
+    expect(parsePolicy({})).toEqual({ hold: [], stage: {}, urgent: [] });
+    for (const bad of [null, [], { hold: "2.3.0" }, { hold: ["v2.3.0"] }, { stage: { "2.3.0": 101 } }, { stage: { "2.3.0": 2.5 } }, { urgent: ["2.3.0-rc.1"] }, { other: [] }]) {
+      expect(parsePolicy(bad)).toBeNull();
+    }
+  });
+
+  test("parsePolicyForm reads rows, skips removed and blank ones, and refuses anything else", () => {
+    const form = (fields: Record<string, string>) => new URLSearchParams(fields);
+    expect(parsePolicyForm(form({
+      "version.0": "2.3.0", "hold.0": "on", "stage.0": "",
+      "version.1": "2.2.1", "stage.1": "25", "urgent.1": "on",
+      "version.2": "2.2.0", "urgent.2": "on", "remove.2": "on",
+      "version.3": "", "stage.3": "",
+    }))).toEqual({ hold: ["2.3.0"], stage: { "2.2.1": 25 }, urgent: ["2.2.1"] });
+    expect(parsePolicyForm(form({ "version.0": " 2.4.0 ", "stage.0": "0" }))).toEqual({ hold: [], stage: { "2.4.0": 0 }, urgent: [] });
+    for (const [fields, reason] of [
+      [{ "version.0": "2.3.0", "hold.0": "on", note: "x" }, "unknown field note"],
+      [{ "version.0": "v2.3.0", "hold.0": "on" }, "v2.3.0 is not a version such as 2.3.0"],
+      [{ "version.0": "2.3.0-rc.1", "hold.0": "on" }, "2.3.0-rc.1 is not a version such as 2.3.0"],
+      [{ "version.0": "2.3.0", "stage.0": "101" }, "a staged share is a whole percentage from 0 to 100"],
+      [{ "version.0": "2.3.0", "stage.0": "2.5" }, "a staged share is a whole percentage from 0 to 100"],
+      [{ "version.0": "2.3.0", "hold.0": "yes" }, "hold must be on or absent"],
+      [{ "version.0": "2.3.0", "hold.0": "on", "version.1": "2.3.0", "urgent.1": "on" }, "2.3.0 is listed twice"],
+      [{ "version.0": "2.3.0" }, "2.3.0 sets nothing; tick Remove to drop it"],
+      [{ "version.0": "", "hold.0": "on" }, "a row with a setting needs a version"],
+      [{ [`version.${MAX_POLICY_VERSIONS + 1}`]: "2.3.0", [`hold.${MAX_POLICY_VERSIONS + 1}`]: "on" }, `at most ${MAX_POLICY_VERSIONS} versions`],
+    ] as [Record<string, string>, string][]) expect(parsePolicyForm(form(fields))).toBe(reason);
+    expect(parsePolicyForm(new URLSearchParams("version.0=2.3.0&hold.0=on&hold.0=on"))).toBe("hold.0 is sent twice");
   });
 });
 
@@ -431,22 +481,27 @@ describe("statistics", () => {
     expect(sql[0]).toContain("toDateTime('2026-11-21 00:00:00')");
   });
 
-  test("/stats needs a valid Access JWT, then shows servers, splits, opt-in rate and medians", async () => {
-    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
-    const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "k1" };
-    const team = "team.cloudflareaccess.com";
-    const b64 = (value: string | ArrayBuffer) => Buffer.from(typeof value === "string" ? value : new Uint8Array(value)).toString("base64url");
-    const sign = async (claims: Record<string, unknown>) => {
-      const head = b64(JSON.stringify({ alg: "RS256", kid: "k1" }));
-      const body = b64(JSON.stringify(claims));
-      return `${head}.${body}.${b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, new TextEncoder().encode(`${head}.${body}`)))}`;
-    };
-    const t = setup({
+  // One key for the file: the Worker keeps the certs it fetched for an hour.
+  const team = "team.cloudflareaccess.com";
+  const pair = crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const b64 = (value: string | ArrayBuffer) => Buffer.from(typeof value === "string" ? value : new Uint8Array(value)).toString("base64url");
+  const sign = async (claims: Record<string, unknown>) => {
+    const head = b64(JSON.stringify({ alg: "RS256", kid: "k1" }));
+    const body = b64(JSON.stringify(claims));
+    return `${head}.${body}.${b64(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", (await pair).privateKey, new TextEncoder().encode(`${head}.${body}`)))}`;
+  };
+  const exp = Date.parse("2026-11-28T11:00:00Z") / 1000;
+  const accessSetup = async () => {
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", (await pair).publicKey)), kid: "k1" };
+    return setup({
       now: "2026-11-28T10:00:00Z",
       env: { ...env, ACCESS_TEAM_DOMAIN: team, ACCESS_AUD: "aud1" },
       upstream: async (url, init) => url.endsWith("/cdn-cgi/access/certs") ? Response.json({ keys: [jwk] }) : upstream(url, init),
     });
-    const exp = Date.parse("2026-11-28T11:00:00Z") / 1000;
+  };
+
+  test("/stats needs a valid Access JWT, then shows servers, splits, opt-in rate and medians", async () => {
+    const t = await accessSetup();
     const good = await sign({ aud: ["aud1"], exp, iss: `https://${team}` });
     expect((await t.call("/stats")).status).toBe(403);
     expect((await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": "a.b.c" } })).status).toBe(403);
@@ -474,6 +529,44 @@ describe("statistics", () => {
     const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
     expect(quiet).toContain("<b>4</b><span class=\"muted\">servers, 2026-11-27</span>");
     expect(quiet).toContain("<b>0</b><span class=\"muted\">servers so far today</span>");
+  });
+
+  test("the release policy is shown on /stats and saved only by a POST with Access, an email and this site's Origin", async () => {
+    const t = await accessSetup();
+    const token = await sign({ aud: ["aud1"], exp, iss: `https://${team}`, email: "maintainer@example.com" });
+    const form = (body: string, headers: Record<string, string> = {}) => ({
+      method: "POST", body,
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://clp.7he.dev", "Cf-Access-Jwt-Assertion": token, ...headers },
+    });
+    const saved = () => t.sqlite.query("SELECT policy, updated_by, updated_at FROM release_policy").all();
+    const body = "version.0=2.3.0&hold.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&version.2=&stage.2=";
+
+    expect((await t.call("/stats/policy", form(body, { "Cf-Access-Jwt-Assertion": "" }))).status).toBe(403);
+    expect((await t.call("/stats/policy", form(body, { Origin: "https://evil.example" }))).status).toBe(403);
+    expect((await t.call("/stats/policy", { ...form(body), headers: { "Content-Type": "application/x-www-form-urlencoded", "Cf-Access-Jwt-Assertion": token } })).status).toBe(403);
+    const noEmail = await sign({ aud: ["aud1"], exp, iss: `https://${team}` });
+    expect((await t.call("/stats/policy", form(body, { "Cf-Access-Jwt-Assertion": noEmail }))).status).toBe(403);
+    expect((await t.call("/stats/policy", form(JSON.stringify({ hold: ["2.3.0"] }), { "Content-Type": "application/json" }))).status).toBe(415);
+    expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&evil=1"))).status).toBe(400);
+    expect((await t.call("/stats/policy", form(`version.0=2.3.0&hold.0=on&pad=${"x".repeat(MAX_BODY_BYTES)}`))).status).toBe(413);
+    expect((await t.call("/stats/policy", { headers: { "Cf-Access-Jwt-Assertion": token } })).status).toBe(405);
+    expect((await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": token } })).status).toBe(200);
+    expect(saved()).toEqual([]);
+
+    const res = await t.call("/stats/policy", form(body));
+    expect(res.status).toBe(303);
+    expect(res.headers.get("Location")).toBe("/stats#policy");
+    expect(saved()).toEqual([{ policy: JSON.stringify({ hold: ["2.3.0"], stage: { "2.2.1": 25 }, urgent: ["2.2.1"] }), updated_by: "maintainer@example.com", updated_at: "2026-11-28T10:00:00.000Z" }]);
+    const html = await (await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": token } })).text();
+    expect(html).toContain('<form method="post" action="/stats/policy">');
+    expect(html).toContain("Saved by maintainer@example.com, 2026-11-28 10:00 UTC.");
+    expect(html).toContain('name="version.0" value="2.3.0"');
+    expect(html).toContain('name="stage.1" min="0" max="100" step="1" value="25"');
+    expect(html).toContain('name="version.2" placeholder="Add a version"');
+
+    // Removing every version saves an empty policy.
+    expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&remove.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&remove.1=on"))).status).toBe(303);
+    expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
   });
 });
 
