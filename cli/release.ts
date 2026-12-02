@@ -5,7 +5,7 @@ import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
 import { REPO, SIGSTORE_DIR } from "../lib/paths";
-import { VERSION_TAG_RE, newestRelease } from "../lib/semver";
+import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
 import { fatal, log, type OnProgress } from "../lib/log";
 
 const API = "https://api.github.com";
@@ -81,7 +81,10 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   }
   if (release.draft) fatal(`release ${release.tag_name} is a draft`);
   if (!VERSION_TAG_RE.test(release.tag_name)) fatal(`release tag ${release.tag_name} is invalid`);
-  if (release.prerelease && !allowPrerelease) {
+  if (requested && requested !== "latest" && release.tag_name !== requested) {
+    fatal(`asked for ${requested} but the release data is for ${release.tag_name}`);
+  }
+  if ((isPrerelease(release.tag_name) || release.prerelease) && !allowPrerelease) {
     fatal(`release ${release.tag_name} is a prerelease; pass --allow-prerelease to install it`);
   }
   const assets = new Map(release.assets.map((asset) => [asset.name, asset.browser_download_url]));
