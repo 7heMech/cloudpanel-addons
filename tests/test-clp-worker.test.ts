@@ -579,6 +579,47 @@ describe("statistics", () => {
     expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&remove.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&remove.1=on"))).status).toBe(303);
     expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
   });
+
+  test("/stats withholds the policy form when reading the saved policy fails, but allows creation when no row exists", async () => {
+    const t = await accessSetup();
+    const token = await sign({ aud: ["aud1"], exp, iss: `https://${team}`, email: "maintainer@example.com" });
+
+    // No row yet: form is rendered so an initial policy can be created.
+    const emptyHtml = await (await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": token } })).text();
+    expect(emptyHtml).toContain('<form method="post" action="/stats/policy">');
+
+    // Malformed row: read throws and /stats withholds the form.
+    t.sqlite.query("INSERT INTO release_policy (id, policy, updated_by, updated_at) VALUES (1, ?, 'a@b.c', '2026-11-28T10:00:00Z')").run(JSON.stringify({ unknown: 1 }));
+    const malformedStats = await collectStats(t.env, t.deps);
+    expect(malformedStats.policy).toBeNull();
+    expect(malformedStats.policyError).toContain("malformed");
+    const malformedHtml = statsHtml(malformedStats);
+    expect(malformedHtml).not.toContain('<form method="post" action="/stats/policy">');
+    expect(malformedHtml).toContain("Could not load the saved release policy");
+
+    // Transient D1 read failure: /stats withholds the form so unseen settings cannot be overwritten.
+    const failingDb: D1 = {
+      batch: (statements) => t.env.DB.batch(statements),
+      prepare(sql: string) {
+        if (sql.includes("release_policy")) {
+          const stmt = {
+            bind() { return stmt; },
+            run: async () => { throw new Error("D1 unavailable"); },
+            first: async () => { throw new Error("D1 unavailable"); },
+            all: async () => { throw new Error("D1 unavailable"); },
+          };
+          return stmt;
+        }
+        return t.env.DB.prepare(sql);
+      },
+    };
+    const failedStats = await collectStats({ ...t.env, DB: failingDb }, t.deps);
+    expect(failedStats.policy).toBeNull();
+    expect(failedStats.policyError).toBe("D1 unavailable");
+    const failedHtml = statsHtml(failedStats);
+    expect(failedHtml).not.toContain('<form method="post" action="/stats/policy">');
+    expect(failedHtml).toContain("D1 unavailable");
+  });
 });
 
 describe("the R2 mirror", () => {

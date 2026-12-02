@@ -716,6 +716,7 @@ export interface Stats {
   countries: { key: string; servers: number }[];
   networks: { key: string; servers: number }[];
   policy: StoredPolicy | null;
+  policyError: string | null;
   githubUrgent: string[];
   errors: string[];
 }
@@ -744,10 +745,12 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     days.set(row.day, entry);
   }
   let policy: StoredPolicy | null = null;
+  let policyError: string | null = null;
   try {
     policy = await storedPolicy(env);
   } catch (error) {
-    errors.push(`Release policy: ${error instanceof Error ? error.message : String(error)}`);
+    policyError = error instanceof Error ? error.message : String(error);
+    errors.push(`Release policy: ${policyError}`);
   }
   const marked = githubUrgent(await storedList(env) ?? []);
   const split: Stats["split"] = { version: [], channel: [], arch: [] };
@@ -794,6 +797,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     countries: ranked("country"),
     networks: ranked("network").slice(0, 25),
     policy,
+    policyError,
     githubUrgent: marked,
     errors,
   };
@@ -861,7 +865,12 @@ export function parsePolicyForm(form: URLSearchParams): ReleasePolicy | string {
   return policy;
 }
 
-function policySection(stored: StoredPolicy | null, marked: string[]): string {
+function policySection(stored: StoredPolicy | null, policyError: string | null, marked: string[]): string {
+  const github = marked.length ? `\n<p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : "";
+  if (policyError) {
+    return `<section id="policy"><h2>Release policy</h2>
+<p class="error">Could not load the saved release policy (${esc(policyError)}). Reload this page before editing so existing settings are not overwritten.</p>${github}</section>`;
+  }
   const policy = stored?.policy ?? {};
   const versions = [...new Set([...policy.hold ?? [], ...Object.keys(policy.stage ?? {}), ...policy.urgent ?? []])].sort((a, b) => compareSemver(b, a));
   const box = (name: string, index: number, on: boolean, label: string) =>
@@ -879,8 +888,7 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
   const saved = stored ? ` Saved by ${esc(stored.updatedBy)}, ${esc(stored.updatedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
   const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
   return `<section id="policy"><h2>Release policy</h2>
-<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers below it are told the update is urgent; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
-<p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : ""}
+<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers below it are told the update is urgent; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${github}
 <form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
 <tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;
 }
@@ -920,7 +928,7 @@ ${split("Architecture", stats.split.arch)}
 <div class="grid">${shareTable("Addons enabled", ["Addon", "Share", ""], stats.addons.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share)] })))}
 ${shareTable("Activity per addon", ["Addon", "Servers using", "Median actions", ""], stats.activity.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share), String(row.median)] })))}</div>
 <div class="grid">${split("Country", stats.countries)}${split("Network", stats.networks)}</div>
-${policySection(stats.policy, stats.githubUrgent)}
+${policySection(stats.policy, stats.policyError, stats.githubUrgent)}
 </main></body></html>`;
 }
 

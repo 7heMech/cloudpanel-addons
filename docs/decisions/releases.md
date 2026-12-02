@@ -531,10 +531,13 @@ Worker only decides; servers download and verify as above.
 
 **Release policy.** One `release_policy` row in D1 holds it as JSON
 (`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
-the email that saved it and when. `/check` reads it on every check; with D1
-failing, no row, or a row that does not parse as exactly that shape, it applies
-no policy. It is edited on `/stats`, not in a variable, because Workers Builds'
-`wrangler deploy` drops variables set in the dashboard. The form posts to
+the email that saved it and when. All three fields are optional (an empty `{}`
+is valid and defaults missing fields to empty values), and unknown top-level
+keys are rejected. `/check` reads it on every check; with D1 failing, no row,
+or a row that fails validation, it applies no policy. It is edited on `/stats`,
+not in a variable, because Workers Builds' `wrangler deploy` drops variables
+set in the dashboard. If `/stats` cannot load the saved row, it withholds the
+edit form so a save cannot overwrite unseen settings. The form posts to
 `/stats/policy`, which needs the same verified Access token as `/stats` with an
 `email` claim, recorded as `updated_by`, and an `Origin` of
 `https://clp.7he.dev`, so a page elsewhere cannot post it with a maintainer's
@@ -544,9 +547,9 @@ must set something or be removed; anything else is a `400` and nothing is saved.
 Only that `POST` writes the policy; `/stats` itself only reads. A release whose
 GitHub title has the word "urgent" (such as `v2.2.1 urgent`) is urgent too, so
 marking one needs only GitHub, and the policy on `/stats` still works while
-GitHub is down; an urgent release is unmarked by editing its title. The Worker
-sees a title change with its next copy of the release list, within about 15
-minutes.
+GitHub is down; to unmark an urgent release, edit its GitHub title and remove
+it from the D1 policy on `/stats` if it is listed there too. The Worker sees a
+title change with its next copy of the release list, within about 15 minutes.
 
 **Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
 version must be a published, non-draft release, found as for release files,
