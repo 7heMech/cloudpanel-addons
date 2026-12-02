@@ -17,6 +17,8 @@ interface Case {
   /** Request path (defaults to `/index.php`). */
   path?: string;
   refused: boolean;
+  /** Expected HTTP status when not 200/403 (for example a 302 login redirect). */
+  status?: number;
 }
 
 const pair = (key: string, value: string) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
@@ -103,9 +105,14 @@ const CASES: Case[] = [
   { name: "editing another site's database user with slashes and encoding", path: "//%73ite/attacker.example/database/user/edit/%76ictim_user/", args: as("user1"), refused: true },
   { name: "editing another site's database user with dot segments", path: "/x/../site/attacker.example/database/user/edit/victim_user", args: as("user1"), refused: true },
   { name: "editing a missing database user as a user", path: "/site/attacker.example/database/user/edit/no_such_user", args: as("user1"), refused: true },
-  { name: "editing a database user while unauthenticated", path: "/site/attacker.example/database/user/edit/victim_user", args: [], refused: false },
-  { name: "editing a database user with an anonymous pre-login session", path: "/site/attacker.example/database/user/edit/victim_user", args: as("anon1"), refused: false },
+  { name: "editing a database user while unauthenticated redirects to login", path: "/site/attacker.example/database/user/edit/victim_user", args: [], refused: false, status: 302 },
+  { name: "editing a site's own database user while unauthenticated redirects to login", path: "/site/attacker.example/database/user/edit/attacker_user", args: [], refused: false, status: 302 },
+  { name: "editing a database user with an anonymous pre-login session redirects to login", path: "/site/attacker.example/database/user/edit/victim_user", args: as("anon1"), refused: false, status: 302 },
+  { name: "editing a database user with an empty session redirects to login", path: "/site/attacker.example/database/user/edit/victim_user", args: as("empty1"), refused: false, status: 302 },
+  { name: "editing another site's database user with a corrupt session", path: "/site/attacker.example/database/user/edit/victim_user", args: as("corrupt1"), refused: true },
+  { name: "editing a site's own database user with a corrupt session", path: "/site/attacker.example/database/user/edit/attacker_user", args: as("corrupt1"), refused: true },
   { name: "editing another site's database user while MFA is pending", path: "/site/attacker.example/database/user/edit/victim_user", args: as("pending1"), refused: true },
+  { name: "editing a site's own database user while MFA is pending", path: "/site/attacker.example/database/user/edit/attacker_user", args: as("pending1"), refused: true },
 ];
 
 // Classes shaped like Symfony's token and CloudPanel's user, so serialize()
@@ -140,6 +147,9 @@ namespace {
   $write('disabled1', 'gone', 'ROLE_ADMIN', 'gone');
   // An anonymous pre-login session created by visiting /login before signing in.
   file_put_contents("$sessions/sess_anon1", '_sf2_attributes|' . serialize(['_csrf/authenticate' => 'x']) . '_sf2_meta|' . serialize(['u' => 1, 'c' => 1, 'l' => 0]));
+  // An empty session file without attributes, and a corrupt session file.
+  file_put_contents("$sessions/sess_empty1", '');
+  file_put_contents("$sessions/sess_corrupt1", 'not-a-php-session');
   // An administrator who has given the password but still owes the TOTP code.
   $write('pending1', 'boss', 'ROLE_ADMIN', 'boss', ['mfaAuthenticated' => false]);
   $write('verified1', 'boss', 'ROLE_ADMIN', 'boss', ['mfaAuthenticated' => true]);
@@ -154,13 +164,14 @@ mkdir -p /app && echo '<?php require "/work/vhost-guard.php"; echo "CLOUDPANEL";
 php -d log_errors=0 -S 127.0.0.1:8000 -t /app /app/index.php >/dev/null 2>&1 &
 sleep 1
 failed=0
-while IFS="|" read -r name refused path body query cookie; do
-  set -- -s -g --path-as-is -o /tmp/body -w '%{http_code}'
+while IFS="|" read -r name want path body query cookie; do
+  set -- -s -g --path-as-is -o /tmp/body -D /tmp/headers -w '%{http_code}'
   [ -n "$body" ] && set -- "$@" --data-raw "$body"
   [ -n "$cookie" ] && set -- "$@" -b "$cookie"
   status=$(curl "$@" "http://127.0.0.1:8000$path$query")
-  if [ "$refused" = 1 ]; then want=403; else want=200; fi
-  if [ "$status" != "$want" ] || { [ "$want" = 200 ] && ! grep -q CLOUDPANEL /tmp/body; }; then
+  if [ "$status" != "$want" ] \
+    || { [ "$want" = 200 ] && ! grep -q CLOUDPANEL /tmp/body; } \
+    || { [ "$want" = 302 ] && ! grep -qi '^location: /login' /tmp/headers; }; then
     echo "PHP ${version}: $name: expected $want, got $status: $(head -c 300 /tmp/body)"; failed=1
   fi
 done < /work/cases.tsv
@@ -175,7 +186,7 @@ try {
   writeFileSync(join(dir, "setup.php"), SETUP);
   const part = (c: Case, key: string) => c.args.filter((arg) => arg.startsWith(`${key}=`)).map((arg) => arg.slice(key.length + 1)).join("&");
   writeFileSync(join(dir, "cases.tsv"), CASES.map((c) => [
-    c.name, c.refused ? "1" : "0", c.path ?? "/index.php", part(c, "body"), part(c, "query") ? `?${part(c, "query")}` : "", part(c, "cookie"),
+    c.name, String(c.status ?? (c.refused ? 403 : 200)), c.path ?? "/index.php", part(c, "body"), part(c, "query") ? `?${part(c, "query")}` : "", part(c, "cookie"),
   ].join("|")).join("\n") + "\n");
   for (const version of ["8.1", "8.4", "8.5"]) {
     writeFileSync(join(dir, "run.sh"), shell(version));

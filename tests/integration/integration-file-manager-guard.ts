@@ -50,6 +50,8 @@ const CASES: Case[] = [
   { name: "the page with an XSS suffix and a session", path: "/file-manager/'+alert(1)+'", session: "fm1", refused: true },
   { name: "the page with a percent-encoded XSS suffix", path: "/file-manager/%27+alert(1)+%27", session: "fm1", refused: true },
   { name: "the page with a template-literal suffix", path: "/file-manager/${alert(1)}", session: "fm1", refused: true },
+  { name: "the page with a single-quote XSS query", path: "/file-manager/?'+alert(1)+'", session: "fm1", refused: true },
+  { name: "the page with a path parameter XSS query", path: "/file-manager/?path='+alert(1)+'", session: "fm1", refused: true },
   { name: "the page with a subpath into src", path: "/file-manager/src/File/Manager.php", session: "fm1", refused: true },
   { name: "the page with a crafted Host header", path: "/file-manager/", host: "evil'+alert(1)+'", session: "fm1", refused: true },
   { name: "the page with a session id that climbs out", path: "index.php", session: "../../x", refused: true },

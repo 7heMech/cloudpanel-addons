@@ -700,13 +700,18 @@ The same `[clp]` prepend also closes a cross-site database-user IDOR in
 CloudPanel's `SitesController::editDatabaseUser`: `/site/<domain>/database/user/edit/<user>`
 resolves `<user>` globally without checking that it belongs to `<domain>`, so
 any account owning a site with a database could overwrite another site's
-database password. After normalizing the request path (stripping query strings,
-URL-decoding, collapsing dot segments, and dropping `/index.php`), any
-authenticated session hitting that route is checked against `database_user`,
-`"database"`, and `site` in CloudPanel's SQLite database; missing users and
-users on another site both get the same 403 refusal. Unauthenticated requests
-and pre-login sessions without `_security_main` pass through to CloudPanel's
-`/login` redirect so the check cannot act as an unauthenticated existence
+database password. Sibling `SitesController` actions (`deleteDatabaseUser`,
+`deleteDatabase`, `phpMyAdmin`, FTP/SSH user edit and delete, cron job edit and
+delete, blocked IP/bot delete, and certificate install/delete) already verify
+site ownership. After normalizing the request path (stripping any leading
+`scheme://host` and query string, URL-decoding, collapsing dot segments, and
+dropping `/index.php`), the guard fails closed before touching SQLite:
+unauthenticated requests, empty session files, and pre-login sessions without
+`_security_main` receive a 302 redirect to `/login`, while unreadable or
+pending-2FA sessions receive a 403 refusal. Only a verified authenticated
+session queries `database_user`, `"database"`, and `site` in CloudPanel's
+SQLite database; missing users and users on another site both get the same 403
+refusal, so neither unauthenticated nor authenticated callers get an existence
 oracle.
 
 Switching it on writes both files, config-tests with the binary and arguments
@@ -954,14 +959,16 @@ Each installed guard is one file. `panel-session.php` is written into both in
 place of their `require` of it, so the two never depend on a third file and
 `tests/integration` runs exactly what is installed.
 
-The guard refuses with a 403, a JSON error naming the reason, and a line in the
-panel's PHP error log. It refuses:
+The guard refuses with a 403 (an HTML page for File Manager page requests, or a
+JSON error for backend requests) naming the reason, and a line in the panel's
+PHP error log. It refuses:
 
 - a File Manager page (`index.php`) request whose `REQUEST_URI` path is not
-  `/file-manager`, `/file-manager/`, or `/file-manager/index.php`, or whose
-  `HTTP_HOST` header is not a valid hostname, IPv4, or bracketed IPv6 with an
-  optional port, since CloudPanel echoes both unescaped into `$baseUrl` inside
-  inline JavaScript;
+  `/file-manager`, `/file-manager/`, or `/file-manager/index.php`, whose full
+  `REQUEST_URI` contains `'`, `"`, `` ` ``, `<`, `>`, `\`, `$`, `{`, `}`, or a
+  control byte, or whose `HTTP_HOST` header is not a valid hostname, IPv4, or
+  bracketed IPv6 with an optional port, since CloudPanel echoes both unescaped
+  into `$baseUrl` inside inline JavaScript;
 - a `cloudpanel` cookie that is not a session ID, or a session it cannot read,
   on both of CloudPanel's scripts, which put the cookie into a file path;
 - a backend action it does not know, so a CloudPanel update that adds one is

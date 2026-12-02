@@ -239,7 +239,9 @@ belongs to another site. Other users can still view the vhost.
 Refusals are logged to `/home/clp/logs/php/error.log` as `clp-addons vhost
 guard: refused ...`, with the reason. If an administrator is refused the Vhost
 editor and the reason is not a pending two-factor code, the guard could not read
-their session: switch the setting off until clp-addons is updated. Turning it off removes the guard.
+their session: switch the setting off until clp-addons is updated. Turning it
+off removes both the nginx config injection checks and the cross-site database
+user edit guard.
 
 A site's own shell or SFTP user can also write a Varnish server into
 `~/.varnish-cache/settings.json`, which CloudPanel renders into the vhost, or

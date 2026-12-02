@@ -776,12 +776,19 @@ function publishSnapshot(archive: string, out: string): void {
   withDirNoFollow(dirname(out), (dir) => {
     const temporary = at(dir, `.${basename(out)}.${randomBytes(6).toString("hex")}.tmp`);
     try {
-      renameSync(archive, temporary);
+      try {
+        renameSync(archive, temporary);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+        copyFileSync(archive, temporary, constants.COPYFILE_EXCL);
+      }
+      renameSync(temporary, at(dir, basename(out)));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      copyFileSync(archive, temporary, constants.COPYFILE_EXCL);
+      try {
+        rmSync(temporary, { force: true });
+      } catch {}
+      throw error;
     }
-    renameSync(temporary, at(dir, basename(out)));
   });
 }
 

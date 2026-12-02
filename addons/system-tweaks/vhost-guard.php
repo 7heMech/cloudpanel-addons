@@ -27,8 +27,9 @@
     // database password. Refuse any edit whose user does not belong to <domain>.
     $rawUri = $_SERVER['REQUEST_URI'] ?? '';
     if (is_string($rawUri)) {
+        $uriPath = preg_replace('~\A[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*~', '', substr($rawUri, 0, strcspn($rawUri, '?#')));
         $segments = [];
-        foreach (explode('/', rawurldecode(substr($rawUri, 0, strcspn($rawUri, '?#')))) as $part) {
+        foreach (explode('/', rawurldecode((string) $uriPath)) as $part) {
             if ($part === '' || $part === '.') continue;
             if ($part === '..') { array_pop($segments); continue; }
             $segments[] = $part;
@@ -40,20 +41,33 @@
             && strcasecmp($segments[3], 'user') === 0
             && strcasecmp($segments[4], 'edit') === 0) {
             $attributes = $panelSession();
-            // Let CloudPanel send unauthenticated requests to /login rather
-            // than turning this guard into a database-user oracle.
-            if ($attributes !== 'no panel session' && !(is_array($attributes) && !is_string($attributes['_security_main'] ?? null))) {
-                try {
-                    $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]))
-                        ->prepare('SELECT s.domain_name FROM database_user du JOIN "database" d ON d.id = du.database_id JOIN site s ON s.id = d.site_id WHERE du.user_name = ?');
-                    $query->execute([$segments[5]]);
-                    $owner = $query->fetchColumn();
-                } catch (\Throwable) {
-                    $refuse('CloudPanel\'s database user table could not be read');
-                }
-                if (!is_string($owner) || $owner !== $segments[1]) {
-                    $refuse('that database user does not belong to this site');
-                }
+            // Fail closed before touching SQLite so unauthenticated, unreadable,
+            // and pending-2FA requests neither bypass the check nor act as a
+            // database-user oracle.
+            if ($attributes === 'no panel session'
+                || $attributes === 'the session holds no attributes'
+                || (is_array($attributes) && !is_string($attributes['_security_main'] ?? null))) {
+                header('Cache-Control: no-store');
+                header('Location: /login', true, 302);
+                exit;
+            }
+            if (!is_array($attributes)) {
+                $refuse("that database user could not be checked ({$attributes})");
+            }
+            try {
+                $pdoOptions = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+                    + (defined('Pdo\\Sqlite::ATTR_OPEN_FLAGS')
+                        ? [\Pdo\Sqlite::ATTR_OPEN_FLAGS => \Pdo\Sqlite::OPEN_READONLY]
+                        : [PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY]);
+                $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, $pdoOptions))
+                    ->prepare('SELECT s.domain_name FROM database_user du JOIN "database" d ON d.id = du.database_id JOIN site s ON s.id = d.site_id WHERE du.user_name = ?');
+                $query->execute([$segments[5]]);
+                $owner = $query->fetchColumn();
+            } catch (\Throwable) {
+                $refuse('CloudPanel\'s database user table could not be read');
+            }
+            if (!is_string($owner) || $owner !== $segments[1]) {
+                $refuse('that database user does not belong to this site');
             }
         }
     }
