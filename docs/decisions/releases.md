@@ -566,14 +566,22 @@ yet, and each count is clamped to 10,000. A malformed `usage` is answered
 `"refused"` and the check itself still counted.
 
 **Counting.** Each check writes one Analytics Engine point: index the day's
-hash, blobs version, channel, arch and `opt-in` or `basic`. The hash is
-HMAC-SHA-256 of `CF-Connecting-IP`, IPv6 cut to its /64, under a random 32-byte
-key made by the first check of each UTC day and stored in KV as `hmac:<day>`
-with a two-day expiry. Nothing derives it from a fixed secret, so once the key
-expires a hash cannot be linked to an address or to another day's. Two colos
-making the first key of a day at once can each count a server once more that
-day. The address itself is never stored, and the dashboard counts distinct
-hashes per day, which is the one-report-per-server-per-day rule.
+hash, blobs version, channel, arch and `opt-in` or `basic`. `GET /install.sh`
+also runs through the Worker (`run_worker_first`) before serving the static
+asset and, in `waitUntil` for HTTP 200 responses only, writes a point with
+`blob4 = "install-script"` and the day's hash and sends a best-effort
+`redirect: "manual"` ping to GitHub's `releases/latest/download/install.sh` (at
+most once per daily hash per isolate, following only a `releases/download/`
+redirect on this repository, with no token and discarding bodies) so GitHub's
+download counter tracks visits too; server queries filter on
+`blob4 IN ('basic', 'opt-in')` so script visits never inflate server counts.
+The hash is HMAC-SHA-256 of `CF-Connecting-IP`, IPv6 cut to its /64, under a
+random 32-byte key made by the first check of each UTC day and stored in KV as
+`hmac:<day>` with a two-day expiry. Nothing derives it from a fixed secret, so
+once the key expires a hash cannot be linked to an address or to another day's.
+Two colos making the first key of a day at once can each count a server once
+more that day. The address itself is never stored, and the dashboard counts
+distinct hashes per day, which is the one-report-per-server-per-day rule.
 
 **Opt-in rows.** D1 (`worker/migrations`) keeps one `reports` row per install
 ID per day, upserted with counts summed: version, channel, arch, CloudPanel
@@ -588,10 +596,12 @@ same for a known ID as for a new one.
 
 **Roll-up and dashboard.** A cron at 00:20 UTC writes the last seven finished
 days into `daily` (distinct servers overall and per version, channel,
-architecture and tier from Analytics Engine's SQL API; opt-in servers, addons
+architecture and tier, plus `/install.sh` total and unique daily visits from
+Analytics Engine's SQL API; opt-in servers, addons
 enabled, addons active, countries and networks from `reports`), then deletes
 `reports` rows older than 90 days. `daily` outlives both Analytics Engine's
-90-day retention and those rows. `/stats` shows servers per day (Analytics
+90-day retention and those rows. `/stats` shows servers per day and
+`/install.sh` visits per day (Analytics
 Engine for 30 days, `daily` before that), the last finished day's version,
 channel and architecture split, opt-in rate, and over 30 days of opt-in rows:
 each addon's enabled share, the share of servers using it with its median
