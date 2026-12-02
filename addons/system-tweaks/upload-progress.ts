@@ -319,7 +319,7 @@ export const UPLOAD_GUARD_TWEAK = tweak<{ uploadProgressGuard: boolean }, Option
   row: ({ uploadProgress }, locked) => switchRow("set-upload-guard", {
     key: "uploadProgressGuard",
     title: "PHP upload-progress mitigation",
-    description: `Turns PHP's session upload progress, a route into CVE-2026-109619 and CVE-2026-115560, off on every PHP-FPM with ${PHP_GUARD_INI_NAME}. Off removes only that file.`,
+    description: `Turns off PHP session upload progress on every PHP-FPM with ${PHP_GUARD_INI_NAME} to mitigate PHP advisories CVE-2026-109619 and CVE-2026-115560. Switching it off removes only that file.`,
     checked: uploadProgress.guard,
     extra: uploadProgressDetails(uploadProgress.fpms),
   }, locked),

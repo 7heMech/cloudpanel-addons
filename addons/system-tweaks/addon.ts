@@ -29,7 +29,7 @@ export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
     { in: "2.1.0", note: "SSH logins show a server summary instead of CloudPanel's banner." },
     { in: "2.1.0", note: "Settings is now Hardening, and adds MySQL on this server only, off by default." },
     { in: "2.1.0", note: "clp-agent no longer sends CloudPanel your domains and panel users." },
-    { in: "2.0.0", note: "Mitigates several CloudPanel weaknesses; accept the panel's new certificate once." },
+    { in: "2.0.0", note: "Adds default server hardening protections; accept the panel's new certificate once." },
   ],
   targets: [],
   setup: SYSTEM_TWEAKS_SETUP,

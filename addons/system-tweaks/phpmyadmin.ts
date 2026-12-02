@@ -147,9 +147,9 @@ type PhpMyAdminState = PhpMyAdminStatus & { enabled: boolean };
 
 function phpMyAdminLine(state: PhpMyAdminState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (state.active) return `${badge("On", "ok")} <span>Basic auth covers every panel URL outside phpMyAdmin.</span>`;
+  if (state.active) return `${badge("On", "ok")} <span>phpMyAdmin restrictions are active.</span>`;
   if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>phpMyAdmin's example sign-on script lets anyone make this server try MySQL logins on other hosts.</span>`;
+  return `${badge("Off", "plain")} <span>phpMyAdmin restrictions are off.</span>`;
 }
 
 /** Keep basic auth outside phpMyAdmin and hide its example, setup and version files. */
@@ -176,8 +176,8 @@ export const PHPMYADMIN_TWEAK = tweak<{ protectPhpMyAdmin: boolean }, { phpMyAdm
     key: "protectPhpMyAdmin",
     title: "Lock down phpMyAdmin",
     description: [
-      "Keeps the panel's basic auth on URLs that only start with /phpmyadmin, such as /phpmyadmin/../file-manager/.",
-      "Hides phpMyAdmin's example and setup scripts and the files that show its version. Signing in from the panel still works.",
+      "Hardens phpMyAdmin access rules and hides unused phpMyAdmin files.",
+      "Signing in to phpMyAdmin from a site's Databases page works as before.",
     ],
     checked: phpMyAdmin.enabled,
     extra: statusLine(phpMyAdminLine(phpMyAdmin)),

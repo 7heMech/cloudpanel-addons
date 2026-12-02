@@ -1483,13 +1483,13 @@ test("the page shows the vhost guard as on, waiting for repair, or off", () => {
     updates: updatesStatus({ run: () => ({ ok: false, stdout: "", stderr: "" }) }), settings: { ...DEFAULT_UPDATE_SETTINGS },
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" }, phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { homeLogs: [], ownLogrotate: [], ...partial }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, active: true, stored: [] })).toContain("Panel input is checked before CloudPanel writes it into a vhost.");
+  expect(html({ enabled: true, active: true, stored: [] })).toContain("Site configuration and log protections are active.");
   expect(html({ enabled: true, active: false, stored: [] })).toContain("Not applied");
-  expect(html({ enabled: false, active: false, stored: [] })).toContain("Any panel account with a site can write nginx config");
+  expect(html({ enabled: false, active: false, stored: [] })).toContain("Site configuration and log protections are off.");
   const flagged = html({ enabled: true, active: true, stored: [{ domain: "shop.example.com", field: "Root Directory" }] });
   expect(flagged).toContain("These saved site settings would be refused now, so they may hold nginx directives: shop.example.com: Root Directory.");
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
-    .toContain("These sites' vhosts still write nginx logs in the site user's home, where that user can point them at any file: shop.example.com.");
+    .toContain("These sites' vhosts still write nginx logs in the site user's home: shop.example.com.");
   expect(html({ enabled: true, active: true, stored: { error: "panel database is not readable" } })).toContain("Stored site settings could not be checked: panel database is not readable");
 });
 
@@ -1524,10 +1524,10 @@ test("the page shows PHP pool isolation as on, waiting for repair, or off", () =
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, active: true, problem: "" })).toContain("Each pool's port answers only nginx and the pool's own user.");
+  expect(html({ enabled: true, active: true, problem: "" })).toContain("Each PHP-FPM pool accepts connections only from Nginx and its own site user.");
   expect(html({ enabled: true, active: false, problem: "" })).toContain("Run clp-addons repair.");
   expect(html({ enabled: true, active: false, problem: "nft is not installed." })).toContain("nft is not installed.");
-  expect(html({ enabled: false, active: false, problem: "" })).toContain("Any account on the server can run PHP as any site through its pool's port.");
+  expect(html({ enabled: false, active: false, problem: "" })).toContain("PHP-FPM pool isolation is off.");
 });
 
 test("CloudPanel telemetry is blocked by default, switches off and back, and goes with the addon", async () => {
@@ -1672,9 +1672,9 @@ test("the page shows the login message as server info, waiting for repair, or Cl
 test("the page shows forged IPs as blocked, or as trusted and needing repair", async () => {
   const b = box();
   const state = await act(b, ["state"]);
-  expect(dashboardView(state)).toContain("Any client can set its own IP with a header. Run clp-addons repair.");
+  expect(dashboardView(state)).toContain("Forwarded visitor IP protection is off. Run clp-addons repair.");
   restoreSystemTweaks(b.options);
-  expect(dashboardView(await act(b, ["state"]))).toContain("Only CloudPanel's own proxying and private-network proxies can set the visitor IP.");
+  expect(dashboardView(await act(b, ["state"]))).toContain("Forwarded visitor IPs are trusted only from local and private proxies.");
 });
 
 // --- upload progress ----------------------------------------------------------

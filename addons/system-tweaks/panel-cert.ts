@@ -236,7 +236,7 @@ type PanelCertState = PanelCertStatus & { replace: boolean };
 export function panelCertLine(state: PanelCertState): string {
   const until = state.expires ? ` It expires on ${state.expires.slice(0, 10)}.` : "";
   const line = {
-    shared: `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel uses CloudPanel's default certificate, whose private key is public.${
+    shared: `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel uses CloudPanel's default certificate.${
       state.replace ? " Run clp-addons repair." : ""}</span>`,
     generated: `${badge("Generated", "ok")} <span>The panel uses a certificate made on this server for ${esc((state.names ?? []).join(", "))}.${until}</span>`,
     own: `${badge("Own", "ok")} <span>The panel uses its own certificate${state.subject ? `, ${esc(state.subject)}` : ""}.${until}</span>`,
@@ -274,10 +274,10 @@ export const PANEL_CERT_TWEAK = tweak<{ replacePanelCert: boolean }, { panelCert
   },
   row: ({ panelCert }, locked) => switchRow("set-panel-cert", {
     key: "replacePanelCert",
-    title: "Replace the shared panel certificate",
+    title: "Use a unique panel certificate",
     description: [
-      "Every CloudPanel install serves port 8443 with the same certificate and private key, so anyone who sees the traffic can decrypt it. This swaps it for one generated on this server.",
-      "A certificate you installed yourself is left alone. Off stops replacing it; a generated one stays.",
+      "Replaces the default port 8443 certificate with one generated for this server.",
+      "Leaves any certificate you installed yourself alone. Turning this off keeps the current certificate.",
     ],
     checked: panelCert.replace,
     extra: statusLine(panelCertLine(panelCert)),
