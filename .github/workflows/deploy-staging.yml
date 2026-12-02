@@ -20,6 +20,9 @@
 # workstation. A second copy of the upload-swap-repair sequence written in YAML
 # is a second thing to keep correct.
 #
+# A change only to docs or the clp.7he.dev Worker and its page is skipped: it
+# does not change the binary staging runs.
+#
 # A push to dev of a commit already on main is skipped: that is dev being reset
 # to a merged release, which its pull request into main already deployed.
 
@@ -31,11 +34,19 @@ on:
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+      - "worker/**"
+      - "wrangler.jsonc"
+      - "tools/site.ts"
+      - "tests/test-clp-worker.test.ts"
   pull_request:
     branches: [main]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
+      - "worker/**"
+      - "wrangler.jsonc"
+      - "tools/site.ts"
+      - "tests/test-clp-worker.test.ts"
   workflow_dispatch:
 
 # Never cancel a deploy in progress: it swaps the binary and runs repair, and a
