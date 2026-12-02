@@ -8,7 +8,7 @@ import { mountPath } from "../lib/mount";
 import { type LockState, lockState } from "../lib/root-locks";
 import { UPDATE_PATH, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
-import type { AccessAdminView, ManagerJobView, UrgentUpdatesView } from "./action";
+import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
@@ -166,37 +166,21 @@ export function indexPage(
   return managerPage("CloudPanel Addons", content, update, options);
 }
 
-const when = (at: string) => esc(at.replace("T", " ").slice(0, 16)) + " UTC";
-
-/** The switch, and what the last automatic install did; repainted from the POST's answer. */
-export function urgentUpdatesCard(view: UrgentUpdatesView | null, error?: string): string {
-  const attempt = view?.attempt ?? null;
-  const result = !attempt ? ""
-    : attempt.outcome === "installed" ? `<p class="urgent-result">Installed v${esc(attempt.version)} on ${when(attempt.at)}.</p>`
-    : attempt.outcome === "running" ? `<p class="urgent-result">Installing v${esc(attempt.version)} since ${when(attempt.at)}.</p>`
-    : `<p class="urgent-result is-error">v${esc(attempt.version)} failed on ${when(attempt.at)}: ${esc(attempt.error ?? "no reason was recorded")}. It is not retried automatically.</p>`;
-  const control = view
-    ? `<label class="switch"><input id="urgent-updates-switch" type="checkbox" onchange="setUrgentUpdates(this)"${view.enabled ? " checked" : ""}><span></span></label>`
-    : "";
-  return `<article class="card urgent-updates" id="urgent-updates">
-    <div class="urgent-row">
-      <div><label for="urgent-updates-switch"><h2>Install urgent updates automatically</h2></label>
-      <p class="hint">Only patches of this release marked urgent, such as 2.2.0 to 2.2.1.</p></div>
-      ${control}
-    </div>
-    ${view ? result : `<p class="urgent-result is-error">${esc(error ?? "This setting could not be read.")}</p>`}
-  </article>`;
-}
-
 /** A GET only shows the release; installation still requires a guarded POST. */
 export function updatePage(
   info: CliUpdateInfo | null,
   currentVersion = CLI_VERSION,
-  options: ManagerPageOptions & { urgent?: { view: UrgentUpdatesView | null; error?: string } } = {},
+  options: ManagerPageOptions = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const live = liveManagerJob(options.job ?? null);
-  const status = update ? "Update available" : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
+  const development = currentVersion === DEV_VERSION;
+  const status = update ? "Update available" : info ? "Up to date" : development ? "Development build" : "Unable to check";
+  const message = update
+    ? "Install the latest release of CloudPanel Addons. The Addons manager will restart briefly during the update."
+    : info ? "No newer release is available for this installation."
+    : development ? "Update checks are disabled for development builds."
+    : "We could not check for a new release. Try again later or view the changelog on GitHub.";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
   ${managerJobFailure(options.job ?? null)}
@@ -207,15 +191,14 @@ export function updatePage(
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
-    ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
+    <p>${message}</p>
     <div class="actions update-actions">
       <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
       ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
     </div>
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
-    ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
+    ${live && live.kind !== "update" ? '<p class="hint">Another addon operation is in progress; the update can start once it finishes.</p>' : ""}
   </article>
-  ${options.urgent ? `<div id="urgent-updates-holder">${urgentUpdatesCard(options.urgent.view, options.urgent.error)}</div>` : ""}
 </div>`;
   return managerPage("Update CloudPanel Addons", content, update, options);
 }
@@ -313,7 +296,7 @@ watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data
 }
 
 function describeJob(job: ManagerJobView): string {
-  if (job.kind === "update") return job.urgent ? `Installing urgent update v${job.urgent}` : "Updating clp-addons";
+  if (job.kind === "update") return "Updating clp-addons";
   const verb = job.kind === "disable" ? "Disabling" : "Enabling";
   return `${verb} ${job.addon || "an addon"}`;
 }

@@ -410,7 +410,6 @@ export function rootCommandFor(addon: string, verb: string, args: readonly strin
     const name = at < 0 ? "" : args[at]!.startsWith("--addon=") ? args[at]!.slice("--addon=".length) : args[at + 1] ?? "";
     return `clp-addons disable ${shellWord(name)}`;
   }
-  if (addon === "manager" && verb === "set-urgent-updates") return "clp-addons urgent-updates off";
   const command = ["clp-addons", "action", addon, verb, ...args].map(shellWord).join(" ");
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;
 }

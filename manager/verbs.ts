@@ -26,9 +26,6 @@ export const MANAGER_VERBS = {
   "cloudflare-check": { web: "admin" },
   // Root's opt-in to sharing addon usage with the daily update check; no flag reads it.
   "usage-sharing": { web: "admin" },
-  // Whether an urgent patch of the running release installs by itself; switching it off needs step-up.
-  "urgent-updates": { web: "admin" },
-  "set-urgent-updates": { web: "admin", stepUp: "enabled-no" },
   // Step-up: a fresh 2FA code or passkey from the caller's own session.
   "step-up-options": { web: "own-account" },
   "step-up-verify": { web: "own-account" },

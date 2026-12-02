@@ -8,9 +8,10 @@
 // work, and why the web UI cannot do it directly.
 //
 // Updating is the one verb that does fetch: it is `clp-addons update` with the
-// operator pressing the button instead of typing the command. A release is
-// installed because an administrator asked for it, or, only while root allows
-// it, because the daily check marked a patch of the running release urgent.
+// operator pressing the button instead of typing the command. Nothing here ever
+// runs unattended. A release is only ever installed because a logged-in
+// administrator asked for it, which is the whole reason this project notifies
+// about new releases rather than applying them.
 //
 // All three verbs end by restarting the manager, which is the process that
 // asked for them. So none of them answers the request that started it: the
@@ -48,17 +49,13 @@ import {
 import { archRefusal } from "../lib/addon-definition";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
-import { compareSemver } from "../lib/semver";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
-import { readSavedAnswer, runDailyCheck } from "../lib/update-check";
-import {
-  readUrgentUpdates, recordUrgentAttempt, saveUrgentUpdates, urgentTarget, type UrgentAttempt, type UrgentUpdatesPaths,
-} from "../lib/urgent-updates";
+import { runDailyCheck } from "../lib/update-check";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
 const MANAGER_JOBS_DIR = `${MANAGER_STATE_DIR}/jobs`;
@@ -79,12 +76,10 @@ type ManagerJobKind = "enable" | "disable" | "update";
 export interface ManagerOps {
   enable(addon: string): Promise<void> | void;
   disable(addon: string): Promise<void> | void;
-  /** With `version`, that release; otherwise the newest, as Install update does. */
   update(
     beforeManagerRestart?: () => void,
     onStep?: (step: string) => void,
     onProgress?: OnProgress,
-    version?: string,
   ): Promise<void>;
   /** Render every installed addon's block into the panel's templates again. */
   reconcile(): void;
@@ -103,8 +98,6 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
-  /** An automatic urgent update's target release. */
-  urgent?: string;
 }
 
 /**
@@ -225,55 +218,6 @@ export async function dailyCheck(): Promise<void> {
   });
 }
 
-export interface UrgentUpdatesView {
-  enabled: boolean;
-  /** The last automatic install, while the running release is not past it. */
-  attempt: (UrgentAttempt & { outcome: "installed" | "running" | "failed" }) | null;
-}
-
-export function urgentUpdatesView(options: Pick<CreateJobOptions, "jobsDir" | "urgentUpdates" | "version"> = {}): UrgentUpdatesView {
-  const { enabled, attempt } = readUrgentUpdates(options.urgentUpdates);
-  const running = (options.version ?? CLI_VERSION).replace(/^v/, "");
-  if (!attempt || compareSemver(running, attempt.version) > 0) return { enabled, attempt: null };
-  if (running === attempt.version) return { enabled, attempt: { ...attempt, outcome: "installed" } };
-  const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
-  const job = attempt.jobId ? readManagerJob(attempt.jobId, jobsDir)?.job : undefined;
-  if (job && jobIsLive("manager", jobsDir, job.id)) return { enabled, attempt: { ...attempt, outcome: "running" } };
-  return { enabled, attempt: { ...attempt, outcome: "failed", error: attempt.error ?? (job?.error || "the update did not finish") } };
-}
-
-/**
- * Run by the repair timer after the daily check: while root allows it, starts
- * the update job for an urgent patch the saved answer names, once per release.
- * A failed attempt is not retried; Install update still is. Never throws.
- */
-export async function installUrgentUpdate(options: CreateJobOptions & { answerFile?: string; now?: Date } = {}): Promise<string | null> {
-  try {
-    const state = readUrgentUpdates(options.urgentUpdates);
-    if (!state.enabled) return null;
-    const running = (options.version ?? CLI_VERSION).replace(/^v/, "");
-    const target = urgentTarget(readSavedAnswer(options.answerFile, options.urgentUpdates?.uid), running);
-    if (!target || state.attempt?.version === target || state.tried.includes(target)) return null;
-    if (activeManagerJob(options.jobsDir)) return null;
-    const answers: { ok?: boolean; error?: string; data?: { jobId?: string; existing?: boolean } }[] = [];
-    await createJob("update", "", { ...options, urgent: target, emitReply: false, onReply: (res) => answers.push(res) });
-    const started = answers[0];
-    if (started?.ok && started.data?.existing) return null;
-    recordUrgentAttempt({
-      version: target,
-      from: running,
-      at: (options.now ?? new Date()).toISOString(),
-      jobId: started?.ok ? started.data?.jobId ?? null : null,
-      error: started?.ok ? null : started?.error ?? "the update job did not start",
-    }, options.urgentUpdates);
-    log.ok(started?.ok ? `installing urgent update ${target} automatically` : `could not start urgent update ${target}: ${started?.error ?? "no answer"}`);
-    return target;
-  } catch (error) {
-    log.warn(`automatic urgent update failed: ${errorMessage(error)}`);
-    return null;
-  }
-}
-
 function withManagerLock<T>(lockDir: string, onTimeout: string, body: () => Promise<T>): Promise<T> {
   mkdirSync(lockDir, { recursive: true, mode: 0o700 });
   return withFileLock(join(lockDir, "manager.lock"), 30, onTimeout, body);
@@ -302,7 +246,6 @@ export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: M
       addon: jobGet(dir, "addon"),
       ...jobCommonFields(dir),
       event: jobGet(dir, "event"),
-      ...(jobGet(dir, "urgent") ? { urgent: jobGet(dir, "urgent") } : {}),
     },
     log: readJobLog(dir),
   };
@@ -347,9 +290,8 @@ function disableLocked(addon: string, locks?: CreateJobOptions["locks"]): string
   return addonLocked(addon, locks?.file, locks?.rootUid) ? `root has locked ${addon}; run clp-addons unlock ${addon} on the server first` : null;
 }
 
-function describe(kind: ManagerJobKind, addon: string, urgent?: string): string {
-  if (kind === "update") return urgent ? `clp-addons update --version=v${urgent}` : "clp-addons update";
-  return `clp-addons ${kind} ${addon}`;
+function describe(kind: ManagerJobKind, addon: string): string {
+  return kind === "update" ? "clp-addons update" : `clp-addons ${kind} ${addon}`;
 }
 
 export interface CreateJobOptions {
@@ -375,10 +317,6 @@ export interface CreateJobOptions {
   cloudflare?: { paths?: Partial<CloudflareStorePaths>; fetch?: ApiFetch };
   /** Tests only: delegated access policy file, lock, panel database, and enabled addons override. */
   access?: { file: string; lockFile?: string; rootUid: number; serviceGid?: number | null; panelDb?: string; enabledAddons?: readonly string[] };
-  /** Tests only: the urgent-updates state file and its owner. */
-  urgentUpdates?: UrgentUpdatesPaths;
-  /** An update job that installs this release, started because the daily check marked it urgent. */
-  urgent?: string;
 }
 
 export interface MyAccessView {
@@ -537,10 +475,9 @@ export async function createJob(
       }
 
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      const urgent = kind === "update" ? options.urgent : undefined;
       const { id, dir } = recordQueuedJob(
         jobsDir,
-        { kind, addon: kind === "update" ? "" : addon, ...(urgent ? { urgent } : {}) },
+        { kind, addon: kind === "update" ? "" : addon },
         kind === "update" ? "queued" : `queued: ${kind} ${addon}`,
       );
       const logPath = join(dir, "log");
@@ -548,7 +485,7 @@ export async function createJob(
       const started = startUnit({
         addon: "manager",
         id,
-        description: describe(kind, addon, urgent),
+        description: describe(kind, addon),
         actionBinary: CLI_BIN,
         properties: [`StandardOutput=append:${logPath}`, `StandardError=append:${logPath}`],
       });
@@ -593,9 +530,7 @@ export async function runManagerJob(
       jobSet(dir, "step", `disabling ${addon}`);
       await ops.disable(addon);
     } else if (kind === "update") {
-      const urgent = jobGet(dir, "urgent");
-      if (urgent && !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(urgent)) throw new Fatal(`job '${id}' names no release to install`);
-      jobSet(dir, "step", urgent ? `installing urgent update ${urgent}` : "installing the latest release");
+      jobSet(dir, "step", "installing the latest release");
       await ops.update(() => {
         jobSet(dir, "step", "restarting background services");
         jobSet(dir, "event", "restarting");
@@ -605,7 +540,7 @@ export async function runManagerJob(
       }, (progress, done) => {
         if (done) log.step(progress);
         jobSet(dir, "step", progress);
-      }, urgent || undefined);
+      });
     } else {
       throw new Fatal(`job '${id}' has no kind this binary knows how to run`);
     }
@@ -737,13 +672,6 @@ export async function runManagerAction(
         }
         return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
       }
-      case "urgent-updates":
-        return reply({ ok: true, data: urgentUpdatesView(options) }, options.emitReply !== false);
-      // Switching off needs step-up, which the gateway asks for (`enabled-no`).
-      case "set-urgent-updates":
-        if (flags.enabled !== "yes" && flags.enabled !== "no") return failReply("'set-urgent-updates' takes --enabled yes|no", undefined, options.emitReply !== false);
-        saveUrgentUpdates(flags.enabled === "yes", options.urgentUpdates);
-        return reply({ ok: true, data: urgentUpdatesView(options) }, options.emitReply !== false);
       case "watch-job": {
         const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
         const wanted = id || latestManagerJob(jobsDir);

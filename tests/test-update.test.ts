@@ -361,13 +361,6 @@ test.each([
   expect(calls).not.toContain("writeConfig:stager");
 });
 
-test("an automatic urgent update installs nothing once the box already runs that release or newer", async () => {
-  resolvedReleaseTag = "v1.2.2";
-  await cmdUpdate(["--version=v1.2.2"], { forwardOnly: true });
-  expect(calls).not.toContain("fetchVerified");
-  expect(calls.some((call) => call.startsWith(`writeAtomic:${CLI_BIN}`))).toBe(false);
-});
-
 test("an update hands provisioning to the installed target binary", async () => {
   await cmdUpdate(["--version=v1.2.3"]);
 

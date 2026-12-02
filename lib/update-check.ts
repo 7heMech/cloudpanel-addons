@@ -46,8 +46,6 @@ export interface CheckAnswer {
   latest: string;
   update: boolean;
   urgent: boolean;
-  /** The newest release on this release's own line, when an urgent one is among them. */
-  patch?: string;
   usage: "saved" | "refused" | "none";
 }
 
@@ -60,14 +58,13 @@ export interface SavedAnswer {
   latest: string | null;
   update: boolean;
   urgent: boolean;
-  patch: string | null;
   source: "worker" | "github" | null;
   failedAt: string | null;
   /** The version that failed to ask at failedAt. */
   failedVersion: string | null;
 }
 
-const EMPTY: SavedAnswer = { day: null, checkedAt: null, version: null, latest: null, update: false, urgent: false, patch: null, source: null, failedAt: null, failedVersion: null };
+const EMPTY: SavedAnswer = { day: null, checkedAt: null, version: null, latest: null, update: false, urgent: false, source: null, failedAt: null, failedVersion: null };
 
 export function isNewerVersion(candidate: string, current: string): boolean {
   return compareSemver(candidate, current) > 0;
@@ -92,8 +89,7 @@ export function parseCheckAnswer(value: unknown): CheckAnswer | null {
   if (typeof body.latest !== "string" || !VERSION_TAG_RE.test(`v${body.latest}`)) return null;
   if (typeof body.update !== "boolean" || typeof body.urgent !== "boolean") return null;
   const usage = body.usage === "saved" || body.usage === "refused" ? body.usage : "none";
-  const patch = typeof body.patch === "string" && VERSION_TAG_RE.test(`v${body.patch}`) ? body.patch : undefined;
-  return { latest: body.latest, update: body.update, urgent: body.urgent, ...(patch ? { patch } : {}), usage };
+  return { latest: body.latest, update: body.update, urgent: body.urgent, usage };
 }
 
 export function readSavedAnswer(file = UPDATE_ANSWER_FILE, uid = 0): SavedAnswer {
@@ -108,7 +104,6 @@ export function readSavedAnswer(file = UPDATE_ANSWER_FILE, uid = 0): SavedAnswer
       latest: latest && VERSION_TAG_RE.test(`v${latest}`) ? latest : null,
       update: raw.update === true,
       urgent: raw.urgent === true,
-      patch: (() => { const patch = str(raw.patch); return patch && VERSION_TAG_RE.test(`v${patch}`) ? patch : null; })(),
       source: raw.source === "worker" || raw.source === "github" ? raw.source : null,
       failedAt: str(raw.failedAt),
       failedVersion: str(raw.failedVersion),
@@ -228,7 +223,7 @@ export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<Sa
         if (usage && answer.usage === "saved") {
           try { options.onUsageSaved?.(usage); } catch {}
         }
-        next = { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest: answer.latest, update: answer.update, urgent: answer.urgent, patch: answer.patch ?? null, source: "worker", failedAt: null, failedVersion: null };
+        next = { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest: answer.latest, update: answer.update, urgent: answer.urgent, source: "worker", failedAt: null, failedVersion: null };
       } else {
         let latest = await askGithub(repo, version, fetcher);
         let source: SavedAnswer["source"] = "github";
@@ -237,7 +232,7 @@ export async function runDailyCheck(options: DailyCheckOptions = {}): Promise<Sa
           source = "worker";
         }
         next = latest
-          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, patch: null, source, failedAt: null, failedVersion: null }
+          ? { day: utcDay(now), checkedAt: now.toISOString(), version: bare(version), latest, update: isNewerVersion(latest, version), urgent: false, source, failedAt: null, failedVersion: null }
           : { ...saved, failedAt: now.toISOString(), failedVersion: bare(version) };
       }
       writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o644, createParent: true });

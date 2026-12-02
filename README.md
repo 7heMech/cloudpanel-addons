@@ -70,7 +70,6 @@ security keys under Account → Security, in the roles an administrator allows.
 | `clp-addons update` | Install the latest verified release. |
 | `clp-addons repair` | Restore managed services and CloudPanel integration. |
 | `clp-addons share-usage on\|off\|status` | Opt in to sharing addon usage with the daily update check, opt out, or print what is sent. |
-| `clp-addons urgent-updates on\|off\|status` | Install releases the daily update check marks urgent (patches of the running release only) by themselves, or stop. Off by default. |
 | `clp-addons maintenance <domain> [on\|off\|status]` | Control or inspect maintenance mode for a site. |
 | `clp-addons terminal root allow <user>` | Let one administrator with 2FA open a root terminal from the panel; `deny` takes it back, and allowing again clears a verification lockout. |
 | `clp-addons lock <addon>` | Let the panel switch an addon's protections on but never off (new installs lock System Tweaks); `unlock` reverses it. |

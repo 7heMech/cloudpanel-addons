@@ -37,16 +37,8 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .update-versions dd { margin: 0; font-family: var(--mono); font-size: 22px; overflow-wrap: anywhere; }
 .update-page .card-header { flex-wrap: wrap; }
 .update-page .update-actions { border-top: 1px solid var(--border); padding-top: 20px; margin-top: 25px; }
-.urgent-updates { margin-top: 20px; }
-.urgent-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }
-.urgent-row h2 { margin: 0 0 6px; font-size: 16px; }
-.urgent-row label { cursor: pointer; }
-.urgent-row .hint { margin: 0; }
-.urgent-result { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--border); }
-.urgent-result.is-error { color: var(--danger, #c62828); }
 @media (max-width: 480px) {
   .update-versions { grid-template-columns: minmax(0, 1fr); }
-  .urgent-row { gap: 16px; }
 }
 .panel-holds { color: var(--text); border-color: var(--warn); }
 .panel-holds h2 { margin: 0 0 6px; font-size: 15px; color: var(--warn); }

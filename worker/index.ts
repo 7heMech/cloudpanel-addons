@@ -131,8 +131,6 @@ export interface CheckAnswer {
   latest: string;
   update: boolean;
   urgent: boolean;
-  /** The newest release on the asking stable release's own line, when an urgent one is among them, even if `latest` is a newer line. */
-  patch?: string;
   usage: "saved" | "refused" | "none";
 }
 
@@ -339,12 +337,7 @@ export function decide(releases: Release[], check: CheckRequest, policy: Release
   const urgentVersions = [...policy.urgent ?? [], ...githubUrgent(releases)];
   const urgent = update && urgentVersions.some((version) =>
     compareSemver(version, check.version) > 0 && compareSemver(version, latest) <= 0);
-  const line = /^(\d+\.\d+)\.\d+$/.exec(check.version)?.[1];
-  const sameLine = (version: string) => line !== undefined && version.startsWith(`${line}.`) && !version.includes("-");
-  const patch = offered.find((version) => sameLine(version) && compareSemver(version, check.version) > 0);
-  const patchUrgent = urgent && patch !== undefined && urgentVersions.some((version) =>
-    sameLine(version) && compareSemver(version, check.version) > 0 && compareSemver(version, patch) <= 0);
-  return { latest, update, urgent, ...(patchUrgent ? { patch } : {}) };
+  return { latest, update, urgent };
 }
 
 async function storedList(env: Env): Promise<Release[] | null> {
@@ -870,7 +863,7 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
   const saved = stored ? ` Saved by ${esc(stored.updatedBy)}, ${esc(stored.updatedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
   const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
   return `<section id="policy"><h2>Release policy</h2>
-<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers that allow it install the newest offered patch of their own line by themselves, if that includes it; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
+<p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers below it are told the update is urgent; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${marked.length ? `
 <p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : ""}
 <form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
 <tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;

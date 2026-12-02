@@ -16,8 +16,7 @@ import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth"
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { savedUpdate } from "../lib/update-check";
 import { handleManagerRoute } from "./index";
-import { accessGet, latestManagerJobView, managerAction, panelHolds, seenNews, setupAction } from "./service";
-import type { UrgentUpdatesView } from "./action";
+import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
 import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
@@ -123,12 +122,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   const hit = splitMount(path, mountedAddons());
   if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   if (path === "/update" && req.method === "GET") {
-    const [job, urgent] = await Promise.all([latestManagerJobView(), managerAction<UrgentUpdatesView>("urgent-updates")]);
-    return updatePage(update, CLI_VERSION, {
-      job,
-      csrf: newCsrfToken(),
-      urgent: urgent.ok && urgent.data ? { view: urgent.data } : { view: null, error: urgent.ok ? "No answer about urgent updates." : urgent.error },
-    });
+    return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken() });
   }
   if ((path === "/access" || path === "/access/") && req.method === "GET") {
     const csrf = newCsrfToken();
