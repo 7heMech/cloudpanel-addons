@@ -351,9 +351,10 @@ from the Worker for the running version with `update` and `urgent` true, the
 running version is a stable release and `patch` (or else `latest`) is a stable
 patch of its line (2.2.0 to 2.2.1, never 2.3.0 or a pre-release). The GitHub fallback has
 no urgent flag, so it never starts one. Each release is attempted once: the
-file records the version, the job and, if the job could not start, why. A
-failed attempt is shown on the Updates page and as the job's failure on the
-Addons page, and only Install update tries again. The job installs nothing if
+file records every release tried, and for the last one the job and, if the
+job could not start, why. A failed attempt is shown on the Updates page (a job
+that started and failed also on the Addons page), and only Install update
+tries again. The job installs nothing if
 the binary on disk is already that release or newer, as after a manual update
 that took the lock first. A successful one is shown
 until a later release runs. The web route is admin-only at the gateway
@@ -552,8 +553,8 @@ only to GitHub. A `stable` server is offered the newest non-draft release, a
 `prerelease` one the newest non-draft tag. The release policy holds a version
 back from everyone, offers it to a percentage of servers by the day's hash (so
 a different share each day), or marks it urgent for servers below it, which a
-server that allows it installs by itself when it is a patch of its own release
-line ([Update behavior](#update-behavior)). The Worker only decides; servers
+server that allows it answers by installing the newest offered patch of its
+own line, if that includes the urgent one ([Update behavior](#update-behavior)). The Worker only decides; servers
 download and verify as above.
 
 **Release policy.** One `release_policy` row in D1 holds it as JSON

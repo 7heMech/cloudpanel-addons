@@ -1,5 +1,6 @@
 // Root's opt-in to installing urgent patch releases without an administrator
 // pressing Install update. See docs/decisions/releases.md.
+import { failAction } from "./action";
 import { withFileLockSync } from "./file-lock";
 import { addonStateDir, LOCK_DIR } from "./paths";
 import { readState, writeState } from "./root-state";
@@ -21,6 +22,8 @@ export interface UrgentAttempt {
 export interface UrgentUpdatesState {
   enabled: boolean;
   attempt: UrgentAttempt | null;
+  /** Every release an automatic install was started for, so none is tried twice. */
+  tried: string[];
 }
 
 export interface UrgentUpdatesPaths {
@@ -38,11 +41,15 @@ function paths(options: UrgentUpdatesPaths) {
 
 export function readUrgentUpdates(options: UrgentUpdatesPaths = {}): UrgentUpdatesState {
   const { file, uid } = paths(options);
-  const raw = readState<Record<string, unknown> | null>(file, uid, () => null) ?? {};
-  const attempt = raw.attempt as Record<string, unknown> | null | undefined;
+  const raw = readState<unknown>(file, uid, () => ({}));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) failAction(`state is not an object: ${file}`);
+  const record = raw as Record<string, unknown>;
+  const attempt = record.attempt as Record<string, unknown> | null | undefined;
   const version = str(attempt?.version);
+  const tried = Array.isArray(record.tried) ? record.tried.filter((entry): entry is string => typeof entry === "string" && STABLE_RE.test(entry)) : [];
   return {
-    enabled: raw.enabled === true,
+    enabled: record.enabled === true,
+    tried,
     attempt: version && STABLE_RE.test(version) ? {
       version,
       from: str(attempt!.from) ?? "",
@@ -67,7 +74,7 @@ export function saveUrgentUpdates(enabled: boolean, options: UrgentUpdatesPaths 
 }
 
 export function recordUrgentAttempt(attempt: UrgentAttempt, options: UrgentUpdatesPaths = {}): UrgentUpdatesState {
-  return change(options, (state) => ({ ...state, attempt }));
+  return change(options, (state) => ({ ...state, attempt, tried: [...state.tried.filter((version) => version !== attempt.version), attempt.version].slice(-50) }));
 }
 
 /**

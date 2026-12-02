@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readUrgentUpdates, saveUrgentUpdates, urgentTarget } from "../lib/urgent-updates";
+import { readUrgentUpdates, recordUrgentAttempt, saveUrgentUpdates, urgentTarget } from "../lib/urgent-updates";
 import type { SavedAnswer } from "../lib/update-check";
 import {
   installUrgentUpdate, readManagerJob, runManagerJob, urgentUpdatesView, type CreateJobOptions, type ManagerOps,
@@ -52,10 +52,20 @@ describe("urgentTarget", () => {
 
 test("the setting starts off and is kept in a root-only file with the last attempt", () => {
   const paths = { file: join(dir, "urgent-updates.json"), uid };
-  expect(readUrgentUpdates(paths)).toEqual({ enabled: false, attempt: null });
+  expect(readUrgentUpdates(paths)).toEqual({ enabled: false, attempt: null, tried: [] });
   saveUrgentUpdates(true, paths);
-  expect(readUrgentUpdates(paths)).toEqual({ enabled: true, attempt: null });
+  expect(readUrgentUpdates(paths)).toEqual({ enabled: true, attempt: null, tried: [] });
   expect(statSync(paths.file).mode & 0o777).toBe(0o600);
+});
+
+test("every attempted release is kept, and a damaged file is refused rather than reset", () => {
+  const paths = { file: join(dir, "urgent-updates.json"), uid };
+  const attempt = (version: string) => ({ version, from: "2.2.0", at: "2026-12-02T04:15:00.000Z", jobId: null, error: "failed" });
+  recordUrgentAttempt(attempt("2.2.2"), paths);
+  recordUrgentAttempt(attempt("2.2.1"), paths);
+  expect(readUrgentUpdates(paths).tried).toEqual(["2.2.2", "2.2.1"]);
+  writeFileSync(paths.file, "null\n", { mode: 0o600 });
+  expect(() => readUrgentUpdates(paths)).toThrow("state is not an object");
 });
 
 test("switching on never needs step-up; switching off does, with the root command to run instead", () => {

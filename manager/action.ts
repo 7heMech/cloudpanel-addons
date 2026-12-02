@@ -253,7 +253,7 @@ export async function installUrgentUpdate(options: CreateJobOptions & { answerFi
     if (!state.enabled) return null;
     const running = (options.version ?? CLI_VERSION).replace(/^v/, "");
     const target = urgentTarget(readSavedAnswer(options.answerFile, options.urgentUpdates?.uid), running);
-    if (!target || state.attempt?.version === target) return null;
+    if (!target || state.attempt?.version === target || state.tried.includes(target)) return null;
     if (activeManagerJob(options.jobsDir)) return null;
     const answers: { ok?: boolean; error?: string; data?: { jobId?: string; existing?: boolean } }[] = [];
     await createJob("update", "", { ...options, urgent: target, emitReply: false, onReply: (res) => answers.push(res) });
