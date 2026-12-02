@@ -34,8 +34,8 @@ function fakeCache() {
   const store = new Map<string, Response>();
   return {
     store,
-    match: async (request: Request) => store.get(request.url)?.clone(),
-    put: async (request: Request, response: Response) => void store.set(request.url, response.clone()),
+    match: async (request: Request) => store.get(request.url)?.clone() as Response | undefined,
+    put: async (request: Request, response: Response) => void store.set(request.url, response.clone() as Response),
   };
 }
 

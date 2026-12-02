@@ -44,29 +44,22 @@ setup cannot both upload, so default setup stays off.
 ## Toolchain
 
 Development, CI, staging, and release use the Bun version pinned by
-`packageManager` in `package.json`. The pin is a dated Bun canary,
-`1.4.5-canary.20261202.1`: no Bun release has the compile options below yet,
-and the pin moves to Bun 1.5.0 when it ships.
-Until then `bun-types` comes from the same canary through `overrides`. GitHub
-keeps only the newest canary, under a tag that moves, so the workflows install
-Bun with `.github/actions/install-bun` instead of `setup-bun`: it downloads
+`packageManager` in `package.json`, Bun `1.4.5`, with `bun-types` at the same
+version through `overrides`. Cloudflare's Workers Builds installs that same
+Bun for the clp.7he.dev Worker. The workflows install Bun with
+`.github/actions/install-bun` instead of `setup-bun`: it downloads
 `@oven/bun-linux-x64` or `@oven/bun-linux-aarch64`, whichever matches the
 runner, at the pinned version from npm, where a version cannot be republished,
 checks the tarball against the sha512 the action records for that package, and
 fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
-Builds compile minified ESM from `tools/build.ts`, ahead of time to machine code
-(`aot`), dropping the Bun and Node.js APIs the code never calls (`trim`), and
-embedding no function source (`functionSource: false`). The gateway starts a
-fresh `clp-addons action` process for every request, and the compiled binary
-starts in under half the time of a bytecode build at about half its size. An
-`aot` build only targets the platform it runs on, so `tools/build.ts` builds for
-the host, and CI and releases build, typecheck and test on an x64 and an arm64
-Linux runner (`ubuntu-24.04` and `ubuntu-24.04-arm`). `tools/deploy-stg.ts`
-refuses to install a build whose architecture is not the box's. With no function
-source, `fn.toString()` returns `[native code]`; script a page runs is shipped
-as its own `.client.js` text rather than read back from a server function.
+Builds compile minified ESM from `tools/build.ts` into one binary for the host,
+and CI and releases build, typecheck and test on an x64 and an arm64 Linux
+runner (`ubuntu-24.04` and `ubuntu-24.04-arm`). `tools/deploy-stg.ts` refuses
+to install a build whose architecture is not the box's. Script a page runs is
+shipped as its own `.client.js` text rather than read back from a server
+function.
 
 `bun run typecheck` runs `bun check --project tsconfig.tools.json`, covering
 the CLI, shared libraries, addons, manager, tools, and tests with the existing
