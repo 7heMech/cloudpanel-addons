@@ -598,27 +598,35 @@ describe("statistics", () => {
     expect(malformedHtml).toContain("Could not load the saved release policy");
 
     // Transient D1 read failure: /stats withholds the form so unseen settings cannot be overwritten.
-    const failingDb: D1 = {
+    const failingDb = (error: Error): D1 => ({
       batch: (statements) => t.env.DB.batch(statements),
       prepare(sql: string) {
         if (sql.includes("release_policy")) {
           const stmt = {
             bind() { return stmt; },
-            run: async () => { throw new Error("D1 unavailable"); },
-            first: async () => { throw new Error("D1 unavailable"); },
-            all: async () => { throw new Error("D1 unavailable"); },
+            run: async () => { throw error; },
+            first: async () => { throw error; },
+            all: async () => { throw error; },
           };
           return stmt;
         }
         return t.env.DB.prepare(sql);
       },
-    };
-    const failedStats = await collectStats({ ...t.env, DB: failingDb }, t.deps);
+    });
+    const failedStats = await collectStats({ ...t.env, DB: failingDb(new Error("D1 unavailable")) }, t.deps);
     expect(failedStats.policy).toBeNull();
     expect(failedStats.policyError).toBe("D1 unavailable");
     const failedHtml = statsHtml(failedStats);
     expect(failedHtml).not.toContain('<form method="post" action="/stats/policy">');
     expect(failedHtml).toContain("D1 unavailable");
+
+    // Empty error message still counts as a failed read and withholds the form.
+    const silentStats = await collectStats({ ...t.env, DB: failingDb(new Error("")) }, t.deps);
+    expect(silentStats.policy).toBeNull();
+    expect(silentStats.policyError).toBe("");
+    const silentHtml = statsHtml(silentStats);
+    expect(silentHtml).not.toContain('<form method="post" action="/stats/policy">');
+    expect(silentHtml).toContain("Could not load the saved release policy.");
   });
 });
 

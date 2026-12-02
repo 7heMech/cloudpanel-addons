@@ -867,9 +867,10 @@ export function parsePolicyForm(form: URLSearchParams): ReleasePolicy | string {
 
 function policySection(stored: StoredPolicy | null, policyError: string | null, marked: string[]): string {
   const github = marked.length ? `\n<p>Urgent on GitHub: ${marked.map((version) => `<code>${esc(version)}</code>`).join(", ")}</p>` : "";
-  if (policyError) {
+  if (policyError !== null) {
+    const detail = policyError ? ` (${esc(policyError)})` : "";
     return `<section id="policy"><h2>Release policy</h2>
-<p class="error">Could not load the saved release policy (${esc(policyError)}). Reload this page before editing so existing settings are not overwritten.</p>${github}</section>`;
+<p class="error">Could not load the saved release policy${detail}. Reload this page before editing so existing settings are not overwritten.</p>${github}</section>`;
   }
   const policy = stored?.policy ?? {};
   const versions = [...new Set([...policy.hold ?? [], ...Object.keys(policy.stage ?? {}), ...policy.urgent ?? []])].sort((a, b) => compareSemver(b, a));
