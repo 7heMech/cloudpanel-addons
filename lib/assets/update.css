@@ -11,6 +11,12 @@ html.dark #clp-addons-update-notice {
   --update-text: #a5dec0; --update-bg: #19392c; --update-border: #345944;
   --update-link: #c9d1d9; --update-link-border: #444c59; --update-hover: #303640;
 }
+#clp-addons-update-notice.is-urgent {
+  --update-text: #92400e; --update-bg: #fef3c7; --update-border: #f59e0b;
+}
+html.dark #clp-addons-update-notice.is-urgent {
+  --update-text: #fde68a; --update-bg: #3b2606; --update-border: #b45309;
+}
 #clp-addons-update-notice .clp-addon-update-badge {
   display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px;
   height: 28px; padding: 0 9px; box-sizing: border-box; border-radius: 999px;

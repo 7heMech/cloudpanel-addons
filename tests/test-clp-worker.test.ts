@@ -550,7 +550,7 @@ describe("statistics", () => {
       headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://clp.7he.dev", "Cf-Access-Jwt-Assertion": token, ...headers },
     });
     const saved = () => t.sqlite.query("SELECT policy, updated_by, updated_at FROM release_policy").all();
-    const body = "version.0=2.3.0&hold.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&version.2=&stage.2=";
+    const body = "expected_updated_at=&version.0=2.3.0&hold.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&version.2=&stage.2=";
 
     expect((await t.call("/stats/policy", form(body, { "Cf-Access-Jwt-Assertion": "" }))).status).toBe(403);
     expect((await t.call("/stats/policy", form(body, { Origin: "https://evil.example" }))).status).toBe(403);
@@ -558,8 +558,9 @@ describe("statistics", () => {
     const noEmail = await sign({ aud: ["aud1"], exp, iss: `https://${team}` });
     expect((await t.call("/stats/policy", form(body, { "Cf-Access-Jwt-Assertion": noEmail }))).status).toBe(403);
     expect((await t.call("/stats/policy", form(JSON.stringify({ hold: ["2.3.0"] }), { "Content-Type": "application/json" }))).status).toBe(415);
-    expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&evil=1"))).status).toBe(400);
-    expect((await t.call("/stats/policy", form(`version.0=2.3.0&hold.0=on&pad=${"x".repeat(MAX_BODY_BYTES)}`))).status).toBe(413);
+    expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on"))).status).toBe(400);
+    expect((await t.call("/stats/policy", form("expected_updated_at=&version.0=2.3.0&hold.0=on&evil=1"))).status).toBe(400);
+    expect((await t.call("/stats/policy", form(`expected_updated_at=&version.0=2.3.0&hold.0=on&pad=${"x".repeat(MAX_BODY_BYTES)}`))).status).toBe(413);
     expect((await t.call("/stats/policy", { headers: { "Cf-Access-Jwt-Assertion": token } })).status).toBe(405);
     expect((await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": token } })).status).toBe(200);
     expect(saved()).toEqual([]);
@@ -569,14 +570,37 @@ describe("statistics", () => {
     expect(res.headers.get("Location")).toBe("/stats#policy");
     expect(saved()).toEqual([{ policy: JSON.stringify({ hold: ["2.3.0"], stage: { "2.2.1": 25 }, urgent: ["2.2.1"] }), updated_by: "maintainer@example.com", updated_at: "2026-11-28T10:00:00.000Z" }]);
     const html = await (await t.call("/stats", { headers: { "Cf-Access-Jwt-Assertion": token } })).text();
-    expect(html).toContain('<form method="post" action="/stats/policy">');
+    expect(html).toContain('<form method="post" action="/stats/policy"><input type="hidden" name="expected_updated_at" value="2026-11-28T10:00:00.000Z">');
     expect(html).toContain("Saved by maintainer@example.com, 2026-11-28 10:00 UTC.");
     expect(html).toContain('name="version.0" value="2.3.0"');
     expect(html).toContain('name="stage.1" min="0" max="100" step="1" value="25"');
     expect(html).toContain('name="version.2" placeholder="Add a version"');
 
-    // Removing every version saves an empty policy.
-    expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&remove.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&remove.1=on"))).status).toBe(303);
+    // A stale tab that still has empty expected_updated_at is rejected with 409 and shown the current policy.
+    const staleCreate = await t.call("/stats/policy", form("expected_updated_at=&version.0=2.2.2&urgent.0=on"));
+    expect(staleCreate.status).toBe(409);
+    const staleCreateHtml = await staleCreate.text();
+    expect(staleCreateHtml).toContain("changed while this page was open");
+    expect(staleCreateHtml).toContain('name="version.0" value="2.3.0"');
+    expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: ["2.3.0"], stage: { "2.2.1": 25 }, urgent: ["2.2.1"] }));
+
+    // A second save updates the policy; a stale save carrying the previous timestamp is rejected with 409.
+    const update1 = await t.call("/stats/policy", form("expected_updated_at=2026-11-28T10:00:00.000Z&version.0=2.3.0&hold.0=on"));
+    expect(update1.status).toBe(303);
+    const afterUpdate1 = saved()[0] as { policy: string; updated_at: string };
+    expect(afterUpdate1.policy).toBe(JSON.stringify({ hold: ["2.3.0"], stage: {}, urgent: [] }));
+    expect(afterUpdate1.updated_at).not.toBe("2026-11-28T10:00:00.000Z");
+
+    const staleUpdate = await t.call("/stats/policy", form("expected_updated_at=2026-11-28T10:00:00.000Z&version.0=2.2.1&urgent.0=on"));
+    expect(staleUpdate.status).toBe(409);
+    const staleUpdateHtml = await staleUpdate.text();
+    expect(staleUpdateHtml).toContain("changed while this page was open");
+    expect(staleUpdateHtml).toContain(`value="${afterUpdate1.updated_at}"`);
+    expect(staleUpdateHtml).toContain('name="version.0" value="2.3.0"');
+    expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: ["2.3.0"], stage: {}, urgent: [] }));
+
+    // Removing every version with the current expected_updated_at saves an empty policy.
+    expect((await t.call("/stats/policy", form(`expected_updated_at=${encodeURIComponent(afterUpdate1.updated_at)}&version.0=2.3.0&hold.0=on&remove.0=on`))).status).toBe(303);
     expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
   });
 

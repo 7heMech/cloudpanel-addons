@@ -685,6 +685,14 @@ describe("the dedicated update page", () => {
     expect(failure).toContain("checksum mismatch");
     expect(failure).toContain('onclick="updateNow(this)">Install update</button>');
   });
+
+  test("highlights an urgent release on the update page and in its header", async () => {
+    const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
+    expect(html).toContain('class="badge tone-warn">Urgent update</span>');
+    expect(html).toContain('class="notice">This release is marked urgent. Review the changelog and update soon.</p>');
+    expect(html).toContain('id="clp-addons-update-notice" class="is-urgent"');
+    expect(html).toContain("Addons · v1.1.0 urgent");
+  });
 });
 
 describe("manager route decoding and safe segment decoder", () => {

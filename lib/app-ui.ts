@@ -2,7 +2,7 @@ import { esc, escJs } from "./app-http";
 import { panelLogos, type PanelLogos } from "./panel-logos";
 import { shadowStyle, type EmbedFragment } from "./shadow-embed";
 import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./site-context";
-import { UPDATE_STYLE, updateNoticeHtml } from "./update-ui";
+import { UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
 import { mountPath } from "./mount";
 import { rootShellLink, rootShellScript } from "./root-shell";
 
@@ -300,7 +300,7 @@ export interface AddonChrome {
 }
 
 interface Chrome extends AddonChrome {
-  updateNotice?: { current: string; latest: string } | null;
+  updateNotice?: UpdateNotice | null;
   /** False for pages reached by a site manager. */
   admin?: boolean;
   /** Highlights the Setup header link instead of Addons on /addons/setup. */
@@ -409,7 +409,7 @@ ${logosHtml(panelLogos())}
 ${primaryNav}
       ${chrome.admin !== false ? setupLinkHtml("nav", isSetupRoute) + rootShellLink(mountPath("terminal"), 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', "Root") : ""}
     </nav>
-    ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest) : ""}
+    ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest, undefined, chrome.updateNotice.urgent === true) : ""}
     <div class="clp-addon-header-tools">
       ${chrome.admin !== false ? setupLinkHtml("chip", isSetupRoute) : ""}
       <button class="clp-addon-tool" id="theme-switch" type="button" onclick="toggleTheme()" aria-label="Switch to dark mode" aria-pressed="false">

@@ -541,15 +541,20 @@ edit form so a save cannot overwrite unseen settings. The form posts to
 `/stats/policy`, which needs the same verified Access token as `/stats` with an
 `email` claim, recorded as `updated_by`, and an `Origin` of
 `https://clp.7he.dev`, so a page elsewhere cannot post it with a maintainer's
-Access cookie. The form must name only its own fields: versions are `x.y.z`,
-staged shares whole percentages from 0 to 100, at most 50 versions, and a version
-must set something or be removed; anything else is a `400` and nothing is saved.
+Access cookie. The form must name only its own fields plus `expected_updated_at` (empty when
+creating the first row, or the loaded `updated_at` timestamp when updating):
+versions are `x.y.z`, staged shares whole percentages from 0 to 100, at most 50
+versions, and a version must set something or be removed; anything else is a
+`400` and nothing is saved. If the row changed after `/stats` loaded, the write
+matches zero rows and returns `409` with the current policy rendered for review.
 Only that `POST` writes the policy; `/stats` itself only reads. A release whose
 GitHub title has the word "urgent" (such as `v2.2.1 urgent`) is urgent too, so
 marking one needs only GitHub, and the policy on `/stats` still works while
 GitHub is down; to unmark an urgent release, edit its GitHub title and remove
 it from the D1 policy on `/stats` if it is listed there too. The Worker sees a
 title change with its next copy of the release list, within about 15 minutes.
+When `/check` reports `urgent: true`, the panel's header notice, `/addons/update`,
+and the CLI menu highlight it as an urgent update; installation stays manual.
 
 **Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
 version must be a published, non-draft release, found as for release files,

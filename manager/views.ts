@@ -6,7 +6,7 @@ import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, lockState } from "../lib/root-locks";
-import { UPDATE_PATH, changelogUrl } from "../lib/update-ui";
+import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
@@ -133,7 +133,7 @@ function panelHoldsNotice(holds: PanelHold[]): string {
 
 export function indexPage(
   enabled: string[],
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState } = {},
 ): Response {
   const available = options.available ?? [];
@@ -173,18 +173,20 @@ export function updatePage(
   options: ManagerPageOptions = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
+  const urgent = update?.urgent === true;
   const live = liveManagerJob(options.job ?? null);
-  const status = update ? "Update available" : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
+  const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
   ${managerJobFailure(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
-    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? "state-queued" : info ? "state-done" : "state-unknown"}">${status}</span></div>
+    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
     <dl class="update-versions">
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
+    ${urgent ? '<p class="notice">This release is marked urgent. Review the changelog and update soon.</p>' : ""}
     ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
     <div class="actions update-actions">
       <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
@@ -199,7 +201,7 @@ export function updatePage(
 
 export function setupPage(
   view: SetupView,
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions = {},
 ): Response {
   const content = `<div id="setup-page-root">${setupPanelHtml(view)}</div>`;
@@ -213,7 +215,7 @@ export function setupPage(
 
 export function setupErrorPage(
   error: unknown,
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
   const content = `<div class="page-heading"><div><h1>Setup</h1></div></div>${errorBlock(error)}`;
@@ -226,7 +228,7 @@ export function setupErrorPage(
 
 export function accessPage(
   view: AccessAdminView,
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions = {},
 ): Response {
   const content = `<div id="access-page-root"${view.damaged ? ' data-access-damaged="1"' : ""}>${accessContent(view)}</div>`;
@@ -239,7 +241,7 @@ export function accessPage(
 
 export function accessErrorPage(
   error: unknown,
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
   const content = `<div class="page-heading"><div><h1>Delegated access</h1></div><a class="btn" href="/addons/">Back to Addons</a></div>${errorBlock(error)}`;
@@ -258,7 +260,7 @@ export function accessPreviewPage(
   title: string,
   content: string,
   addonCss: string,
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
   return htmlResponse(renderLayout(title, content, {
@@ -272,7 +274,7 @@ export function accessPreviewPage(
 function managerPage(
   title: string,
   content: string,
-  update: { current: string; latest: string } | null | undefined,
+  update: UpdateNotice | null | undefined,
   options: ManagerPageOptions & { activeNav?: "addons" | "setup"; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;

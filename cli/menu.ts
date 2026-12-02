@@ -58,7 +58,7 @@ function frame(state: MenuState): string[] {
   const header = [
     paint("1", `CloudPanel Addons v${CLI_VERSION.replace(/^v/, "")}`),
     manager === "active" ? paint("32", "● manager active") : paint("31", `● manager ${manager}`),
-    state.update?.hasUpdate ? paint("33", `v${state.update.latest} available`) : "",
+    state.update?.hasUpdate ? paint("33", `v${state.update.latest} ${state.update.urgent ? "urgent update" : "available"}`) : "",
   ].filter(Boolean).join("  ");
   const changed = (name: string) => state.wanted.has(name) !== state.enabled.has(name);
   const pending = state.names.filter(changed).length;

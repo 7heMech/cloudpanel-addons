@@ -21,7 +21,7 @@ afterEach(() => {
 
 test("native header follows the manager's update state and clears a restored stale notice", async () => {
   const listeners: Record<string, (event?: { persisted?: boolean }) => void> = {};
-  type UpdateInfo = { current: string; latest: string; hasUpdate: boolean };
+  type UpdateInfo = { current: string; latest: string; hasUpdate: boolean; urgent?: boolean };
   type FakeResponse = { ok: boolean; json: () => Promise<{ ok: true; data: UpdateInfo }> };
   let info: UpdateInfo = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
   let notice: any = null;
@@ -33,8 +33,12 @@ test("native header follows the manager's update state and clears a restored sta
   const label = { textContent: "" };
   const badge = { title: "" };
   const changelog = { href: "" };
+  const elementClasses = new Set<string>();
   const element = {
     querySelector: (selector: string) => ({ ".update-label": label, ".clp-addon-update-badge": badge, ".clp-addon-changelog-link": changelog })[selector],
+    classList: {
+      toggle: (name: string, force?: boolean) => (force ? elementClasses.add(name) : elementClasses.delete(name)),
+    },
     remove: () => { notice = null; },
   };
   const classes = new Set<string>();
@@ -75,6 +79,20 @@ test("native header follows the manager's update state and clears a restored sta
   expect(badge.title).toBe("clp-addons v1.1.0 available");
   expect(changelog.href).toBe("https://github.com/7heMech/cloudpanel-addons/releases/tag/v1.1.0");
   expect(classes.has("clp-addons-has-update")).toBe(true);
+  expect(elementClasses.has("is-urgent")).toBe(false);
+
+  info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true, urgent: true };
+  listeners.focus!();
+  await Bun.sleep(0);
+  expect(label.textContent).toBe("Addons · v1.1.0 urgent");
+  expect(badge.title).toBe("clp-addons v1.1.0 urgent update");
+  expect(elementClasses.has("is-urgent")).toBe(true);
+
+  info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
+  listeners.focus!();
+  await Bun.sleep(0);
+  expect(label.textContent).toBe("Addons · v1.1.0 available");
+  expect(elementClasses.has("is-urgent")).toBe(false);
 
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
   listeners.focus!();
@@ -139,7 +157,7 @@ describe("version comparison", () => {
 });
 
 describe("the addon's own layout", () => {
-  const layout = (updateNotice?: { current: string; latest: string }) =>
+  const layout = (updateNotice?: { current: string; latest: string; urgent?: boolean }) =>
     renderLayout("Test", "<p>Hello</p>", { base: "/test", script: "", updateNotice });
 
   test("renders no update banner without a notice", () => {
@@ -150,10 +168,18 @@ describe("the addon's own layout", () => {
     const html = layout({ current: "0.9.3", latest: "0.9.4" });
     const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
     expect(header).toInclude("Addons \u00b7 v0.9.4 available");
+    expect(header).not.toInclude('class="is-urgent"');
     expect(header).toInclude('href="/addons/update"');
     expect(header).toInclude('href="https://github.com/7heMech/cloudpanel-addons/releases/tag/v0.9.4"');
     // The header carries it; a second banner in the content would repeat it.
     expect(html).not.toInclude('class="notice update-banner"');
+  });
+
+  test("marks an urgent release in the header notice", () => {
+    const html = layout({ current: "0.9.3", latest: "0.9.4", urgent: true });
+    const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+    expect(header).toInclude('id="clp-addons-update-notice" class="is-urgent"');
+    expect(header).toInclude("Addons \u00b7 v0.9.4 urgent");
   });
 });
 

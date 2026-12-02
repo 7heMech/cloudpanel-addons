@@ -890,7 +890,7 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
   const rows = versions.length < MAX_POLICY_VERSIONS ? [...versions, ""] : versions;
   return `<section id="policy"><h2>Release policy</h2>
 <p class="muted">Hold: offered to no server. Staged: offered to that percentage of servers, a different share each day. Urgent: servers below it are told the update is urgent; a GitHub release whose title has the word "urgent" counts too.${saved}</p>${github}
-<form method="post" action="/stats/policy"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
+<form method="post" action="/stats/policy"><input type="hidden" name="expected_updated_at" value="${esc(stored?.updatedAt ?? "")}"><table class="policy"><thead><tr><th>Version</th><th>Hold</th><th>Staged %</th><th>Urgent</th><th>Remove</th></tr></thead>
 <tbody>${rows.map(row).join("")}</tbody></table><p><button type="submit">Save policy</button></p></form></section>`;
 }
 
@@ -933,15 +933,21 @@ ${policySection(stats.policy, stats.policyError, stats.githubUrgent)}
 </main></body></html>`;
 }
 
-async function stats(request: Request, env: Env, deps: Deps): Promise<Response> {
-  if (request.method !== "GET") return text(405, "GET only\n", { Allow: "GET" });
-  if (!await accessAllowed(request, env, deps)) return text(403, "Cloudflare Access required\n");
-  return new Response(statsHtml(await collectStats(env, deps)), {
+function statsResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex", "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
   });
 }
 
+async function stats(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (request.method !== "GET") return text(405, "GET only\n", { Allow: "GET" });
+  if (!await accessAllowed(request, env, deps)) return text(403, "Cloudflare Access required\n");
+  return statsResponse(statsHtml(await collectStats(env, deps)));
+}
+
 export const ORIGIN = "https://clp.7he.dev";
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 
 /**
  * The /stats form's save: the same Access token /stats needs, with an email to
@@ -957,12 +963,31 @@ async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Respo
   if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BODY_BYTES) return text(413, "too large\n");
   const bytes = await readCapped(request, MAX_BODY_BYTES).catch(() => null);
   if (!bytes) return text(413, "too large\n");
-  const policy = parsePolicyForm(new URLSearchParams(new TextDecoder().decode(bytes)));
+  const params = new URLSearchParams(new TextDecoder().decode(bytes));
+  const expected = params.getAll("expected_updated_at");
+  if (expected.length === 0) return text(400, "missing expected_updated_at\n");
+  if (expected.length > 1) return text(400, "expected_updated_at is sent twice\n");
+  const expectedUpdatedAt = expected[0]!;
+  if (expectedUpdatedAt && !ISO_TIMESTAMP_RE.test(expectedUpdatedAt)) return text(400, "expected_updated_at must be empty or a saved timestamp\n");
+  params.delete("expected_updated_at");
+  const policy = parsePolicyForm(params);
   if (typeof policy === "string") return text(400, `${policy}\n`);
+  const nowMs = (deps.now?.() ?? new Date()).getTime();
+  const prevMs = expectedUpdatedAt ? Date.parse(expectedUpdatedAt) : NaN;
+  const updatedAt = new Date(Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs).toISOString();
   try {
-    await env.DB.prepare(`INSERT INTO release_policy (id, policy, updated_by, updated_at) VALUES (1, ?, ?, ?)
-      ON CONFLICT (id) DO UPDATE SET policy = excluded.policy, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-      .bind(JSON.stringify(policy), identity.email, (deps.now?.() ?? new Date()).toISOString()).run();
+    const result = expectedUpdatedAt
+      ? await env.DB.prepare("UPDATE release_policy SET policy = ?, updated_by = ?, updated_at = ? WHERE id = 1 AND updated_at = ?")
+          .bind(JSON.stringify(policy), identity.email, updatedAt, expectedUpdatedAt).run()
+      : await env.DB.prepare("INSERT OR IGNORE INTO release_policy (id, policy, updated_by, updated_at) VALUES (1, ?, ?, ?)")
+          .bind(JSON.stringify(policy), identity.email, updatedAt).run();
+    if (result.meta.changes === 0) {
+      const current = await collectStats(env, deps);
+      return statsResponse(statsHtml({
+        ...current,
+        errors: ["The release policy changed while this page was open. Review the current policy below and submit again.", ...current.errors],
+      }), 409);
+    }
   } catch (error) {
     console.error("stats: saving the release policy", error);
     return text(502, "the release policy could not be saved\n");

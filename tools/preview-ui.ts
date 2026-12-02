@@ -2999,7 +2999,10 @@ const server = Bun.serve({
       );
     }
     const empty = url.searchParams.has("empty");
-    const notice = url.searchParams.has("update") || path === "/addons/update" ? { current: "0.9.3", latest: "0.9.4" } : null;
+    const urgentUpdate = url.searchParams.get("update") === "urgent" || url.searchParams.has("urgent");
+    const notice = url.searchParams.has("update") || path === "/addons/update"
+      ? { current: "0.9.3", latest: "0.9.4", ...(urgentUpdate ? { urgent: true } : {}) }
+      : null;
     const age = url.searchParams.has("stale") ? 7200 : 30;
     const state = url.searchParams.get("state");
     const currentJob: JobView = !finishedPreviewJobs.has(job.id) && state && ["running", "failed", "queued"].includes(state)
@@ -3008,8 +3011,9 @@ const server = Bun.serve({
     let html: string;
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
-      return updatePage(url.searchParams.has("offline") ? null : {
+      const page = updatePage(url.searchParams.has("offline") ? null : {
         current: "0.9.3", latest: url.searchParams.has("current") ? "0.9.3" : "0.9.4", hasUpdate: !url.searchParams.has("current"),
+        ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
       }, "0.9.3", {
         csrf: "preview-csrf-token",
         job: previewManagerJob?.kind === "update" ? previewManagerJob : jobState ? {
@@ -3018,6 +3022,7 @@ const server = Bun.serve({
           createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
         } : null,
       });
+      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
     }
     if (path === "/addons/setup" || path === "/addons/setup/") {
       const page = setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" });
