@@ -27,11 +27,20 @@ It reads the box from `STG_HOST` and its credentials from `STG_SSH_KEY` and
 `STG_SSH_KNOWN_HOSTS`; the host key is pinned rather than learned on connection,
 because the deploy authenticates as root and then runs a command sequence.
 
+## Code scanning
+
+CodeQL runs from `.github/workflows/codeql.yml` rather than GitHub's default
+setup, because only an advanced setup can leave out paths. It scans the
+workflows and the JavaScript/TypeScript with the default query suite, skipping
+`tests/`: tests build HTML and match hostnames with plain substring checks on
+purpose, and those lines read as security alerts. The workflow and default
+setup cannot both upload, so default setup stays off.
+
 ## Toolchain
 
 Development, CI, staging, and release use the Bun version pinned by
 `packageManager` in `package.json`. The pin is a dated Bun canary,
-`1.4.5-canary.20261119.1`: no Bun release has the compile options below yet,
+`1.4.5-canary.20261202.1`: no Bun release has the compile options below yet,
 and the pin moves to Bun 1.5.0 when it ships.
 Until then `bun-types` comes from the same canary through `overrides`. GitHub
 keeps only the newest canary, under a tag that moves, so the workflows install
@@ -96,7 +105,7 @@ attestation before replacing the binary.
 
 The binary checks provenance itself with Sigstore's `@sigstore/verify`, the
 checks `gh attestation verify --repo --signer-workflow` makes: a SLSA
-provenance statement naming the artifact's SHA-256, signed in Sigstore's public
+provenance statement naming the artifact by its file name and SHA-256, signed in Sigstore's public
 log by a GitHub Actions certificate for this repository's `release.yml` on the
 release's own tag, with this repository as its source. An attestation of an
 older tag does not vouch for the same bytes republished under a newer one. Sigstore's trusted keys come through its TUF
@@ -128,8 +137,10 @@ workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with i
 before downloading the binary, so it can warn about the release it is about to
 install rather than the one running. The asset is checksummed when it is read
 and its provenance is checked with the binary's before anything is installed.
-A malformed range, a CloudPanel version dpkg cannot give, mid-upgrade or
-otherwise, and a release from before the asset only skip the warning.
+A malformed range and a release from before the asset skip the warning. A
+CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
+own warning naming why: dpkg has not finished installing it, does not list it,
+or did not answer.
 
 Turning `min` into a floor that `update` enforces, for a release that truly
 cannot run on an older CloudPanel, is a separate change made with that release.

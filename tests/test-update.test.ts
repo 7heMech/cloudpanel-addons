@@ -186,7 +186,11 @@ mock.module("node:fs", () => ({
 
 mock.module("../lib/version", () => ({ CLI_VERSION: "1.2.3", DEV_VERSION: "0.0.0-dev" }));
 const __cloudpanelVersion = await import("../lib/cloudpanel-version");
-mock.module("../lib/cloudpanel-version", () => ({ ...__cloudpanelVersion, panelVersion: () => installedPanel }));
+mock.module("../lib/cloudpanel-version", () => ({
+  ...__cloudpanelVersion,
+  panelVersion: () => installedPanel,
+  readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
+}));
 mock.module("../cli/release", () => ({
   resolveRelease: async () => {
     calls.push("resolveRelease");
@@ -366,6 +370,15 @@ test("an update hands provisioning to the installed target binary", async () => 
   expect(calls.indexOf(handoffCall("v1.2.3", "--version=v1.2.3"))).toBeGreaterThan(calls.indexOf(`writeAtomic:${CLI_BIN}`));
   expect(calls).not.toContain("reconcile");
   expect(calls).not.toContain("startUnits");
+});
+
+test("an update names the release tag it installs", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  const steps: string[] = [];
+
+  await cmdUpdate([], { onStep: (step) => steps.push(step) });
+
+  expect(steps).toContain("installing clp-addons v1.3.0");
 });
 
 test("the update handoff pins a latest release to the version it installed", async () => {

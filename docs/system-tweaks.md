@@ -153,9 +153,11 @@ removes the override; enabling it again reapplies the saved choice through repai
 ## Forged visitor IPs
 
 **Block forged visitor IPs** is on by default. Without it, any client can claim
-another IP address with a header, and sites, logs, basic auth, the panel and
-**Allow traffic from Cloudflare only** believe it. It comments out
-`set_real_ip_from 0.0.0.0/0` in the sites' and the panel's `nginx.conf`.
+another IP address with a header, and the panel and its logs and basic auth
+believe it. So do sites, their logs, basic auth and **Allow traffic from
+Cloudflare only**, unless Nginx is 1.30.6-2 or later, which already drops the
+sites' line. It comments out `set_real_ip_from 0.0.0.0/0` in the sites' and the
+panel's `nginx.conf`.
 Cloudflare traffic and CloudPanel's own proxying are unaffected. It never holds
 an update back: automatic updates still install Nginx, and CloudPanel when that
 is switched on.
@@ -229,13 +231,20 @@ openssl s_client -connect 127.0.0.1:8443 </dev/null 2>/dev/null | openssl x509 -
 settings such as **Root Directory** into the site's Nginx config without
 checking them, so without it any panel account with a site can take over the
 server. With it, a value that would add Nginx directives is refused with a page
-saying which field, and only administrators can save the **Vhost** editor and
-PageSpeed settings. Other users can still view the vhost.
+saying which field, only administrators can save the **Vhost** editor and
+PageSpeed settings, cross-site database user edits on
+`/site/<domain>/database/user/edit/<user>` are refused when the database user
+belongs to another site, and site log requests on
+`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles` are held to
+the `nginx` and `php` services and a single safe log filename. Other users can
+still view the vhost.
 
 Refusals are logged to `/home/clp/logs/php/error.log` as `clp-addons vhost
 guard: refused ...`, with the reason. If an administrator is refused the Vhost
 editor and the reason is not a pending two-factor code, the guard could not read
-their session: switch the setting off until clp-addons is updated. Turning it off removes the guard.
+their session: switch the setting off until clp-addons is updated. Turning it
+off removes the nginx config injection checks, the cross-site database user edit
+guard, and the site log filename guard.
 
 A site's own shell or SFTP user can also write a Varnish server into
 `~/.varnish-cache/settings.json`, which CloudPanel renders into the vhost, or
@@ -297,7 +306,9 @@ the setting off.
 Manager runs as root, and without the setting a panel account with a site can
 use it to read, write or take over files anywhere on the server. With it, the
 File Manager refuses a request that names a path outside the site's home or
-through a symbolic link, and an archive that holds device files or setuid
+through a symbolic link, refuses unexpected page paths or malformed `Host`
+headers on `/file-manager/` so the page cannot reflect script into inline
+JavaScript, and refuses an archive that holds device files or setuid
 programs. Browsing, editing, uploading, extracting, compressing and downloading
 ordinary files work as before. Links stay where they are and keep working for
 the site; the File Manager just will not open them.

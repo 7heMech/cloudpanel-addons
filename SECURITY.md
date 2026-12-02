@@ -1,5 +1,10 @@
 # Security model and hardening
 
+> [!NOTE]
+> Please stop sending security reports to CloudPanel for issues that System
+> Tweaks already mitigates. We are working directly with the CloudPanel team to
+> get everything System Tweaks patches fixed upstream.
+
 CloudPanel Addons limits which requests can reach root and adds protections to
 CloudPanel. These controls address specific risks; they do not make the server
 unhackable. Implementation details are in [Security decisions](docs/decisions/security.md).
@@ -61,11 +66,17 @@ and limits.
 
 **Nginx config injection.** The guard validates new panel settings before
 CloudPanel renders them into nginx config, addressing the
-[CloudPanel 2.5.4-3 disclosure](https://seclists.org/fulldisclosure/2026/Oct/14).
+[CloudPanel 2.5.4-3 disclosure](https://seclists.org/fulldisclosure/2026/Oct/14)
+([cloudpanel-ce#829](https://github.com/cloudpanel-io/cloudpanel-ce/issues/829)).
 Only active administrators can save raw Vhost and PageSpeed configuration,
 which also closes
 [CVE-2024-44765](https://nvd.nist.gov/vuln/detail/CVE-2024-44765), where a
-non-admin account edited its vhost to serve the panel's own files.
+non-admin account edited its vhost to serve the panel's own files. The same
+panel guard also refuses cross-site edits on
+`/site/<domain>/database/user/edit/<user>`, where CloudPanel looked up the
+database user globally without checking that it belonged to `<domain>`, and
+refuses path traversal or unknown services on the site log viewer routes
+(`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles`).
 [Guide](docs/system-tweaks.md#nginx-config-injection)
 
 **The site's Varnish file.** A checked, root-owned include replaces the backend
@@ -115,7 +126,9 @@ phpMyAdmin from the panel is unchanged.
 **File Manager paths.** CloudPanel's File Manager runs as root and followed `..`
 and symbolic links out of the site's home, so a panel account could read, create
 or take over files anywhere on the server, and extract device files and setuid
-programs. A guard refuses such requests and archives, and only the panel's nginx
+programs. A guard refuses such requests and archives, refuses unexpected page
+paths and malformed `Host` headers on `/file-manager/` so its page cannot echo
+script into its own inline JavaScript, and only the panel's nginx
 can reach the File Manager's PHP. Every File Manager action that writes, deletes,
 changes permissions or reads a file's contents runs as the site's own user, so a
 link planted mid-request can only reach what that user could already reach.

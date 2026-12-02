@@ -27,6 +27,24 @@
         exit;
     };
 
+    // CloudPanel's index.php echoes HTTP_HOST and REQUEST_URI's path unescaped
+    // into inline JavaScript ($baseUrl). Refuse any path outside the File
+    // Manager's own entry points, any JS/HTML metacharacters or control bytes
+    // anywhere in REQUEST_URI, or a host header that is not a host[:port].
+    if (!$backend) {
+        $uri = $_SERVER['REQUEST_URI'] ?? '';
+        $uriPath = is_string($uri) && str_starts_with($uri, '/file-manager') ? parse_url($uri, PHP_URL_PATH) : false;
+        if (!in_array($uriPath, ['/file-manager', '/file-manager/', '/file-manager/index.php'], true)
+            || preg_match('/[\'"`<>\\\\${}\x00-\x1F\x7F]/', $uri) === 1
+            || preg_match('/[\'"`<>\\\\${}\x00-\x1F\x7F]/', urldecode($uri)) === 1) {
+            $refuse('the File Manager page path is not valid');
+        }
+        $host = $_SERVER['HTTP_HOST'] ?? '';
+        if (!is_string($host) || ($host !== '' && preg_match('/\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z/', $host) !== 1)) {
+            $refuse('the File Manager host header is not valid');
+        }
+    }
+
     // Both of CloudPanel's scripts put this cookie in a session file's path.
     if (!array_key_exists('cloudpanel', $_COOKIE)) return;
     $attributes = (require __DIR__ . '/panel-session.php')();

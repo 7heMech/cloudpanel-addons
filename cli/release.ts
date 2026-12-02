@@ -5,7 +5,7 @@ import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
 import { REPO, SIGSTORE_DIR } from "../lib/paths";
-import { VERSION_TAG_RE, newestRelease } from "../lib/semver";
+import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
 import { fatal, log, type OnProgress } from "../lib/log";
 
 const API = "https://api.github.com";
@@ -81,7 +81,10 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   }
   if (release.draft) fatal(`release ${release.tag_name} is a draft`);
   if (!VERSION_TAG_RE.test(release.tag_name)) fatal(`release tag ${release.tag_name} is invalid`);
-  if (release.prerelease && !allowPrerelease) {
+  if (requested && requested !== "latest" && release.tag_name !== requested) {
+    fatal(`asked for ${requested} but the release data is for ${release.tag_name}`);
+  }
+  if ((isPrerelease(release.tag_name) || release.prerelease) && !allowPrerelease) {
     fatal(`release ${release.tag_name} is a prerelease; pass --allow-prerelease to install it`);
   }
   const assets = new Map(release.assets.map((asset) => [asset.name, asset.browser_download_url]));
@@ -155,7 +158,7 @@ function derUtf8(text: string): Buffer {
 
 interface Statement {
   predicateType?: string;
-  subject?: { digest?: { sha256?: string } }[];
+  subject?: { name?: string; digest?: { sha256?: string } }[];
 }
 
 function statementOf(bundle: { dsseEnvelope?: { payload?: string } }): Statement | null {
@@ -199,17 +202,23 @@ export async function verifyAttestation(
 
   for (const artifact of artifacts) {
     const digest = sha256(artifact.bytes);
-    const bundle = bundles.find((candidate) => {
+    const candidates = bundles.filter((candidate) => {
       const statement = statementOf(candidate);
       return statement?.predicateType === "https://slsa.dev/provenance/v1" &&
-        statement.subject?.some((subject) => subject.digest?.sha256 === digest);
+        statement.subject?.some((subject) => subject.name === artifact.name && subject.digest?.sha256 === digest);
     });
-    if (!bundle) fatal(`provenance verification failed for ${artifact.name}: no attestation names these bytes`);
-    try {
-      verifier.verify(toSignedEntity(bundleFromJSON(bundle)), provenancePolicy(rel.tag));
-    } catch (error) {
-      fatal(`provenance verification failed for ${artifact.name}: ${errorMessage(error)}`);
-    }
+    if (!candidates.length) fatal(`provenance verification failed for ${artifact.name}: no attestation names these bytes under this name`);
+    let failure = "";
+    const verified = candidates.some((bundle) => {
+      try {
+        verifier.verify(toSignedEntity(bundleFromJSON(bundle)), provenancePolicy(rel.tag));
+        return true;
+      } catch (error) {
+        failure = errorMessage(error);
+        return false;
+      }
+    });
+    if (!verified) fatal(`provenance verification failed for ${artifact.name}: ${failure}`);
     log.ok(`${artifact.name} provenance verified`);
   }
 }
