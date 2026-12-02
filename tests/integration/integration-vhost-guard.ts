@@ -113,6 +113,21 @@ const CASES: Case[] = [
   { name: "editing a site's own database user with a corrupt session", path: "/site/attacker.example/database/user/edit/attacker_user", args: as("corrupt1"), refused: true },
   { name: "editing another site's database user while MFA is pending", path: "/site/attacker.example/database/user/edit/victim_user", args: as("pending1"), refused: true },
   { name: "editing a site's own database user while MFA is pending", path: "/site/attacker.example/database/user/edit/attacker_user", args: as("pending1"), refused: true },
+  { name: "reading a site's own nginx access log", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "access.log"), ...as("user1")], refused: false },
+  { name: "reading a rotated php log via POST", path: "/site/attacker.example/log-file-content", args: [...raw("service", "php"), ...raw("logFile", "error.log-2026-12-02"), ...as("user1")], refused: false },
+  { name: "loading nginx logfiles for a site", path: "/site/attacker.example/load-logfiles", args: [...query("service", "nginx"), ...as("user1")], refused: false },
+  { name: "loading logfiles with an empty service", path: "/site/attacker.example/load-logfiles", args: [...query("service", ""), ...as("user1")], refused: false },
+  { name: "reading a log file with an empty name", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", ""), ...as("user1")], refused: false },
+  { name: "reading another site's log via logFile traversal", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "../../../victim/logs/nginx/error.log"), ...as("user1")], refused: true },
+  { name: "reading another site's log via POST logFile traversal", path: "/site/attacker.example/log-file-content", args: [...raw("service", "nginx"), ...raw("logFile", "../../../victim/logs/nginx/error.log"), ...as("user1")], refused: true },
+  { name: "reading another site's log via access.log prefix traversal", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "access.log/../../../../victim/logs/nginx/access.log"), ...as("user1")], refused: true },
+  { name: "reading a log file via /index.php and dot-segment route", path: "/index.php/x/../site/attacker.example/log-file-content/", args: [...query("service", "php"), ...query("logFile", "../../../victim/logs/php/error.log"), ...as("user1")], refused: true },
+  { name: "reading a log file with an embedded dot-dot name", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "error..log"), ...as("user1")], refused: true },
+  { name: "reading a log file with a leading dot", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", ".hidden.log"), ...as("user1")], refused: true },
+  { name: "reading a log file with an invalid service", path: "/site/attacker.example/log-file-content", args: [...query("service", ".."), ...query("logFile", "error.log"), ...as("user1")], refused: true },
+  { name: "loading logfiles with a dot-dot service", path: "/site/attacker.example/load-logfiles", args: [...query("service", ".."), ...as("user1")], refused: true },
+  { name: "loading logfiles with an unknown service", path: "/site/attacker.example/load-logfiles", args: [...query("service", "varnish"), ...as("user1")], refused: true },
+  { name: "reading a log file with a POST traversal alongside a safe query", path: "/site/attacker.example/log-file-content", args: [...query("service", "nginx"), ...query("logFile", "access.log"), ...raw("logFile", "../../../etc/passwd"), ...as("user1")], refused: true },
 ];
 
 // Classes shaped like Symfony's token and CloudPanel's user, so serialize()

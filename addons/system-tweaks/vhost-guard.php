@@ -70,6 +70,33 @@
                 $refuse('that database user does not belong to this site');
             }
         }
+        // CloudPanel's /site/<domain>/log-file-content joins logFile straight
+        // into /home/<user>/logs/<service>/<logFile> for sudo tail without
+        // basename() or containment checks, and /site/<domain>/load-logfiles
+        // passes basename($service) (which keeps "..") to sudo ls. Hold both
+        // to the two log services and a single safe log filename.
+        if (count($segments) === 3
+            && strcasecmp($segments[0], 'site') === 0
+            && (strcasecmp($segments[2], 'log-file-content') === 0
+                || strcasecmp($segments[2], 'load-logfiles') === 0)) {
+            $isContent = strcasecmp($segments[2], 'log-file-content') === 0;
+            foreach ([$_GET, $_POST] as $input) {
+                if (array_key_exists('service', $input)) {
+                    $service = $input['service'];
+                    if (!is_string($service) || (trim($service) !== '' && !in_array(trim($service), ['nginx', 'php'], true))) {
+                        $refuse('the log service is not valid');
+                    }
+                }
+                if ($isContent && array_key_exists('logFile', $input)) {
+                    $logFile = $input['logFile'];
+                    if (!is_string($logFile)) $refuse('the log file name is not valid');
+                    $trimmed = trim($logFile);
+                    if ($trimmed !== '' && (preg_match('/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/', $trimmed) !== 1 || str_contains($trimmed, '..'))) {
+                        $refuse('the log file name is not valid');
+                    }
+                }
+            }
+        }
     }
 
     $ip = static function (string $value): bool {

@@ -69,7 +69,9 @@ which also closes
 non-admin account edited its vhost to serve the panel's own files. The same
 panel guard also refuses cross-site edits on
 `/site/<domain>/database/user/edit/<user>`, where CloudPanel looked up the
-database user globally without checking that it belonged to `<domain>`.
+database user globally without checking that it belonged to `<domain>`, and
+refuses path traversal or unknown services on the site log viewer routes
+(`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles`).
 [Guide](docs/system-tweaks.md#nginx-config-injection)
 
 **The site's Varnish file.** A checked, root-owned include replaces the backend

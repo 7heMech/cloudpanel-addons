@@ -232,16 +232,19 @@ settings such as **Root Directory** into the site's Nginx config without
 checking them, so without it any panel account with a site can take over the
 server. With it, a value that would add Nginx directives is refused with a page
 saying which field, only administrators can save the **Vhost** editor and
-PageSpeed settings, and cross-site database user edits on
+PageSpeed settings, cross-site database user edits on
 `/site/<domain>/database/user/edit/<user>` are refused when the database user
-belongs to another site. Other users can still view the vhost.
+belongs to another site, and site log requests on
+`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles` are held to
+the `nginx` and `php` services and a single safe log filename. Other users can
+still view the vhost.
 
 Refusals are logged to `/home/clp/logs/php/error.log` as `clp-addons vhost
 guard: refused ...`, with the reason. If an administrator is refused the Vhost
 editor and the reason is not a pending two-factor code, the guard could not read
 their session: switch the setting off until clp-addons is updated. Turning it
-off removes both the nginx config injection checks and the cross-site database
-user edit guard.
+off removes the nginx config injection checks, the cross-site database user edit
+guard, and the site log filename guard.
 
 A site's own shell or SFTP user can also write a Varnish server into
 `~/.varnish-cache/settings.json`, which CloudPanel renders into the vhost, or

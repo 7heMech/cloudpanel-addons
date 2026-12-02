@@ -714,6 +714,16 @@ SQLite database; missing users and users on another site both get the same 403
 refusal, so neither unauthenticated nor authenticated callers get an existence
 oracle.
 
+It also guards CloudPanel's site log viewer routes
+(`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles`).
+`SitesController::logFileContent` interpolates `logFile` straight into
+`/home/<user>/logs/<service>/<logFile>` for `sudo tail` without `basename()`
+or containment checks, and `loadLogfilesForService` passes `basename($service)`
+(which leaves `..` intact) to `sudo ls`. Across both query and POST inputs on
+those normalized routes, the guard requires any non-empty `service` to be
+`nginx` or `php` and any non-empty `logFile` to be a single safe filename
+without slashes, leading dots, or `..`.
+
 Switching it on writes both files, config-tests with the binary and arguments
 of the unit's merged `ExecStart`, reloads `clp-php-fpm`, and requires two
 answers over FastCGI within 20 seconds: the login page, and a refusal of a
