@@ -83,7 +83,7 @@ const SESSION_INCLUDE = "require __DIR__ . '/panel-session.php'";
 /** The guard as installed: the shared session reader in place of its include, so it is one file. */
 function withPanelSession(script: string): string {
   if (!script.includes(SESSION_INCLUDE)) throw new Error("a guard script does not include panel-session.php");
-  return script.replace(SESSION_INCLUDE, `(static function () {\n${PANEL_SESSION.replace(/^<\?php\n/, "").trimEnd()}\n})()`);
+  return script.replace(SESSION_INCLUDE, () => `(static function () {\n${PANEL_SESSION.replace(/^<\?php\n/, "").trimEnd()}\n})()`);
 }
 
 /** The file's text when it is root's and only root can write it, else null; a failed read is null too. */

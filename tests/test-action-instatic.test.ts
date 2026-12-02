@@ -277,6 +277,13 @@ test("archiving an instance is not a rolling window", () => {
     expect(kept).toHaveLength(6);
     expect(kept).toContain("site1.example.com-deleted-20200101.tar.gz");
 
+    // A failed publication leaves no temporary archive behind in the output directory.
+    const blockedOut = `${backups}/already-a-dir.tar.gz`;
+    mkdirSync(blockedOut);
+    expect(makeSnapshot(inst, blockedOut)).toBe(false);
+    expect(readdirSync(backups).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    rmSync(blockedOut, { recursive: true, force: true });
+
     // The rolling window itself still has to work, or update would fill the
     // root filesystem with pre-update snapshots instead.
     const rolling = `${dir}/snapshots`;

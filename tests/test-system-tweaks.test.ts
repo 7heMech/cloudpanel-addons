@@ -27,6 +27,8 @@ import { DEFAULT_BACKUP_COMPRESSION } from "../addons/system-tweaks/backup-compr
 import { MOTD_SCRIPT, applyMotd } from "../addons/system-tweaks/motd";
 import { DATABASE_FILE } from "../addons/system-tweaks/database";
 import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
+import { VHOST_GUARD_SCRIPT } from "../addons/system-tweaks/vhost-guard";
+import { FILE_MANAGER_GUARD_SCRIPT } from "../addons/system-tweaks/file-manager-guard";
 import { TWEAK_ROW_JS } from "../lib/app-ui";
 import { lockedAddons } from "../lib/root-locks";
 
@@ -1151,6 +1153,8 @@ test("the vhost guard is on by default: repair installs it and reloads the panel
     "",
   ].join("\n"));
   expect(readFileSync(b.vhostGuardPaths.script, "utf8")).toStartWith("<?php\n// Managed by clp-addons System Tweaks");
+  expect(VHOST_GUARD_SCRIPT).not.toContain("panel-session.php");
+  expect(FILE_MANAGER_GUARD_SCRIPT).not.toContain("panel-session.php");
   expect(b.fpm.commands.slice(1)).toEqual([
     `${b.options.vhostGuard!.paths!.script!.replace(/clp\/clp-addons-vhost-guard.php$/, "sbin/php-fpm8.3")} -t -R -F -y ${b.vhostGuardPaths.pool.replace(/pool.d\/.*$/, "php-fpm.conf")} -c ${b.vhostGuardPaths.pool.replace(/pool.d\/.*$/, "php.ini")}`,
     "systemctl reload clp-php-fpm.service",

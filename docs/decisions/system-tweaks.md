@@ -634,6 +634,36 @@ that changes its session or user layout would refuse every administrator until
 this addon follows it. A refusal is a 403 page naming the field, and a line in
 the panel's PHP error log.
 
+The same `[clp]` prepend also closes a cross-site database-user IDOR in
+CloudPanel's `SitesController::editDatabaseUser`: `/site/<domain>/database/user/edit/<user>`
+resolves `<user>` globally without checking that it belongs to `<domain>`, so
+any account owning a site with a database could overwrite another site's
+database password. Sibling `SitesController` actions (`deleteDatabaseUser`,
+`deleteDatabase`, `phpMyAdmin`, FTP/SSH user edit and delete, cron job edit and
+delete, blocked IP/bot delete, and certificate install/delete) already verify
+site ownership. After normalizing the request path (stripping any leading
+`scheme://host` and query string, URL-decoding, collapsing dot segments, and
+dropping `/index.php`), the guard fails closed before touching SQLite:
+unauthenticated requests, empty session files, and pre-login sessions without
+`_security_main` receive a 302 redirect to `/login`, while unreadable or
+pending-2FA sessions receive a 403 refusal. Only a verified authenticated
+session queries `database_user`, `"database"`, and `site` in CloudPanel's
+SQLite database; missing users and users on another site both get the same 403
+refusal, so unauthenticated callers and tenants using their own site URL do not
+get an existence oracle.
+
+It also guards CloudPanel's site log viewer routes
+(`/site/<domain>/log-file-content` and `/site/<domain>/load-logfiles`).
+`SitesController::logFileContent` interpolates `logFile` straight into
+`/home/<user>/logs/<service>/<logFile>` for `sudo tail` without `basename()`
+or containment checks, and `loadLogfilesForService` passes `basename($service)`
+(which leaves `..` intact) to `sudo ls`. On those normalized routes, the guard
+refuses any HTTP method other than `GET`, `HEAD`, or `POST` (so `PUT`/`PATCH`/`DELETE`
+form bodies cannot bypass `$_POST`), and across both query and POST inputs
+requires any non-empty `service` to be `nginx` or `php` and any non-empty
+`logFile` to be a single safe filename without slashes, leading dots,
+whitespace, control bytes, or `..`.
+
 Switching it on writes both files, config-tests with the binary and arguments
 of the unit's merged `ExecStart`, reloads `clp-php-fpm`, and requires two
 answers over FastCGI within 20 seconds: the login page, and a refusal of a
@@ -879,9 +909,16 @@ Each installed guard is one file. `panel-session.php` is written into both in
 place of their `require` of it, so the two never depend on a third file and
 `tests/integration` runs exactly what is installed.
 
-The guard refuses with a 403, a JSON error naming the reason, and a line in the
-panel's PHP error log. It refuses:
+The guard refuses with a 403 (an HTML page for File Manager page requests, or a
+JSON error for backend requests) naming the reason, and a line in the panel's
+PHP error log. It refuses:
 
+- a File Manager page (`index.php`) request whose `REQUEST_URI` path is not
+  `/file-manager`, `/file-manager/`, or `/file-manager/index.php`, whose raw or
+  URL-decoded `REQUEST_URI` contains `'`, `"`, `` ` ``, `<`, `>`, `\`, `$`, `{`,
+  `}`, or a control byte, or whose `HTTP_HOST` header is not a valid hostname,
+  IPv4, or bracketed IPv6 with an optional port, since CloudPanel echoes both
+  unescaped into `$baseUrl` inside inline JavaScript;
 - a `cloudpanel` cookie that is not a session ID, or a session it cannot read,
   on both of CloudPanel's scripts, which put the cookie into a file path;
 - a backend action it does not know, so a CloudPanel update that adds one is
