@@ -82,7 +82,8 @@ action.
   promoting an Instatic site also starts and replaces Instatic instances, so it
   also requires Instatic **`Site Write`**: root `clone` and `promote` refuse
   it otherwise, `/new` leaves Instatic sites out of the list, and
-  `POST /api/clones` and `POST /api/promotions` answer 403. Their Back links
+  `POST /api/clones` and `POST /api/promotions` answer 403. Without Instatic
+  **`Site Write`**, job results also hide the generated Instatic admin password. Their Back links
   return a Site Manager to the site's Staging tab (or the panel's site list),
   never to the administrator-only fleet list, and `/promote` without a job
   answers 400 rather than redirecting there.

@@ -322,6 +322,19 @@ describe("Stager delegated access (Site Manager only + password redaction)", () 
     expect(adminRead.body.data.job.result.database.password).toBe("SuperSecretDbPassword!");
     expect(adminRead.body.data.job.result.instatic.password).toBe("SuperSecretInstaticPassword!");
 
+    // Stager Site Write alone shows the database password but not the Instatic admin one.
+    writeAccessPolicy({
+      version: 1,
+      roles: {
+        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "off", stager: "write" },
+        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      },
+      users: {},
+    }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
+    const claireWrite = await captureJson(() => runStagerAction(["job", `--job=${jobId}`, "--as-user=claire"], opts));
+    expect(claireWrite.body.data.job.result.database.password).toBe("SuperSecretDbPassword!");
+    expect(claireWrite.body.data.job.result.instatic.password).toBe("");
+
     // HTTP handler refuses ROLE_USER, refuses fleet for Site Manager, and blocks clone/promote on Read.
     expect((await stagerHandle(new Request("https://panel.example/addons/stager/?domain=alpha.example.com&embed=0"), "/", null, null, {
       user: "bob", roles: ["ROLE_USER"], accessLevel: "read",

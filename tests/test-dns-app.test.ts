@@ -94,18 +94,27 @@ test("siteDetail skips caching a read that was invalidated while in flight, whil
     return { ok: true, data: { domain: "cache.example.com", readyReason: tag } } as never;
   });
 
-  const inFlight = dnsService.siteDetail("cache.example.com", { viewer: "bob" });
+  const inFlight = dnsService.siteDetail("cache.example.com", { viewer: "admin" });
   // A write finishes while the read is still pending.
   forgetSiteDetail("cache.example.com");
   releaseFirst();
   expect((await inFlight).data?.readyReason).toBe("stale");
 
   // Because invalidation happened mid-flight, the stale read was not cached.
-  expect((await dnsService.siteDetail("cache.example.com", { viewer: "bob" })).data?.readyReason).toBe("fresh");
+  expect((await dnsService.siteDetail("cache.example.com", { viewer: "admin" })).data?.readyReason).toBe("fresh");
   expect(gateway).toHaveBeenCalledTimes(2);
 
   // Subsequent read with no intervening invalidation hits the cache.
-  expect((await dnsService.siteDetail("cache.example.com", { viewer: "bob" })).data?.readyReason).toBe("fresh");
+  expect((await dnsService.siteDetail("cache.example.com", { viewer: "admin" })).data?.readyReason).toBe("fresh");
+  expect(gateway).toHaveBeenCalledTimes(2);
+  forgetSiteDetail();
+});
+
+test("siteDetail never reuses a non-admin's read, since site ownership can change", async () => {
+  forgetSiteDetail();
+  const gateway = spyOn(gatewayClient, "callGatewayAction").mockImplementation(async () => ({ ok: true, data: { domain: "own.example.com" } }) as never);
+  await dnsService.siteDetail("own.example.com", { viewer: "user:bob:read" });
+  await dnsService.siteDetail("own.example.com", { viewer: "user:bob:read" });
   expect(gateway).toHaveBeenCalledTimes(2);
   forgetSiteDetail();
 });

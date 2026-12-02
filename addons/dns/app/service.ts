@@ -38,9 +38,10 @@ export function forgetSiteDetail(domain?: string): void {
 }
 
 async function siteDetail(domain: string, options: SiteDetailOptions = {}): Promise<ActionResult<SiteDnsDetail>> {
-  // Cached-flag reads already skip provider calls at root, and admin previews
-  // must reflect access-policy edits immediately without serving stale state.
-  const useCache = !options.cached && !options.previewUser;
+  // Only admins reuse reads: a non-admin's answer depends on site ownership,
+  // which CloudPanel can change without telling us. Cached-flag reads already
+  // skip provider calls at root, and previews must reflect policy edits at once.
+  const useCache = options.viewer === "admin" && !options.cached && !options.previewUser;
   const key = detailKey(domain, options);
   const now = Date.now();
   const generation = detailGeneration;

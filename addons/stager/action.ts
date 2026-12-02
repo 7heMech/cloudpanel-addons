@@ -2618,13 +2618,16 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   return removed;
 }
 
-function redactJobResult(result: unknown): unknown {
+type Redaction = { database: boolean; instatic: boolean };
+const NO_REDACTION: Redaction = { database: false, instatic: false };
+
+function redactJobResult(result: unknown, redact: Redaction): unknown {
   if (!result || typeof result !== "object" || Array.isArray(result)) return result;
   const copy: Record<string, unknown> = { ...(result as Record<string, unknown>) };
-  if (copy.database && typeof copy.database === "object" && !Array.isArray(copy.database)) {
+  if (redact.database && copy.database && typeof copy.database === "object" && !Array.isArray(copy.database)) {
     copy.database = { ...(copy.database as Record<string, unknown>), password: "" };
   }
-  if (copy.instatic && typeof copy.instatic === "object" && !Array.isArray(copy.instatic)) {
+  if (redact.instatic && copy.instatic && typeof copy.instatic === "object" && !Array.isArray(copy.instatic)) {
     copy.instatic = { ...(copy.instatic as Record<string, unknown>), password: "" };
   }
   return copy;
@@ -2636,7 +2639,7 @@ function jobJson(
   id: string,
   hasPanelDb: boolean,
   panelSites: Set<string>,
-  redactSecrets = false,
+  redact: Redaction = NO_REDACTION,
 ): JobView {
   const target = jobGet(dir, "target");
   const source = jobGet(dir, "source");
@@ -2652,20 +2655,20 @@ function jobJson(
     target,
     port: /^\d+$/.test(portText) ? Number(portText) || 0 : 0,
     ...jobCommonFields(dir),
-    result: redactSecrets ? redactJobResult(rawResult) : rawResult,
+    result: redactJobResult(rawResult, redact),
     panelSite,
     sourcePanelSite,
   };
 }
 
-function cmdJob(paths: StagerActionPaths, id: string, redactSecrets = false): void {
+function cmdJob(paths: StagerActionPaths, id: string, redact: Redaction = NO_REDACTION): void {
   emitJob(paths.jobsDir, id, (dir) => {
     const panel = panelDomains(paths);
-    return jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets);
+    return jobJson(paths, dir, id, panel.readable, panel.domains, redact);
   }, (data) => emitStagerOk(paths, data));
 }
 
-async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets: () => boolean): Promise<void> {
+async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets: () => Redaction): Promise<void> {
   // Only a finished clone is checked against the panel, so a running one
   // never opens its database.
   await watchJob(paths.jobsDir, id, (dir) => {
@@ -2676,9 +2679,9 @@ async function cmdWatchJob(paths: StagerActionPaths, id: string, redactSecrets: 
   }, (data) => emitStagerOk(paths, data));
 }
 
-function cmdJobs(paths: StagerActionPaths, redactSecrets = false): void {
+function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): void {
   const panel = panelDomains(paths);
-  const jobs = jobViews(paths.jobsDir, (dir, id) => jobJson(paths, dir, id, panel.readable, panel.domains, redactSecrets));
+  const jobs = jobViews(paths.jobsDir, (dir, id) => jobJson(paths, dir, id, panel.readable, panel.domains, redact));
   emitStagerOk(paths, { jobs });
 }
 
@@ -2711,9 +2714,9 @@ function authorizeStagerAction(
   action: ParsedStagerAction,
   paths: StagerActionPaths,
   options?: StagerActionOptions,
-): { redactSecrets: () => boolean; instaticWrite: boolean } {
+): { redactSecrets: () => Redaction; instaticWrite: boolean } {
   const targetUser = action.asUser || action.previewUser;
-  if (!targetUser) return { redactSecrets: () => false, instaticWrite: true };
+  if (!targetUser) return { redactSecrets: () => NO_REDACTION, instaticWrite: true };
   const preview = !action.asUser && Boolean(action.previewUser);
   let role: string | null;
   try {
@@ -2736,9 +2739,10 @@ function authorizeStagerAction(
     // Read again for every snapshot of a watched job, so a grant lowered to Read
     // redacts the next one before the gateway's own recheck ends the stream.
     redactSecrets: () => {
-      if (fixed) return true;
-      const latest = effectiveAddonAccess(readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0), role, targetUser, "stager");
-      return latest.level !== "write";
+      if (fixed) return { database: true, instatic: true };
+      const latest = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
+      const database = effectiveAddonAccess(latest, role, targetUser, "stager").level !== "write";
+      return { database, instatic: database || effectiveAddonAccess(latest, role, targetUser, "instatic").level !== "write" };
     },
     instaticWrite: effectiveAddonAccess(state, role, targetUser, "instatic").level === "write",
   };
@@ -2748,7 +2752,7 @@ async function dispatch(
   action: ParsedStagerAction,
   paths: StagerActionPaths,
   releaseLock: () => void,
-  redactSecrets: () => boolean,
+  redactSecrets: () => Redaction,
   instaticWrite: boolean,
 ): Promise<void> {
   switch (action.verb) {
