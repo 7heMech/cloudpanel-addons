@@ -18,6 +18,7 @@ export const RESOURCE_LIMITS_ADDON: AddonDefinition = {
   name: "resource-limits",
   title: "Resource Limits",
   description: "PHP worker limits and a shared memory budget for PHP, MySQL and Redis.",
+  docs: "docs/resource-limits.md",
   changed: [
     { in: "2.1.0-rc.5", note: "Pending MySQL sizes show Restart MySQL; any administrator can restart it for every site." },
     { in: "2.1.0-rc.1", note: "PHP Resources is now Resource Limits, with memory settings from System Tweaks." },

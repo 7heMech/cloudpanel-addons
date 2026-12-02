@@ -7,6 +7,7 @@ export const INSTATIC_ADDON: AddonDefinition = {
   name: "instatic",
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
+  docs: "https://github.com/CoreBunch/Instatic",
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,
   handler: handle,

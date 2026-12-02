@@ -119,13 +119,20 @@ export interface ActionNeededCheck {
   check: (options?: Record<string, unknown>) => (ActionNeeded | string)[] | Promise<(ActionNeeded | string)[]>;
 }
 
+/** The architectures a release is built for, as `process.arch` names them. */
+export type AddonArch = "x64" | "arm64";
+
 /** Paths are derived from `name`, not declared. */
 export interface AddonDefinition {
   name: string;
   title: string;
   description: string;
+  /** Its operator guide: a path in this repository or a URL. */
+  docs?: string;
   /** systemd units this addon cannot work without, such as `docker`. */
   requiresUnits?: string[];
+  /** The only architectures it can be enabled on; every one if unset. */
+  supportedArches?: readonly AddonArch[];
   /** The release it first shipped in, such as `2.0.0-rc.1`; the Addons page marks it New for boxes updated past it. */
   added?: string;
   /** Changes an operator must know about, such as moved settings or new effects on sites, each shown as Changed on the same terms as `added`; not for layout or speed. */
