@@ -1,0 +1,36 @@
+// The Worker on clp.7he.dev: the landing page and install.sh that `bun run site`
+// writes to dist/site, and in worker/index.ts the daily update check, opt-in
+// usage, the /stats dashboard and the release-file fallback. Workers Builds
+// deploys it from main with `bun run deploy:worker`. The first deploy creates the
+// KV namespace, the D1 database and the R2 bucket, later deploys reuse them, and the migrations
+// in worker/migrations create the tables; see docs/decisions/releases.md.
+{
+  "name": "cloudpanel-addons-site",
+  "main": "worker/main.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "dist/site",
+    "binding": "ASSETS",
+    "run_worker_first": ["/releases/*", "/check", "/stats"]
+  },
+  "routes": [
+    { "pattern": "clp.7he.dev", "custom_domain": true }
+  ],
+  "analytics_engine_datasets": [
+    { "binding": "USAGE", "dataset": "clp_addons_usage" }
+  ],
+  "kv_namespaces": [
+    { "binding": "SECRETS" }
+  ],
+  "d1_databases": [
+    { "binding": "DB", "database_name": "clp-addons-usage", "migrations_dir": "worker/migrations" }
+  ],
+  "r2_buckets": [
+    { "binding": "RELEASES" }
+  ],
+  "triggers": {
+    "crons": ["20 0 * * *", "*/15 * * * *"]
+  }
+}

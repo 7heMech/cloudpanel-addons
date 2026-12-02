@@ -2,7 +2,6 @@
 set -euo pipefail
 
 REPO="7heMech/cloudpanel-addons"
-ARTIFACT="clp-addons-linux-x64"
 CLI_TARGET="/usr/local/bin/clp-addons"
 VERSION="latest"
 SELECTED=""
@@ -41,7 +40,11 @@ done
 
 step "checking dependencies (root, CloudPanel)"
 [[ $EUID -eq 0 ]] || die "run as root"
-[[ $(uname -m) == "x86_64" ]] || die "releases are linux-x64 only"
+case "$(uname -m)" in
+  x86_64)        ARTIFACT="clp-addons-linux-x64" ;;
+  aarch64|arm64) ARTIFACT="clp-addons-linux-arm64" ;;
+  *)             die "unsupported architecture $(uname -m); releases are built for x86_64 and aarch64" ;;
+esac
 for command_name in curl sha256sum systemctl; do
   command -v "$command_name" >/dev/null || die "required command not found: $command_name"
 done
@@ -50,8 +53,11 @@ ok "dependencies available"
 
 IFS=',' read -r -a ADDON_LIST <<< "$SELECTED"
 
-# /releases/latest is the newest release that is not a prerelease. A
+# GitHub first, so its download counts stay whole; clp.7he.dev only when GitHub
+# cannot answer, as from an IPv6-only server, since github.com has no IPv6.
+# "latest" is the newest release that is not a prerelease, on both. A
 # prerelease tag carries a hyphen, so --version refuses one too.
+FALLBACK="https://clp.7he.dev/releases"
 if [[ $VERSION == "latest" ]]; then
   BASE="https://github.com/${REPO}/releases/latest/download"
 else
@@ -66,12 +72,40 @@ trap cleanup EXIT
 # The checksum catches a broken download. Provenance protects updates, which
 # the installed binary verifies; it cannot protect this one, because a
 # substituted binary would come with a substituted install.sh.
+# Returns 1 when the source could not answer (unreachable, 403, 429, 5xx, a bad
+# download), and 2 when it answered with something else, such as a 404.
+fetch_from() {
+  local base=$1 expected
+  # A stalled source gives up after a minute below 1 KB/s.
+  local limits=(--connect-timeout 20 --speed-limit 1024 --speed-time 60)
+  local file rc code quiet
+  for file in SHA256SUMS "$ARTIFACT"; do
+    quiet=(--progress-bar)
+    [[ $file != SHA256SUMS ]] || quiet=(-s)
+    rc=0
+    code=$(curl -fSL "${limits[@]}" "${quiet[@]}" -w '%{http_code}' -o "${TMP}/${file}" "${base}/${file}") || rc=$?
+    (( rc == 0 )) && continue
+    [[ $rc == 22 && $code != 403 && $code != 429 && $code != 5* ]] && return 2
+    return 1
+  done
+  expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
+  [[ -n $expected ]] || { warn "SHA256SUMS does not list ${ARTIFACT}"; return 1; }
+  [[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for ${ARTIFACT}"; return 1; }
+}
+
 step "downloading clp-addons ${VERSION}"
-curl -fsSL -o "${TMP}/SHA256SUMS" "${BASE}/SHA256SUMS" || die "download failed: SHA256SUMS"
-curl -fSL --progress-bar -o "${TMP}/${ARTIFACT}" "${BASE}/${ARTIFACT}" || die "download failed: ${ARTIFACT}"
-expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
-[[ -n $expected ]] || die "SHA256SUMS does not list ${ARTIFACT}"
-[[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || die "checksum mismatch for ${ARTIFACT}"
+status=0
+fetch_from "$BASE" || status=$?
+[[ $status != 2 ]] || die "download failed: GitHub has no release ${VERSION}"
+if (( status )); then
+  warn "GitHub did not answer; downloading from clp.7he.dev"
+  tag=$VERSION
+  if [[ $tag == "latest" ]]; then
+    tag=$(curl -fsS --max-time 20 "${FALLBACK}/latest" || true)
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "neither GitHub nor clp.7he.dev named the latest release"
+  fi
+  fetch_from "${FALLBACK}/${tag}" || die "download failed from GitHub and clp.7he.dev"
+fi
 ok "checksum verified"
 
 install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$CLI_TARGET"

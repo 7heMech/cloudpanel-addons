@@ -10,6 +10,7 @@ export const DNS_ADDON: AddonDefinition = {
   name: "dns",
   title: "DNS",
   description: "Keep each site's Cloudflare DNS to a profile of records, with Mailcow set up for its mail.",
+  docs: "docs/dns.md",
   added: "2.0.0-rc.1",
   changed: [
     { in: "2.2.0-rc.1", note: "Panel hostname: DNS points the name you give CloudPanel's custom domain at this server, and proxies it once CloudPanel has its certificate." },

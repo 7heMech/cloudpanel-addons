@@ -15,6 +15,7 @@ export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
   name: "system-tweaks",
   title: "System Tweaks",
   description: "Server security, automatic updates, panel PHP, remote backup compression, SSH login message.",
+  docs: "docs/system-tweaks.md",
   added: "2.0.0-rc.1",
   changed: [
     { in: "2.2.0-rc.2", note: "Automatic updates default to hourly, with a schedule choice of every hour, every 6 hours, or once a day." },
