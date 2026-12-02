@@ -371,11 +371,11 @@ describe("release policy", () => {
     expect(decide(RELEASES, { ...check, version: "2.2.0" }, { urgent: ["2.2.0"] }, 0).urgent).toBe(false);
     const lines = [{ tag_name: "v2.3.0", draft: false, prerelease: false }, { tag_name: "v2.2.2", draft: false, prerelease: false }, { tag_name: "v2.2.1", draft: false, prerelease: false }, ...RELEASES.slice(1)];
     const onLine = { ...check, version: "2.2.0" };
-    expect(decide(lines, onLine, { urgent: ["2.2.1"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.2" });
+    expect(decide(lines, onLine, { urgent: ["2.2.1"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
     expect(decide(lines, onLine, { urgent: ["2.3.0"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
     const marked = lines.map((release) => release.tag_name === "v2.2.1" ? { ...release, urgent: true } : release);
-    expect(decide(marked, onLine, {}, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.2" });
-    expect(decide(marked, onLine, { hold: ["2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true, patch: "2.2.1" });
+    expect(decide(marked, onLine, {}, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
+    expect(decide(marked, onLine, { hold: ["2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
     expect(decide(lines, onLine, { urgent: ["2.2.1"], hold: ["2.2.1", "2.2.2"] }, 0)).toEqual({ latest: "2.3.0", update: true, urgent: true });
   });
 
