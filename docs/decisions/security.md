@@ -97,11 +97,12 @@ defaults (`git` and `instatic` at `Site Write` for `ROLE_SITE_MANAGER`, and
 parent directory, or invalid JSON or schema fails closed to `Off` for every
 non-administrator. Per-user overrides can raise or lower a user's role default,
 including setting `Off`. Saving a change through `manager:access-save` that
-raises any role default or account grant (including removing a lowering `Off`
-override, adding an override for an account not yet in CloudPanel, or replacing
-a damaged fail-closed file with any non-`Off` grant) requires
-[step-up](#step-up), checked under the access file lock; lowering or revoking
-access stays free without step-up.
+raises any role default or account grant under either delegated role (including
+removing a lowering `Off` override, adding an override above either role
+default, or replacing a damaged fail-closed file with any non-`Off` grant)
+requires [step-up](#step-up), checked under the access file lock without relying
+on a point-in-time role snapshot; lowering or revoking access stays free without
+step-up.
 
 Verbs reachable by delegated non-administrators declare `delegated-read` or
 `delegated-write` in their `verbs.ts` table. For both one-shot and streaming
@@ -118,7 +119,10 @@ addon-specific boundaries: `instatic create` and `instatic delete` (which also
 removes the CloudPanel site) require `ROLE_ADMIN` or `ROLE_SITE_MANAGER`;
 cloning or promoting an Instatic site through Stager also requires Instatic
 `Site Write`; DNS site actions refuse non-CloudPanel sites, DNS-only domains,
-and the panel hostname by name even when a CloudPanel site carries it. One-way
+and the panel hostname by name even when a CloudPanel site carries it; delegated
+site sync skips any record outside the site's own scope (such as apex `{zone}`
+or sibling-site records), and verification TXT mutations fail closed when any
+assigned domain in the same zone cannot be planned. One-way
 delegated streams (`watch-job`) recheck both the live session and the user's
 grant in `access.json` every 15 seconds and stop the worker if access is
 revoked or lowered below the level the stream opened with, so a `Site Write`

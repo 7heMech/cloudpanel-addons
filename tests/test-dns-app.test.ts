@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { handle } from "../addons/dns/app/index";
-import { dnsService } from "../addons/dns/app/service";
+import { dnsService, forgetSiteDetail } from "../addons/dns/app/service";
+import * as gatewayClient from "../lib/gateway-client";
 import { appRequest } from "./app-request";
 
 afterEach(() => mock.restore());
@@ -80,4 +81,31 @@ test("POST /api/panel-host forwards prepareOnly to set-panel-host with mutation 
   const response = await handle(req, "/api/panel-host");
   expect(response.status).toBe(400);
   expect(change).toHaveBeenCalledWith("set-panel-host", { name: "panel.example.com", prepareOnly: true });
+});
+
+test("siteDetail skips caching a read that was invalidated while in flight, while caching normal reads", async () => {
+  forgetSiteDetail();
+  let releaseFirst!: () => void;
+  let calls = 0;
+  const gateway = spyOn(gatewayClient, "callGatewayAction").mockImplementation(async () => {
+    calls++;
+    const tag = calls === 1 ? "stale" : "fresh";
+    if (calls === 1) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+    return { ok: true, data: { domain: "cache.example.com", readyReason: tag } } as never;
+  });
+
+  const inFlight = dnsService.siteDetail("cache.example.com", { viewer: "bob" });
+  // A write finishes while the read is still pending.
+  forgetSiteDetail("cache.example.com");
+  releaseFirst();
+  expect((await inFlight).data?.readyReason).toBe("stale");
+
+  // Because invalidation happened mid-flight, the stale read was not cached.
+  expect((await dnsService.siteDetail("cache.example.com", { viewer: "bob" })).data?.readyReason).toBe("fresh");
+  expect(gateway).toHaveBeenCalledTimes(2);
+
+  // Subsequent read with no intervening invalidation hits the cache.
+  expect((await dnsService.siteDetail("cache.example.com", { viewer: "bob" })).data?.readyReason).toBe("fresh");
+  expect(gateway).toHaveBeenCalledTimes(2);
+  forgetSiteDetail();
 });

@@ -17,7 +17,7 @@ import { getDomain } from "tldts";
 import { ActionFailure, replyToAction, failAction, readJsonRequest } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { nameSlug } from "../../lib/validate";
-import { withFileLock } from "../../lib/file-lock";
+import { tryAcquireFileLockSync, withFileLock } from "../../lib/file-lock";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
 import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
 import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
@@ -1285,6 +1285,40 @@ class Action {
     return out;
   }
 
+  /**
+   * Name filters scoped strictly to `domain`, excluding subdomains owned by
+   * another CloudPanel site (including Redirects stand-ins), DNS-only domains,
+   * and the panel hostname or aliases.
+   */
+  private siteRecordGuard(domain: string, policy: Policy, delegated: boolean): {
+    ownRecordName: (name: string) => boolean;
+    exactSiteName: (name: string) => boolean;
+  } {
+    const lowerDomain = domain.toLowerCase();
+    const identity = readPanelIdentity(this.paths.panelIdentityFile ?? PANEL_IDENTITY_PATH, this.paths.rootUid);
+    const otherOwners = [
+      ...this.panelSites().map((candidate) => candidate.domain),
+      ...this.dnsOnlyDomains(policy),
+      ...(policy.panelHost ? [policy.panelHost] : []),
+      ...(identity?.primary ? [identity.primary] : []),
+      ...(identity?.aliases ?? []),
+    ].map((name) => name.toLowerCase()).filter((name) => name !== lowerDomain && name.endsWith(`.${lowerDomain}`));
+    const ownedByOther = (lower: string) => otherOwners.some((owner) => lower === owner || lower.endsWith(`.${owner}`));
+    return {
+      ownRecordName: (name: string) => {
+        const lower = name.toLowerCase();
+        const own = lower === lowerDomain || lower.endsWith(`.${lowerDomain}`);
+        return own && !(delegated && ownedByOther(lower));
+      },
+      // Without a plan nothing says which names the site's roles own, so a
+      // delegated caller sees only the site's own name and its www.
+      exactSiteName: (name: string) => {
+        const lower = name.toLowerCase();
+        return (lower === lowerDomain || lower === `www.${lowerDomain}`) && !ownedByOther(lower);
+      },
+    };
+  }
+
   private buildSiteDetail(
     site: PanelSite,
     policy: Policy,
@@ -1322,25 +1356,7 @@ class Action {
       readyReason = problems[0] ?? "DNS configuration needs administrator review";
     }
 
-    // Names under this site that belong to someone else: another CloudPanel
-    // site (Redirects' stand-ins included), a DNS-only domain, or the panel.
-    const otherOwners = [
-      ...this.panelSites().map((candidate) => candidate.domain),
-      ...this.dnsOnlyDomains(policy),
-      ...(policy.panelHost ? [policy.panelHost] : []),
-    ].map((name) => name.toLowerCase()).filter((name) => name !== domain && name.endsWith(`.${domain}`));
-    const ownedByOther = (lower: string) => otherOwners.some((owner) => lower === owner || lower.endsWith(`.${owner}`));
-    const ownRecordName = (name: string) => {
-      const lower = name.toLowerCase();
-      const own = lower === domain || lower === `www.${domain}` || lower === `*.${domain}` || lower.endsWith(`.${domain}`);
-      return own && !(delegated && ownedByOther(lower));
-    };
-    // Without a plan nothing says which names the site's roles own, so a
-    // delegated caller sees only the site's own name and its www.
-    const exactSiteName = (name: string) => {
-      const lower = name.toLowerCase();
-      return (lower === domain || lower === `www.${domain}`) && !ownedByOther(lower);
-    };
+    const { ownRecordName, exactSiteName } = this.siteRecordGuard(domain, policy, delegated);
 
     const records: SiteDnsRecordRow[] = [];
     const diff = run?.diffFor(domain);
@@ -1523,14 +1539,22 @@ class Action {
       const run = this.run(policy);
       await run.discover(false);
       await run.load([domain]);
-      await run.enforce([domain]);
+      let skippedOutside = 0;
+      const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
+      await run.enforce([domain], allowRecordName ? {
+        allowRecordName,
+        onSkippedRecord: () => { skippedOutside++; },
+      } : undefined);
+      if (skippedOutside > 0 && run.log.length === 0) {
+        failAction("Pending DNS changes affect records outside this site; ask an administrator to sync DNS");
+      }
       const plans = run.planAll([domain], true);
       await this.record(run, plans, [domain]);
       await run.loadSiteZone(domain);
       const plan = plans.find((candidate) => candidate.domain === domain);
       const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
       const notice = run.log.length
-        ? `Synced DNS for ${domain} (${run.log.length} ${run.log.length === 1 ? "change" : "changes"}).`
+        ? `Synced DNS for ${domain} (${run.log.length} ${run.log.length === 1 ? "change" : "changes"}).${skippedOutside > 0 ? " Pending changes outside this site require an administrator." : ""}`
         : `DNS for ${domain} is already in sync.`;
       return { detail, notice };
     });
@@ -1623,9 +1647,16 @@ class Action {
     await run.load([...new Set([domain, ...inZone])]);
     await run.loadSiteZone(domain);
     const plans = run.planAll([domain], true);
-    const assigned = policy.assignments[domain];
-    if ((assigned?.http || assigned?.mail) && !run.diffFor(domain)) {
-      failAction("This site's DNS roles could not be checked; ask an administrator to review DNS settings");
+    for (const candidate of new Set([domain, ...inZone])) {
+      const candidateAssigned = policy.assignments[candidate];
+      if (!candidateAssigned?.http && !candidateAssigned?.mail) continue;
+      const candidateZone = run.zoneNameOf(candidate);
+      if (zone && candidateZone !== null && candidateZone !== zone) continue;
+      if (!run.diffFor(candidate)) {
+        failAction(candidate === domain
+          ? "This site's DNS roles could not be checked; ask an administrator to review DNS settings"
+          : "DNS roles in this zone could not be checked; ask an administrator to review DNS settings");
+      }
     }
     return { run, plan: plans.find((candidate) => candidate.domain === domain) };
   }
@@ -1667,6 +1698,7 @@ class Action {
     await retryCertificates(
       requests, plans, () => this.sites(true), this.options.issue ?? clpctlIssue(this.paths.clpctl), this.now,
       () => this.files.saveSsl(requests),
+      (domain) => tryAcquireFileLockSync(sslLockPath(this.paths.lockFile, domain)),
     );
     this.files.saveSsl(requests);
   }
@@ -2625,16 +2657,22 @@ function underDnsLock<T>(action: Action, paths: DnsPaths, wait: number, work: ()
   });
 }
 
+/** Per-site SSL lock path shared between manual and automatic Let's Encrypt retries. */
+export function sslLockPath(lockFile: string, domain: string): string {
+  return `${lockFile}.ssl-${createHash("sha256").update(domain).digest("hex").slice(0, 16)}`;
+}
+
 /**
  * A manual Let's Encrypt retry. CloudPanel's CLI may take minutes, so the DNS
  * lock is held only to check and record the attempt and then to record its
- * outcome; a lock of the site's own keeps two retries of one site apart.
+ * outcome; a lock of the site's own keeps manual and automatic retries of one
+ * site apart.
  */
 async function retrySiteSsl(action: Action, paths: DnsPaths, provision: SiteVerbArguments): Promise<unknown> {
   const { domain, asUser } = provision;
   const delegated = Boolean(asUser);
   action.cause = asUser ? `delegated:${asUser}` : "Retry SSL";
-  const sslLock = `${paths.lockFile}.ssl-${createHash("sha256").update(domain).digest("hex").slice(0, 16)}`;
+  const sslLock = sslLockPath(paths.lockFile, domain);
   return withFileLock(sslLock, 1, `Let's Encrypt is already being retried for ${domain}`, async () => {
     const retry = await underDnsLock(action, paths, 30, () => action.prepareSslRetry(domain, delegated));
     let issued = false;

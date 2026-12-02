@@ -915,9 +915,15 @@ export class DnsRun {
 
   /**
    * Makes the given sites and DNS-only domains match once DNS is Automatic.
-   * Those with problems are left alone.
+   * Those with problems are left alone. When `allowRecordName` is provided,
+   * record operations targeting any name it rejects are skipped before calling
+   * the provider (used by delegated site sync so a role cannot touch apex or
+   * sibling records outside the site).
    */
-  async enforce(domains: string[]): Promise<void> {
+  async enforce(
+    domains: string[],
+    options: { allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
+  ): Promise<void> {
     const scope = new Set(domains);
     const ready = () => this.planAll(domains)
       .filter((plan) => plan.mode === "enforce" && !plan.problems.length && scope.has(plan.domain));
@@ -945,7 +951,15 @@ export class DnsRun {
           const fresh = this.planSite(entry);
           if (fresh.problems.length) continue;
           const diff = this.diffs.get(plan.domain)!;
-          const ops = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const scoped = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const ops = options.allowRecordName
+            ? scoped.filter((op) => {
+                const allowed = options.allowRecordName!(op.record.name)
+                  && (!op.current || options.allowRecordName!(op.current.name));
+                if (!allowed) options.onSkippedRecord?.(op);
+                return allowed;
+              })
+            : scoped;
           await this.applyRecords(state, ops, plan.domain, diff);
         } catch (error) {
           this.fail(plan.domain, error);

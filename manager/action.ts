@@ -658,7 +658,7 @@ export async function runManagerAction(
         writeAccessPolicy(nextPolicy, {
           ...options.access,
           beforeWrite: (before) => {
-            if (!policyWidensAccess(before, nextPolicy, panel.userRoles)) return;
+            if (!policyWidensAccess(before, nextPolicy)) return;
             const held = stepUpHeld(options.stepUp?.env ?? process.env, ACCESS_STEP_UP_WORDING.prompt);
             if (held) throw held;
           },

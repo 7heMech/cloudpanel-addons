@@ -192,50 +192,57 @@ describe("lib/delegated-access policy store", () => {
     expect(readBack.policy).toEqual(policy);
   });
 
-  test("policyWidensAccess catches raised defaults, overrides, removed Off overrides, unknown accounts, and damaged files", () => {
-    const userRoles = new Map([["admin", "ROLE_ADMIN"], ["claire", "ROLE_SITE_MANAGER"], ["bob", "ROLE_USER"], ["dave", "ROLE_USER"]]);
+  test("policyWidensAccess catches raised defaults, overrides, removed Off overrides, role-shift bypasses, unknown accounts, and damaged files", () => {
     const base = defaultAccessPolicy();
     const state = { policy: base, damaged: false };
 
     // Unchanged or lowering grants never require step-up.
-    expect(policyWidensAccess(state, base, userRoles)).toBe(false);
+    expect(policyWidensAccess(state, base)).toBe(false);
     expect(policyWidensAccess(state, {
       ...base,
       roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, git: "read", instatic: "off" } },
-    }, userRoles)).toBe(false);
-    expect(policyWidensAccess(state, { ...base, users: { claire: { git: "off" } } }, userRoles)).toBe(false);
+    })).toBe(false);
+    expect(policyWidensAccess(state, { ...base, users: { claire: { git: "off" } } })).toBe(false);
 
     // Raising any role default widens access.
     expect(policyWidensAccess(state, {
       ...base,
       roles: { ...base.roles, ROLE_USER: { ...base.roles.ROLE_USER, dns: "read" } },
-    }, userRoles)).toBe(true);
+    })).toBe(true);
     expect(policyWidensAccess(state, {
       ...base,
       roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, stager: "read" } },
-    }, userRoles)).toBe(true);
+    })).toBe(true);
 
     // Raising an active or inactive user override widens access.
-    expect(policyWidensAccess(state, { ...base, users: { bob: { dns: "read" } } }, userRoles)).toBe(true);
-    expect(policyWidensAccess(state, { ...base, users: { dave: { git: "write" } } }, userRoles)).toBe(true);
+    expect(policyWidensAccess(state, { ...base, users: { bob: { dns: "read" } } })).toBe(true);
+    expect(policyWidensAccess(state, { ...base, users: { dave: { git: "write" } } })).toBe(true);
 
     // Removing a lowering Off override exposes the higher role default and widens access.
     const loweredClaire = { policy: { ...base, users: { claire: { git: "off" as const } } }, damaged: false };
-    expect(policyWidensAccess(loweredClaire, base, userRoles)).toBe(true);
+    expect(policyWidensAccess(loweredClaire, base)).toBe(true);
     // Lowering the role default to off while dropping the off override does not widen access.
     expect(policyWidensAccess(loweredClaire, {
       ...base,
       roles: { ...base.roles, ROLE_SITE_MANAGER: { ...base.roles.ROLE_SITE_MANAGER, git: "off" } },
       users: {},
-    }, userRoles)).toBe(false);
+    })).toBe(false);
+
+    // Removing an Off override widens whenever either delegated role has a higher default, so concurrent role edits cannot skip step-up.
+    const asymmetric: AccessPolicy = {
+      ...base,
+      roles: { ...base.roles, ROLE_USER: { ...base.roles.ROLE_USER, dns: "write" } },
+      users: { bob: { dns: "off" } },
+    };
+    expect(policyWidensAccess({ policy: asymmetric, damaged: false }, { ...asymmetric, users: {} })).toBe(true);
 
     // Pre-staging an override for a username not yet in CloudPanel widens access.
-    expect(policyWidensAccess(state, { ...base, users: { futureuser: { dns: "write" } } }, userRoles)).toBe(true);
+    expect(policyWidensAccess(state, { ...base, users: { futureuser: { dns: "write" } } })).toBe(true);
 
     // A damaged policy fails closed to off: replacing it with all-off stays free, any non-off grant widens.
     const damaged = { policy: allOffAccessPolicy(), damaged: true, error: "bad JSON" };
-    expect(policyWidensAccess(damaged, allOffAccessPolicy(), userRoles)).toBe(false);
-    expect(policyWidensAccess(damaged, base, userRoles)).toBe(true);
+    expect(policyWidensAccess(damaged, allOffAccessPolicy())).toBe(false);
+    expect(policyWidensAccess(damaged, base)).toBe(true);
   });
 });
 

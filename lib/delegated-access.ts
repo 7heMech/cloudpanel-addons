@@ -424,15 +424,16 @@ const ACCESS_LEVEL_RANK: Record<AccessLevel, number> = { off: 0, read: 1, write:
 
 /**
  * Whether saving `next` over `before` raises any role default or any account's
- * effective grant (including removing a lowering override, pre-staging an
- * override for an account not yet in CloudPanel, or replacing a damaged
- * fail-closed policy with any non-Off grant). Lowering or revoking grants
- * returns false so revocation never blocks on step-up.
+ * effective grant under any delegated role (including removing a lowering
+ * override, adding an override that exceeds either role default, or replacing
+ * a damaged fail-closed policy with any non-Off grant). Checking every user
+ * override against both delegated roles avoids relying on a point-in-time role
+ * snapshot when CloudPanel role edits run concurrently. Lowering or revoking
+ * grants returns false so emergency revocation never blocks on step-up.
  */
 export function policyWidensAccess(
   before: AccessPolicyState,
   next: AccessPolicy,
-  userRoles?: ReadonlyMap<string, string>,
 ): boolean {
   const after: AccessPolicyState = { policy: next, damaged: false };
 
@@ -448,16 +449,10 @@ export function policyWidensAccess(
   const allUsers = new Set<string>([
     ...Object.keys(before.policy.users),
     ...Object.keys(next.users),
-    ...(userRoles ? userRoles.keys() : []),
   ]);
 
   for (const userName of allUsers) {
-    const knownRole = userRoles?.get(userName);
-    if (knownRole === "ROLE_ADMIN") continue;
-    const rolesToCheck: readonly DelegatedRole[] = knownRole && isDelegatedRole(knownRole)
-      ? [knownRole]
-      : DELEGATED_ROLES;
-    for (const role of rolesToCheck) {
+    for (const role of DELEGATED_ROLES) {
       for (const addon of DELEGATABLE_ADDONS) {
         const prevLevel = effectiveAddonAccess(before, role, userName, addon).level;
         const nextLevel = effectiveAddonAccess(after, role, userName, addon).level;

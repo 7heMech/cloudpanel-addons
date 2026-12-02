@@ -2932,10 +2932,22 @@ const server = Bun.serve({
       }, job.kind === "update" ? "failed" : "done");
     }
     if (path === "/addons/git/api/view") {
+      const source = req.headers.get("referer");
+      let sourceUrl = url;
+      if (source) {
+        try { sourceUrl = new URL(source); } catch {}
+      }
       const selected = url.searchParams.get("domain");
-      const all = gitPreviewSites(url);
+      const all = gitPreviewSites(sourceUrl);
       const site = all.find((site) => site.domain === selected);
-      return Response.json({ ok: true, html: site ? gitSiteView(site, gitPreviewLog(site)) : gitFleetView(all.filter((site) => site.configured)) });
+      const canWrite = (url.searchParams.get("access") ?? sourceUrl.searchParams.get("access")) !== "read";
+      const viewSite = site && !canWrite && site.config?.webhook
+        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } }
+        : site;
+      return Response.json({
+        ok: true,
+        html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((site) => site.configured)),
+      });
     }
     // The job the Git pages watch, so ?state=running can be reviewed as a live
     // view rather than as a stream that never answers.

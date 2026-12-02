@@ -11,6 +11,7 @@ const SLOW = new Set<WebVerb<"dns">>(["check", "confirm", "save-connection", "re
 const DETAIL_TTL = 60_000;
 const DETAIL_MAX = 200;
 const detailCache = new Map<string, { at: number; result: ActionResult<SiteDnsDetail> }>();
+let detailGeneration = 0;
 
 export interface SiteDetailOptions {
   previewUser?: string;
@@ -26,6 +27,7 @@ function detailKey(domain: string, options: SiteDetailOptions): string {
 
 /** Forgets cached site reads for `domain`, or for every site after a fleet change. */
 export function forgetSiteDetail(domain?: string): void {
+  detailGeneration++;
   if (!domain) {
     detailCache.clear();
     return;
@@ -41,6 +43,7 @@ async function siteDetail(domain: string, options: SiteDetailOptions = {}): Prom
   const useCache = !options.cached && !options.previewUser;
   const key = detailKey(domain, options);
   const now = Date.now();
+  const generation = detailGeneration;
   if (useCache) {
     const hit = detailCache.get(key);
     if (hit && now - hit.at < DETAIL_TTL) return hit.result;
@@ -54,7 +57,7 @@ async function siteDetail(domain: string, options: SiteDetailOptions = {}): Prom
     ],
     undefined, { timeout: 60_000 },
   );
-  if (!result.ok || !useCache) return result;
+  if (!result.ok || !useCache || generation !== detailGeneration) return result;
   for (const [cachedKey, entry] of detailCache) {
     if (now - entry.at >= DETAIL_TTL) detailCache.delete(cachedKey);
   }

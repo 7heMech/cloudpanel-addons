@@ -6,7 +6,8 @@ import { join } from "node:path";
 import {
   MAX_VERIFICATION_TXT_RECORDS, isSafeVerificationTxtRecord, parseVerificationTxtInput,
 } from "../addons/dns/verification-txt";
-import { executeDnsAction, type SiteDnsDetail } from "../addons/dns/action";
+import { executeDnsAction, sslLockPath, type SiteDnsDetail } from "../addons/dns/action";
+import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
 import { readState, writeState } from "../lib/root-state";
 import { seededPolicy } from "../addons/dns/presets";
@@ -501,6 +502,93 @@ describe("delegated DNS review regressions", () => {
       { ...f.options, input: JSON.stringify({ id: sharedId }) },
     )).rejects.toThrow(/cannot be deleted as a verification TXT record/);
     expect(f.records.some((record) => record.id === sharedId)).toBe(true);
+  });
+
+  test("delegated site-sync never creates, updates, or deletes records outside the requested site", async () => {
+    const f = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
+      const google = policy.profiles.find((profile) => profile.id === "google")!;
+      google.records.push({ proxied: false, ttl: 1, priority: null, apexOnly: false, type: "TXT", name: "{zone}", content: "zone-shared=v2" });
+    });
+    grantWrite(f);
+    const apexTxtId = "a".repeat(32);
+    f.records.push({ id: apexTxtId, type: "TXT", name: "example.com", content: "zone-shared=v1", ttl: 300 });
+
+    // Delegated sync updates alpha.example.com's own records, leaves example.com untouched, and reports the skipped apex change.
+    const synced = await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=bob"], f.options) as { notice: string };
+    expect(synced.notice).toContain("Pending changes outside this site require an administrator");
+    expect(f.records.some((record) => record.name === "alpha.example.com" && record.type === "A")).toBe(true);
+    expect(f.records.find((record) => record.id === apexTxtId)?.content).toBe("zone-shared=v1");
+    expect(f.records.some((record) => record.name === "example.com" && record.content === "zone-shared=v2")).toBe(false);
+
+    // Once only the outside-site record remains pending, delegated sync refuses rather than reporting in sync.
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=bob"], f.options))
+      .rejects.toThrow(/records outside this site/);
+    expect(f.records.some((record) => record.name === "example.com" && record.content === "zone-shared=v2")).toBe(false);
+
+    // An administrator can still sync the site including the zone-level record.
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], f.options);
+    expect(f.records.some((record) => record.name === "example.com" && record.content === "zone-shared=v2")).toBe(true);
+  });
+
+  test("verification TXT mutations fail closed when a sibling role in the same zone cannot be planned, ignoring unrelated zones", async () => {
+    const sameZone = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO user_sites VALUES (3, 12)");
+      const google = policy.profiles.find((profile) => profile.id === "google")!;
+      google.records.push({ ...google.records[1]!, name: "{zone}", content: "{mailcow.host}" });
+    });
+    grantWrite(sameZone);
+    const apexVerifyId = "b".repeat(32);
+    sameZone.records.push({ id: apexVerifyId, type: "TXT", name: "example.com", content: "google-site-verification=apex", ttl: 300 });
+    await expect(executeDnsAction(
+      ["site-txt-delete", "--domain=example.com", "--as-user=bob"],
+      { ...sameZone.options, input: JSON.stringify({ id: apexVerifyId }) },
+    )).rejects.toThrow(/DNS roles in this zone could not be checked/);
+    expect(sameZone.records.some((record) => record.id === apexVerifyId)).toBe(true);
+
+    // An unplannable site in an unrelated zone does not block example.com.
+    const otherZone = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (15, 'broken.other.org', 'php', 'other', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO user_sites VALUES (3, 12)");
+      policy.profiles.push({
+        ...policy.profiles.find((profile) => profile.id === "dmarc")!,
+        id: "broken-mail", name: "Broken Mail",
+        records: [{ proxied: false, ttl: 1, priority: null, apexOnly: false, type: "TXT", name: "{domain}", content: "{mailcow.host}" }],
+      } as never);
+      policy.assignments["broken.other.org"] = { http: null, mail: "broken-mail" };
+    });
+    grantWrite(otherZone);
+    const added = await executeDnsAction(
+      ["site-txt-add", "--domain=example.com", "--as-user=bob"],
+      { ...otherZone.options, input: JSON.stringify({ name: "_verify", content: "verify=ok" }) },
+    ) as { detail: SiteDnsDetail };
+    expect(added.detail.verificationTxt.some((entry) => entry.name === "_verify.example.com")).toBe(true);
+  });
+
+  test("automatic SSL retries skip a site while its per-site SSL lock is held by a manual retry", async () => {
+    const f = dnsFixture();
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options);
+    // Seed a due, unfinished automatic SSL request for alpha.example.com (siteId=10).
+    writeState(join(f.stateDir, "ssl.json"), {
+      "alpha.example.com": {
+        siteId: 10, requestedAt: Date.now() - 60_000, attempts: 0, nextAttemptAt: 0,
+        state: "Waiting for DNS", done: false,
+      },
+    }, uid());
+
+    const lockPath = sslLockPath(f.options.paths.lockFile, "alpha.example.com");
+    await withFileLock(lockPath, 1, "held", async () => {
+      await executeDnsAction(["reconcile"], f.options);
+    });
+    expect(f.issued).toEqual([]);
+    const afterLocked = readState<Record<string, { attempts: number; done: boolean }>>(join(f.stateDir, "ssl.json"), uid(), () => ({}));
+    expect(afterLocked["alpha.example.com"]).toMatchObject({ attempts: 0, done: false });
+
+    // Once released, reconcile issues normally.
+    await executeDnsAction(["reconcile"], f.options);
+    expect(f.issued).toEqual(["alpha.example.com"]);
   });
 
   test("a manual Let's Encrypt retry waits five minutes and never arms the automatic retries", async () => {
