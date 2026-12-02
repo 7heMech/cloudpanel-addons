@@ -853,13 +853,27 @@ function serversChart(days: Stats["days"]): string {
   <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
 }
 
-function installScriptChart(days: Stats["installScript"]): string {
-  const recent = days.slice(-90);
-  if (!recent.length) return `<p class="muted">No install.sh visits counted yet.</p>`;
+const CHART_DAYS = 90;
+
+function installScriptChart(days: Stats["installScript"], today: string): string {
+  const earliest = dayOffset(today, -(CHART_DAYS - 1));
+  const byDay = new Map<string, { visits: number; unique: number }>();
+  let first = "";
+  for (const entry of days) {
+    if (entry.day < earliest || entry.day > today) continue;
+    byDay.set(entry.day, { visits: entry.visits, unique: entry.unique });
+    if (!first || entry.day < first) first = entry.day;
+  }
+  if (!first) return `<p class="muted">No install.sh visits counted yet.</p>`;
+  const recent: { day: string; visits: number; unique: number }[] = [];
+  for (let day = first; day <= today && recent.length < CHART_DAYS; day = dayOffset(day, 1)) {
+    const entry = byDay.get(day);
+    recent.push({ day, visits: entry?.visits ?? 0, unique: entry?.unique ?? 0 });
+  }
   const max = Math.max(...recent.map((day) => day.visits), 1);
   const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
   const bars = recent.map((day, i) => {
-    const height = Math.max(1, (day.visits / max) * (h - 20));
+    const height = day.visits ? Math.max(1, (day.visits / max) * (h - 20)) : 0;
     return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.visits} visits (${day.unique} unique)</title></rect>`;
   }).join("");
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="install.sh visits per day, last ${recent.length} days, peak ${max}">${bars}</svg>
@@ -936,11 +950,13 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
 
 export function statsHtml(stats: Stats): string {
   const yesterday = dayOffset(stats.today, -1);
-  const windowStart = dayOffset(stats.today, -STATS_DAYS);
+  const windowStart = dayOffset(stats.today, -(STATS_DAYS - 1));
   const today = stats.days.find((entry) => entry.day === stats.today);
   const finished = stats.days.find((entry) => entry.day === yesterday);
   const installsToday = stats.installScript.find((entry) => entry.day === stats.today)?.visits ?? 0;
-  const installsWindow = stats.installScript.filter((entry) => entry.day >= windowStart).reduce((sum, entry) => sum + entry.visits, 0);
+  const installsWindow = stats.installScript
+    .filter((entry) => entry.day >= windowStart && entry.day <= stats.today)
+    .reduce((sum, entry) => sum + entry.visits, 0);
   const total = (rows: { servers: number }[]) => rows.reduce((sum, row) => sum + row.servers, 0) || 1;
   const split = (title: string, rows: { key: string; servers: number }[]) =>
     shareTable(title, [title, "Servers", ""], rows.map((row) => ({ label: row.key, share: row.servers / total(rows), cells: [String(row.servers)] })));
@@ -968,7 +984,7 @@ ${stats.errors.map((error) => `<p class="error">${esc(error)}</p>`).join("")}
 <div class="tile"><b>${today?.servers ?? 0}</b><span class="muted">servers so far today</span></div>
 <div class="tile"><b>${installsWindow}</b><span class="muted">install.sh visits, ${STATS_DAYS} days (${installsToday} today)</span></div></div>
 <section><h2>Servers per day</h2>${serversChart(stats.days)}</section>
-<section><h2>install.sh visits per day</h2>${installScriptChart(stats.installScript)}</section>
+<section><h2>install.sh visits per day</h2>${installScriptChart(stats.installScript, stats.today)}</section>
 <div class="grid">${split("Version", stats.split.version)}${split("Channel", stats.split.channel)}</div>
 ${split("Architecture", stats.split.arch)}
 <div class="grid">${shareTable("Addons enabled", ["Addon", "Share", ""], stats.addons.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share)] })))}
@@ -1042,6 +1058,16 @@ async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Respo
 
 const INSTALL_SCRIPT_GITHUB_URL = `https://github.com/${REPO}/releases/latest/download/install.sh`;
 const INSTALL_SCRIPT_REDIRECT_PREFIX = `https://github.com/${REPO}/releases/download/`;
+const INSTALL_PING_MEMO_LIMIT = 10_000;
+let installPingMemo: { day: string; hashes: Set<string> } = { day: "", hashes: new Set() };
+
+/** At most one background GitHub ping per daily hash per isolate, bounded to avoid amplification. */
+function shouldPingGithub(day: string, hash: string): boolean {
+  if (installPingMemo.day !== day) installPingMemo = { day, hashes: new Set() };
+  if (installPingMemo.hashes.has(hash) || installPingMemo.hashes.size >= INSTALL_PING_MEMO_LIMIT) return false;
+  installPingMemo.hashes.add(hash);
+  return true;
+}
 
 /** Best-effort background hit so GitHub's release download counter tracks /install.sh visits. */
 async function pingGithubInstallScript(deps: Deps): Promise<void> {
@@ -1065,15 +1091,14 @@ async function installScript(request: Request, env: Env, ctx: Context, deps: Dep
       dailyHash(env, address, day)
         .then((hash) => {
           env.USAGE.writeDataPoint({ indexes: [hash], blobs: ["", "", "", INSTALL_SCRIPT_EVENT], doubles: [1] });
+          if (!shouldPingGithub(day, hash)) return;
+          return pingGithubInstallScript(deps).catch((error) => {
+            console.error("install.sh: github ping", error);
+          });
         })
         .catch((error) => {
           console.error("install.sh: analytics", error);
         }),
-    );
-    ctx.waitUntil(
-      pingGithubInstallScript(deps).catch((error) => {
-        console.error("install.sh: github ping", error);
-      }),
     );
   }
   return res;

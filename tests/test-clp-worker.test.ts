@@ -548,6 +548,24 @@ describe("statistics", () => {
     const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
     expect(quiet).toContain("<b>4</b><span class=\"muted\">servers, 2026-11-27</span>");
     expect(quiet).toContain("<b>0</b><span class=\"muted\">servers so far today</span>");
+
+    // 30-day tile counts exactly 30 calendar dates (Oct 30..Nov 28, excluding Oct 29), and the chart fills gaps within 90 days.
+    const bounded = statsHtml({
+      ...stats,
+      today: "2026-11-28",
+      installScript: [
+        { day: "2026-08-01", visits: 99, unique: 50 },
+        { day: "2026-10-29", visits: 10, unique: 5 },
+        { day: "2026-10-30", visits: 4, unique: 3 },
+        { day: "2026-11-26", visits: 2, unique: 2 },
+        { day: "2026-11-28", visits: 3, unique: 2 },
+      ],
+    });
+    expect(bounded).toContain("<b>9</b><span class=\"muted\">install.sh visits, 30 days (3 today)</span>");
+    expect(bounded).not.toContain("2026-08-01");
+    expect(bounded).toContain("2026-10-29: 10 visits (5 unique)");
+    expect(bounded).toContain("2026-11-27: 0 visits (0 unique)");
+    expect(bounded).toContain('aria-label="install.sh visits per day, last 31 days, peak 10"');
   });
 
   test("the release policy is shown on /stats and saved only by a POST with Access, an email and this site's Origin", async () => {
@@ -695,6 +713,12 @@ describe("statistics", () => {
     const headRes = await t.call("/install.sh", { method: "HEAD", ip: "203.0.113.10" });
     expect(headRes.status).toBe(200);
     expect(t.points).toHaveLength(1);
+    expect(t.calls).toHaveLength(2);
+
+    // Repeat GET from the same IP on the same day still counts in Analytics Engine but skips a duplicate GitHub ping.
+    const repeatRes = await t.call("/install.sh", { ip: "203.0.113.10" });
+    expect(repeatRes.status).toBe(200);
+    expect(t.points).toHaveLength(2);
     expect(t.calls).toHaveLength(2);
 
     // A GitHub outage or unexpected redirect never breaks /install.sh or Analytics Engine counting.
