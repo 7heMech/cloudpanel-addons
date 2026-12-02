@@ -126,7 +126,11 @@ runs, whether to update, sending its version, release channel and architecture.
 Only blocking that host stops it; the check then falls back to GitHub. The
 Worker counts servers with a hash of the address under a random key that changes
 every UTC day and is deleted after two days; it keeps no address and no stable
-hash. Sharing addon usage is off until root turns it on, and then adds a random
+hash. Fetching `clp.7he.dev/install.sh` is counted the same way under the daily
+key, and the Worker also pings the release's `install.sh` URL on GitHub in the
+background (at most once per daily hash per Worker isolate) so GitHub's download
+count includes it without sending GitHub anything about the visitor. Sharing
+addon usage is off until root turns it on, and then adds a random
 ID, the enabled addons, the CloudPanel version and how often each addon action
 ran. Cloudflare adds the country and network operator. No domains, site names,
 user names or addresses are sent, nothing is shared with third parties, and
