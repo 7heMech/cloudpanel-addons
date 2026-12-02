@@ -74,9 +74,18 @@ export interface Allowlist {
 
 export interface Deps {
   cache: Cache;
-  fetch: typeof fetch;
+  fetch: (input: string, init?: RequestInit) => Promise<Response>;
   allowlist: Allowlist;
   now?: () => Date;
+}
+
+/** Workers runtime dependencies; `fetch` is wrapped so `deps.fetch(...)` does not pass `deps` as `this`. */
+export function runtimeDeps(allowlist: Allowlist): Deps {
+  return {
+    cache: (globalThis as unknown as { caches: { default: Cache } }).caches.default,
+    fetch: (input, init) => globalThis.fetch(input, init),
+    allowlist,
+  };
 }
 
 export const REPO = "7heMech/cloudpanel-addons";
