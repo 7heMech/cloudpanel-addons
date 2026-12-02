@@ -588,8 +588,20 @@ describe("statistics", () => {
     expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
   });
 
-  test("GET /install.sh serves the static asset and counts visits with the daily hash, ignoring HEAD", async () => {
-    const t = setup({ now: "2026-11-28T10:00:00Z" });
+  test("GET /install.sh serves the static asset, counts visits with the daily hash, and pings GitHub in the background", async () => {
+    const t = setup({
+      now: "2026-11-28T10:00:00Z",
+      env: { GITHUB_TOKEN: "gh-secret" },
+      upstream: (url) => {
+        if (url === "https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh") {
+          return new Response(null, { status: 302, headers: { Location: "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh" } });
+        }
+        if (url === "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh") {
+          return new Response(null, { status: 302, headers: { Location: "https://release-assets.githubusercontent.com/signed-blob" } });
+        }
+        return Response.json(RELEASES);
+      },
+    });
     const getRes = await t.call("/install.sh", { ip: "203.0.113.10" });
     expect(getRes.status).toBe(200);
     expect(await getRes.text()).toBe("page");
@@ -598,10 +610,29 @@ describe("statistics", () => {
     expect(t.points[0]!.doubles).toEqual([1]);
     expect(t.points[0]!.indexes?.[0]).toMatch(/^[0-9a-f]{32}$/);
     expect(t.points[0]!.indexes?.[0]).not.toContain("203.0.113.10");
+    expect(t.calls.map((c) => c.url)).toEqual([
+      "https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh",
+      "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh",
+    ]);
+    for (const call of t.calls) {
+      expect(call.init?.redirect).toBe("manual");
+      expect((call.init?.headers as Record<string, string>)?.Authorization).toBeUndefined();
+    }
 
     const headRes = await t.call("/install.sh", { method: "HEAD", ip: "203.0.113.10" });
     expect(headRes.status).toBe(200);
     expect(t.points).toHaveLength(1);
+    expect(t.calls).toHaveLength(2);
+
+    // A GitHub outage or unexpected redirect never breaks /install.sh or Analytics Engine counting.
+    const down = setup({
+      now: "2026-11-28T10:00:00Z",
+      upstream: () => { throw new Error("GitHub unreachable"); },
+    });
+    const downRes = await down.call("/install.sh", { ip: "203.0.113.11" });
+    expect(downRes.status).toBe(200);
+    expect(await downRes.text()).toBe("page");
+    expect(down.points).toHaveLength(1);
   });
 });
 
