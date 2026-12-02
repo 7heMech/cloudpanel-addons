@@ -23,9 +23,9 @@ runs:
     - name: Download and verify Bun
       shell: bash
       env:
-        BUN_VERSION: 1.4.5-canary.20261201.1
-        BUN_INTEGRITY_X64: sha512-8YoemC1RbiaS8xC1omZbwy3j9xFNUSqrNrKPtTm004bSg28fckZKO6y3ggNNCQH1d44svL0htEzo81dM0KLAaw==
-        BUN_INTEGRITY_ARM64: sha512-pCi3A0qQ82vIl+F5Tor0m2lljvWKVj9/QnPLfwGjUrGiMRCJzGJ6tPpNO6J4EJXzk8JoJqGGdV7quYhrbttbjA==
+        BUN_VERSION: 1.4.5-canary.20261202.1
+        BUN_INTEGRITY_X64: sha512-XzXrnTLW4j43nbKv5bAn9Wyq1lHl0yPV1filPvPotPJtAqb3WbGLw5VMH/af+Z1SFLwEbtTd/tmVC0CsKNe8eg==
+        BUN_INTEGRITY_ARM64: sha512-VVypKrvPqBzg/kZsOH0MF0dgdbrUPmtZCWQ6ep6piCrg4ZBdNm+RV8TfRWZvmiHNWd96E4DGR4i3bydS0TA7jA==
       run: |
         set -euo pipefail
         pinned="$(jq -r .packageManager package.json)"
