@@ -12,8 +12,12 @@ Unofficial, not affiliated with or endorsed by CloudPanel.
 Log in to your server as **root** and run:
 
 ```bash
-curl -fsSL https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh | bash
+curl -fsSL https://clp.7he.dev/install.sh | bash
 ```
+
+To inspect the script first, download it with
+`curl -fsSLO https://clp.7he.dev/install.sh`, review it, and run
+`bash install.sh` as root.
 
 Checks the download's SHA-256 checksum; updates also check build provenance.
 Requires an x86-64 CloudPanel host with AVX2 (Intel 2013+, AMD 2015+). On a VM,
