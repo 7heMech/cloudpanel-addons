@@ -174,13 +174,7 @@ export function updatePage(
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const live = liveManagerJob(options.job ?? null);
-  const development = currentVersion === DEV_VERSION;
-  const status = update ? "Update available" : info ? "Up to date" : development ? "Development build" : "Unable to check";
-  const message = update
-    ? "Install the latest release of CloudPanel Addons. The Addons manager will restart briefly during the update."
-    : info ? "No newer release is available for this installation."
-    : development ? "Update checks are disabled for development builds."
-    : "We could not check for a new release. Try again later or view the changelog on GitHub.";
+  const status = update ? "Update available" : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
   ${managerJobFailure(options.job ?? null)}
@@ -191,13 +185,13 @@ export function updatePage(
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
-    <p>${message}</p>
+    ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
     <div class="actions update-actions">
       <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
       ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
     </div>
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
-    ${live && live.kind !== "update" ? '<p class="hint">Another addon operation is in progress; the update can start once it finishes.</p>' : ""}
+    ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
 </div>`;
   return managerPage("Update CloudPanel Addons", content, update, options);
