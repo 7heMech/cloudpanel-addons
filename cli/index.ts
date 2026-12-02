@@ -37,7 +37,7 @@ const MANAGER_OPS: ManagerOps = {
   enable: applyEnable,
   disable: applyDisable,
   update: (beforeManagerRestart, onStep, onProgress, version) =>
-    cmdUpdate(version ? [`--version=v${version}`] : [], { beforeManagerRestart, onStep, onProgress }),
+    cmdUpdate(version ? [`--version=v${version}`] : [], { beforeManagerRestart, onStep, onProgress, forwardOnly: Boolean(version) }),
   // Short: this one answers a live request from the panel, so it refuses and
   // names the operation in the way rather than making the page wait it out.
   reconcile: () => withOperationLockSync("reconcile", () => {

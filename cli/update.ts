@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { enabledAddons, phpGuardOptedOut } from "../addons/catalog";
 import { migrateOldAddonNames, revertAddonRenames } from "./addons";
 import {
-  artifactNames, currentArtifactsMatch, installArtifacts, keepPreviousArtifacts, replaceArtifacts,
+  artifactNames, currentArtifactsMatch, installArtifacts, installedTag, keepPreviousArtifacts, replaceArtifacts,
   rollbackUpdate,
 } from "./artifacts";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
@@ -95,6 +95,8 @@ type UpdateOptions = {
   beforeManagerRestart?: () => void;
   onStep?: (step: string) => void;
   onProgress?: OnProgress;
+  /** Install only a release newer than the one on disk, which another update may have replaced while this one waited. */
+  forwardOnly?: boolean;
 };
 
 /** If the binary moves, the installed copy re-runs this command and only that process provisions. */
@@ -157,6 +159,11 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   if (typeof flags.version !== "string" && compareSemver(target, current) < 0) {
     log.ok(`clp-addons ${current} is up to date; the newest published release is ${target}`);
     suggestLock();
+    return;
+  }
+  const installed = (installedTag() ?? CLI_VERSION).replace(/^v/, "");
+  if (options.forwardOnly && !handedOff && compareSemver(target, installed) <= 0) {
+    log.ok(`clp-addons ${installed} is already installed; ${target} is not newer`);
     return;
   }
   const refusal = handedOff ? null : downgradeRefusal(current, target, enabledAddons().map((spec) => spec.name));

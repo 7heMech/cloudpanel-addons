@@ -289,7 +289,9 @@ pre-releases. The Worker answers `200`:
 
 `latest` is the release this server should be on, which the Worker may hold back
 or stage behind the newest one; `update` says whether to move to it; `urgent`
-marks a release between the two as urgent; `usage` is `saved`, `refused` or
+marks a release between the two as urgent; `patch`, sent only then, is the
+newest release on the asking stable release's own line when an urgent one is
+among them, even if `latest` is on a newer line; `usage` is `saved`, `refused` or
 `none` for the opt-in part below. The box shows an update only when `update` is
 true and `latest` is newer than what runs. Any other status or shape, or no
 answer within five seconds, falls back to GitHub's releases API as before
@@ -346,12 +348,14 @@ or `clp-addons urgent-updates on|off|status`, is off by default and kept in
 is on, the repair timer, after the daily check, starts the same update job
 itself, as `clp-addons update --version=vX.Y.Z`, when the saved answer came
 from the Worker for the running version with `update` and `urgent` true, the
-running version is a stable release and `latest` is a stable patch of its
-line (2.2.0 to 2.2.1, never 2.3.0 or a pre-release). The GitHub fallback has
+running version is a stable release and `patch` (or else `latest`) is a stable
+patch of its line (2.2.0 to 2.2.1, never 2.3.0 or a pre-release). The GitHub fallback has
 no urgent flag, so it never starts one. Each release is attempted once: the
 file records the version, the job and, if the job could not start, why. A
 failed attempt is shown on the Updates page and as the job's failure on the
-Addons page, and only Install update tries again; a successful one is shown
+Addons page, and only Install update tries again. The job installs nothing if
+the binary on disk is already that release or newer, as after a manual update
+that took the lock first. A successful one is shown
 until a later release runs. The web route is admin-only at the gateway
 (`manager:urgent-updates`, `manager:set-urgent-updates`); switching it off
 needs step-up (`enabled-no`), since a stolen session could otherwise keep a

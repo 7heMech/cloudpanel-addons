@@ -77,7 +77,8 @@ export function recordUrgentAttempt(attempt: UrgentAttempt, options: UrgentUpdat
  */
 export function urgentTarget(saved: SavedAnswer, running: string): string | null {
   const current = STABLE_RE.exec(running.replace(/^v/, ""));
-  const latest = saved.latest ? STABLE_RE.exec(saved.latest) : null;
+  const candidate = saved.patch ?? saved.latest;
+  const latest = candidate ? STABLE_RE.exec(candidate) : null;
   if (!current || !latest || saved.source !== "worker" || !saved.update || !saved.urgent) return null;
   if (saved.version !== current[0]) return null;
   const [major, minor, patch] = [1, 2, 3].map((at) => Number(latest[at]) - Number(current[at]));

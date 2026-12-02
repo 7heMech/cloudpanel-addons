@@ -27,7 +27,7 @@ afterEach(() => {
 
 const answer = (fields: Partial<SavedAnswer> = {}): SavedAnswer => ({
   day: "2026-12-02", checkedAt: "2026-12-02T04:00:00.000Z", version: "2.2.0", latest: "2.2.1", update: true, urgent: true,
-  source: "worker", failedAt: null, failedVersion: null, ...fields,
+  patch: null, source: "worker", failedAt: null, failedVersion: null, ...fields,
 });
 
 describe("urgentTarget", () => {
@@ -44,6 +44,9 @@ describe("urgentTarget", () => {
     expect(urgentTarget(answer({ latest: "2.2.0" }), "2.2.0")).toBeNull();
     expect(urgentTarget(answer({ version: "2.2.0-rc.1" }), "2.2.0-rc.1")).toBeNull();
     expect(urgentTarget(answer({ version: "0.0.0-dev" }), "0.0.0-dev")).toBeNull();
+    // With a newer line offered, the Worker names the urgent patch on this one.
+    expect(urgentTarget(answer({ latest: "2.3.0", patch: "2.2.1" }), "2.2.0")).toBe("2.2.1");
+    expect(urgentTarget(answer({ latest: "2.3.0", patch: "2.3.1" }), "2.2.0")).toBeNull();
   });
 });
 
