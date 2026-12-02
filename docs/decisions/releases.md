@@ -420,6 +420,8 @@ deploys from `main`, so the paths below describe what `main` ships, not `dev`.
 `worker/index.ts` imports nothing from the addons, because wrangler bundles it;
 `worker/main.ts`, the entry, adds `dist/usage-allowlist.json`, which `bun run
 site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
+Cloudflare's Workers Logs keep the Worker's console output and an invocation
+log of each request; the Worker itself stores no IP address.
 
 | Path | Answer |
 | --- | --- |
