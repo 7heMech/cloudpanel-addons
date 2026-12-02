@@ -591,15 +591,25 @@ async function analytics(env: Env, deps: Deps, sql: string): Promise<Record<stri
 }
 
 const DIMENSIONS = { version: "blob1", channel: "blob2", arch: "blob3", tier: "blob4" } as const;
+const INSTALL_SCRIPT_EVENT = "install-script";
 
 /** Distinct servers per UTC day, overall (`key` "") or split by one dimension. */
 export async function serverCounts(env: Env, deps: Deps, from: string, to: string, dimension?: keyof typeof DIMENSIONS): Promise<{ day: string; key: string; servers: number }[]> {
   const column = dimension ? DIMENSIONS[dimension] : null;
   const rows = await analytics(env, deps, `SELECT toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day, ${column ? `${column} AS key, ` : ""}count(DISTINCT index1) AS servers
     FROM ${DATASET}
-    WHERE timestamp >= toDateTime('${from} 00:00:00') AND timestamp < toDateTime('${to} 00:00:00')
+    WHERE timestamp >= toDateTime('${from} 00:00:00') AND timestamp < toDateTime('${to} 00:00:00') AND blob4 IN ('basic', 'opt-in')
     GROUP BY day${column ? ", key" : ""} ORDER BY day FORMAT JSON`);
   return rows.map((row) => ({ day: String(row.day).slice(0, 10), key: column ? String(row.key) : "", servers: Number(row.servers) }));
+}
+
+/** Daily /install.sh visits (total GET 200 responses and distinct daily address hashes). */
+export async function installScriptCounts(env: Env, deps: Deps, from: string, to: string): Promise<{ day: string; visits: number; unique: number }[]> {
+  const rows = await analytics(env, deps, `SELECT toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day, SUM(_sample_interval) AS visits, count(DISTINCT index1) AS unique_visitors
+    FROM ${DATASET}
+    WHERE timestamp >= toDateTime('${from} 00:00:00') AND timestamp < toDateTime('${to} 00:00:00') AND blob4 = '${INSTALL_SCRIPT_EVENT}'
+    GROUP BY day ORDER BY day FORMAT JSON`);
+  return rows.map((row) => ({ day: String(row.day).slice(0, 10), visits: Math.round(Number(row.visits)), unique: Number(row.unique_visitors) }));
 }
 
 interface ReportRow { id: string; day: string; addons: string; activity: string; country: string | null; asn: number | null; network: string | null }
@@ -639,6 +649,10 @@ export async function rollUp(env: Env, deps: Deps): Promise<void> {
     for (const row of await serverCounts(env, deps, from, today)) upsert(row.day, "servers", "", row.servers);
     for (const dimension of Object.keys(DIMENSIONS) as (keyof typeof DIMENSIONS)[]) {
       for (const row of await serverCounts(env, deps, from, today, dimension)) upsert(row.day, dimension, row.key, row.servers);
+    }
+    for (const row of await installScriptCounts(env, deps, from, today)) {
+      upsert(row.day, "install_script", "", row.visits);
+      upsert(row.day, "install_script", "unique", row.unique);
     }
   } catch (error) {
     console.error("roll-up: Analytics Engine", error);
@@ -709,6 +723,7 @@ export interface Stats {
   /** The UTC day the stats were collected on. */
   today: string;
   days: { day: string; servers: number; optIn: number }[];
+  installScript: { day: string; visits: number; unique: number }[];
   split: Record<"version" | "channel" | "arch", { key: string; servers: number }[]>;
   optInServers: number;
   addons: { addon: string; share: number }[];
@@ -727,6 +742,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   const from = dayOffset(today, -STATS_DAYS);
   const errors: string[] = [];
   const days = new Map<string, { servers: number; optIn: number }>();
+  const installScript = new Map<string, { visits: number; unique: number }>();
   const d1 = async <T>(statement: D1Statement): Promise<T[]> => {
     try {
       return (await statement.all<T>()).results;
@@ -735,9 +751,16 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
       return [];
     }
   };
-  const history = await d1<{ day: string; metric: string; value: number }>(env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in')) AND day >= ? ORDER BY day")
+  const history = await d1<{ day: string; metric: string; key: string; value: number }>(env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in') OR metric = 'install_script') AND day >= ? ORDER BY day")
     .bind(dayOffset(today, -365)));
   for (const row of history) {
+    if (row.metric === "install_script") {
+      const entry = installScript.get(row.day) ?? { visits: 0, unique: 0 };
+      if (row.key === "unique") entry.unique = row.value;
+      else entry.visits = row.value;
+      installScript.set(row.day, entry);
+      continue;
+    }
     const entry = days.get(row.day) ?? { servers: 0, optIn: 0 };
     if (row.metric === "servers") entry.servers = row.value;
     else entry.optIn = row.value;
@@ -755,6 +778,9 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     for (const row of await serverCounts(env, deps, from, tomorrow)) days.set(row.day, { ...days.get(row.day) ?? { optIn: 0 }, servers: row.servers });
     for (const row of await serverCounts(env, deps, from, tomorrow, "tier")) {
       if (row.key === "opt-in") days.set(row.day, { ...days.get(row.day) ?? { servers: 0 }, optIn: row.servers });
+    }
+    for (const row of await installScriptCounts(env, deps, from, tomorrow)) {
+      installScript.set(row.day, { visits: row.visits, unique: row.unique });
     }
     for (const dimension of ["version", "channel", "arch"] as const) {
       // The last finished day, so the split is not of a day half over.
@@ -786,6 +812,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   return {
     today,
     days: [...days].map(([day, entry]) => ({ day, ...entry })).sort((a, b) => a.day.localeCompare(b.day)),
+    installScript: [...installScript].map(([day, entry]) => ({ day, ...entry })).sort((a, b) => a.day.localeCompare(b.day)),
     split,
     optInServers,
     addons: ranked("addon").map(({ key, servers }) => ({ addon: key, share: optInServers ? servers / optInServers : 0 })),
@@ -819,6 +846,33 @@ function serversChart(days: Stats["days"]): string {
     return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.servers} servers${optIn}</title></rect>`;
   }).join("");
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Distinct servers per day, last ${recent.length} days, peak ${max}">${bars}</svg>
+  <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
+}
+
+const CHART_DAYS = 90;
+
+function installScriptChart(days: Stats["installScript"], today: string): string {
+  const earliest = dayOffset(today, -(CHART_DAYS - 1));
+  const byDay = new Map<string, { visits: number; unique: number }>();
+  let first = "";
+  for (const entry of days) {
+    if (entry.day < earliest || entry.day > today) continue;
+    byDay.set(entry.day, { visits: entry.visits, unique: entry.unique });
+    if (!first || entry.day < first) first = entry.day;
+  }
+  if (!first) return `<p class="muted">No install.sh visits counted yet.</p>`;
+  const recent: { day: string; visits: number; unique: number }[] = [];
+  for (let day = first; day <= today && recent.length < CHART_DAYS; day = dayOffset(day, 1)) {
+    const entry = byDay.get(day);
+    recent.push({ day, visits: entry?.visits ?? 0, unique: entry?.unique ?? 0 });
+  }
+  const max = Math.max(...recent.map((day) => day.visits), 1);
+  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
+  const bars = recent.map((day, i) => {
+    const height = day.visits ? Math.max(1, (day.visits / max) * (h - 20)) : 0;
+    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.visits} visits (${day.unique} unique)</title></rect>`;
+  }).join("");
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="install.sh visits per day, last ${recent.length} days, peak ${max}">${bars}</svg>
   <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
 }
 
@@ -887,8 +941,13 @@ ${box("urgent", index, policy.urgent?.includes(version) ?? false, `${subject} is
 
 export function statsHtml(stats: Stats): string {
   const yesterday = dayOffset(stats.today, -1);
+  const windowStart = dayOffset(stats.today, -(STATS_DAYS - 1));
   const today = stats.days.find((entry) => entry.day === stats.today);
   const finished = stats.days.find((entry) => entry.day === yesterday);
+  const installsToday = stats.installScript.find((entry) => entry.day === stats.today)?.visits ?? 0;
+  const installsWindow = stats.installScript
+    .filter((entry) => entry.day >= windowStart && entry.day <= stats.today)
+    .reduce((sum, entry) => sum + entry.visits, 0);
   const total = (rows: { servers: number }[]) => rows.reduce((sum, row) => sum + row.servers, 0) || 1;
   const split = (title: string, rows: { key: string; servers: number }[]) =>
     shareTable(title, [title, "Servers", ""], rows.map((row) => ({ label: row.key, share: row.servers / total(rows), cells: [String(row.servers)] })));
@@ -913,8 +972,10 @@ ${stats.errors.map((error) => `<p class="error">${esc(error)}</p>`).join("")}
 <div class="tiles"><div class="tile"><b>${finished?.servers ?? 0}</b><span class="muted">servers, ${esc(yesterday)}</span></div>
 <div class="tile"><b>${finished && finished.servers ? pct(finished.optIn / finished.servers) : "–"}</b><span class="muted">opt-in rate that day</span></div>
 <div class="tile"><b>${stats.optInServers}</b><span class="muted">opted-in servers, ${STATS_DAYS} days</span></div>
-<div class="tile"><b>${today?.servers ?? 0}</b><span class="muted">servers so far today</span></div></div>
+<div class="tile"><b>${today?.servers ?? 0}</b><span class="muted">servers so far today</span></div>
+<div class="tile"><b>${installsWindow}</b><span class="muted">install.sh visits, ${STATS_DAYS} days (${installsToday} today)</span></div></div>
 <section><h2>Servers per day</h2>${serversChart(stats.days)}</section>
+<section><h2>install.sh visits per day</h2>${installScriptChart(stats.installScript, stats.today)}</section>
 <div class="grid">${split("Version", stats.split.version)}${split("Channel", stats.split.channel)}</div>
 ${split("Architecture", stats.split.arch)}
 <div class="grid">${shareTable("Addons enabled", ["Addon", "Share", ""], stats.addons.map((row) => ({ label: row.addon, share: row.share, cells: [pct(row.share)] })))}
@@ -961,6 +1022,54 @@ async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Respo
   return new Response(null, { status: 303, headers: { Location: "/stats#policy", "Cache-Control": "no-store" } });
 }
 
+const INSTALL_SCRIPT_GITHUB_URL = `https://github.com/${REPO}/releases/latest/download/install.sh`;
+const INSTALL_SCRIPT_REDIRECT_PREFIX = `https://github.com/${REPO}/releases/download/`;
+const INSTALL_PING_MEMO_LIMIT = 10_000;
+let installPingMemo: { day: string; hashes: Set<string> } = { day: "", hashes: new Set() };
+
+/** At most one background GitHub ping per daily hash per isolate, bounded to avoid amplification. */
+function shouldPingGithub(day: string, hash: string): boolean {
+  if (installPingMemo.day !== day) installPingMemo = { day, hashes: new Set() };
+  if (installPingMemo.hashes.has(hash) || installPingMemo.hashes.size >= INSTALL_PING_MEMO_LIMIT) return false;
+  installPingMemo.hashes.add(hash);
+  return true;
+}
+
+/** Best-effort background hit so GitHub's release download counter tracks /install.sh visits. */
+async function pingGithubInstallScript(deps: Deps): Promise<void> {
+  const init = () => ({ redirect: "manual" as const, headers: { "User-Agent": "clp-addons-worker" }, signal: AbortSignal.timeout(5_000) });
+  const first = await deps.fetch(INSTALL_SCRIPT_GITHUB_URL, init());
+  await first.body?.cancel().catch(() => {});
+  const next = first.status >= 300 && first.status < 400 ? first.headers.get("Location") : null;
+  if (!next) return;
+  const resolved = new URL(next, INSTALL_SCRIPT_GITHUB_URL).href;
+  if (!resolved.startsWith(INSTALL_SCRIPT_REDIRECT_PREFIX)) return;
+  const second = await deps.fetch(resolved, init());
+  await second.body?.cancel().catch(() => {});
+}
+
+async function installScript(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
+  const res = await env.ASSETS.fetch(request);
+  if (request.method === "GET" && res.status === 200) {
+    const address = request.headers.get("CF-Connecting-IP") ?? "";
+    const day = utcDay(deps.now?.() ?? new Date());
+    ctx.waitUntil(
+      dailyHash(env, address, day)
+        .then((hash) => {
+          env.USAGE.writeDataPoint({ indexes: [hash], blobs: ["", "", "", INSTALL_SCRIPT_EVENT], doubles: [1] });
+          if (!shouldPingGithub(day, hash)) return;
+          return pingGithubInstallScript(deps).catch((error) => {
+            console.error("install.sh: github ping", error);
+          });
+        })
+        .catch((error) => {
+          console.error("install.sh: analytics", error);
+        }),
+    );
+  }
+  return res;
+}
+
 export async function handle(request: Request, env: Env, ctx: Context, deps: Deps): Promise<Response> {
   const { pathname } = new URL(request.url);
   if (pathname.startsWith("/releases/")) {
@@ -971,6 +1080,8 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
     return releaseFile(request, env, ctx, deps, tag, file);
   }
   switch (pathname) {
+    case "/install.sh":
+      return installScript(request, env, ctx, deps);
     case "/check":
       return check(request, env, ctx, deps);
     case "/stats":

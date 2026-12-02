@@ -460,10 +460,11 @@ test("the allowlist is the catalog's addons and lib/usage-actions.ts's actions",
 
 describe("statistics", () => {
   const analyticsRows = (sql: string) => {
-    if (sql.includes("blob4")) return [{ day: "2026-11-27 00:00:00", key: "opt-in", servers: 1 }, { day: "2026-11-27 00:00:00", key: "basic", servers: 3 }];
-    if (sql.includes("blob1")) return [{ day: "2026-11-27 00:00:00", key: "2.2.0", servers: 3 }, { day: "2026-11-27 00:00:00", key: "2.1.0", servers: 1 }];
-    if (sql.includes("blob2")) return [{ day: "2026-11-27 00:00:00", key: "stable", servers: 4 }];
-    if (sql.includes("blob3")) return [{ day: "2026-11-27 00:00:00", key: "x64", servers: 4 }];
+    if (sql.includes("blob4 = 'install-script'")) return [{ day: "2026-11-27 00:00:00", visits: 12, unique_visitors: 7 }, { day: "2026-11-28 00:00:00", visits: 3, unique_visitors: 2 }];
+    if (sql.includes("blob4 AS key")) return [{ day: "2026-11-27 00:00:00", key: "opt-in", servers: 1 }, { day: "2026-11-27 00:00:00", key: "basic", servers: 3 }];
+    if (sql.includes("blob1 AS key")) return [{ day: "2026-11-27 00:00:00", key: "2.2.0", servers: 3 }, { day: "2026-11-27 00:00:00", key: "2.1.0", servers: 1 }];
+    if (sql.includes("blob2 AS key")) return [{ day: "2026-11-27 00:00:00", key: "stable", servers: 4 }];
+    if (sql.includes("blob3 AS key")) return [{ day: "2026-11-27 00:00:00", key: "x64", servers: 4 }];
     return [{ day: "2026-11-27 00:00:00", servers: 4 }];
   };
   const upstream = async (url: string, init?: RequestInit) => {
@@ -481,6 +482,8 @@ describe("statistics", () => {
     const daily = t.sqlite.query("SELECT metric, key, value FROM daily WHERE day = '2026-11-27' ORDER BY metric, key").all();
     expect(daily).toContainEqual({ metric: "servers", key: "", value: 4 });
     expect(daily).toContainEqual({ metric: "tier", key: "opt-in", value: 1 });
+    expect(daily).toContainEqual({ metric: "install_script", key: "", value: 12 });
+    expect(daily).toContainEqual({ metric: "install_script", key: "unique", value: 7 });
     expect(daily).toContainEqual({ metric: "addon", key: "dns", value: 1 });
     expect(daily).toContainEqual({ metric: "country", key: "DE", value: 1 });
     expect(daily).toContainEqual({ metric: "network", key: "AS24940 Hetzner", value: 1 });
@@ -488,7 +491,9 @@ describe("statistics", () => {
     expect(t.sqlite.query("SELECT count(*) AS n FROM reporters").get()).toEqual({ n: 0 });
     const sql = t.calls.filter((c) => c.url.includes("analytics_engine")).map((c) => String(c.init?.body));
     expect(sql[0]).toContain("count(DISTINCT index1)");
+    expect(sql[0]).toContain("blob4 IN ('basic', 'opt-in')");
     expect(sql[0]).toContain("toDateTime('2026-11-21 00:00:00')");
+    expect(sql.some((q) => q.includes("blob4 = 'install-script'") && q.includes("SUM(_sample_interval)"))).toBe(true);
   });
 
   // One key for the file: the Worker keeps the certs it fetched for an hour.
@@ -535,11 +540,32 @@ describe("statistics", () => {
     expect(stats.countries).toContainEqual({ key: "DE", servers: 1 });
     const html = await res.text();
     expect(html).toContain("Servers per day");
+    expect(html).toContain("install.sh visits per day");
+    expect(html).toContain("<b>15</b><span class=\"muted\">install.sh visits, 30 days (3 today)</span>");
+    expect(html).toContain("2026-11-27: 12 visits (7 unique)");
     expect(html).toContain("25%");
     expect(statsHtml({ ...stats, errors: ["<x>"] })).toContain("&lt;x&gt;");
     const quiet = statsHtml({ ...stats, today: "2026-11-28", days: [{ day: "2026-11-26", servers: 9, optIn: 0 }, { day: "2026-11-27", servers: 4, optIn: 1 }] });
     expect(quiet).toContain("<b>4</b><span class=\"muted\">servers, 2026-11-27</span>");
     expect(quiet).toContain("<b>0</b><span class=\"muted\">servers so far today</span>");
+
+    // 30-day tile counts exactly 30 calendar dates (Oct 30..Nov 28, excluding Oct 29), and the chart fills gaps within 90 days.
+    const bounded = statsHtml({
+      ...stats,
+      today: "2026-11-28",
+      installScript: [
+        { day: "2026-08-01", visits: 99, unique: 50 },
+        { day: "2026-10-29", visits: 10, unique: 5 },
+        { day: "2026-10-30", visits: 4, unique: 3 },
+        { day: "2026-11-26", visits: 2, unique: 2 },
+        { day: "2026-11-28", visits: 3, unique: 2 },
+      ],
+    });
+    expect(bounded).toContain("<b>9</b><span class=\"muted\">install.sh visits, 30 days (3 today)</span>");
+    expect(bounded).not.toContain("2026-08-01");
+    expect(bounded).toContain("2026-10-29: 10 visits (5 unique)");
+    expect(bounded).toContain("2026-11-27: 0 visits (0 unique)");
+    expect(bounded).toContain('aria-label="install.sh visits per day, last 31 days, peak 10"');
   });
 
   test("the release policy is shown on /stats and saved only by a POST with Access, an email and this site's Origin", async () => {
@@ -578,6 +604,59 @@ describe("statistics", () => {
     // Removing every version saves an empty policy.
     expect((await t.call("/stats/policy", form("version.0=2.3.0&hold.0=on&remove.0=on&version.1=2.2.1&stage.1=25&urgent.1=on&remove.1=on"))).status).toBe(303);
     expect((saved()[0] as { policy: string }).policy).toBe(JSON.stringify({ hold: [], stage: {}, urgent: [] }));
+  });
+
+  test("GET /install.sh serves the static asset, counts visits with the daily hash, and pings GitHub in the background", async () => {
+    const t = setup({
+      now: "2026-11-28T10:00:00Z",
+      env: { GITHUB_TOKEN: "gh-secret" },
+      upstream: (url) => {
+        if (url === "https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh") {
+          return new Response(null, { status: 302, headers: { Location: "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh" } });
+        }
+        if (url === "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh") {
+          return new Response(null, { status: 302, headers: { Location: "https://release-assets.githubusercontent.com/signed-blob" } });
+        }
+        return Response.json(RELEASES);
+      },
+    });
+    const getRes = await t.call("/install.sh", { ip: "203.0.113.10" });
+    expect(getRes.status).toBe(200);
+    expect(await getRes.text()).toBe("page");
+    expect(t.points).toHaveLength(1);
+    expect(t.points[0]!.blobs).toEqual(["", "", "", "install-script"]);
+    expect(t.points[0]!.doubles).toEqual([1]);
+    expect(t.points[0]!.indexes?.[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(t.points[0]!.indexes?.[0]).not.toContain("203.0.113.10");
+    expect(t.calls.map((c) => c.url)).toEqual([
+      "https://github.com/7heMech/cloudpanel-addons/releases/latest/download/install.sh",
+      "https://github.com/7heMech/cloudpanel-addons/releases/download/v2.2.0/install.sh",
+    ]);
+    for (const call of t.calls) {
+      expect(call.init?.redirect).toBe("manual");
+      expect((call.init?.headers as Record<string, string>)?.Authorization).toBeUndefined();
+    }
+
+    const headRes = await t.call("/install.sh", { method: "HEAD", ip: "203.0.113.10" });
+    expect(headRes.status).toBe(200);
+    expect(t.points).toHaveLength(1);
+    expect(t.calls).toHaveLength(2);
+
+    // Repeat GET from the same IP on the same day still counts in Analytics Engine but skips a duplicate GitHub ping.
+    const repeatRes = await t.call("/install.sh", { ip: "203.0.113.10" });
+    expect(repeatRes.status).toBe(200);
+    expect(t.points).toHaveLength(2);
+    expect(t.calls).toHaveLength(2);
+
+    // A GitHub outage or unexpected redirect never breaks /install.sh or Analytics Engine counting.
+    const down = setup({
+      now: "2026-11-28T10:00:00Z",
+      upstream: () => { throw new Error("GitHub unreachable"); },
+    });
+    const downRes = await down.call("/install.sh", { ip: "203.0.113.11" });
+    expect(downRes.status).toBe(200);
+    expect(await downRes.text()).toBe("page");
+    expect(down.points).toHaveLength(1);
   });
 });
 
