@@ -97,11 +97,8 @@ const html = `<!DOCTYPE html>
   h2 { font-size: clamp(1.7rem, 4vw, 2.3rem); margin: 72px 0 20px; }
   p + p { margin-top: 12px; }
   .lead { font-size: 1.2rem; max-width: 40em; }
-  .nb { white-space: nowrap; }
+  .lead + .lead { margin-top: 16px; }
   .muted, small, figcaption { color: var(--muted); }
-  ul.fixes { list-style: none; margin-top: 24px; display: grid; gap: 10px; }
-  ul.fixes li { padding-left: 22px; position: relative; max-width: 44em; }
-  ul.fixes li::before { content: ""; position: absolute; left: 0; top: 0.6em; width: 8px; height: 8px; border-radius: 50%; background: var(--coral); }
   .install { display: flex; gap: 8px; align-items: stretch; margin: 16px 0 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
   .install code { flex: 1; padding: 14px 16px; overflow-wrap: anywhere; font: 0.95rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   .install button { flex: none; background: none; color: var(--ink); border: 0; border-left: 1px solid var(--line); padding: 0 16px; font: inherit; font-size: 0.9rem; cursor: pointer; }
@@ -130,18 +127,8 @@ const html = `<!DOCTYPE html>
 
   <main>
     <h1>Addons for CloudPanel</h1>
-    <p class="lead">CloudPanel lets a panel account or a site's own Unix user reach root in more than one way. The System Tweaks addon closes the ones below, Firewall locks the server to Cloudflare, and ${ADDON_NAMES.length - 2} more addons add what the panel leaves out. They are unofficial and open source.</p>
-    <ul class="fixes">
-      <li>Panel accounts can no longer write nginx config through site settings, which covers the <a href="https://seclists.org/fulldisclosure/2026/Oct/14">CloudPanel 2.5.4-3 disclosure</a> and <span class="nb">CVE-2024-44765</span>.</li>
-      <li>A site's Unix user can no longer reach root through CloudPanel's <code>clpctl</code> sudo wrapper.</li>
-      <li>The File Manager, which runs as root, stays inside the site's home, and its writes run as the site's user.</li>
-      <li>The panel gets its own certificate instead of the key every CloudPanel install shares (<span class="nb">CVE-2023-0391</span>).</li>
-      <li>fail2ban blocks password guessing on the panel, and on SSH if you switch it on.</li>
-      <li>Visitors can no longer forge their IP with <code>X-Real-IP</code> or <code>CF-Connecting-IP</code>.</li>
-      <li>Firewall can admit only Cloudflare to the sites and the panel, in nginx and in a Hetzner or netcup firewall, and put Cloudflare Access in front of the panel.</li>
-      <li>CloudPanel's daily upload of every domain and panel user's email stops.</li>
-    </ul>
-    <p class="muted" style="margin-top:20px">Each fix, its limits and what CloudPanel still has to fix itself: <a href="${GITHUB}/blob/main/SECURITY.md">security model and hardening</a>.</p>
+    <p class="lead">CloudPanel lets a panel account or a site's own Unix user reach root in more than one way. The System Tweaks addon fixes 13 security and privacy issues in CloudPanel by default, Firewall locks the server to Cloudflare, and ${ADDON_NAMES.length - 2} more addons add what the panel leaves out. They are unofficial and open source.</p>
+    <p class="lead">I now also work with CloudPanel's security team to fix all of these issues in CloudPanel itself.</p>
 
     <h2>Install</h2>
     <p>Log in to a CloudPanel ${esc(describeRange(CLOUDPANEL_RANGE))} server as root and run:</p>
