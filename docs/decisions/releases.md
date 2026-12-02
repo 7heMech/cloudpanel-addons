@@ -434,7 +434,8 @@ site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
 | `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
 | `/releases/<tag>/<file>` | That release asset, from R2 or GitHub, for servers that cannot reach GitHub. |
 | `/check` | `POST`: the daily update check, with or without opt-in usage. |
-| `/stats` | The usage dashboard, behind Cloudflare Access. |
+| `/stats` | The usage dashboard and the release policy form, behind Cloudflare Access. |
+| `/stats/policy` | `POST`: saves the release policy from that form. |
 | anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
 
 There is no `/usage` or `/releases.json` route: opt-in usage rides on `/check`,
@@ -527,12 +528,26 @@ last list, then the one saved in D1. A `200` with no usable release counts as
 no answer and is not cached. With no list at all it answers `502` and the
 server falls back to GitHub. An optional `GITHUB_TOKEN` secret lifts GitHub's rate limit and is sent
 only to GitHub. A `stable` server is offered the newest non-draft release, a
-`prerelease` one the newest non-draft tag. The optional `RELEASE_POLICY`
-variable, JSON such as
-`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`, holds a
-version back from everyone, offers it to a percentage of servers by the day's
-hash (so a different share each day), or marks it urgent for servers below it.
-The Worker only decides; servers download and verify as above.
+`prerelease` one the newest non-draft tag. The release policy holds a version
+back from everyone, offers it to a percentage of servers by the day's hash (so
+a different share each day), or marks it urgent for servers below it, which a
+server that allows it installs by itself when it is a patch of its own release
+line ([Update behavior](#update-behavior)). The Worker only decides; servers
+download and verify as above.
+
+**Release policy.** One `release_policy` row in D1 holds it as JSON
+(`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
+the email that saved it and when. `/check` reads it on every check; with D1
+failing, no row, or a row that does not parse as exactly that shape, it applies
+no policy. It is edited on `/stats`, not in a variable, because Workers Builds'
+`wrangler deploy` drops variables set in the dashboard. The form posts to
+`/stats/policy`, which needs the same verified Access token as `/stats` with an
+`email` claim, recorded as `updated_by`, and an `Origin` of
+`https://clp.7he.dev`, so a page elsewhere cannot post it with a maintainer's
+Access cookie. The form must name only its own fields: versions are `x.y.z`,
+staged shares whole percentages from 0 to 100, at most 50 versions, and a version
+must set something or be removed; anything else is a `400` and nothing is saved.
+Only that `POST` writes the policy; `/stats` itself only reads.
 
 **Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
 version must be a published, non-draft release, found as for release files,
@@ -573,7 +588,7 @@ enabled, addons active, countries and networks from `reports`), then deletes
 Engine for 30 days, `daily` before that), the last finished day's version,
 channel and architecture split, opt-in rate, and over 30 days of opt-in rows:
 each addon's enabled share, the share of servers using it with its median
-actions, countries and networks. It answers only with a `Cf-Access-Jwt-Assertion`
+actions, countries and networks, then the release policy form. It answers only with a `Cf-Access-Jwt-Assertion`
 it verifies against the team's keys, the `ACCESS_AUD` audience and expiry, so a
 route left outside Access still shows nothing. The SQL API needs the
 `CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` secrets, a token with Account
