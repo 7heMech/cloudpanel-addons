@@ -18,6 +18,46 @@
         exit;
     };
 
+    // Shared session reader; pool-guard.ts inlines this single require into the installed file.
+    $panelSession = static fn (): array|string => (require __DIR__ . '/panel-session.php')();
+
+    // CloudPanel resolves /site/<domain>/database/user/edit/<user> globally by
+    // username without checking that the database user belongs to <domain>, so
+    // any account owning a site with a database can reset another site's
+    // database password. Refuse any edit whose user does not belong to <domain>.
+    $rawUri = $_SERVER['REQUEST_URI'] ?? '';
+    if (is_string($rawUri)) {
+        $segments = [];
+        foreach (explode('/', rawurldecode(substr($rawUri, 0, strcspn($rawUri, '?#')))) as $part) {
+            if ($part === '' || $part === '.') continue;
+            if ($part === '..') { array_pop($segments); continue; }
+            $segments[] = $part;
+        }
+        while (isset($segments[0]) && strcasecmp($segments[0], 'index.php') === 0) array_shift($segments);
+        if (count($segments) === 6
+            && strcasecmp($segments[0], 'site') === 0
+            && strcasecmp($segments[2], 'database') === 0
+            && strcasecmp($segments[3], 'user') === 0
+            && strcasecmp($segments[4], 'edit') === 0) {
+            $attributes = $panelSession();
+            // Let CloudPanel send unauthenticated requests to /login rather
+            // than turning this guard into a database-user oracle.
+            if ($attributes !== 'no panel session' && !(is_array($attributes) && !is_string($attributes['_security_main'] ?? null))) {
+                try {
+                    $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]))
+                        ->prepare('SELECT s.domain_name FROM database_user du JOIN "database" d ON d.id = du.database_id JOIN site s ON s.id = d.site_id WHERE du.user_name = ?');
+                    $query->execute([$segments[5]]);
+                    $owner = $query->fetchColumn();
+                } catch (\Throwable) {
+                    $refuse('CloudPanel\'s database user table could not be read');
+                }
+                if (!is_string($owner) || $owner !== $segments[1]) {
+                    $refuse('that database user does not belong to this site');
+                }
+            }
+        }
+    }
+
     $ip = static function (string $value): bool {
         $parts = explode('/', $value);
         if (count($parts) > 2) return false;
@@ -107,8 +147,8 @@
     if (!$raw) return;
 
     // Why the request is not an active administrator's, or null when it is.
-    $notAdministrator = static function (): ?string {
-        $attributes = (require __DIR__ . '/panel-session.php')();
+    $notAdministrator = static function () use ($panelSession): ?string {
+        $attributes = $panelSession();
         if (is_string($attributes)) return $attributes;
         $token = $attributes['_security_main'] ?? null;
         $token = is_string($token) ? @unserialize($token, ['allowed_classes' => false, 'max_depth' => 32]) : null;

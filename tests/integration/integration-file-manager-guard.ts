@@ -12,8 +12,10 @@ import { FILE_MANAGER_GUARD_SCRIPT } from "../../addons/system-tweaks/file-manag
 
 interface Case {
   name: string;
-  /** The backend action and its query, or `index.php` for the File Manager's page. */
+  /** The backend action and its query, `index.php`, or an absolute `/file-manager...` page path. */
   path: string;
+  /** Optional Host header override. */
+  host?: string;
   body?: Record<string, string>;
   /** Multipart fields, as curl's -F takes them. */
   form?: string[];
@@ -40,6 +42,16 @@ const files = (...ids: string[]) => JSON.stringify(ids.map((id) => ({ id })));
 const CASES: Case[] = [
   { name: "the page without a session", path: "index.php", refused: false },
   { name: "the page with a session", path: "index.php", session: "fm1", refused: false },
+  { name: "the page at its trailing-slash path", path: "/file-manager/", session: "fm1", refused: false },
+  { name: "the page with a query string", path: "/file-manager/?v=1", session: "fm1", refused: false },
+  { name: "the page with a valid hostname header", path: "/file-manager/", host: "panel.example.test:8443", session: "fm1", refused: false },
+  { name: "the page with an IPv6 host header", path: "/file-manager/", host: "[::1]:8443", session: "fm1", refused: false },
+  { name: "the page with an XSS suffix without a session", path: "/file-manager/'+alert(1)+'", refused: true },
+  { name: "the page with an XSS suffix and a session", path: "/file-manager/'+alert(1)+'", session: "fm1", refused: true },
+  { name: "the page with a percent-encoded XSS suffix", path: "/file-manager/%27+alert(1)+%27", session: "fm1", refused: true },
+  { name: "the page with a template-literal suffix", path: "/file-manager/${alert(1)}", session: "fm1", refused: true },
+  { name: "the page with a subpath into src", path: "/file-manager/src/File/Manager.php", session: "fm1", refused: true },
+  { name: "the page with a crafted Host header", path: "/file-manager/", host: "evil'+alert(1)+'", session: "fm1", refused: true },
   { name: "the page with a session id that climbs out", path: "index.php", session: "../../x", refused: true },
   { name: "the page with a session still owing a TOTP code", path: "index.php", session: "pending1", refused: true },
   { name: "a backend request without a session", path: "files?id=/", refused: false },
@@ -285,8 +297,9 @@ class Manager {
 PHP
 sleep 1
 failed=0
-while IFS="|" read -r name refused url body form cookie status_want body_want contains header after; do
-  set -- -s -o /tmp/body -D /tmp/headers -w '%{http_code}'
+while IFS="|" read -r name refused url host body form cookie status_want body_want contains header after; do
+  set -- -s -g --path-as-is -o /tmp/body -D /tmp/headers -w '%{http_code}'
+  [ -n "$host" ] && set -- "$@" -H "Host: $host"
   [ -n "$body" ] && set -- "$@" --data-raw "$body"
   if [ -n "$form" ]; then
     echo "$form" | base64 -d > /tmp/form
@@ -321,7 +334,10 @@ try {
   writeFileSync(join(dir, "home.sh"), HOME);
   writeFileSync(join(dir, "cases.tsv"), CASES.map((c) => [
     c.name, c.refused ? "1" : "0",
-    c.path === "index.php" ? "http://127.0.0.1:8001/file-manager/index.php" : `http://127.0.0.1:8000/file-manager/backend/${c.path}`,
+    c.path === "index.php" ? "http://127.0.0.1:8001/file-manager/index.php"
+      : c.path.startsWith("/") ? `http://127.0.0.1:8001${c.path}`
+      : `http://127.0.0.1:8000/file-manager/backend/${c.path}`,
+    c.host ?? "",
     c.body ? new URLSearchParams(c.body).toString() : "",
     c.form ? b64(c.form.join("\n")) : "",
     c.session ? `cloudpanel=${encodeURIComponent(c.session)}` : "",
