@@ -736,10 +736,17 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             env = { ...env, ...account.env };
           }
 
-          const rawTimeout = request.timeoutMs;
-          const actionTimeout = typeof rawTimeout === "number" && Number.isFinite(rawTimeout)
-            ? Math.min(Math.max(Math.trunc(rawTimeout), MIN_GATEWAY_TIMEOUT_MS), MAX_GATEWAY_TIMEOUT_MS)
-            : DEFAULT_GATEWAY_TIMEOUT_MS;
+          let actionTimeout = DEFAULT_GATEWAY_TIMEOUT_MS;
+          if (typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs)) {
+            const bounded = Math.trunc(request.timeoutMs);
+            if (bounded >= MIN_GATEWAY_TIMEOUT_MS && bounded <= MAX_GATEWAY_TIMEOUT_MS) {
+              actionTimeout = bounded;
+            } else if (bounded > MAX_GATEWAY_TIMEOUT_MS) {
+              actionTimeout = MAX_GATEWAY_TIMEOUT_MS;
+            } else {
+              actionTimeout = MIN_GATEWAY_TIMEOUT_MS;
+            }
+          }
           timeout = setTimeout(() => {
             try {
               socket.end(JSON.stringify({ ok: false, error: "action execution timed out" }) + "\n");

@@ -3146,7 +3146,11 @@ const server = Bun.serve({
       if (!openDialog) return new Response(body, { headers: page.headers });
       const title = ADDONS[openDialog]!.title;
       return new Response(
-        body.replace("</body>", `<script>addEventListener('DOMContentLoaded',function(){disableAddon(${JSON.stringify(openDialog)}, ${JSON.stringify(title)})})</script></body>`),
+        body.replace(
+          "</body>",
+          `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(title)}" hidden></div>`
+            + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(el)disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`,
+        ),
         { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
       );
     }
