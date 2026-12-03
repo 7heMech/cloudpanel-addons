@@ -16,6 +16,8 @@ import { MANAGER_VERBS } from "../manager/verbs";
 
 export const MAX_GATEWAY_INPUT_BYTES = 1024 * 1024;
 export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
+export const MIN_GATEWAY_TIMEOUT_MS = 1_000;
+export const MAX_GATEWAY_TIMEOUT_MS = 3_600_000;
 
 /** What a locked addon's verb may still do from the web: switch on, or move to a newer version. */
 export type LockDirection = "on" | "newer";
@@ -223,7 +225,9 @@ export function parseGatewayRequest(raw: string): GatewayRequest | null {
           verb: obj.verb,
           args: Array.isArray(obj.args) ? obj.args.filter((a: unknown) => typeof a === "string") : undefined,
           input: typeof obj.input === "string" ? obj.input : undefined,
-          timeoutMs: typeof obj.timeoutMs === "number" ? obj.timeoutMs : undefined,
+          timeoutMs: typeof obj.timeoutMs === "number" && Number.isFinite(obj.timeoutMs)
+            ? Math.min(Math.max(Math.trunc(obj.timeoutMs), MIN_GATEWAY_TIMEOUT_MS), MAX_GATEWAY_TIMEOUT_MS)
+            : undefined,
           ...(typeof obj.sessionId === "string" ? { sessionId: obj.sessionId } : {}),
         };
       }

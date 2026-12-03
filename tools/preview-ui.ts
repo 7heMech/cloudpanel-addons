@@ -3140,11 +3140,13 @@ const server = Bun.serve({
       });
       // ?confirm=<addon> opens the disable dialog on load: a modal exists only
       // after a click, which the screenshot tool does not make.
-      const openDialog = url.searchParams.get("confirm");
+      const openDialogParam = url.searchParams.get("confirm");
+      const openDialog = openDialogParam ? catalogNames.find((name) => name === openDialogParam) : undefined;
       const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
+      const title = ADDONS[openDialog]!.title;
       return new Response(
-        body.replace("</body>", `<script>addEventListener('DOMContentLoaded',function(){disableAddon(${JSON.stringify(openDialog)}, ${JSON.stringify(openDialog === "instatic" ? "Instatic CMS" : openDialog)})})</script></body>`),
+        body.replace("</body>", `<script>addEventListener('DOMContentLoaded',function(){disableAddon(${JSON.stringify(openDialog)}, ${JSON.stringify(title)})})</script></body>`),
         { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
       );
     }

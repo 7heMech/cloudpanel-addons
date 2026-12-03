@@ -108,7 +108,8 @@ export function wholeHostHosts(expression: string): string[] | null {
 
 /** Whether any string in the expression names `host` itself, not a host under it. */
 function mentions(expression: string, host: string): boolean {
-  const pattern = new RegExp(`(^|[^a-z0-9.-])${host.replace(/[.]/g, "\\.")}($|[^a-z0-9.-])`);
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`(^|[^a-z0-9.-])${escaped}($|[^a-z0-9.-])`);
   return [...expression.toLowerCase().matchAll(/"((?:[^"\\]|\\.)*)"/g)].some((match) => pattern.test(match[1]!));
 }
 

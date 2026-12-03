@@ -27,6 +27,8 @@ import {
   webVerb,
   MAX_GATEWAY_INPUT_BYTES,
   DEFAULT_GATEWAY_TIMEOUT_MS,
+  MIN_GATEWAY_TIMEOUT_MS,
+  MAX_GATEWAY_TIMEOUT_MS,
   DUPLEX_WORKER_MARKER,
   SESSION_2FA_ENV,
   SESSION_BINDING_ENV,
@@ -734,7 +736,10 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             env = { ...env, ...account.env };
           }
 
-          const actionTimeout = request.timeoutMs ?? DEFAULT_GATEWAY_TIMEOUT_MS;
+          const rawTimeout = request.timeoutMs;
+          const actionTimeout = typeof rawTimeout === "number" && Number.isFinite(rawTimeout)
+            ? Math.min(Math.max(Math.trunc(rawTimeout), MIN_GATEWAY_TIMEOUT_MS), MAX_GATEWAY_TIMEOUT_MS)
+            : DEFAULT_GATEWAY_TIMEOUT_MS;
           timeout = setTimeout(() => {
             try {
               socket.end(JSON.stringify({ ok: false, error: "action execution timed out" }) + "\n");
