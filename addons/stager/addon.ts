@@ -8,12 +8,15 @@ export const STAGER_ADDON: AddonDefinition = {
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
   changed: [
-    { in: "2.0.0-rc.1", note: "Staging copies no longer send mail." },
-    { in: "2.2.0-rc.1", note: "A clone or promote copies only the files the source site's user can read." },
+    { in: "2.2.0", note: "Administrators can now delegate per-site Read or Site Write Stager access to Site Managers under Addons -> Access (defaults to Off; CloudPanel Users cannot be granted Stager access, cloning or promoting an Instatic site also needs Instatic Site Write, and the fleet list remains administrator-only)." },
+    { in: "2.1.3", note: "A clone or promote copies only the files the source site's user can read." },
+    { in: "2.0.0", note: "Staging copies no longer send mail." },
   ],
   targets: STAGER_TARGETS,
   handler: handle,
   action: runStagerAction,
+  // Site Manager only (enforced in lib/delegated-access.ts, gateway, action, and UI).
+  delegatable: true,
   // A clone killed by an OOM, a `systemctl stop` or a reboot leaves its target
   // stuck `running` for ever, and only prune clears that.
   repair: {

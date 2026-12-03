@@ -13,6 +13,7 @@ import { RECONCILE_SERVICE } from "../../lib/paths";
 import { COMMAND_MS } from "./limits";
 import { changeLock, lockFailure, type LockFiles } from "../../lib/lock-addon";
 import { addonLocked, declaresLock, lockRefusal, lockedAddons } from "../../lib/root-locks";
+import { stepUpHeld } from "../../lib/root-locks";
 import { removePoolIsolation, syncPoolIsolation } from "./pool-isolation";
 import {
   LOCK_SETTINGS, REPAIR, RESTORE, STATE, TWEAKS, UPKEEP, WITHDRAW, type SystemTweaksSettings, type SystemTweaksState, type TweakOptions,
@@ -207,7 +208,7 @@ function verbContext(options: SystemTweaksOptions): VerbContext<SystemTweaksSett
     options,
     body: () => readJsonRequest(options.input, MAX_INPUT_BYTES),
     locked: (body, hold) => locked(options, body, hold, true),
-    lockRefusal: () => lockedByRoot(options) ? lockRefusal("system-tweaks") : null,
+    olderRefusal: () => lockedByRoot(options) ? lockRefusal("system-tweaks") : stepUpHeld(),
     exclusive: (body) => settingsLock(pathsFor(options), body, true),
     state: (patch) => stateOf({ ...options, ...patch }),
   };

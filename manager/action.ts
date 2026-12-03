@@ -20,24 +20,42 @@
 // and reconnects once the manager is back.
 
 import { errorMessage } from "../lib/errors";
-import { addonStateDir, CLI_BIN, LOCK_DIR } from "../lib/paths";
+import { ActionFailure, readJsonRequest } from "../lib/action";
+import {
+  checkCloudflareConnections, cloudflareConnectionViews, readFirewallEdgeNeeds, removeCloudflareConnection,
+  saveCloudflareConnection, type CloudflareStorePaths,
+} from "../lib/cloudflare/store";
+import { tokenTemplates } from "../lib/cloudflare/tokens";
+import type { ApiFetch } from "../lib/provider-http";
+import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB } from "../lib/paths";
+import { withPanelDb, withoutStandIns } from "../lib/panel-db";
+import { listPanelUsers, PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../lib/panel-users";
+import {
+  DELEGATABLE_ADDONS, DELEGATED_ADDON_META, effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
+  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
+} from "../lib/delegated-access";
+import { validateDomain } from "../lib/app-http";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { withFileLock, withFileLockSync } from "../lib/file-lock";
-import { addonLocked } from "../lib/root-locks";
+import { ACCESS_STEP_UP_WORDING, addonLocked, stepUpHeld } from "../lib/root-locks";
 import { JOB_ID_RE } from "../lib/job-id";
 import {
   jobCommonFields, jobDir, jobGet, jobIsLive, jobSet, jobTimestamp, listJobIds, markJobDone,
   markJobRunning, pruneJobs, readJobLog, recordQueuedJob, startJobUnit, watchJobRecord,
   type PruneJobsResult,
 } from "../lib/job-store";
-import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled } from "../addons/catalog";
+import { archRefusal } from "../lib/addon-definition";
+import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
-import { PANEL_USER_NAME_RE } from "../lib/panel-users";
+import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
+import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
+import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
+import { runDailyCheck } from "../lib/update-check";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
 const MANAGER_JOBS_DIR = `${MANAGER_STATE_DIR}/jobs`;
@@ -133,14 +151,15 @@ function storedNewsSince(file: string): string | null {
 
 /**
  * Called when the binary's release changes: `previous` is the one it replaced,
- * or null on a fresh install, where nothing is new to whoever installed it.
+ * or null on a fresh install, where nothing on the installed release's line is
+ * new to whoever installed it.
  * Only the first record counts, so a notice stays up through later updates
  * until someone reads it.
  */
 export function recordNewsSince(previous: string | null, file = NEWS_SINCE_FILE, version = CLI_VERSION): void {
   if (storedNewsSince(file) !== null) return;
   const current = version.replace(/^v/, "");
-  const since = previous === null ? current : previous.replace(/^v/, "");
+  const since = previous === null ? releaseLine(current) : previous.replace(/^v/, "");
   if (previous !== null && since === current) return;
   try {
     writeFileAtomic(file, `${since}\n`, { mode: 0o644, createParent: true });
@@ -184,6 +203,18 @@ export function markNewsSeen(addons: string[] = ADDON_NAMES, file = NEWS_SEEN_FI
     seen.push(...fresh);
     writeFileAtomic(file, `${JSON.stringify(seen)}\n`, { mode: 0o644, createParent: true });
     return seen;
+  });
+}
+
+export function enabledAddonNames(): string[] {
+  return ADDON_NAMES.filter(enabled);
+}
+
+/** The once-a-day update check, with the opt-in part while root said yes. Never throws. */
+export async function dailyCheck(): Promise<void> {
+  await runDailyCheck({
+    usage: () => usageReport(enabledAddonNames()),
+    onUsageSaved: (sent) => settleActivity(sent.activity, sent.id),
   });
 }
 
@@ -240,16 +271,17 @@ function enabled(name: string): boolean {
  * by `installedInjections` for the same reason. Taking the installation away
  * altogether is `clp-addons self-uninstall`.
  */
-function rejectImpossible(kind: ManagerJobKind, addon: string, locks?: CreateJobOptions["locks"]): string | null {
+function rejectImpossible(kind: ManagerJobKind, addon: string, options: Pick<CreateJobOptions, "locks" | "arch">): string | null {
   if (kind === "update") return null;
   if (!ADDON_NAMES.includes(addon)) return `unknown addon '${addon}'`;
   if (kind === "disable") {
-    const locked = disableLocked(addon, locks);
+    const locked = disableLocked(addon, options.locks);
     if (locked) return locked;
   }
   const isEnabled = enabled(addon);
   if (kind === "enable" && isEnabled) return `${addon} is already enabled`;
   if (kind === "disable" && !isEnabled) return `${addon} is already disabled`;
+  if (kind === "enable") return archRefusal(ADDONS[addon]!, options.arch);
   return null;
 }
 
@@ -275,6 +307,129 @@ export interface CreateJobOptions {
   onReply?: (res: any) => void;
   /** Tests only: a lock file of their own, owned by them. */
   locks?: { file: string; rootUid: number };
+  /** Tests only: the architecture in place of this box's. */
+  arch?: string;
+  /** Tests only: JSON stdin for verbs that take a body. */
+  input?: string;
+  /** Tests only: step-up state and the gateway's environment. */
+  stepUp?: { paths?: StepUpPaths; env: Record<string, string | undefined>; now?: number };
+  /** Tests only: Cloudflare store paths and fetch override. */
+  cloudflare?: { paths?: Partial<CloudflareStorePaths>; fetch?: ApiFetch };
+  /** Tests only: delegated access policy file, lock, panel database, and enabled addons override. */
+  access?: { file: string; lockFile?: string; rootUid: number; serviceGid?: number | null; panelDb?: string; enabledAddons?: readonly string[] };
+}
+
+export interface MyAccessView {
+  user: string;
+  role: string | null;
+  admin: boolean;
+  grants: Record<DelegatableAddon, AccessLevel>;
+  enabled: DelegatableAddon[];
+  tabs: string[];
+  domainOwned?: boolean;
+}
+
+export interface AccessUserRow {
+  userName: string;
+  role: string;
+  active: boolean;
+  sites: "all" | string[];
+  overrides: Partial<Record<DelegatableAddon, AccessLevel>>;
+  effective: Record<DelegatableAddon, EffectiveAccess>;
+}
+
+export interface AccessAdminView {
+  policy: AccessPolicy;
+  damaged: boolean;
+  error?: string;
+  enabled: DelegatableAddon[];
+  sites: string[];
+  users: AccessUserRow[];
+}
+
+function enabledDelegatable(override?: readonly string[]): DelegatableAddon[] {
+  const list = override ?? enabledAddonNames();
+  return DELEGATABLE_ADDONS.filter((addon) => list.includes(addon));
+}
+
+interface AccessPanelRecords {
+  accounts: ReturnType<typeof listPanelUsers>;
+  userRoles: Map<string, string>;
+  sites: string[];
+}
+
+/**
+ * Every panel record the Access page and its save use, in one read. A panel
+ * database that cannot be read fails the request: an empty user list would
+ * let the next save drop every per-user override.
+ */
+function readAccessPanel(panelDb: string): AccessPanelRecords {
+  return withPanelDb(panelDb, (db) => {
+    const userRoles = new Map<string, string>();
+    for (const row of db.query<{ user_name: string; role: string | null }, []>("SELECT user_name, role FROM user;").all()) {
+      if (row.role) userRoles.set(row.user_name, row.role);
+    }
+    const sites = withoutStandIns(db.query<{ domain_name: string }, []>("SELECT domain_name FROM site ORDER BY domain_name ASC;").all())
+      .map((row) => row.domain_name);
+    return { accounts: listPanelUsers(db), userRoles, sites };
+  });
+}
+
+function buildAccessAdminView(options: CreateJobOptions["access"], panel: AccessPanelRecords): AccessAdminView {
+  const state = readAccessPolicy(options?.file, options?.rootUid);
+  const enabledList = enabledDelegatable(options?.enabledAddons);
+  const users: AccessUserRow[] = panel.accounts.map((account) => ({
+    userName: account.userName,
+    role: account.role,
+    active: account.active,
+    sites: account.sites,
+    overrides: Object.hasOwn(state.policy.users, account.userName) ? state.policy.users[account.userName]! : {},
+    effective: effectiveRoleGrants(state, account.active ? account.role : null, account.userName),
+  }));
+  return {
+    policy: state.policy,
+    damaged: state.damaged,
+    ...(state.error ? { error: state.error } : {}),
+    enabled: enabledList,
+    sites: panel.sites,
+    users,
+  };
+}
+
+function buildMyAccessView(user: string, domain: string, options: CreateJobOptions["access"]): MyAccessView {
+  const panelDb = options?.panelDb ?? PANEL_DB;
+  const state = readAccessPolicy(options?.file, options?.rootUid);
+  const enabledList = enabledDelegatable(options?.enabledAddons);
+  let role: string | null = null;
+  let domainOwned: boolean | undefined;
+  try {
+    withPanelDb(panelDb, (db) => {
+      role = panelUserRole(db, user);
+      if (domain) domainOwned = panelUserOwnsSite(db, user, domain);
+    });
+  } catch {
+    role = null;
+    if (domain) domainOwned = false;
+  }
+  const admin = role === "ROLE_ADMIN";
+  const grants = effectiveLevelMap(state, role, user);
+  const tabs = enabledList
+    .filter((addon) => {
+      const slug = DELEGATED_ADDON_META[addon].tabSlug;
+      if (!slug) return false;
+      if (domain && domainOwned === false) return false;
+      return admin || grants[addon] !== "off";
+    })
+    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  return {
+    user,
+    role,
+    admin,
+    grants,
+    enabled: enabledList,
+    tabs,
+    ...(domain ? { domainOwned: Boolean(domainOwned) } : {}),
+  };
 }
 
 /**
@@ -302,7 +457,7 @@ export async function createJob(
     return failReply(error, data, emit);
   };
 
-  const refusal = rejectImpossible(kind, addon, options.locks);
+  const refusal = rejectImpossible(kind, addon, options);
   if (refusal) return emitFail(refusal);
 
   const running = activeManagerJob(jobsDir);
@@ -473,6 +628,50 @@ export async function runManagerAction(
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);
       }
+      // Own-account: the gateway appended --panel-user and described the session in its environment.
+      case "step-up-options":
+      case "step-up-verify": {
+        const user = flags["panel-user"] ?? "";
+        if (!PANEL_USER_NAME_RE.test(user)) return failReply("missing panel user", undefined, options.emitReply !== false);
+        const env = options.stepUp?.env ?? process.env;
+        const seen = Number(env[SESSION_SEEN_ENV] || NaN);
+        const input = verb === "step-up-verify" ? await readJsonRequest(options.input, 16 * 1024) : {};
+        const data = stepUpAuth(verb === "step-up-options" ? "options" : "verify", user,
+          { binding: env[SESSION_BINDING_ENV] ?? "", signedIn: sessionSignedIn(env), seen: Number.isSafeInteger(seen) && seen > 0 ? seen : null }, input,
+          options.stepUp?.paths, options.stepUp?.now);
+        return reply({ ok: true, data }, options.emitReply !== false);
+      }
+      case "my-access": {
+        const user = flags["panel-user"] ?? "";
+        if (!PANEL_USER_NAME_RE.test(user)) return failReply("missing panel user", undefined, options.emitReply !== false);
+        const rawDomain = flags.domain ?? "";
+        const domain = rawDomain ? validateDomain(rawDomain) : "";
+        if (rawDomain && !domain) return failReply("invalid domain", undefined, options.emitReply !== false);
+        return reply({ ok: true, data: buildMyAccessView(user, domain ?? "", options.access) }, options.emitReply !== false);
+      }
+      case "access-get":
+        return reply({ ok: true, data: buildAccessAdminView(options.access, readAccessPanel(options.access?.panelDb ?? PANEL_DB)) }, options.emitReply !== false);
+      case "access-save": {
+        const body = await readJsonRequest(options.input, 64 * 1024);
+        const panel = readAccessPanel(options.access?.panelDb ?? PANEL_DB);
+        const nextPolicy = parseAccessPolicy(body, { userRoles: panel.userRoles, requireAllAddons: true });
+        writeAccessPolicy(nextPolicy, {
+          ...options.access,
+          beforeWrite: (before) => {
+            if (!policyWidensAccess(before, nextPolicy)) return;
+            const held = stepUpHeld(options.stepUp?.env ?? process.env, ACCESS_STEP_UP_WORDING.prompt);
+            if (held) throw held;
+          },
+        });
+        return reply({ ok: true, data: buildAccessAdminView(options.access, panel) }, options.emitReply !== false);
+      }
+      case "usage-sharing": {
+        if (flags.enabled !== undefined) {
+          if (flags.enabled !== "true" && flags.enabled !== "false") return failReply("'usage-sharing' takes --enabled=true|false", undefined, options.emitReply !== false);
+          saveUsageSharing(flags.enabled === "true");
+        }
+        return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
+      }
       case "watch-job": {
         const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
         const wanted = id || latestManagerJob(jobsDir);
@@ -489,6 +688,31 @@ export async function runManagerAction(
         });
         return 0;
       }
+      case "cloudflare-list": {
+        const edge = readFirewallEdgeNeeds();
+        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        return reply({ ok: true, data: { ...view, templates: tokenTemplates(edge) } }, options.emitReply !== false);
+      }
+      case "cloudflare-save": {
+        const body = await readJsonRequest(options.input, 32 * 1024);
+        const saved = await saveCloudflareConnection(body, options.cloudflare);
+        const edge = readFirewallEdgeNeeds();
+        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        return reply({ ok: true, data: { ...view, templates: tokenTemplates(edge), id: saved.id, notice: saved.notice } }, options.emitReply !== false);
+      }
+      case "cloudflare-remove": {
+        const body = await readJsonRequest(options.input, 4 * 1024);
+        const removed = await removeCloudflareConnection(String(body.id ?? ""), options.cloudflare);
+        const edge = readFirewallEdgeNeeds();
+        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        return reply({ ok: true, data: { ...view, templates: tokenTemplates(edge), notice: removed.notice } }, options.emitReply !== false);
+      }
+      case "cloudflare-check": {
+        await checkCloudflareConnections(options.cloudflare);
+        const edge = readFirewallEdgeNeeds();
+        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        return reply({ ok: true, data: { ...view, templates: tokenTemplates(edge), notice: "Checked Cloudflare connections." } }, options.emitReply !== false);
+      }
       case "run": {
         if (!id) return failReply("'run' needs --job", undefined, options.emitReply !== false);
         const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
@@ -499,6 +723,6 @@ export async function runManagerAction(
         return failReply(`unknown manager verb '${verb ?? ""}'`, undefined, options.emitReply !== false);
     }
   } catch (error) {
-    return failReply(errorMessage(error), undefined, options.emitReply !== false);
+    return failReply(errorMessage(error), error instanceof ActionFailure ? error.data : undefined, options.emitReply !== false);
   }
 }

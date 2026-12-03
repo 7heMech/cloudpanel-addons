@@ -1,6 +1,9 @@
 import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
-import { FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, THEME_SWITCH_ICONS } from "../../../lib/app-ui";
+import {
+  FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  secondFactorFormHtml, THEME_SWITCH_ICONS,
+} from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { SanitizedSite } from "../../../lib/gateway-protocol";
 
@@ -9,7 +12,6 @@ import FLEET_JS from "./fleet.client.js" with { type: "text" };
 import FLEET_STYLE from "./fleet.css" with { type: "text" };
 import POPUP_JS from "./popup.client.js" with { type: "text" };
 import POPUP_STYLE from "./popup.css" with { type: "text" };
-import WEBAUTHN_JS from "../../security-keys/inject/webauthn.client.js" with { type: "text" };
 
 export { OPEN_JS };
 
@@ -20,6 +22,7 @@ export const XTERM_ASSETS = {
   "xterm-6.0.0/xterm.js": "text/javascript; charset=utf-8",
   "xterm-6.0.0/xterm.css": "text/css; charset=utf-8",
   "addon-fit-0.11.0/addon-fit.js": "text/javascript; charset=utf-8",
+  "addon-webgl-0.19.0/addon-webgl.js": "text/javascript; charset=utf-8",
 } as const;
 
 export function layout(
@@ -139,21 +142,7 @@ export function popupPage(domain: string | null): string {
 </div>
 <div class="term-main" id="term-main">
   ${domain === null ? `<div class="term-ended" id="root-auth" hidden>
-    <form class="card" id="root-auth-form" aria-labelledby="root-auth-title">
-      <h2 id="root-auth-title">Verify to open root terminal</h2>
-      <p>Enter the 6-digit code from your authenticator app.</p>
-      <div class="root-auth-boxes">
-        <input id="root-auth-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required aria-label="Authenticator code">
-        <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
-      </div>
-      <p id="root-auth-error" role="alert"></p>
-      <button class="btn btn-primary" type="submit">Continue</button>
-      <div id="root-auth-passkey" hidden>
-        <div class="root-auth-or">or</div>
-        <button class="btn" id="root-auth-key" type="button">Use a passkey</button>
-      </div>
-      <button class="root-auth-cancel" id="root-auth-cancel" type="button">Cancel</button>
-    </form>
+    ${secondFactorFormHtml("root-auth", "Verify to open root terminal", "card factor-form")}
   </div>` : ""}
   <div id="terminal" data-domain="${esc(domain ?? "")}"></div>
   <div class="term-select" id="term-select" contenteditable="true" inputmode="none" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Terminal text" hidden></div>
@@ -172,11 +161,14 @@ export function popupPage(domain: string | null): string {
   const assets = Object.keys(XTERM_ASSETS).map((path) => `${BASE}/assets/${path}`);
   return renderToolWindow(`${domain ?? "root"} — Terminal`, content, {
     base: BASE,
-    css: POPUP_STYLE,
-    script: domain === null ? `${WEBAUTHN_JS}\n${POPUP_JS}` : POPUP_JS,
-    head: `<link rel="stylesheet" href="${assets[1]}">
-<script src="${assets[0]}"></script>
+    css: domain === null ? POPUP_STYLE + SECOND_FACTOR_STYLE : POPUP_STYLE,
+    script: domain === null ? `${SECOND_FACTOR_JS}\n${POPUP_JS}` : POPUP_JS,
+    head: `<link rel="stylesheet" href="${assets[1]}">\n`,
+    // At the end of the body, so the window and its Connecting badge draw
+    // while xterm downloads rather than staying blank.
+    scripts: `<script src="${assets[0]}"></script>
 <script src="${assets[2]}"></script>
+<script src="${assets[3]}"></script>
 `,
   });
 }

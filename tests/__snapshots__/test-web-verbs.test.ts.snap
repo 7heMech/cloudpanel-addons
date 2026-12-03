@@ -1,95 +1,119 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`the web-reachable verbs and who may call them 1`] = `
-"dns:assign                         admin
+"dns:add-domain                     admin
+dns:assign                         admin
 dns:check                          admin
 dns:choose-zone                    admin
 dns:confirm                        admin
 dns:delete-profile                 admin
-dns:delete-redirect                admin
-dns:find-redirects                 admin
 dns:forget-records                 admin
 dns:list                           admin
+dns:panel-host-helper              admin
 dns:provision                      panel-user
 dns:remove-connection              admin
+dns:remove-domain                  admin
 dns:remove-mailcow                 admin
 dns:remove-records                 admin
 dns:save-connection                admin
 dns:save-mailcow                   admin
 dns:save-profile                   admin
-dns:save-redirect                  admin
 dns:save-server                    admin
 dns:set-automatic                  admin
 dns:set-default                    admin
 dns:set-panel-host                 admin
+dns:site-detail                    delegated-read
+dns:site-retry-ssl                 delegated-write
 dns:site-status                    panel-user
-dns:take-over                      admin
+dns:site-sync                      delegated-write
+dns:site-txt-add                   delegated-write
+dns:site-txt-delete                delegated-write
 dns:zone-account                   admin
+firewall:edge-check                admin
+firewall:edge-confirm              admin
+firewall:edge-review-zone          admin
+firewall:edge-save                 admin
+firewall:edge-zone-choice          admin
 firewall:hetzner-connect           admin
 firewall:hetzner-disconnect        admin
-firewall:hetzner-switch            admin
+firewall:hetzner-switch            admin step-up enabled-no
 firewall:list                      admin
+firewall:netcup-connect            admin
+firewall:netcup-disconnect         admin
+firewall:netcup-poll               admin
+firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
-firewall:panel-gate-switch         admin
-firewall:policy                    admin
+firewall:panel-gate-switch         admin step-up enabled-no
+firewall:policy                    admin step-up enabled-no
 firewall:protocols                 admin
-firewall:set                       admin
+firewall:set                       admin step-up enabled-no
 firewall:set-protocol              admin
 firewall:set-protocols             admin
-git:configure                      site-manager
-git:deploy                         site-manager
-git:domains                        site-manager
-git:forget                         site-manager
+firewall:set-visitor-ip            admin step-up off
+git:configure                      delegated-write
+git:deploy                         delegated-write
+git:domains                        delegated-read
+git:forget                         delegated-write
 git:hook                           pre-gate
-git:job                            site-manager
-git:jobs                           site-manager
-git:keygen                         site-manager
-git:sites                          site-manager
-git:status                         site-manager
-git:watch-job                      site-manager stream
-git:webhook-disable                site-manager
-git:webhook-enable                 site-manager
-instatic:create                    site-manager
-instatic:delete                    site-manager
-instatic:job                       site-manager
-instatic:jobs                      site-manager
-instatic:list                      site-manager
-instatic:logs                      site-manager
-instatic:recreate                  site-manager
-instatic:restart                   site-manager
-instatic:snapshot                  site-manager
-instatic:start                     site-manager
-instatic:status                    site-manager
-instatic:stop                      site-manager
-instatic:update                    site-manager
-instatic:watch-job                 site-manager stream
-maintenance:disable                admin
+git:job                            delegated-read
+git:jobs                           admin
+git:keygen                         delegated-write
+git:sites                          admin
+git:status                         delegated-read
+git:watch-job                      delegated-read stream
+git:webhook-disable                delegated-write
+git:webhook-enable                 delegated-write
+instatic:create                    delegated-write
+instatic:delete                    delegated-write
+instatic:job                       delegated-read
+instatic:jobs                      delegated-read
+instatic:list                      delegated-read
+instatic:logs                      delegated-read
+instatic:recreate                  delegated-write
+instatic:restart                   delegated-write
+instatic:snapshot                  delegated-write
+instatic:start                     delegated-write
+instatic:status                    delegated-read
+instatic:stop                      delegated-write
+instatic:update                    delegated-write
+instatic:watch-job                 delegated-read stream
+maintenance:disable                delegated-write
 maintenance:disable-many           admin
-maintenance:enable                 admin
+maintenance:enable                 delegated-write
 maintenance:enable-many            admin
 maintenance:get-default-template   admin
-maintenance:get-template           admin
+maintenance:get-template           delegated-read
 maintenance:global-disable         admin
 maintenance:global-enable          admin
 maintenance:global-set-bypass      admin
 maintenance:global-status          admin
 maintenance:reset-default-template admin
-maintenance:reset-template         admin
-maintenance:set-bypass             admin
+maintenance:reset-template         delegated-write
+maintenance:set-bypass             delegated-write
 maintenance:set-default-template   admin
-maintenance:set-template           admin
+maintenance:set-template           delegated-write
 maintenance:sites                  admin
-maintenance:status                 admin
-manager:disable                    admin
+maintenance:status                 delegated-read
+manager:access-get                 admin
+manager:access-save                admin step-up raise-access
+manager:cloudflare-check           admin
+manager:cloudflare-list            admin
+manager:cloudflare-remove          admin
+manager:cloudflare-save            admin
+manager:disable                    admin step-up disable-lockable
 manager:enable                     admin
 manager:holds                      admin
 manager:job                        admin
 manager:mark-news-seen             admin
+manager:my-access                  own-account
 manager:news-seen                  admin
 manager:reconcile                  admin
 manager:setup                      admin
 manager:setup-pref                 admin
+manager:step-up-options            own-account
+manager:step-up-verify             own-account
 manager:update                     admin
+manager:usage-sharing              admin
 manager:watch-job                  admin stream
 panel-tweaks:branding              admin
 panel-tweaks:branding-asset        pre-gate
@@ -100,6 +124,19 @@ panel-tweaks:set-branding          admin
 panel-tweaks:set-tweaks            admin
 panel-tweaks:state                 panel-user
 panel-tweaks:watch-job             admin stream
+redirects:check                    admin
+redirects:choose-zone              admin
+redirects:confirm                  admin
+redirects:create-site-helper       admin
+redirects:delete-redirect          admin
+redirects:find-redirects           admin
+redirects:list                     admin
+redirects:remove-connection        admin
+redirects:review-redirect          admin
+redirects:save-connection          admin
+redirects:save-redirect            admin
+redirects:set-automatic            admin
+redirects:take-over                admin
 resource-limits:assign             admin
 resource-limits:delete-category    admin
 resource-limits:list               admin
@@ -124,33 +161,32 @@ smtp:save-grants                   admin
 smtp:save-profile                  admin
 smtp:set-default                   admin
 smtp:test                          admin
-stager:clone                       admin
-stager:describe                    admin
-stager:job                         admin
-stager:jobs                        admin
-stager:promote                     admin
+stager:clone                       delegated-write
+stager:describe                    delegated-read
+stager:job                         delegated-read
+stager:jobs                        delegated-read
+stager:promote                     delegated-write
 stager:prune                       admin
-stager:sites                       admin
-stager:watch-job                   admin stream
+stager:sites                       delegated-read
+stager:watch-job                   delegated-read stream
 system-tweaks:install-fail2ban     admin
 system-tweaks:install-updates      admin
 system-tweaks:lock-settings        admin
 system-tweaks:set-backup-compression admin
-system-tweaks:set-clpctl-guard     admin
-system-tweaks:set-database-loopback admin
-system-tweaks:set-file-manager-guard admin
-system-tweaks:set-login-jails      admin
+system-tweaks:set-clpctl-guard     admin step-up off
+system-tweaks:set-database-loopback admin step-up off
+system-tweaks:set-file-manager-guard admin step-up off
+system-tweaks:set-login-jails      admin step-up off
 system-tweaks:set-motd             admin
-system-tweaks:set-panel-cert       admin
-system-tweaks:set-panel-php        admin
-system-tweaks:set-php-pools        admin
-system-tweaks:set-phpmyadmin       admin
-system-tweaks:set-real-ip          admin
-system-tweaks:set-telemetry        admin
-system-tweaks:set-updates          admin
-system-tweaks:set-upload-guard     admin
-system-tweaks:set-vhost-guard      admin
-system-tweaks:set-visitor-ip       admin
+system-tweaks:set-panel-cert       admin step-up off
+system-tweaks:set-panel-php        admin step-up older
+system-tweaks:set-php-pools        admin step-up off
+system-tweaks:set-phpmyadmin       admin step-up off
+system-tweaks:set-real-ip          admin step-up off
+system-tweaks:set-telemetry        admin step-up off
+system-tweaks:set-updates          admin step-up off except schedule,reboot,rebootTime
+system-tweaks:set-upload-guard     admin step-up off
+system-tweaks:set-vhost-guard      admin step-up off
 system-tweaks:state                admin
 system-tweaks:unban                admin
 terminal:root-access               own-account
@@ -160,13 +196,16 @@ terminal:session                   admin duplex
 wp-tools:domain-link-settings      admin
 wp-tools:job                       admin
 wp-tools:mainwp-settings           admin
+wp-tools:my-new-site-defaults      own-account
 wp-tools:new-site                  site-manager
 wp-tools:new-site-access           site-manager
+wp-tools:new-site-defaults         admin
 wp-tools:new-site-settings         admin
 wp-tools:new-site-status           site-manager
 wp-tools:plugin-discard            admin
 wp-tools:plugin-upload             admin
 wp-tools:remove                    admin
+wp-tools:save-my-new-site-defaults own-account
 wp-tools:sign-in                   panel-user
 wp-tools:site-kind                 panel-user
 wp-tools:sites                     admin
@@ -179,12 +218,16 @@ exports[`the routes that do not need an administrator 1`] = `
 "before the gate: /git/hook/
 before the gate: /panel-tweaks/branding/
 before the gate: /security-keys/login/
-site managers: /git/
-site managers: /instatic/
+delegatable: /dns/
+delegatable: /git/
+delegatable: /instatic/
+delegatable: /maintenance/
+delegatable: /stager/
 any panel user: GET /dns/api/session
 any panel user: GET /dns/api/site
 any panel user: GET /panel-tweaks/api/panel
 any panel user: GET /security-keys/api/keys
+any panel user: GET /wp-tools/api/my-new-site-defaults
 any panel user: GET /wp-tools/api/new-site-status
 any panel user: GET /wp-tools/api/plugin-search
 any panel user: GET /wp-tools/api/session
@@ -193,6 +236,7 @@ any panel user: POST /dns/api/provision
 any panel user: POST /security-keys/api/register
 any panel user: POST /security-keys/api/register-options
 any panel user: POST /security-keys/api/remove
+any panel user: POST /wp-tools/api/my-new-site-defaults
 any panel user: POST /wp-tools/api/new-site
 any panel user: POST /wp-tools/api/sign-in"
 `;

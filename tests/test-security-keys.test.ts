@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verifyTerminalKey, runSecurityKeysAction, type SecurityKeysPaths } from "../addons/security-keys/action";
+import { verifyAccountKey, runSecurityKeysAction, type SecurityKeysPaths } from "../addons/security-keys/action";
 import { SECURITY_KEYS_TARGETS } from "../addons/security-keys/inject/targets";
 import { dashboardView } from "../addons/security-keys/app/views";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../addons/security-keys/webauthn";
@@ -41,13 +41,12 @@ const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 const sha = (data: string | Uint8Array) => createHash("sha256").update(data).digest();
 
 class SoftKey {
-  readonly id = randomBytes(16);
   readonly handle: { value: string | null } = { value: null };
   private readonly privateKey: KeyObject;
   private readonly cose: Map<number, number | Buffer>;
   counter = 0;
 
-  constructor(readonly kind: "es256" | "ed25519" = "es256", readonly counting = true) {
+  constructor(readonly kind: "es256" | "ed25519" = "es256", readonly counting = true, readonly id: Buffer = randomBytes(16)) {
     const pair = kind === "es256"
       ? generateKeyPairSync("ec", { namedCurve: "P-256" })
       : generateKeyPairSync("ed25519");
@@ -206,14 +205,14 @@ describe("the root action", () => {
       return { id: b64(key.id), userHandle: key.handle.value,
         clientDataJSON: b64(signed.clientDataJSON), authenticatorData: b64(signed.authenticatorData), signature: b64(signed.signature) };
     };
-    const ids = [b64(key.id)];
-    expect(() => verifyTerminalKey(paths, "alice", [], "terminal", proof("terminal"), now)).toThrow("not trusted");
-    expect(() => verifyTerminalKey(paths, "alice", ids, "terminal", proof("login"), now)).toThrow("challenge");
-    expect(() => verifyTerminalKey(paths, "alice", ids, "terminal", proof("terminal", UP), now)).toThrow("verify its user");
-    verifyTerminalKey(paths, "alice", ids, "terminal", proof("terminal"), now);
+    const ids = accountPasskeys(paths.stateDir, "alice", 7, paths.stateUid).map((found) => found.pin);
+    expect(() => verifyAccountKey(paths, "alice", [], "terminal", proof("terminal"), now)).toThrow("not trusted");
+    expect(() => verifyAccountKey(paths, "alice", ids, "terminal", proof("login"), now)).toThrow("challenge");
+    expect(() => verifyAccountKey(paths, "alice", ids, "terminal", proof("terminal", UP), now)).toThrow("verify its user");
+    verifyAccountKey(paths, "alice", ids, "terminal", proof("terminal"), now);
     expect(JSON.parse(readFileSync(storePathOf(paths), "utf8")).users.alice.keys[0].signCount).toBe(key.counter);
     account("alice", 8);
-    expect(() => verifyTerminalKey(paths, "alice", ids, "terminal", proof("terminal"), now)).toThrow("not trusted");
+    expect(() => verifyAccountKey(paths, "alice", ids, "terminal", proof("terminal"), now)).toThrow("not trusted");
   });
 
   test("a registered key signs in by writing CloudPanel's own one-time token", async () => {
@@ -245,7 +244,7 @@ describe("the root action", () => {
     expect(passkeyFor("bob", at + 5, mark, paths.stateDir, uid)).toBeNull();
     account("alice", 7, 1, "ROLE_USER", "SECRET2");
     expect(passkeyFor("alice", at + 5, mfaMark(paths.panelDb, "alice"), paths.stateDir, uid)).toBeNull();
-    expect(accountPasskeys(paths.stateDir, "alice", 7, uid)).toEqual([{ id: b64(key.id), name: "YubiKey" }]);
+    expect(accountPasskeys(paths.stateDir, "alice", 7, uid)).toEqual([{ id: b64(key.id), name: "YubiKey", pin: expect.stringMatching(/^[0-9a-f]{64}$/), createdAt: expect.any(Number) }]);
     expect(accountPasskeys(paths.stateDir, "alice", 8, uid)).toEqual([]);
   });
 
@@ -329,6 +328,32 @@ describe("the root action", () => {
     expect(await signIn(key, { userHandle: "someone-else" })).toMatchObject({ ok: false, error: expect.stringMatching(/not registered/) });
     account("bob", 9);
     expect(await register("bob", key)).toMatchObject({ ok: false, error: expect.stringMatching(/already registered/) });
+  });
+
+  test("a credential id once removed cannot be registered again, so another key pair cannot take over its trust", async () => {
+    const owner = new SoftKey();
+    await register("alice", owner);
+    const [before] = accountPasskeys(paths.stateDir, "alice", 7, paths.stateUid);
+    expect((await run(["remove", "--panel-user=alice"], { id: b64(owner.id) })).ok).toBe(true);
+    const intruder = new SoftKey("es256", true, owner.id);
+    expect(await register("alice", intruder)).toMatchObject({ ok: false, error: "a removed key used this credential id; create a new passkey" });
+    account("bob", 9);
+    expect(await register("bob", intruder)).toMatchObject({ ok: false, error: "a removed key used this credential id; create a new passkey" });
+    // Had it been stored, the same id under another public key would be another pin.
+    rmSync(join(paths.stateDir, "removed.json"));
+    expect((await register("alice", intruder)).ok).toBe(true);
+    const [after] = accountPasskeys(paths.stateDir, "alice", 7, paths.stateUid);
+    expect(after!.id).toBe(before!.id);
+    expect(after!.pin).not.toBe(before!.pin);
+  });
+
+  test("a recreated account's first key retires the old account's key ids", async () => {
+    const owner = new SoftKey();
+    await register("alice", owner);
+    account("alice", 8);
+    expect((await register("alice", new SoftKey())).ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(paths.stateDir, "removed.json"), "utf8")).ids).toEqual([b64(owner.id)]);
+    expect(await register("alice", new SoftKey("es256", true, owner.id))).toMatchObject({ ok: false, error: "a removed key used this credential id; create a new passkey" });
   });
 
   test("a registration is the account's that started it", async () => {

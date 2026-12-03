@@ -18,6 +18,91 @@
         exit;
     };
 
+    // Shared session reader; pool-guard.ts inlines this single require into the installed file.
+    $panelSession = static fn (): array|string => (require __DIR__ . '/panel-session.php')();
+    $pdoOptions = [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+        + (defined('Pdo\\Sqlite::ATTR_OPEN_FLAGS')
+            ? [\Pdo\Sqlite::ATTR_OPEN_FLAGS => \Pdo\Sqlite::OPEN_READONLY]
+            : [PDO::SQLITE_ATTR_OPEN_FLAGS => PDO::SQLITE_OPEN_READONLY]);
+
+    // CloudPanel resolves /site/<domain>/database/user/edit/<user> globally by
+    // username without checking that the database user belongs to <domain>, so
+    // any account owning a site with a database can reset another site's
+    // database password. Refuse any edit whose user does not belong to <domain>.
+    $rawUri = $_SERVER['REQUEST_URI'] ?? '';
+    if (is_string($rawUri)) {
+        $uriPath = preg_replace('~\A[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*~', '', substr($rawUri, 0, strcspn($rawUri, '?#')));
+        $segments = [];
+        foreach (explode('/', rawurldecode((string) $uriPath)) as $part) {
+            if ($part === '' || $part === '.') continue;
+            if ($part === '..') { array_pop($segments); continue; }
+            $segments[] = $part;
+        }
+        while (isset($segments[0]) && strcasecmp($segments[0], 'index.php') === 0) array_shift($segments);
+        if (count($segments) === 6
+            && strcasecmp($segments[0], 'site') === 0
+            && strcasecmp($segments[2], 'database') === 0
+            && strcasecmp($segments[3], 'user') === 0
+            && strcasecmp($segments[4], 'edit') === 0) {
+            $attributes = $panelSession();
+            // Fail closed before touching SQLite so unauthenticated, unreadable,
+            // and pending-2FA requests neither bypass the check nor act as a
+            // database-user oracle.
+            if ($attributes === 'no panel session'
+                || $attributes === 'the session holds no attributes'
+                || (is_array($attributes) && !is_string($attributes['_security_main'] ?? null))) {
+                header('Cache-Control: no-store');
+                header('Location: /login', true, 302);
+                exit;
+            }
+            if (!is_array($attributes)) {
+                $refuse("that database user could not be checked ({$attributes})");
+            }
+            try {
+                $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, $pdoOptions))
+                    ->prepare('SELECT s.domain_name FROM database_user du JOIN "database" d ON d.id = du.database_id JOIN site s ON s.id = d.site_id WHERE du.user_name = ?');
+                $query->execute([$segments[5]]);
+                $owner = $query->fetchColumn();
+            } catch (\Throwable) {
+                $refuse('CloudPanel\'s database user table could not be read');
+            }
+            if (!is_string($owner) || $owner !== $segments[1]) {
+                $refuse('that database user does not belong to this site');
+            }
+        }
+        // CloudPanel's /site/<domain>/log-file-content joins logFile straight
+        // into /home/<user>/logs/<service>/<logFile> for sudo tail without
+        // basename() or containment checks, and /site/<domain>/load-logfiles
+        // passes basename($service) (which keeps "..") to sudo ls. Restrict
+        // methods so PUT/PATCH/DELETE form bodies cannot bypass $_POST, and
+        // hold both routes to the two log services and a single safe filename.
+        if (count($segments) === 3
+            && strcasecmp($segments[0], 'site') === 0
+            && (strcasecmp($segments[2], 'log-file-content') === 0
+                || strcasecmp($segments[2], 'load-logfiles') === 0)) {
+            $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+            if (!in_array($method, ['GET', 'HEAD', 'POST'], true)) {
+                $refuse('the log request method is not allowed');
+            }
+            $isContent = strcasecmp($segments[2], 'log-file-content') === 0;
+            foreach ([$_GET, $_POST] as $input) {
+                if (array_key_exists('service', $input)) {
+                    $service = $input['service'];
+                    if (!is_string($service) || ($service !== '' && !in_array($service, ['nginx', 'php'], true))) {
+                        $refuse('the log service is not valid');
+                    }
+                }
+                if ($isContent && array_key_exists('logFile', $input)) {
+                    $logFile = $input['logFile'];
+                    if (!is_string($logFile)
+                        || ($logFile !== '' && (preg_match('/\A[A-Za-z0-9_][A-Za-z0-9._-]{0,254}\z/', $logFile) !== 1 || str_contains($logFile, '..')))) {
+                        $refuse('the log file name is not valid');
+                    }
+                }
+            }
+        }
+    }
+
     $ip = static function (string $value): bool {
         $parts = explode('/', $value);
         if (count($parts) > 2) return false;
@@ -107,8 +192,8 @@
     if (!$raw) return;
 
     // Why the request is not an active administrator's, or null when it is.
-    $notAdministrator = static function (): ?string {
-        $attributes = (require __DIR__ . '/panel-session.php')();
+    $notAdministrator = static function () use ($panelSession, $pdoOptions): ?string {
+        $attributes = $panelSession();
         if (is_string($attributes)) return $attributes;
         $token = $attributes['_security_main'] ?? null;
         $token = is_string($token) ? @unserialize($token, ['allowed_classes' => false, 'max_depth' => 32]) : null;
@@ -118,7 +203,7 @@
         $name = is_object($user) ? (((array) $user)["\0App\\Entity\\User\0userName"] ?? null) : null;
         if (!is_string($name) || $name === '') return 'the session holds no user this guard recognises';
         try {
-            $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]))
+            $query = (new PDO('sqlite:/home/clp/htdocs/app/data/db.sq3', null, null, $pdoOptions))
                 ->prepare('SELECT role, status FROM user WHERE user_name = ?');
             $query->execute([$name]);
             $row = $query->fetch(PDO::FETCH_ASSOC);

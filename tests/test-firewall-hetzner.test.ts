@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import {
   connectHetzner, desiredRules, disconnectHetzner, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR, parseCloudflareRanges,
   readCloudflareRanges, rulesSignature, setHetznerRole, sshPorts, syncHetzner, type HetznerOptions, type HetznerRole,
 } from "../addons/firewall/hetzner";
+import { dashboardView } from "../addons/firewall/app/views";
 import { HetznerApi, hetznerServerId } from "../addons/firewall/hetzner-api";
 import type { HetznerRule } from "../addons/firewall/hetzner-api";
 import { FakeHetzner } from "./fixtures/hetzner-api";
@@ -269,17 +271,19 @@ describe("rules", () => {
 });
 
 describe("safeguards", () => {
-  test("on a server with no firewall yet, the review names every port that closes and asks for the server's name", async () => {
+  test("on a server with no firewall yet, CloudPanel's rules stay open, and the review names every port that still closes", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
+    server.sshdPort = 2222;
     const db = new Database(join(server.dir, "panel.db"));
     db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('51820', '0.0.0.0/0')").run();
     db.close();
     writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "51820 0.0.0.0/0": "udp" } }), { mode: 0o600 });
     const first = await setHetznerRole("web", true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.text).toContain("Port 8443 stays open to anyone through clp-addons-open-panel.");
-    expect(first.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP", "UDP 51820, opened on CloudPanel's Firewall page"]);
+    expect(first.review.text).toContain("Port 8443 stays open to anyone through clp-addons-open-panel. What CloudPanel's Firewall page opens stays open through clp-addons-rules-166224552.");
+    expect(first.review.text).toContain("HTTP/3 straight to this server (UDP 443) stops too");
+    expect(first.review.closes).toEqual(["SSH on port 2222: site users can no longer connect over SFTP"]);
     expect(first.review.typed).toBe("cp-fra-1");
     expect(first.review.wayBack).toBe("Hetzner Console's web console still gives a root shell.");
     writeFileSync(join(server.dir, "terminal.conf"), "");
@@ -288,16 +292,24 @@ describe("safeguards", () => {
     expect(fake.writes()).toEqual([]);
 
     await turn(server, "web", true);
-    expect(fake.attachedTo(SERVER).map((firewall) => firewall.name).sort()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel"]);
+    expect(fake.attachedTo(SERVER).map((firewall) => firewall.name).sort()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-166224552"]);
     expect(fake.firewalls.find((firewall) => firewall.name === "clp-addons-open-panel")!.rules).toEqual(openRules("panel"));
+    const mirror = fake.firewalls.find((firewall) => firewall.name === "clp-addons-rules-166224552")!;
+    expect(mirror.labels).toEqual({ "managed-by": "clp-addons", "clp-addons-role": "rules", "clp-addons-server": String(SERVER) });
+    expect(mirror.rules.map((rule) => `${rule.protocol} ${rule.port} ${rule.source_ips!.join(",")}`)).toEqual(["tcp 22 0.0.0.0/0,::/0", "udp 51820 0.0.0.0/0"]);
+    // The first to go on, so SSH never closes.
+    expect(fake.writes()[0]!.body).toMatchObject({ name: "clp-addons-rules-166224552" });
     const view = await hetznerView(server.options);
-    expect(view.state === "connected" && view.sshClosed).toEqual([22]);
+    expect(view.state === "connected" && view.sshClosed).toEqual([2222]);
     expect(view.state === "connected" && view.roles.panel.open).toBe("clp-addons-open-panel");
+    expect(view.state === "connected" && view.rules).toEqual({ name: "clp-addons-rules-166224552", current: true });
+    expect(view.state === "connected" && view.others).toEqual([]);
   });
 
   test("the typed name is checked by the root action, not only the page", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
+    server.sshdPort = 2222;
     const first = await setHetznerRole("web", true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
     expect(await refusal(setHetznerRole("web", true, first.review.digest, server.options))).toBe("Type the server's name, cp-fra-1, to confirm");
@@ -308,28 +320,42 @@ describe("safeguards", () => {
   test("an sshd port neither ss nor its configuration names counts as 22", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("DELETE FROM firewall_rule WHERE port_range = '22'").run();
+    db.close();
     server.options.run = () => ({ ok: false, stdout: "", stderr: "" });
     const first = await setHetznerRole("web", true, undefined, server.options);
     expect("review" in first && first.review.closes[0]).toBe("SSH on port 22: site users can no longer connect over SFTP");
   });
 
-  test("CloudPanel's rules that cannot be read leave SSH checked and do not block the switch", async () => {
+  test("CloudPanel's rules that cannot be read refuse turning on, change nothing, and still let a switch go off", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
+    customDomain(server, "cp.example.com", [CLOUDFLARE_V4]);
+    await turn(server, "web", true);
+    const mirror = fake.firewalls.find((firewall) => firewall.name === "clp-addons-rules-166224552")!;
+    const rules = structuredClone(mirror.rules);
     writeFileSync(join(server.dir, "state", "protocols.json"), "{}", { mode: 0o666 });
     chmodSync(join(server.dir, "state", "protocols.json"), 0o666);
-    const first = await setHetznerRole("web", true, undefined, server.options);
-    if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.warnings[0]).toBe("CloudPanel's Firewall rules could not be read, so only SSH was checked.");
-    expect(first.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP"]);
+    const writes = fake.writes().length;
+    expect(await refusal(setHetznerRole("panel", true, undefined, server.options))).toContain("Refused: CloudPanel's Firewall rules could not be read");
+    await expect(syncHetzner("rules", server.options)).rejects.toThrow("clp-addons-rules-166224552 was not changed");
+    await expect(syncHetzner("repair", server.options)).rejects.toThrow("clp-addons-rules-166224552 was not changed");
+    expect(fake.writes()).toHaveLength(writes);
+    expect(mirror.rules).toEqual(rules);
+    const off = await setHetznerRole("web", false, undefined, server.options);
+    expect("review" in off && off.review.warnings[0]).toBe("CloudPanel's Firewall rules could not be read, so only SSH and FTP were checked.");
+    await turn(server, "web", false);
+    expect(fake.firewalls).toEqual([]);
   });
 
   test("a switch whose Cloudflare firewall cannot be attached changes nothing", async () => {
     const fake = new FakeHetzner(TOKEN);
     fake.firewall("clp-addons-cloudflare-web", [anyone("80")], []);
     const server = await connected(fake);
-    expect(await refusal(turn(server, "web", true))).toContain("without the label managed-by=clp-addons; rename or delete it in Hetzner's console. Nothing was attached or taken off.");
+    expect(await refusal(turn(server, "web", true))).toContain("without the label managed-by=clp-addons; rename or delete it in Hetzner's console. What the change had already done was put back.");
     expect(fake.attachedTo(SERVER)).toEqual([]);
+    expect(fake.firewalls.map((firewall) => firewall.name)).toEqual(["clp-addons-cloudflare-web"]);
   });
 
   test("a step that fails puts back what the earlier ones did", async () => {
@@ -536,7 +562,7 @@ describe("safeguards", () => {
     const server = await connected(fake);
     await turn(server, "web", true);
     const off = await setHetznerRole("web", false, undefined, server.options);
-    expect("review" in off && off.review.text).toBe("clp-addons-cloudflare-web comes off, and no firewall stays on this server, so Hetzner lets anyone reach every port again. clp-addons-open-panel comes off too.");
+    expect("review" in off && off.review.text).toBe("clp-addons-cloudflare-web comes off, and no firewall stays on this server, so Hetzner lets anyone reach every port again. clp-addons-open-panel and clp-addons-rules-166224552 come off too.");
     await turn(server, "web", false);
     expect(fake.firewalls).toEqual([]);
   });
@@ -617,7 +643,7 @@ describe("safeguards", () => {
     const web = fake.firewall("clp-addons-cloudflare-web", [anyone("80")], [SERVER],
       { "managed-by": "clp-addons", "clp-addons-role": "web", "clp-addons-ranges-at": ahead });
     const server = await connected(fake);
-    expect(await syncHetzner("repair", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list");
+    expect(await syncHetzner("repair", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list; Hetzner firewall clp-addons-rules-166224552 attached for CloudPanel's Firewall rules");
     expect(rulesSignature(web.rules)).toBe(rulesSignature(desiredRules("web", RANGES)));
   });
 
@@ -632,6 +658,116 @@ describe("safeguards", () => {
     expect(notice).toContain("removed");
     expect(notice).toContain("clp-addons-open-web stays attached, so those ports stay open to anyone");
     expect((await hetznerView(server.options)).state).toBe("disconnected");
+  });
+});
+
+describe("the firewall for CloudPanel's rules", () => {
+  const MIRROR = `clp-addons-rules-${SERVER}`;
+  const mirrorOf = (fake: FakeHetzner) => fake.firewalls.find((firewall) => firewall.name === MIRROR);
+  const ruleLines = (firewall: { rules: HetznerRule[] } | undefined) => firewall?.rules.map((rule) => `${rule.protocol} ${rule.port} ${rule.source_ips!.join(",")}`);
+
+  test("follows CloudPanel's rules and their protocols, asking Hetzner nothing until they change", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, "web", true);
+    expect(await syncHetzner("rules", server.options)).toBeNull();
+    const calls = fake.calls.length;
+    expect(await syncHetzner("rules", server.options)).toBeNull();
+    expect(fake.calls).toHaveLength(calls);
+
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('51820', '2001:db8::/32')").run();
+    db.close();
+    writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "51820 2001:db8::/32": "both" } }), { mode: 0o600 });
+    expect(await syncHetzner("rules", server.options)).toBe(`Hetzner firewall ${MIRROR} set to CloudPanel's Firewall rules`);
+    expect(ruleLines(mirrorOf(fake))).toEqual(["tcp 22 0.0.0.0/0,::/0", "tcp 51820 2001:db8::/32", "udp 51820 2001:db8::/32"]);
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+  });
+
+  test("is not added beside a firewall of the operator's", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("office", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, "web", true);
+    expect(mirrorOf(fake)).toBeUndefined();
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+    expect(mirrorOf(fake)).toBeUndefined();
+  });
+
+  test("stays while a switch is on, opens HTTP/3 again once the sites are open, and comes off with the last switch", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    customDomain(server, "cp.example.com", [CLOUDFLARE_V4]);
+    await turn(server, "web", true);
+    await turn(server, "panel", true);
+    expect(ruleLines(mirrorOf(fake))).toEqual(["tcp 22 0.0.0.0/0,::/0"]);
+    await turn(server, "web", false);
+    expect(fake.attachedTo(SERVER).map((firewall) => firewall.name).sort()).toEqual(["clp-addons-cloudflare-panel", "clp-addons-open-web", MIRROR]);
+    expect(ruleLines(mirrorOf(fake))).toEqual(["tcp 22 0.0.0.0/0,::/0", "udp 443 0.0.0.0/0,::/0"]);
+    const off = await setHetznerRole("panel", false, undefined, server.options);
+    expect("review" in off && off.review.text).toContain(`clp-addons-open-web and ${MIRROR} come off too.`);
+    await turn(server, "panel", false);
+    expect(fake.firewalls).toEqual([]);
+  });
+
+  test("repair puts it on beside a switch turned on before it existed, and takes it off once no switch is on", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const web = fake.firewall("clp-addons-cloudflare-web", desiredRules("web", RANGES), [SERVER], { "managed-by": "clp-addons", "clp-addons-role": "web" });
+    const server = await connected(fake);
+    expect(await syncHetzner("repair", server.options)).toBe(`Hetzner firewall ${MIRROR} attached for CloudPanel's Firewall rules`);
+    expect(ruleLines(mirrorOf(fake))).toEqual(["tcp 22 0.0.0.0/0,::/0"]);
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+    // Taken off in Hetzner's console: alone, it would close the sites to everyone.
+    web.applied_to = [];
+    expect(await syncHetzner("repair", server.options)).toBe(`1 unused Hetzner firewall deleted; Hetzner firewall ${MIRROR} taken off with the last of the addon's firewalls`);
+    expect(fake.firewalls).toEqual([]);
+  });
+
+  test("is this server's alone, found by label: another server's is left to it, and one without the label refuses the switch", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.servers.set(2, "cp-fra-2");
+    const theirs = fake.firewall("clp-addons-rules-2", [anyone("22")], [2], { "managed-by": "clp-addons", "clp-addons-role": "rules", "clp-addons-server": "2" });
+    const impostor = fake.firewall(MIRROR, [anyone("1-65535")], []);
+    const server = await connected(fake);
+    expect(await refusal(turn(server, "web", true))).toContain(`A firewall named ${MIRROR} already exists in this Hetzner project without the label managed-by=clp-addons`);
+    expect(fake.attachedTo(SERVER)).toEqual([]);
+    expect(impostor.rules).toEqual([anyone("1-65535")]);
+    fake.firewalls = fake.firewalls.filter((firewall) => firewall !== impostor);
+    await turn(server, "web", true);
+    expect(theirs.applied_to).toEqual([{ type: "server", server: { id: 2 } }]);
+    const view = await hetznerView(server.options);
+    expect(view.state === "connected" && view.others).toEqual([]);
+    expect(view.state === "connected" && view.rules).toEqual({ name: MIRROR, current: true });
+    mirrorOf(fake)!.rules = [anyone("22"), anyone("3306")];
+    const drifted = await hetznerView(server.options);
+    expect(drifted.state === "connected" && drifted.rules).toEqual({ name: MIRROR, current: false });
+  });
+
+  test("the review names FTP that ufw lets in and CloudPanel's rules do not", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    const etc = join(server.dir, "etc");
+    mkdirSync(join(etc, "proftpd"), { recursive: true });
+    mkdirSync(join(etc, "ufw"));
+    writeFileSync(join(etc, "proftpd", "proftpd.conf"), "PassivePorts 49152 49200\n", { mode: 0o644 });
+    writeFileSync(join(etc, "ufw", "ufw.conf"), "ENABLED=yes\n");
+    writeFileSync(join(etc, "ufw", "user.rules"), "### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in\n");
+    server.options.paths = { ...server.options.paths, proftpdDir: join(etc, "proftpd"), ufwDir: join(etc, "ufw") };
+    server.options.run = (command) => command === "ss"
+      ? { ok: true, stdout: `LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1,fd=3))\nLISTEN 0 32 *:21 *:* users:(("proftpd",pid=7,fd=0))\n`, stderr: "" }
+      : { ok: false, stdout: "", stderr: "" };
+    const closed = await setHetznerRole("web", true, undefined, server.options);
+    expect("review" in closed && closed.review.closes).toEqual([]);
+    writeFileSync(join(etc, "ufw", "user.rules"), "### tuple ### allow tcp 21 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow tcp 49152:65535 0.0.0.0/0 any 0.0.0.0/0 in\n");
+    const review = await setHetznerRole("web", true, undefined, server.options);
+    if (!("review" in review)) throw new Error("expected a review");
+    expect(review.review.closes).toEqual(["FTP on ports 21 and 49152-49200: site users can no longer connect over FTP"]);
+    expect(review.review.typed).toBe("cp-fra-1");
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('21', '0.0.0.0/0'), ('21', '::/0'), ('49152-49200', '0.0.0.0/0'), ('49152-49200', '::/0')").run();
+    db.close();
+    const kept = await setHetznerRole("web", true, undefined, server.options);
+    expect("review" in kept && kept.review.closes).toEqual([]);
   });
 });
 
@@ -755,10 +891,22 @@ describe("the metadata service", () => {
 });
 
 describe("off Hetzner Cloud", () => {
-  test("the card says so, and nothing can be connected or switched", async () => {
+  test("the card is omitted, and nothing can be connected or switched", async () => {
     const fake = new FakeHetzner(TOKEN, null);
     const server = box(fake, null);
     expect(await hetznerView(server.options)).toEqual({ state: "absent" });
+    const html = dashboardView({
+      sites: [], autoEnableNewSites: false,
+      visitorIp: { enabled: true, applied: true, problem: "" },
+      protocols: { enabled: true, available: true, protocols: {}, udpPorts: [] },
+      panelGate: { on: false, hostname: null, pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
+      hetzner: { state: "absent" },
+      netcup: { state: "absent" },
+      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
+      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [], dnsEnabled: false },
+    });
+    expect(html).not.toContain('id="hetzner-card"');
+    expect(html).not.toContain("Hetzner Cloud Firewall");
     expect(await refusal(connectHetzner({ token: TOKEN }, server.options))).toContain("not a Hetzner Cloud server");
     expect(await refusal(setHetznerRole("web", true, undefined, server.options))).toContain("not a Hetzner Cloud server");
     expect(await syncHetzner("repair", server.options)).toBeNull();

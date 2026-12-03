@@ -51,6 +51,15 @@ const term = new Terminal({
 const fitAddon = new FitAddon.FitAddon();
 term.loadAddon(fitAddon);
 term.open(termHost);
+// The GPU renderer redraws a full-screen program such as htop far faster than
+// the DOM one. Without WebGL, or once the browser drops the GPU context, the
+// DOM renderer takes over again.
+try {
+  const webgl = new WebglAddon.WebglAddon();
+  // The DOM renderer measures cells differently, so the size is worked out again.
+  webgl.onContextLoss(function () { webgl.dispose(); fitAddon.fit(); });
+  term.loadAddon(webgl);
+} catch (error) { /* the DOM renderer stays */ }
 fitAddon.fit();
 term.focus();
 
@@ -157,81 +166,11 @@ function finish(info) {
 }
 
 async function verifyRoot() {
-  const overlay = document.getElementById('root-auth');
-  const form = document.getElementById('root-auth-form');
-  const code = document.getElementById('root-auth-code');
-  const key = document.getElementById('root-auth-key');
-  const errorText = document.getElementById('root-auth-error');
-  const boxes = form.querySelectorAll('.root-auth-boxes span');
-  // Cancel stays usable, so a passkey prompt with no key nearby can be left.
-  const buttons = form.querySelectorAll('button:not(#root-auth-cancel)');
-  const post = (path, body) => call('/api/root-auth-' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-  // Digits only, shown one per box, with the next box to fill marked.
-  let shown = '';
-  const paint = () => {
-    // Several digits at once, a paste or an autofilled code, keep their last
-    // six, so they win over a few typed ones; one more keystroke past six is
-    // ignored, as a six-character field would.
-    const all = code.value.replace(/\D/g, '');
-    const digits = all.length - shown.length > 1 ? all.slice(-6) : all.slice(0, 6);
-    shown = digits;
-    if (code.value !== digits) code.value = digits;
-    boxes.forEach((box, i) => {
-      box.textContent = digits[i] || '';
-      box.classList.toggle('is-next', i === Math.min(digits.length, 5));
-    });
-  };
-  code.oninput = paint;
-  // The input lies unseen over the boxes, so a click puts its caret at the
-  // end, where the boxes show it; a selection, as for a paste, is left alone.
-  code.onclick = () => {
-    const end = code.value.length;
-    if (code.selectionStart === code.selectionEnd) code.setSelectionRange(end, end);
-  };
-  let options = (await post('options')).data;
-  // toB64, fromB64, keysUsable and keyError come from Security Keys' webauthn.client.js.
-  document.getElementById('root-auth-passkey').hidden = !options.keys.length || !keysUsable();
-  overlay.hidden = false;
-  code.value = '';
-  paint();
-  errorText.textContent = '';
-  code.focus();
   setStatus('');
-  return new Promise((resolve, reject) => {
-    let busy = false;
-    const submit = async useKey => {
-      if (busy) return;
-      busy = true;
-      for (const button of buttons) button.disabled = true;
-      try {
-        if (!options) options = (await post('options')).data;
-        let proof = { challenge: options.challenge, code: code.value };
-        if (useKey) {
-          const credential = await navigator.credentials.get({ publicKey: { challenge: fromB64(options.challenge), allowCredentials: options.keys.map(id => ({ type: 'public-key', id: fromB64(id) })), userVerification: 'required', timeout: 60000 } });
-          proof = { challenge: options.challenge, id: credential.id, clientDataJSON: toB64(credential.response.clientDataJSON), authenticatorData: toB64(credential.response.authenticatorData), signature: toB64(credential.response.signature), userHandle: credential.response.userHandle ? toB64(credential.response.userHandle) : null };
-        }
-        options = null;
-        const reply = await post('verify', proof);
-        overlay.hidden = true;
-        setStatus('Connecting', 'tone-warn');
-        term.focus();
-        resolve(reply.data.ticket);
-      } catch (error) {
-        errorText.textContent = keyError(error, 'Verification failed. Try again.');
-        code.value = '';
-        paint();
-        code.focus();
-        // A fresh prompt now, not at the next try; root keeps the first one's opening, so retrying never restarts the wait.
-        try { options = (await post('options')).data; } catch { options = null; }
-      } finally {
-        busy = false;
-        for (const button of buttons) button.disabled = false;
-      }
-    };
-    form.onsubmit = event => { event.preventDefault(); submit(false); };
-    key.onclick = () => submit(true);
-    document.getElementById('root-auth-cancel').onclick = () => { overlay.hidden = true; reject(new Error('Verification cancelled.')); };
-  });
+  const reply = await clpVerifySecondFactor('root-auth', (step, body) => call('/api/root-auth-' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
+  setStatus('Connecting', 'tone-warn');
+  term.focus();
+  return reply.data.ticket;
 }
 
 async function createSession() {

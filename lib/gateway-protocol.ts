@@ -4,6 +4,7 @@ import { GIT_VERBS } from "../addons/git/verbs";
 import { INSTATIC_VERBS } from "../addons/instatic/verbs";
 import { MAINTENANCE_VERBS } from "../addons/maintenance/verbs";
 import { PANEL_TWEAKS_VERBS } from "../addons/panel-tweaks/verbs";
+import { REDIRECTS_VERBS } from "../addons/redirects/verbs";
 import { RESOURCE_LIMITS_VERBS } from "../addons/resource-limits/verbs";
 import { SECURITY_KEYS_VERBS } from "../addons/security-keys/verbs";
 import { SMTP_VERBS } from "../addons/smtp/verbs";
@@ -15,22 +16,50 @@ import { MANAGER_VERBS } from "../manager/verbs";
 
 export const MAX_GATEWAY_INPUT_BYTES = 1024 * 1024;
 export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
+export const MIN_GATEWAY_TIMEOUT_MS = 1_000;
+export const MAX_GATEWAY_TIMEOUT_MS = 3_600_000;
 
 /** What a locked addon's verb may still do from the web: switch on, or move to a newer version. */
 export type LockDirection = "on" | "newer";
 
+/**
+ * Which requests of a verb weaken a protection or raise delegated access, and
+ * so need a fresh second factor from the panel session that sends them (step-up):
+ * `off`, JSON input that sets anything to other than true;
+ * `{ offExcept }`, the same, leaving out the keys it names;
+ * `enabled-no`, arguments other than a single `--enabled yes`;
+ * `older`, decided by the action, which alone knows the version running now;
+ * `raise-access`, decided by the action, which alone knows the current delegated access policy;
+ * `disable-lockable`, disabling an addon root could lock.
+ */
+export type StepUpRule =
+  | "off"
+  | { readonly offExcept: readonly string[] }
+  | "enabled-no"
+  | "older"
+  | "raise-access"
+  | "disable-lockable";
+
 /** Who may ask root for a verb from the web. */
-type WebAccess =
+export type WebAccess =
   /** An administrator, behind the manager's gate. */
   | "admin"
   /** An administrator or a site manager; CloudPanel does not narrow a site manager's sites. */
   | "site-manager"
+  /** An administrator, or a non-admin with at least Read on this addon in manager/access.json; gateway checks the session itself. */
+  | "delegated-read"
+  /** An administrator, or a non-admin with Site Write on this addon in manager/access.json; gateway checks the session itself. */
+  | "delegated-write"
   /** Any signed-in panel user; the route names a non-administrator with --as-user and root holds them to their own sites. */
   | "panel-user"
   /** Any signed-in panel user, on their own account: the gateway reads whose from the session itself. */
   | "own-account"
   /** Before there is a session, on a credential root checks, such as a webhook token or a passkey's signature. */
   | "pre-gate";
+
+export function isDelegatedAccess(access: WebAccess): access is "delegated-read" | "delegated-write" {
+  return access === "delegated-read" || access === "delegated-write";
+}
 
 /**
  * One verb of `clp-addons action <addon>`. A root-only verb says why the web
@@ -39,10 +68,11 @@ type WebAccess =
  * its session itself. A `lock` verb is held to the safer direction while root
  * has locked its addon (`clp-addons lock`): an `"on"` verb only when its JSON
  * input sets every value it names to true, a `"newer"` verb only as far as the
- * action itself allows, which is a newer version.
+ * action itself allows, which is a newer version. A `stepUp` verb needs a
+ * fresh second factor for what its rule calls switching off, lock or not.
  */
 type VerbDeclaration =
-  | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection }
+  | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection; readonly stepUp?: StepUpRule }
   | { readonly web: false; readonly why: string };
 
 /** The `verbs.ts` files import nothing, so neither does the root gateway. */
@@ -54,6 +84,7 @@ export const ADDON_VERBS = {
   maintenance: MAINTENANCE_VERBS,
   manager: MANAGER_VERBS,
   "panel-tweaks": PANEL_TWEAKS_VERBS,
+  redirects: REDIRECTS_VERBS,
   "resource-limits": RESOURCE_LIMITS_VERBS,
   "security-keys": SECURITY_KEYS_VERBS,
   smtp: SMTP_VERBS,
@@ -85,10 +116,16 @@ export function webVerb(addon: string, verb: string): Exclude<VerbDeclaration, {
   return declared.web === false ? null : declared;
 }
 
-export function callerMay(access: WebAccess, roles: readonly string[] | null): boolean {
+export function callerMay(
+  access: WebAccess,
+  roles: readonly string[] | null,
+  delegatedLevel?: "off" | "read" | "write",
+): boolean {
   if (access === "pre-gate") return true;
   if (roles === null) return false;
   if (roles.includes("ROLE_ADMIN")) return true;
+  if (access === "delegated-read") return delegatedLevel === "read" || delegatedLevel === "write";
+  if (access === "delegated-write") return delegatedLevel === "write";
   if (access === "site-manager") return roles.includes("ROLE_SITE_MANAGER");
   return access === "panel-user" || access === "own-account";
 }
@@ -110,6 +147,8 @@ export const SESSION_2FA_ENV = "CLP_ADDONS_SESSION_2FA";
  * its two-factor step, so this is the latest it can have been.
  */
 export const SESSION_SEEN_ENV = "CLP_ADDONS_SESSION_SEEN";
+/** Set by the gateway on a session verb's worker: CloudPanel's sign-in stamp on that session, in Unix seconds, or empty. */
+export const SESSION_SIGNED_IN_ENV = "CLP_ADDONS_SESSION_SIGNED_IN";
 
 export interface SanitizedSite {
   domain: string;
@@ -186,7 +225,9 @@ export function parseGatewayRequest(raw: string): GatewayRequest | null {
           verb: obj.verb,
           args: Array.isArray(obj.args) ? obj.args.filter((a: unknown) => typeof a === "string") : undefined,
           input: typeof obj.input === "string" ? obj.input : undefined,
-          timeoutMs: typeof obj.timeoutMs === "number" ? obj.timeoutMs : undefined,
+          timeoutMs: typeof obj.timeoutMs === "number" && Number.isFinite(obj.timeoutMs)
+            ? Math.min(Math.max(Math.trunc(obj.timeoutMs), MIN_GATEWAY_TIMEOUT_MS), MAX_GATEWAY_TIMEOUT_MS)
+            : undefined,
           ...(typeof obj.sessionId === "string" ? { sessionId: obj.sessionId } : {}),
         };
       }
@@ -214,5 +255,11 @@ export function parseGatewayRequest(raw: string): GatewayRequest | null {
 
 /** Session binding supplied only by the gateway. */
 export const SESSION_BINDING_ENV = "CLP_ADDONS_SESSION_BINDING";
+/**
+ * Set by the gateway on every action it starts: "1" when the request came
+ * from a panel session that passed step-up in the last five minutes, else the
+ * refusal as JSON. Unset only outside the gateway, in a root shell.
+ */
+export const STEP_UP_ENV = "CLP_ADDONS_STEP_UP";
 /** A duplex request's one-use ticket, kept off the worker's command line, which every local user can read. */
 export const TICKET_ENV = "CLP_ADDONS_TICKET";

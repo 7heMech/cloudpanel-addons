@@ -25,7 +25,9 @@ import {
 } from "../../lib/job-store";
 import { ActionFailure, emitActionOk, failAction, reportActionFailure } from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
-import { deletedSites } from "../../lib/panel-db";
+import { deletedSites, withPanelDb } from "../../lib/panel-db";
+import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "../../lib/panel-users";
+import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { readable } from "../../lib/files";
 import { runCommand } from "../../lib/command";
 import { validateDomain } from "../../lib/panel-identity";
@@ -72,6 +74,7 @@ interface GitActionPaths {
   homeDir: string;
   /** How a command is run as the site user; overridden by the tests. */
   runuser: string;
+  accessFile?: string;
   emitReply?: boolean;
 }
 
@@ -92,6 +95,8 @@ interface GitActionOptions {
   emitReply?: boolean;
   /** Test-only process identity override; CLI and gateway callers omit it. */
   rootUid?: number;
+  /** Test-only owner uid override for access.json verification; production always uses 0. */
+  accessRootUid?: number;
   /** Test-only validator override for fixtures that cannot own a root-owned identity file. */
   domainValidator?: (value: string) => string;
   /** The settings `configure` takes; read from stdin when the caller passes none. */
@@ -203,6 +208,9 @@ interface ParsedGitAction {
   domain: string;
   job: string;
   replace: boolean;
+  asUser: string;
+  accessLevel: "" | "read" | "write";
+  previewUser: string;
 }
 
 interface SiteRow {
@@ -242,25 +250,41 @@ function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOp
   let domain = "";
   let job = "";
   let replace = false;
+  let asUser = "";
+  let accessLevel: "" | "read" | "write" = "";
+  let previewUser = "";
   for (let i = 1; i < flat.length; i++) {
     const flag = flat[i]!;
     if (flag === "--replace") {
       replace = true;
       continue;
     }
-    if (flag !== "--domain" && flag !== "--job") failAction(`unknown argument: '${flag}'`);
+    if (flag !== "--domain" && flag !== "--job" && flag !== "--as-user" && flag !== "--access-level" && flag !== "--preview-user") {
+      failAction(`unknown argument: '${flag}'`);
+    }
     const value = flat[i + 1];
     if (value === undefined) failAction(`${flag} needs a value`);
     i++;
     if (flag === "--domain") domain = value;
-    else job = value;
+    else if (flag === "--job") job = value;
+    else if (flag === "--as-user") asUser = value;
+    else if (flag === "--preview-user") previewUser = value;
+    else {
+      if (value !== "read" && value !== "write") failAction("invalid access level");
+      accessLevel = value;
+    }
   }
+  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
+  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
+  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
+  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
 
   const needsDomain: GitVerb[] = [
     "status", "configure", "forget", "keygen", "webhook-enable", "webhook-disable", "hook", "deploy",
   ];
   const needsJob: GitVerb[] = ["run", "job", "watch-job"];
   const takesNothing: GitVerb[] = ["sites", "domains", "jobs", "prune"];
+  const adminOnly: GitVerb[] = ["sites", "jobs", "hook", "run", "prune"];
 
   if (needsDomain.includes(verb)) {
     if (job) failAction(`${verb} takes only --domain`);
@@ -279,7 +303,10 @@ function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOp
     failAction(`unknown verb: '${verb}'`);
   }
 
-  return { verb, domain, job, replace };
+  if (asUser && adminOnly.includes(verb)) failAction(`${verb} does not accept --as-user`);
+  if (previewUser && verb !== "status" && verb !== "job") failAction(`${verb} does not accept --preview-user`);
+
+  return { verb, domain, job, replace, asUser, accessLevel, previewUser };
 }
 
 /* ------------------------------------------------------------------ values */
@@ -720,8 +747,9 @@ function siteStatus(
   };
 }
 
-function cmdStatus(paths: GitActionPaths, domain: string): void {
-  emitOk(paths, { site: siteStatus(paths, domain, requireSite(paths, domain), latestJobs(paths)) });
+function cmdStatus(paths: GitActionPaths, domain: string, redactSecret = false): void {
+  const status = siteStatus(paths, domain, requireSite(paths, domain), latestJobs(paths));
+  emitOk(paths, { site: redactSecret ? { ...status, config: withoutToken(status.config) } : status });
 }
 
 /**
@@ -764,8 +792,12 @@ function withoutToken(config: GitSiteConfig | null): GitSiteConfig | null {
  * page the panel serves constantly, so it gets the directory listing behind
  * the fleet view rather than the fleet view.
  */
-function cmdDomains(paths: GitActionPaths): void {
-  emitOk(paths, { domains: configuredDomains(paths).filter((domain) => readConfig(paths, domain) !== null) });
+function cmdDomains(paths: GitActionPaths, owned: "all" | Set<string> = "all"): void {
+  emitOk(paths, {
+    domains: configuredDomains(paths).filter(
+      (domain) => readConfig(paths, domain) !== null && (owned === "all" || owned.has(domain.toLowerCase())),
+    ),
+  });
 }
 
 async function readSettings(options: GitActionOptions, maxBytes = 8192): Promise<Record<string, unknown>> {
@@ -1124,14 +1156,64 @@ function cmdPrune(paths: GitActionPaths): void {
 
 /* ---------------------------------------------------------------- dispatch */
 
+const GIT_WRITE_VERBS = new Set<GitVerb>([
+  "configure", "forget", "keygen", "webhook-enable", "webhook-disable", "deploy",
+]);
+
+interface GitAccessContext {
+  readOnly: boolean;
+  owned: "all" | Set<string>;
+}
+
+function authorizeGitAction(
+  action: ParsedGitAction,
+  paths: GitActionPaths,
+  options: GitActionOptions,
+): GitAccessContext {
+  const targetUser = action.asUser || action.previewUser;
+  if (!targetUser) return { readOnly: false, owned: "all" };
+  const preview = !action.asUser && Boolean(action.previewUser);
+  let account: { role: string | null; owned: "all" | Set<string> | null };
+  try {
+    account = withPanelDb(paths.panelDb, (db) => ({
+      role: panelUserRole(db, targetUser),
+      owned: panelUserSites(db, targetUser),
+    }));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!account.role || account.owned === null) {
+    failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+  }
+  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options.accessRootUid ?? 0);
+  const eff = effectiveAddonAccess(state, account.role, targetUser, "git");
+  const required = preview ? "read" : (GIT_WRITE_VERBS.has(action.verb) ? "write" : "read");
+  if (!levelSatisfies(eff.level, required)) {
+    failAction(preview ? `${targetUser} does not have Git Deploy access` : "access denied");
+  }
+  const owns = (domain: string): boolean => account.owned === "all" || account.owned!.has(domain.toLowerCase());
+  if (action.domain && !owns(action.domain)) {
+    failAction(preview ? `${targetUser} does not have access to ${action.domain}` : "That site is not one of yours");
+  }
+  if (action.verb === "job" || action.verb === "watch-job") {
+    const jobDomain = jobGet(requireJobDir(paths.jobsDir, action.job), "domain");
+    if (!jobDomain || !owns(jobDomain)) {
+      failAction(preview ? `${targetUser} does not have access to that deployment` : "That site is not one of yours");
+    }
+  }
+  const readOnly = preview || eff.level === "read" || action.accessLevel === "read";
+  return { readOnly, owned: account.owned };
+}
+
 async function dispatch(
   action: ParsedGitAction, paths: GitActionPaths, options: GitActionOptions,
   lockSite: (domain: string) => Promise<void>, releaseLock: () => void,
+  access: GitAccessContext,
 ): Promise<void> {
   switch (action.verb) {
     case "sites": cmdSites(paths); return;
-    case "domains": cmdDomains(paths); return;
-    case "status": cmdStatus(paths, action.domain); return;
+    case "domains": cmdDomains(paths, access.owned); return;
+    case "status": cmdStatus(paths, action.domain, access.readOnly); return;
     case "configure": await cmdConfigure(paths, action.domain, options); return;
     case "forget": cmdForget(paths, action.domain); return;
     case "keygen": cmdKeygen(paths, action.domain, action.replace); return;
@@ -1156,6 +1238,7 @@ export async function runGitAction(argv: string[], options?: GitActionOptions): 
     const action = parseAction(argv, paths, opts);
     ensureState(paths);
     mkdirSync(paths.lockDir, { recursive: true, mode: 0o700 });
+    const access = authorizeGitAction(action, paths, opts);
 
     let lock: FileLockHandle | null = null;
     const releaseLock = () => {
@@ -1171,7 +1254,7 @@ export async function runGitAction(argv: string[], options?: GitActionOptions): 
         : action.verb === "run" ? jobGet(jobDir(paths.jobsDir, action.job), "domain")
         : "";
       if (locked) await lockSite(locked);
-      await dispatch(action, paths, opts, lockSite, releaseLock);
+      await dispatch(action, paths, opts, lockSite, releaseLock, access);
       return 0;
     } finally {
       releaseLock();

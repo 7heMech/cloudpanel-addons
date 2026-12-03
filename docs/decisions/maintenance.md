@@ -2,8 +2,23 @@
 
 ## Panel surfaces
 
-Maintenance Mode is available from the Addons overview and from an
-administrator-only tab in every CloudPanel site view. The overview reads every
+Maintenance Mode is available to administrators from the Addons overview and
+from the **Maintenance** tab in every CloudPanel site view. The addon declares
+`delegatable: true` (defaulting to `Off` for both Site Managers and Users) so
+administrators can grant per-site `Read` or `Site Write` access under
+`/addons/access`.
+
+- The fleet overview (`/addons/maintenance/` without `?domain=`), bulk toggle,
+  global maintenance override, global bypass IPs, and default maintenance page
+  editor are strictly administrator-only in both the HTTP handler and the root
+  gateway/actions.
+- On an owned site tab, **`Read`** shows the site's maintenance state (including
+  a boolean `globalEnabled` indicator from the `status` action, never global
+  bypass IPs), per-site bypasses, and a read-only template preview.
+- **`Site Write`** allows toggling that site's maintenance state, editing its
+  per-site bypass IPs, and editing or resetting that site's custom page.
+
+The overview reads every
 site's saved setting, template, bypasses and Nginx coverage, the global
 state and the default page, in one `sites` action call, which reads the panel database and the state
 directory once. The sites table comes first, with "N of M in maintenance" in its

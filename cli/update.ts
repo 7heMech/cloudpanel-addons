@@ -9,7 +9,7 @@ import {
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
-import { keepNewsSince, recordNewsSince } from "../manager/action";
+import { dailyCheck, keepNewsSince, recordNewsSince } from "../manager/action";
 import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
 import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, RECONCILE_SERVICE } from "../lib/paths";
 import {
@@ -25,10 +25,11 @@ import { parseFlags } from "./flags";
 import { run, tryRun } from "../lib/command";
 import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
+import { prepareStepUp } from "../manager/step-up";
 import {
-  CLOUDPANEL_RANGE_ASSET, describeRange, panelVersion, parseRange, rangeFit,
+  CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
-function finalizeUpdate(beforeManagerRestart?: () => void): AddonSpec[] {
+function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void): AddonSpec[] {
   // A failure from here on makes the binary that started this update restore
   // itself, and an earlier binary knows the renamed addons only by their old
   // names, so they go back first.
@@ -48,6 +49,7 @@ function finalizeUpdate(beforeManagerRestart?: () => void): AddonSpec[] {
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
+    prepareStepUp(log.warn, updatedFrom);
     startUnits({ beforeManagerRestart });
     // Addon upkeep, such as a changed guard System Tweaks installs, would
     // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.
@@ -73,8 +75,10 @@ async function checkPanelRange(
   options: UpdateOptions,
 ): Promise<FetchedArtifact[]> {
   if (!release.assets.has(CLOUDPANEL_RANGE_ASSET)) return [];
-  const installed = panelVersion();
   const fetched = await fetchVerified(release, [CLOUDPANEL_RANGE_ASSET], options.onStep, options.onProgress);
+  // Read after the fetch, which can take a while: dpkg may have finished meanwhile.
+  const reading = readPanelVersion();
+  const installed = reading.version;
   const range = parseRange(fetched[0]!.bytes.toString("utf-8"));
   if (!range) {
     log.warn(`${CLOUDPANEL_RANGE_ASSET} in release ${release.tag} is not a CloudPanel version range; updating without checking it`);
@@ -83,7 +87,7 @@ async function checkPanelRange(
   const fit = rangeFit(installed, range);
   if (fit === "below") log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; updating CloudPanel with clp-update is recommended`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
-  if (fit === "unknown") log.warn(`could not read the CloudPanel version; clp-addons ${target} supports CloudPanel ${describeRange(range)}`);
+  if (fit === "unknown") log.warn(`${unplacedPanelVersion(reading)}; clp-addons ${target} supports CloudPanel ${describeRange(range)}`);
   return fetched;
 }
 
@@ -103,15 +107,19 @@ export async function cmdUpdate(argv: string[], options: UpdateOptions = {}): Pr
  * New installs lock System Tweaks; an update never does, since a box's
  * switches may be off on purpose, so it only says how. Reads, never writes.
  */
-export function lockHint(enabled: boolean, file?: string, rootUid?: number): string | null {
-  return enabled && lockState("system-tweaks", file, rootUid) === "unlocked"
-    ? "Tip: so the panel can switch System Tweaks' protections on but never off, run clp-addons lock system-tweaks"
+export function lockHint(enabled: boolean, file?: string, rootUid?: number, addon: "system-tweaks" | "firewall" = "system-tweaks"): string | null {
+  const title = addon === "firewall" ? "Firewall's" : "System Tweaks'";
+  return enabled && lockState(addon, file, rootUid) === "unlocked"
+    ? `Tip: so the panel can switch ${title} protections on but never off, run clp-addons lock ${addon}`
     : null;
 }
 
 function suggestLock(): void {
-  const hint = lockHint(enabledAddons().some((spec) => spec.name === "system-tweaks"));
-  if (hint) log.plain(hint);
+  const enabled = enabledAddons().map((spec) => spec.name);
+  for (const addon of ["system-tweaks", "firewall"] as const) {
+    const hint = lockHint(enabled.includes(addon), undefined, undefined, addon);
+    if (hint) log.plain(hint);
+  }
 }
 
 /** The release Resource Limits came in, as PHP Resources renamed. */
@@ -164,6 +172,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   let artifacts: FetchedArtifact[] | undefined;
   if (!artifactsCurrent) {
     const release = await resolve();
+    (options.onStep ?? log.step)(`installing clp-addons ${release.tag}`);
     const range = await checkPanelRange(release, target, options);
     artifacts = await fetchVerified(release, artifactNames(), options.onStep, options.onProgress);
     await verifyAttestation(release, [...range, ...artifacts], flags["skip-attestation"] === true);
@@ -215,7 +224,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
     : current;
   const versionChanged = updatedFrom !== target;
   if (versionChanged) recordNewsSince(updatedFrom);
-  const specs = finalizeUpdate(options.beforeManagerRestart);
+  const specs = finalizeUpdate(updatedFrom, options.beforeManagerRestart);
+  // So the update notice clears now rather than at the next timer run.
+  await dailyCheck();
   if (specs.length === 0) {
     log.ok(versionChanged
       ? `clp-addons updated from ${updatedFrom} to ${target}; no addon service is configured`

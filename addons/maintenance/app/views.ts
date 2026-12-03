@@ -22,10 +22,12 @@ export function layout(
   content: string,
   updateNotice?: { current: string; latest: string } | null,
   site?: SiteContext,
+  admin = true,
 ): string {
   return renderLayout(title, content, {
     ...CHROME,
     updateNotice,
+    admin,
     ...(site ? { site: { ...site, activeSlug: "maintenance" } } : {}),
   });
 }
@@ -67,10 +69,31 @@ function uncoveredText(reason: string): string {
   return `Not covered: ${reason}.`;
 }
 
-function bypassFields(id: string, scope: string, bypasses: string[], currentIp: string, save: string): string {
+export interface MaintenanceSiteViewOptions {
+  canWrite?: boolean;
+  preview?: boolean;
+  admin?: boolean;
+}
+
+function bypassFields(
+  id: string,
+  scope: string,
+  bypasses: string[],
+  currentIp: string,
+  save: string,
+  options: { canWrite?: boolean; preview?: boolean } = {},
+): string {
+  const canWrite = options.canWrite !== false;
+  const preview = options.preview === true;
+  if (!canWrite) {
+    return bypasses.length
+      ? `<p class="hint">${scope}</p><pre class="mono">${esc(bypasses.join("\n"))}</pre>`
+      : `<p class="hint">${scope} None configured.</p>`;
+  }
+  const disabled = preview ? " disabled" : "";
   return `<p class="hint">${scope} One visitor IP per line.</p>
-    <textarea id="${id}" class="bypass-list" aria-label="IP bypasses" spellcheck="false" rows="${Math.min(Math.max(bypasses.length + 1, 3), 8)}" oninput="syncBypassSave(this)">${esc(bypasses.join("\n"))}</textarea>
-    <div class="form-actions">${currentIp ? `<button class="btn" type="button" onclick="addCurrentIp('${id}', '${escJs(currentIp)}')">Add my IP (${esc(currentIp)})</button>` : ""}<button class="btn btn-primary" type="button" data-bypass-save="${id}" disabled onclick="${save}">Save bypasses</button></div>`;
+    <textarea id="${id}" class="bypass-list" aria-label="IP bypasses" spellcheck="false" rows="${Math.min(Math.max(bypasses.length + 1, 3), 8)}"${disabled}${preview ? "" : ' oninput="syncBypassSave(this)"'}>${esc(bypasses.join("\n"))}</textarea>
+    <div class="form-actions">${currentIp ? `<button class="btn" type="button"${disabled}${preview ? "" : ` onclick="addCurrentIp('${id}', '${escJs(currentIp)}')"`}>Add my IP (${esc(currentIp)})</button>` : ""}<button class="btn btn-primary" type="button" data-bypass-save="${id}" disabled${preview ? "" : ` onclick="${save}"`}>Save bypasses</button></div>`;
 }
 
 function bypassSummary(id: string, title: string, count: string): string {
@@ -96,23 +119,39 @@ interface PageEditorCopy {
  * A maintenance page behind a summary, opening on its preview, with an Edit
  * switch into the HTML. The client reads its endpoint and wording from here.
  */
-function pageEditor(page: MaintenancePageView, copy: PageEditorCopy): string {
+function pageEditor(
+  page: MaintenancePageView,
+  copy: PageEditorCopy,
+  options: { canWrite?: boolean; preview?: boolean } = {},
+): string {
+  const canWrite = options.canWrite !== false;
+  const preview = options.preview === true;
   const data = {
     endpoint: copy.endpoint, "kind-custom": copy.kinds[0], "kind-default": copy.kinds[1], saved: copy.saved,
     "reset-title": copy.resetTitle, "reset-text": copy.resetText, "reset-done": copy.resetDone, "discard-text": copy.discardText,
   };
   const attrs = Object.entries(data).map(([name, value]) => ` data-template-${name}="${esc(value)}"`).join("");
+  const previewFrame = `<iframe id="template-preview" title="${esc(copy.title)} preview" sandbox${preview ? ` srcdoc="${esc(page.html)}"` : ""}></iframe>`;
+  if (!canWrite) {
+    return `<details class="disclosure" id="${copy.id}"${attrs}>
+      <summary><span><span class="summary-title">${esc(copy.title)}</span><span class="hint" id="template-kind">${esc(page.custom ? copy.kinds[0] : copy.kinds[1])}</span></span></summary>
+      <p class="hint">${esc(copy.hint)}</p>
+      <textarea id="template-editor" aria-label="${esc(copy.label)}" spellcheck="false" hidden>${esc(page.html)}</textarea>
+      ${previewFrame}
+    </details>`;
+  }
+  const disabled = preview ? " disabled" : "";
   return `<details class="disclosure" id="${copy.id}"${attrs}>
       <summary><span><span class="summary-title">${esc(copy.title)}</span><span class="hint" id="template-kind">${esc(page.custom ? copy.kinds[0] : copy.kinds[1])}</span></span></summary>
       <p class="hint">${esc(copy.hint)}</p>
       <div class="toolbar editor-toolbar">
-        <div class="editor-tabs" role="tablist" hidden><button class="btn" type="button" data-editor-tab="editor" aria-selected="false" onclick="showEditorTab('editor')">HTML / CSS</button><button class="btn" type="button" data-editor-tab="preview" aria-selected="true" onclick="showEditorTab('preview')">Preview</button></div>
-        <label class="switch-field toolbar-end" for="edit-template">Edit<span class="switch"><input id="edit-template" type="checkbox" onchange="changeTemplateMode(this.checked)"><span></span></span></label>
+        <div class="editor-tabs" role="tablist" hidden><button class="btn" type="button" data-editor-tab="editor" aria-selected="false"${disabled}${preview ? "" : " onclick=\"showEditorTab('editor')\""}>HTML / CSS</button><button class="btn" type="button" data-editor-tab="preview" aria-selected="true"${disabled}${preview ? "" : " onclick=\"showEditorTab('preview')\""}>Preview</button></div>
+        <label class="switch-field toolbar-end" for="edit-template">Edit<span class="switch"><input id="edit-template" type="checkbox"${disabled}${preview ? "" : ' onchange="changeTemplateMode(this.checked)"'}><span></span></span></label>
       </div>
       <textarea id="template-editor" aria-label="${esc(copy.label)}" spellcheck="false" hidden>${esc(page.html)}</textarea>
       <div id="template-ace" hidden></div>
-      <iframe id="template-preview" title="${esc(copy.title)} preview" sandbox></iframe>
-      <div class="form-actions"><button class="btn btn-danger" id="reset-template" type="button" onclick="resetTemplate()"${page.custom ? "" : " hidden"}>Reset to default</button><button class="btn btn-primary" id="save-template" type="button" onclick="saveTemplate()">Save template</button></div>
+      ${previewFrame}
+      <div class="form-actions"><button class="btn btn-danger" id="reset-template" type="button"${disabled}${preview ? "" : ' onclick="resetTemplate()"'}${page.custom ? "" : " hidden"}>Reset to default</button><button class="btn btn-primary" id="save-template" type="button"${disabled}${preview ? "" : ' onclick="saveTemplate()"'}>Save template</button></div>
     </details>`;
 }
 
@@ -194,7 +233,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
       </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
       ${FLEET_NONE_HTML}`
     : '<div class="empty">No CloudPanel sites were found.</div>';
-  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1><p>Switch sites to a 503 maintenance page without reloading Nginx.</p></div></div>
+  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1><p>Switch sites to a 503 maintenance page without reloading Nginx.</p></div><a class="btn" href="/addons/access">Access</a></div>
   ${banner}
   ${globalCard(globalEnabled, sites.length === 0, fleet.global.bypasses, currentIp, fleet.defaultPage)}
   <div class="card card-table">
@@ -215,17 +254,24 @@ export function siteView(
   template: MaintenanceTemplateView,
   currentIp: string,
   globalEnabled = false,
+  options: MaintenanceSiteViewOptions = {},
 ): string {
+  const canWrite = options.canWrite !== false;
+  const preview = options.preview === true;
+  const admin = options.admin !== false && !preview;
   const domain = escJs(site.domain);
   const globalNotice = `<div id="global-notice" class="notice"${globalEnabled && !site.enabled && !site.uncovered ? "" : " hidden"}>Global maintenance is on, so this site serves the maintenance page even though its own setting is off. Turning the setting off does not take this site out of global maintenance.</div>`;
   const coverage = site.uncovered
     ? `<div class="notice" id="coverage-notice">Nginx does not run the maintenance check for this site because ${esc(site.uncovered)}, so visitors get the site whatever is set here.</div>`
     : "";
+  const toggleSwitch = canWrite
+    ? `<label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${esc(site.domain)}" aria-label="Maintenance mode for ${esc(site.domain)}" ${site.enabled ? "checked" : ""}${preview ? " disabled" : ` onchange="toggleMaintenance('${domain}', this.checked)"`}><span></span></label>`
+    : "";
   return `<div class="page-heading maintenance-heading" data-global-maintenance="${globalEnabled}" data-uncovered="${site.uncovered ? "true" : "false"}">
     <div><h1>Maintenance Mode</h1><p>Visitors get HTTP 503 with a five-minute Retry-After. Certificate challenges and bypassed IPs stay live.</p></div>
     <div class="heading-controls">${statusBadge(site, globalEnabled)}
-      <label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${esc(site.domain)}" aria-label="Maintenance mode for ${esc(site.domain)}" ${site.enabled ? "checked" : ""} onchange="toggleMaintenance('${domain}', this.checked)"><span></span></label>
-      <a class="btn" href="${BASE}/">All sites</a>
+      ${toggleSwitch}
+      ${admin ? `<a class="btn" href="${BASE}/">All sites</a>` : ""}
     </div>
   </div>
   ${coverage}
@@ -233,7 +279,7 @@ export function siteView(
   <div class="card">
     <details class="disclosure" id="site-bypasses">
       ${bypassSummary("bypass-ips", "IP bypasses", site.bypasses.length ? plural(site.bypasses.length, "bypass", "bypasses") : "None")}
-      ${bypassFields("bypass-ips", "These skip maintenance on this site, as do the global bypasses.", site.bypasses, currentIp, `saveBypasses('${domain}')`)}
+      ${bypassFields("bypass-ips", "These skip maintenance on this site, as do any server-wide bypasses.", site.bypasses, currentIp, `saveBypasses('${domain}')`, { canWrite, preview })}
     </details>
     ${pageEditor(template, {
       id: "site-page",
@@ -247,6 +293,6 @@ export function siteView(
       resetText: `The custom template saved for ${site.domain} is removed and cannot be recovered from here.`,
       resetDone: "Reset to the default maintenance page.",
       discardText: `The maintenance page for ${site.domain} goes back to the version that is saved.`,
-    })}
+    }, { canWrite, preview })}
   </div>`;
 }

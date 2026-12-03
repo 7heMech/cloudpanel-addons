@@ -680,7 +680,7 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   const state = {
     updates: updatesStatus({ run: () => ({ ok: false, stdout: "", stderr: "" }), paths: { aptConfDir: "/nonexistent", aptConf: "/nonexistent" } }),
     settings: { enabled: false, schedule: "hourly" as const, nginx: true, database: false, panel: false, reboot: false, rebootTime: "now" },
-    uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" }, visitorIp: { enabled: true, applied: true, problem: "" },
+    uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
     phpMyAdmin: { enabled: true, active: true, problem: "" },
     vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" },
     fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true },
@@ -691,7 +691,7 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   expect(dashboardView({ ...state, database: { ...database, firewall: { state: "unknown", openTo: [], reason: "the loaded rule \"INPUT -j NFQUEUE\" goes to NFQUEUE" } } }))
     .toContain("Whether the loaded firewall rules block it is unclear: the loaded rule &quot;INPUT -j NFQUEUE&quot; goes to NFQUEUE.");
   expect(open).toContain("Connected now from 203.0.113.24.");
-  expect(open).toContain("logs in with the password root from other hosts");
+  expect(open).toContain("logs in with a default password from other hosts");
   expect(open).toContain('href="/admin/database-servers"');
   expect(open).toContain('onchange="setDatabaseLoopback(this)"');
 

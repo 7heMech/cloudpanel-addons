@@ -2,18 +2,25 @@
 // mutation leaves behind.
 import { ADDONS, addonHandler, addonNews } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
-import { esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, renderLayout } from "../lib/app-ui";
+import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
+import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, lockState } from "../lib/root-locks";
-import { UPDATE_PATH, changelogUrl } from "../lib/update-ui";
+import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
-import type { ManagerJobView } from "./action";
+import type { AccessAdminView, ManagerJobView } from "./action";
+import type { SetupView } from "./setup";
+import { setupPanelHtml } from "./setup-view";
+import { accessContent } from "./access-view";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
 import MANAGER_INDEX_CSS from "./views.css" with { type: "text" };
+import SETUP_PAGE_CSS from "./setup-page.css" with { type: "text" };
+import ACCESS_PAGE_CSS from "./access-page.css" with { type: "text" };
 
 import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
+import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
+import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
 function addonRow(name: string, enabled: boolean, job: ManagerJobView | null, news: { version: string; since: string; seen: string[] }, locks: (addon: string) => LockState): string {
   const spec = ADDONS[name];
@@ -113,7 +120,7 @@ type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string };
  */
 function panelHoldsNotice(holds: PanelHold[]): string {
   if (!holds.length) return "";
-  const command = (text: string) => esc(text).replace(/clp-addons (?:repair --rebaseline|repair|update)/g, "<code>$&</code>");
+  const command = (text: string) => esc(text).replace(/clp-addons (?:repair --rebaseline|repair|update)|dpkg --configure -a|(?:dpkg -l|apt-get install --reinstall) [a-z0-9][a-z0-9.+-]*[a-z0-9+]/g, "<code>$&</code>");
   const items = holds.map((hold) => `<li><strong>${esc(hold.addons.join(", "))}</strong>
     <span>${esc(holdSummary(hold))} ${command(holdAdvice(hold))}</span></li>`).join("");
   return `<section class="notice panel-holds" aria-label="Paused until checked">
@@ -126,7 +133,7 @@ function panelHoldsNotice(holds: PanelHold[]): string {
 
 export function indexPage(
   enabled: string[],
-  update?: { current: string; latest: string } | null,
+  update?: UpdateNotice | null,
   options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState } = {},
 ): Response {
   const available = options.available ?? [];
@@ -143,7 +150,7 @@ export function indexPage(
     : "";
   const unread = [...enabled, ...available].some((name) => addonNews(name, news.version, news.since, news.seen));
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<button class="btn" type="button" onclick="clpSetupReopen(this)">Setup</button><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
@@ -166,53 +173,122 @@ export function updatePage(
   options: ManagerPageOptions = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
+  const urgent = update?.urgent === true;
   const live = liveManagerJob(options.job ?? null);
-  const development = currentVersion === DEV_VERSION;
-  const status = update ? "Update available" : info ? "Up to date" : development ? "Development build" : "Unable to check";
-  const message = update
-    ? "Install the latest release of CloudPanel Addons. The Addons manager will restart briefly during the update."
-    : info ? "No newer release is available for this installation."
-    : development ? "Update checks are disabled for development builds."
-    : "We could not check for a new release. Try again later or view the changelog on GitHub.";
+  const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
   ${managerJobFailure(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
-    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? "state-queued" : info ? "state-done" : "state-unknown"}">${status}</span></div>
+    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
     <dl class="update-versions">
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
-    <p>${message}</p>
+    ${urgent ? '<p class="notice">This release is marked urgent. Review the changelog and update soon.</p>' : ""}
+    ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
     <div class="actions update-actions">
       <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
       ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
     </div>
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
-    ${live && live.kind !== "update" ? '<p class="hint">Another addon operation is in progress; the update can start once it finishes.</p>' : ""}
+    ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
 </div>`;
   return managerPage("Update CloudPanel Addons", content, update, options);
 }
 
+export function setupPage(
+  view: SetupView,
+  update?: UpdateNotice | null,
+  options: ManagerPageOptions = {},
+): Response {
+  const content = `<div id="setup-page-root">${setupPanelHtml(view)}</div>`;
+  return managerPage("Setup · CloudPanel Addons", content, update, {
+    ...options,
+    activeNav: "setup",
+    extraCss: SETUP_PAGE_CSS,
+    extraScript: SETUP_PAGE_JS,
+  });
+}
+
+export function setupErrorPage(
+  error: unknown,
+  update?: UpdateNotice | null,
+  options: ManagerPageOptions & { status?: number } = {},
+): Response {
+  const content = `<div class="page-heading"><div><h1>Setup</h1></div></div>${errorBlock(error)}`;
+  return managerPage("Setup · CloudPanel Addons", content, update, {
+    ...options,
+    activeNav: "setup",
+    status: options.status ?? 502,
+  });
+}
+
+export function accessPage(
+  view: AccessAdminView,
+  update?: UpdateNotice | null,
+  options: ManagerPageOptions = {},
+): Response {
+  const content = `<div id="access-page-root"${view.damaged ? ' data-access-damaged="1"' : ""}>${accessContent(view)}</div>`;
+  return managerPage("Delegated access · CloudPanel Addons", content, update, {
+    ...options,
+    extraCss: ACCESS_PAGE_CSS,
+    extraScript: ACCESS_PAGE_JS,
+  });
+}
+
+export function accessErrorPage(
+  error: unknown,
+  update?: UpdateNotice | null,
+  options: ManagerPageOptions & { status?: number } = {},
+): Response {
+  const content = `<div class="page-heading"><div><h1>Delegated access</h1></div><a class="btn" href="/addons/">Back to Addons</a></div>${errorBlock(error)}`;
+  return managerPage("Delegated access · CloudPanel Addons", content, update, {
+    ...options,
+    extraCss: ACCESS_PAGE_CSS,
+    status: options.status ?? 502,
+  });
+}
+
+/**
+ * Renders an admin-only read-only site-tab preview with zero addon mutation
+ * scripts so preview buttons or forms can never trigger actions.
+ */
+export function accessPreviewPage(
+  title: string,
+  content: string,
+  addonCss: string,
+  update?: UpdateNotice | null,
+  options: ManagerPageOptions & { status?: number } = {},
+): Response {
+  return htmlResponse(renderLayout(title, content, {
+    base: "/addons",
+    css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
+    script: "",
+    updateNotice: update,
+  }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
+}
+
 function managerPage(
   title: string,
   content: string,
-  update: { current: string; latest: string } | null | undefined,
-  options: ManagerPageOptions,
+  update: UpdateNotice | null | undefined,
+  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
-    css: MANAGER_INDEX_CSS,
-    script: MANAGER_INDEX_JS + JOB_WATCH_JS + (live ? `
+    activeNav: options.activeNav,
+    css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
+    script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');
 watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data-manager-job-card]') : null, managerJobFinished);
 ` : ""),
     updateNotice: update,
-  }), { csrf: options.csrf });
+  }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
 }
 
 function describeJob(job: ManagerJobView): string {

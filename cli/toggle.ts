@@ -1,6 +1,6 @@
 import { errorMessage } from "../lib/errors";
 import { enabledAddons, addonEnabled, phpGuardOptedOut } from "../addons/catalog";
-import { resolveAddon } from "./addons";
+import { resolveAddon, resolveEnableable } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard, settlePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
@@ -33,10 +33,10 @@ export function bootstrapProvision(specs: AddonSpec[]): void {
   startUnits();
 }
 
-export async function applyEnable(name: string): Promise<void> {
+export async function applyEnable(name: string, arch?: string): Promise<void> {
   requireRoot("enable");
-  const spec = resolveAddon(name);
-  return withOperationLock(`enable ${spec.name}`, () => enableAddon(spec));
+  const spec = resolveEnableable(name, arch);
+  await withOperationLock(`enable ${spec.name}`, () => enableAddon(spec));
 }
 
 async function enableAddon(spec: AddonSpec): Promise<void> {
@@ -70,7 +70,7 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   log.ok(`${spec.name} enabled`);
 }
 
-export function applyDisable(name: string): void {
+export async function applyDisable(name: string): Promise<void> {
   requireRoot("disable");
   const spec = resolveAddon(name);
   withOperationLockSync(`disable ${spec.name}`, () => {

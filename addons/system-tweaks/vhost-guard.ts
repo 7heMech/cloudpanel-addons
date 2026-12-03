@@ -77,9 +77,9 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 }
 
 function vhostGuardLine(state: VhostGuardState): string {
-  if (state.active) return `${badge("On", "ok")} <span>Panel input is checked before CloudPanel writes it into a vhost.</span>`;
+  if (state.active) return `${badge("On", "ok")} <span>Site configuration and log protections are active.</span>`;
   if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>Any panel account with a site can write nginx config, and nginx runs as root.</span>`;
+  return `${badge("Off", "plain")} <span>Site configuration and log protections are off.</span>`;
 }
 
 /** Site settings saved before the guard, or by a site's own user, that it would refuse now. */
@@ -95,7 +95,7 @@ function storedValuesWarning(stored: VhostGuardState["stored"]): string {
 function homeLogsWarning(domains: string[]): string {
   if (!domains.length) return "";
   const listed = domains.slice(0, 10).map(esc).join(", ");
-  return warning(`These sites' vhosts still write nginx logs in the site user's home, where that user can point them at any file: ${listed}${
+  return warning(`These sites' vhosts still write nginx logs in the site user's home: ${listed}${
     domains.length > 10 ? ` and ${domains.length - 10} more` : ""}. clp-addons rewrites a vhost only when root alone can write it: make each one in /etc/nginx/sites-enabled owned by root with mode 644, then run clp-addons repair.`);
 }
 
@@ -104,7 +104,7 @@ function ownLogrotateWarning(domains: string[]): string {
   if (!domains.length) return "";
   const listed = domains.slice(0, 10).map(esc).join(", ");
   return warning(`These sites' files in /etc/logrotate.d were edited by hand, so clp-addons left them as they are: ${listed}${
-    domains.length > 10 ? ` and ${domains.length - 10} more` : ""}. A file that rotates the site's home as root lets its user have root rotate files it links there. Rotate the home with su set to the site's user.`);
+    domains.length > 10 ? ` and ${domains.length - 10} more` : ""}. Set su to the site's user for logs inside the site home.`);
 }
 
 /** Refuse panel input CloudPanel would write into a vhost unchecked, and render Varnish backends from a checked include. */
@@ -175,10 +175,10 @@ export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options
   restore: { run: ({ options, settings }) => { if (settings.blockVhostInjection) queueVhostGuard(options.vhostGuard); } },
   row: ({ vhostGuard }, locked) => switchRow("set-vhost-guard", {
     key: "blockVhostInjection",
-    title: "Block nginx config injection",
+    title: "Block Nginx config injection",
     description: [
-      "Refuses site settings CloudPanel would write into a vhost unchecked, such as a Root Directory or Varnish server holding nginx directives.",
-      "Only administrators can save the Vhost editor and PageSpeed settings, and site nginx logs move where only root can write.",
+      "Validates site Nginx, Varnish, log, and database settings to prevent unauthorized config or cross-site changes.",
+      "Limits the Vhost editor and PageSpeed settings to administrators and moves site Nginx logs to a root-owned directory.",
     ],
     checked: vhostGuard.enabled,
     extra: `${statusLine(vhostGuardLine(vhostGuard))}${storedValuesWarning(vhostGuard.stored)}${homeLogsWarning(vhostGuard.homeLogs)}${ownLogrotateWarning(vhostGuard.ownLogrotate)}`,

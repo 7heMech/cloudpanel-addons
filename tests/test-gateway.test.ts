@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseGatewayRequest, webVerb } from "../lib/gateway-protocol";
+import { MAX_GATEWAY_TIMEOUT_MS, MIN_GATEWAY_TIMEOUT_MS, parseGatewayRequest, webVerb } from "../lib/gateway-protocol";
 import { callGatewayAuth, callGatewayPanelInfo } from "../lib/gateway-client";
 import { createAuthActionServer } from "../cli/auth-action";
 import { panelSessionLifetime, parseAuthHelperReply } from "../lib/sso-auth";
@@ -38,6 +38,21 @@ describe("Gateway Protocol & Server", () => {
       addon: "manager",
       verb: "watch-job",
       args: ["--id=x"],
+    });
+  });
+
+  test("parseGatewayRequest clamps action timeoutMs to safe bounds", () => {
+    expect(parseGatewayRequest('{"kind":"action","addon":"stager","verb":"sites","timeoutMs":50}')).toMatchObject({
+      timeoutMs: MIN_GATEWAY_TIMEOUT_MS,
+    });
+    expect(parseGatewayRequest('{"kind":"action","addon":"stager","verb":"sites","timeoutMs":-100}')).toMatchObject({
+      timeoutMs: MIN_GATEWAY_TIMEOUT_MS,
+    });
+    expect(parseGatewayRequest('{"kind":"action","addon":"stager","verb":"sites","timeoutMs":999999999}')).toMatchObject({
+      timeoutMs: MAX_GATEWAY_TIMEOUT_MS,
+    });
+    expect(parseGatewayRequest('{"kind":"action","addon":"stager","verb":"sites","timeoutMs":15000.9}')).toMatchObject({
+      timeoutMs: 15_000,
     });
   });
 
@@ -94,7 +109,7 @@ describe("Gateway Protocol & Server", () => {
           unix: sockPath,
           socket: {
             open(conn) {
-              conn.write(JSON.stringify({ kind: "stream-action", addon: "stager", verb: "watch-job" }) + "\n");
+              conn.write(JSON.stringify({ kind: "stream-action", addon: "wp-tools", verb: "watch-job" }) + "\n");
             },
             data(_conn, chunk) { reply += Buffer.from(chunk).toString("utf8"); },
             close() { resolve(); },
@@ -125,7 +140,7 @@ describe("Gateway Protocol & Server", () => {
           unix: sockPath,
           socket: {
             open(conn) {
-              conn.write(JSON.stringify({ kind: "stream-action", addon: "stager", verb: "watch-job" }) + "\n");
+              conn.write(JSON.stringify({ kind: "stream-action", addon: "wp-tools", verb: "watch-job" }) + "\n");
             },
             data(conn) { conn.end(); },
             close() { resolve(); },

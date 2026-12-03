@@ -9,18 +9,25 @@ import { DNS_ACTIONS, DNS_SETUP } from "./setup";
 export const DNS_ADDON: AddonDefinition = {
   name: "dns",
   title: "DNS",
-  description: "Keep each site's Cloudflare DNS to a profile of records, with Mailcow set up for its mail.",
+  description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
   docs: "docs/dns.md",
-  added: "2.0.0-rc.1",
+  added: "2.0.0",
   changed: [
-    { in: "2.2.0-rc.1", note: "Panel hostname: DNS points the name you give CloudPanel's custom domain at this server, and proxies it once CloudPanel has its certificate." },
-    { in: "2.2.0-rc.1", note: "Each Cloudflare connection shows its token's permissions. A token made before 2.0.0-rc.10 needs API Tokens: Read added in Cloudflare to show them." },
+    { in: "2.2.0", note: "DNS now splits into Sites, Profiles, Mailcow, Settings and Activity tabs (with a first-run card before a DNS provider is connected), and supports PowerDNS Authoritative API v1 alongside Cloudflare." },
+    { in: "2.2.0", note: "DNS profiles now separate a domain's HTTP role (a profile, or DNS-only) from its independent Mail role (None, Mailcow, Google Workspace, DMARC, or custom record templates). Existing combined profiles such as Web and Mailcow split automatically on upgrade without changing live DNS records, and Mailcow has its own tab behind a Connect Mailcow card until linked." },
+    { in: "2.2.0", note: "Redirects moved to the standalone Redirects addon. To keep mail at a domain with no site, add it under Sites with Add domain and give it a Mail role; a redirect that had mail becomes a DNS-only domain on upgrade." },
+    { in: "2.2.0", note: "Cloudflare zone-wide edge settings (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved out of DNS profiles into Firewall's Cloudflare edge tab; existing options migrate automatically on upgrade. Cloudflare connections are now shared across DNS, Redirects and Firewall, and each shows its token's permissions (a token made before 2.0.0-rc.10 needs API Tokens: Read in Cloudflare to show them)." },
+    { in: "2.2.0", note: "Each site now has a DNS tab and an upgraded SSL/TLS status card. Administrators can delegate site-scoped Read or Site Write DNS access (including safe verification TXT records and Let's Encrypt retries on self-signed sites) to Site Managers and Users under Addons -> Access." },
+    { in: "2.2.0", note: "Panel hostname: DNS points CloudPanel's custom domain at this server, proxies it (or hands off to a proxied wildcard) once the certificate is issued, and adds a Random button, zone suggestions, and an option to write the record first to CloudPanel's Admin -> Settings Custom Domain form." },
+    { in: "2.2.0", note: "New installs' Web preset writes an apex-only *.{domain} wildcard instead of www, and DNS removes a subdomain site's own A, AAAA and CNAME records once an unobstructed matching wildcard covers it." },
+    { in: "2.2.0", note: "With Panel Tweaks' automatic SSL on, a new site whose DNS zone was just created waits for its nameservers (shown to copy) instead of requesting a certificate that would fail. With DNS on Automatic, self-signed sites made outside Create Site in the last 15 minutes, such as with clpctl, are queued for a certificate once DNS is ready." },
   ],
   targets: DNS_TARGETS,
   setup: DNS_SETUP,
   actionNeeded: DNS_ACTIONS,
   handler: handle,
   action: runDnsAction,
+  delegatable: true,
   // From the page a new site lands on and from its SSL/TLS page, by whoever
   // can open them; root refuses a site that is not the caller's.
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],
@@ -31,7 +38,7 @@ export const DNS_ADDON: AddonDefinition = {
     label: "DNS",
     run: async (options) => {
       const { joined } = await executeDnsAction(["sync-sites"], (options ?? {}) as DnsActionOptions) as { joined: string[] };
-      return joined.length ? `${joined.join(", ")} joined the default profile` : null;
+      return joined.length ? `${joined.join(", ")} joined the default DNS roles` : null;
     },
   },
   certificates: {

@@ -12,7 +12,8 @@
  * shape, and it accepts no path. Automatic SSL submits CloudPanel's own certificate form from the
  * browser; here it is only a switch.
  */
-import { LOCK_DIR, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { LOCK_DIR, addonConfigFile, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { mountPath } from "../../lib/mount";
 import { openPanelDatabase } from "../../lib/panel-db";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -200,6 +201,8 @@ export interface TweakSiteView {
   } | null;
   /** Bytes under the site's home, and under its databases, when measured. */
   disk: { bytes: number; databaseBytes: number; measuredAt: string } | null;
+  /** Redirects' stand-in, a static site that only serves a redirect; the table hides it. */
+  standIn?: true;
 }
 
 export interface PanelTweaksState {
@@ -209,6 +212,8 @@ export interface PanelTweaksState {
   diskMeasuredAt: string;
   /** The measurement an operator started and the page follows; an administrator's state only. */
   measuring: MeasureJobView | null;
+  /** Where the hidden stand-ins are managed: an administrator's state only, while Redirects is enabled. */
+  redirectsUrl: string | null;
 }
 
 export interface ScanResult {
@@ -240,6 +245,10 @@ interface PanelTweaksActionPaths {
   /** Theme & Branding settings, and the images they name. */
   brandingFile: string;
   brandingDir: string;
+  /** Redirects' record of its stand-ins; absent reads the default and pre-migration files. */
+  standInsFile?: string;
+  /** Present while Redirects is enabled. */
+  redirectsConfig: string;
   rootUid: number;
 }
 
@@ -268,6 +277,7 @@ export const DEFAULT_PANEL_TWEAKS_PATHS: PanelTweaksActionPaths = {
   passwd: "/etc/passwd",
   brandingFile: `${addonStateDir("panel-tweaks")}/branding.json`,
   brandingDir: `${addonStateDir("panel-tweaks")}/branding`,
+  redirectsConfig: addonConfigFile("redirects"),
   rootUid: 0,
 };
 
@@ -504,15 +514,13 @@ function issuerNames(row: PanelSiteRow): { issuer?: string } {
   return name ? { issuer: name } : {};
 }
 
-function siteViews(rows: PanelSiteRow[], cache: DiskCache): TweakSiteView[] {
-  // DNS's stand-ins are static sites that only serve a redirect.
-  const standIns = standInDomains();
+function siteViews(rows: PanelSiteRow[], cache: DiskCache, standIns: Set<string>): TweakSiteView[] {
   return rows.map((row) => ({
     domain: row.domain_name,
     user: row.user,
     type: row.type,
     application: row.application ?? "",
-    runtime: standIns.has(row.domain_name) ? "Redirect" : runtimeOf(row),
+    runtime: runtimeOf(row),
     createdAt: row.created_at ?? "",
     cloudflareOnly: Boolean(row.allow_traffic_from_cloudflare_only),
     varnish: Boolean(row.varnish_cache),
@@ -524,6 +532,7 @@ function siteViews(rows: PanelSiteRow[], cache: DiskCache): TweakSiteView[] {
         }
       : null,
     disk: cache.sites[row.domain_name] ?? null,
+    ...standIns.has(row.domain_name) && { standIn: true as const },
   }));
 }
 
@@ -546,10 +555,12 @@ function stateOf(paths: PanelTweaksActionPaths, asUser = ""): PanelTweaksState {
     }
     return {
       tweaks: readTweaks(paths),
-      sites: siteViews(rows, cache),
+      sites: siteViews(rows, cache, standInDomains(paths.standInsFile, paths.rootUid, db)),
       diskMeasuredAt: cache.measuredAt,
       // Which site it is on names a site, and the narrowed reader may not own it.
       measuring: asUser ? null : activeMeasurement(paths.jobsDir),
+      // Redirects is admin-only, so a site manager sees how many are hidden without the link.
+      redirectsUrl: !asUser && existsSync(paths.redirectsConfig) ? `${mountPath("redirects")}/` : null,
     };
   } finally {
     db.close();

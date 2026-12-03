@@ -2,6 +2,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, stat
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "node:constants";
 import { dirname } from "node:path";
 import { AUTH_SOCKET_PATH, PANEL_PHP_INI, PANEL_USER } from "./paths";
+import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy, type DelegatableAddon } from "./delegated-access";
 import { jsonResponse } from "./app-http";
 import { callGatewayAuth } from "./gateway-client";
 
@@ -602,16 +603,18 @@ export async function authenticateRequest(req: Request): Promise<{
 /**
  * The gateway rechecks status and role against CloudPanel's database, so this
  * also sees a user who was deactivated or demoted rather than only an expired
- * session.
+ * session. When `addon` is named, also rechecks root-owned manager/access.json.
  */
 export async function stillAuthorized(
   req: Request,
-  options: { siteManager?: boolean } = {},
+  options: { addon?: DelegatableAddon; accessFile?: string; rootUid?: number } = {},
 ): Promise<boolean | "unavailable"> {
   const gate = await authenticateRequest(req);
   if (gate.auth !== null) {
-    return adminGate(gate.auth) === null
-      || (options.siteManager === true && gate.auth.roles.includes("ROLE_SITE_MANAGER"));
+    if (adminGate(gate.auth) === null) return true;
+    if (!options.addon) return false;
+    const state = readAccessPolicy(options.accessFile, options.rootUid);
+    return effectiveAddonAccess(state, primaryDelegatedRole(gate.auth.roles), gate.auth.user, options.addon).level !== "off";
   }
   if (gate.response?.status === 503) {
     return "unavailable";

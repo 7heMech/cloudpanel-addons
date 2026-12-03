@@ -88,11 +88,18 @@ also records a digest of the account's 2FA secret, and the sign-in counts only
 while the account still has that secret: with 2FA on, a password sign-in in
 the same minute carries the marker, so the unmarked session is the passkey's.
 A password session from while 2FA was off never counts. `allow` pins the
-passkeys the account has then and lists them by name, since an administrator
-signed in as the account could have added one: a key added later does not
-open a root shell until root allows the account again. A key removed or revoked
-since opens nothing more, even from the session it signed in, as 2FA set up
-again does for the code.
+passkeys the account has then, each by a digest of its credential id and
+public key, and lists them by name, since an administrator signed in as the
+account could have added one: a key added later does not open a root shell
+until root allows the account again. The client chooses a credential id, so a
+key registered later under a removed key's id is not the pinned key. A key
+removed or revoked since opens nothing more, even from the session it signed
+in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
+id alone, and nothing records which key root saw under each id, so none is
+pinned: update drops them, keeping their ids so a sign-in with one is told
+the command, names each account whose passkeys root must allow again, and the
+grant still opens with the code. `allow` or `deny` for
+anyone does the same for a 2.1 grant update has not reached.
 
 Each grant is also pinned to CloudPanel's `user.id`, so a name deleted and
 created again is not the account root allowed. A deactivation, a demotion or
@@ -186,17 +193,30 @@ can start after.
 
 ## xterm.js
 
-`@xterm/xterm` and `@xterm/addon-fit` are vendored unmodified under
-`addons/terminal/app/vendor/` with their licence and the tarball's integrity
-hash, and served from versioned paths with a year-long cache; the build
-minifies `xterm.css` like every other stylesheet. The popup is the
-one page whose content security policy allows `'self'` scripts and styles.
+`@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-webgl` are vendored
+unmodified under `addons/terminal/app/vendor/` with their licence and the
+tarball's integrity hash, and served from versioned paths with a year-long
+cache; the build minifies `xterm.css` like every other stylesheet. The popup is
+the one page whose content security policy allows `'self'` scripts and styles.
+Its xterm scripts load at the end of the body, so the window and its
+Connecting badge draw while they download; the stylesheet stays in the head.
+
+The popup draws with the WebGL renderer, since xterm's default DOM renderer
+cannot keep up with a full-screen program such as `htop` redrawing every cell.
+Where WebGL is unavailable, or the browser drops the GPU context, it falls back
+to the DOM renderer. The touch selection layer reads the buffer API and
+`.xterm-screen`, which both renderers provide.
 
 ### Verification when opening root
 
 Each new root shell requires a fresh six-digit authenticator code or a passkey
 pinned in the root grant. Reconnecting to an existing shell does not prompt.
-The popup offers both methods before creating the shell; site shells are unchanged.
+The popup offers both methods before creating the shell; site shells are
+unchanged. The code prompt renders a single visible text input with a label and
+`autocomplete="one-time-code"` before the options request returns, binds its
+submit and cancel handlers before revealing the prompt, strips non-digits on
+`input`, `change` and submit, and guards against cancellation while requests are
+in flight so password managers can detect and autofill the code safely.
 Root issues a random five-minute challenge bound to the gateway-verified session
 hash. Verification consumes the challenge, checks the current grant, and returns
 a one-use ticket valid for sixty seconds, bound to that session and grant.
@@ -209,16 +229,23 @@ such as CloudPanel holding its database, reaches the popup as a generic message
 and stays in the journal.
 
 Root serializes challenges, attempts, used TOTP steps and tickets in root-only
-state under `/var/lib/clp-addons/terminal/root-auth`. A code that matches no
+state under `/var/lib/clp-addons/second-factor`, which
+[step-up](security.md#step-up) shares, so a code used for one is used for both
+and the budget is one. A code that matches no
 current step, and any passkey response Security Keys rejects (a bad signature,
 wrong origin, no user verification, a counter that went back, or data it cannot
 parse), counts against the account: five in a rolling five minutes, or twenty
 in a day, stop further prompts until the oldest ages out, so a stolen session
 cannot keep guessing unattended. The budget is the account's, so someone
 holding its session can spend it and keep its owner out; root ends that with
-`clp-addons terminal root allow <user>` (or `deny`), which clears the account's
-verification state. Successes, codes that are not six digits, codes refused for
-their step (below) and errors on root's side spend nothing.
+`clp-addons terminal root allow <user>` (or `deny`, or `clp-addons step-up
+trust <user>`), which gives the account its budget back. The last used step
+stays, so the code just used cannot be used again; `allow` and `deny` also
+drop unspent tickets. Successes, codes that are not six digits, codes refused for
+their step (below) and errors on root's side spend nothing. Update carries
+each account's last used step and failed attempts from 2.1's
+`/var/lib/clp-addons/terminal/root-auth` into the shared state, the later step
+and both attempt lists, and removes the old directory.
 Codes use SHA-1 TOTP with thirty-second steps. Root's check allows one step of
 clock tolerance either side, and a step can succeed only once. CloudPanel keeps no record of the code it
 took at sign-in, and stamps the session when the password is accepted rather

@@ -3,7 +3,21 @@ import { existsSync } from "node:fs";
 export const PANEL_IDENTITY_PATH = "/etc/clp-addons/panel-identity.conf";
 
 export const REPO = "7heMech/cloudpanel-addons";
-export const CLI_ARTIFACT = "clp-addons-linux-x64";
+/** The clp.7he.dev Worker's copies of REPO's releases, for when GitHub cannot answer. */
+export const RELEASE_FALLBACK = "https://clp.7he.dev/releases";
+const CLI_ARTIFACTS: Partial<Record<NodeJS.Architecture, string>> = {
+  x64: "clp-addons-linux-x64",
+  arm64: "clp-addons-linux-arm64",
+};
+
+/** The release asset built for `arch`; releases ship x64 and arm64 only. */
+export function cliArtifactForArch(arch: string = process.arch): string {
+  const artifact = CLI_ARTIFACTS[arch as NodeJS.Architecture];
+  if (!artifact) throw new Error(`no clp-addons release is built for ${arch}; releases cover x64 and arm64`);
+  return artifact;
+}
+
+export const CLI_ARTIFACT = cliArtifactForArch();
 export const CLI_BIN = "/usr/local/bin/clp-addons";
 export const LIBEXEC_DIR = "/usr/local/libexec/clp-addons";
 /** Sigstore's trusted keys, cached where only root can write. */
@@ -91,6 +105,8 @@ export const PANEL_CACHE_POOL_DIR = `${PANEL_APP}/var/cache/prod/pools/app`;
 export const ROOT_UID = 0;
 export const CONFIG_DIR = "/etc/clp-addons";
 export const STATE_DIR = "/var/lib/clp-addons";
+/** Shared Cloudflare API connections, read by DNS, Firewall and Setup. */
+export const CLOUDFLARE_STATE_DIR = `${STATE_DIR}/cloudflare`;
 /** An addon is enabled while this file exists. */
 export const addonConfigFile = (addon: string) => `${CONFIG_DIR}/${addon}.conf`;
 /** What an addon keeps, which disabling leaves in place. */
@@ -120,7 +136,8 @@ export const CERTIFICATES_PATH = "clp-addons-certificates.path";
 export const FIREWALL_SERVICE = "clp-addons-firewall.service";
 export const FIREWALL_PATH = "clp-addons-firewall.path";
 /** ufw's own rule files, which CloudPanel's Firewall page rebuilds. */
-export const UFW_RULE_FILES = ["/etc/ufw/user.rules", "/etc/ufw/user6.rules"];
+export const UFW_DIR = "/etc/ufw";
+export const UFW_RULE_FILES = [`${UFW_DIR}/user.rules`, `${UFW_DIR}/user6.rules`];
 /** pam_motd runs these at SSH login; CloudPanel's upgrades empty it and add their banner. */
 export const UPDATE_MOTD_DIR = "/etc/update-motd.d";
 /** Started by `sync-sites` only while a new site's vhost waits for its row, or an addon waits for a new site. */

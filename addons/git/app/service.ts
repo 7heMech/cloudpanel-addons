@@ -54,10 +54,11 @@ export const gitService = {
     return res.data.domains.filter((domain): domain is string => validateDomain(domain) !== null);
   },
 
-  async site(domain: string): Promise<GitSitePage> {
+  async site(domain: string, previewUser?: string): Promise<GitSitePage> {
+    const args = [`--domain=${domain}`, ...(previewUser ? [`--preview-user=${previewUser}`] : [])];
     const [panel, res] = await Promise.all([
       fetchPanelInfo(),
-      action<{ site: GitSiteStatus }>("status", [`--domain=${domain}`]),
+      action<{ site: GitSiteStatus }>("status", args),
     ]);
     if (!res.ok || !res.data) throw new Error(res.error ?? `${domain} could not be read`);
     const panelSite = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain);
@@ -106,8 +107,11 @@ export const gitService = {
     return action<{ job: string }>("deploy", [`--domain=${domain}`]);
   },
 
-  getJob(id: string): Promise<ActionResult<{ job: GitJobView; log: string }>> {
-    return action<{ job: GitJobView; log: string }>("job", [`--job=${id}`]);
+  getJob(id: string, previewUser?: string): Promise<ActionResult<{ job: GitJobView; log: string }>> {
+    return action<{ job: GitJobView; log: string }>("job", [
+      `--job=${id}`,
+      ...(previewUser ? [`--preview-user=${previewUser}`] : []),
+    ]);
   },
 
   watchJob(id: string, handlers: Parameters<JobWatcher<GitJobView>>[1]): GatewayStream {

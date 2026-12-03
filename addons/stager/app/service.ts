@@ -190,8 +190,8 @@ export const stagerService = {
     return watchGatewayJob<JobView>("stager", id, handlers);
   },
 
-  async listJobs(): Promise<JobView[]> {
-    const res = await callAction<{ jobs: JobView[] }>("jobs", []);
+  async listJobs(previewUser?: string): Promise<JobView[]> {
+    const res = await callAction<{ jobs: JobView[] }>("jobs", previewUser ? [`--preview-user=${previewUser}`] : []);
     if (!res.ok) {
       console.error("[stager] could not list jobs:", res.error);
       return [];
@@ -200,8 +200,8 @@ export const stagerService = {
   },
 
   /** For the port allocator, where an empty list would hand out a port an in-flight clone reserved. */
-  async listJobsOrThrow(): Promise<JobView[]> {
-    const res = await callAction<{ jobs: JobView[] }>("jobs", []);
+  async listJobsOrThrow(previewUser?: string): Promise<JobView[]> {
+    const res = await callAction<{ jobs: JobView[] }>("jobs", previewUser ? [`--preview-user=${previewUser}`] : []);
     if (!res.ok) throw new Error(res.error ?? "the stager action could not list jobs");
     return res.data?.jobs ?? [];
   },
@@ -211,8 +211,11 @@ export const stagerService = {
   },
 
   /** A tab clicked on a site the panel no longer has says so rather than rendering an empty page. */
-  async sitePage(domain: string): Promise<{ context: SiteContext; jobs: JobView[]; clonable: boolean }> {
-    const [panel, jobs] = await Promise.all([fetchPanelInfo(), this.listJobs()]);
+  async sitePage(domain: string, previewUser?: string): Promise<{ context: SiteContext; jobs: JobView[]; clonable: boolean }> {
+    // Root answers first: a refusal such as "access denied" must reach the
+    // page rather than read as no jobs, and whether or not the site exists.
+    const jobs = await this.listJobsOrThrow(previewUser);
+    const panel = await fetchPanelInfo();
     const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain.toLowerCase());
     if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
     return {

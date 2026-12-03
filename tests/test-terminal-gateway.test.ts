@@ -150,6 +150,8 @@ test("an administrator's session starts the worker as that user and copies bytes
       CLP_ADDONS_SESSION_BINDING: createHash("sha256").update("live").digest("hex"),
       // When the gateway first saw it signed in.
       CLP_ADDONS_SESSION_SEEN: expect.stringMatching(/^\d+$/),
+      // CloudPanel's sign-in stamp on it.
+      CLP_ADDONS_SESSION_SIGNED_IN: "1893455900",
     });
     // The session id rides on the request, never on a command line.
     expect(argv.join(" ")).not.toContain("live");

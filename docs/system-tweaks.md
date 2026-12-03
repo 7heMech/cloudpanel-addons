@@ -4,16 +4,33 @@ Hardening, automatic updates, panel PHP, remote backups and the SSH login
 message.
 PHP worker limits and the server memory budget are in [Resource Limits](resource-limits.md).
 
+Running `install.sh` without `--addons` does not enable System Tweaks
+automatically. Enable it from the **Addons** page or with `clp-addons enable
+system-tweaks`.
+
+Enabling System Tweaks turns on its default hardening protections (listed in
+[SECURITY.md](../SECURITY.md#mitigations)). Some defaults change existing
+behaviour: sites behind a non-Cloudflare public proxy lose visitor IPs, site
+users can no longer run `clpctl db:import`, and repeated failed logins on the
+panel's custom domain block an address from HTTPS on every site for an hour
+(also starting `fail2ban` if it is installed but stopped).
+
+**MySQL on this server only**, **Block SSH login guessing**, **Install updates
+automatically**, and **Compress remote backups with Zstandard** stay off until
+you switch them on. **Panel PHP** keeps CloudPanel's current version unless you
+choose a newer installed PHP.
+
 ## Locking the protections
 
-Hardening blocks vulnerabilities in CloudPanel that let a panel administrator
-run commands as root. Locking keeps those mitigations on, so an administrator
-account, or someone who takes one over, cannot switch one off and use what it
-blocked to escalate to root.
+Locking keeps hardening protections on so a compromised panel administrator
+account cannot switch them off from the browser.
 
 A locked System Tweaks lets the panel switch the Hardening and Failed logins
 protections on, but never off, and move the panel's PHP only to a newer
-version, even from an administrator's account. A new install starts locked.
+version, even from an administrator's account. A new install locks
+`system-tweaks` before enabling any addon. That initial lock does not enable
+System Tweaks or switch on opt-in settings such as **MySQL on this server
+only** or **Block SSH login guessing**.
 
 - From the panel: choose **Lock settings** in the Hardening card's header. It
   turns every Hardening and Failed logins switch on, including MySQL on this
@@ -29,6 +46,15 @@ While locked, System Tweaks can be enabled from the Addons page but not
 disabled. `clp-addons unlock system-tweaks`, as root, hands everything back;
 `clp-addons lock` lists what is locked. `clp-addons update` suggests the lock
 when System Tweaks is enabled and unlocked, and never adds it.
+
+Unlocked, switching a protection off, moving the panel's PHP to an older
+version or disabling System Tweaks asks for your 2FA code or a passkey; the
+check holds for that session for five minutes. 2FA or an administrator set up
+in the last 24 hours does not count until `clp-addons step-up trust <user>`,
+as root, says it does. An administrator without 2FA is refused and told the
+root command that makes the change instead. If step-up says its record is
+missing or damaged, run `clp-addons step-up reset`, then `trust` each
+administrator you vouch for.
 
 If `/etc/clp-addons/locks.json` is damaged or not root's alone, everything
 lockable stays locked and `lock` and `unlock` refuse. Note which addons it
@@ -49,6 +75,10 @@ locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If
    only if you switch them on.
 3. Open **Repositories** to see every apt source and whether it is covered. An
    uncovered source still needs `apt upgrade`.
+
+Switching automatic updates, Nginx, MySQL or CloudPanel off asks for your 2FA
+code or a passkey, as [step-up](#locking-the-protections) does; the schedule and
+reboot options do not.
 
 The page makes one change at a time: while one runs, its row shows **Working**
 and the other settings are disabled until it finishes.
@@ -97,8 +127,8 @@ unattended-upgrade --dry-run -d
 this on makes the next remote backup create and upload `backup.tar.zst`.
 It applies to scheduled backups and **Create Backup** in CloudPanel.
 
-Compression level defaults to **3**, with **1 worker thread**. Levels 1–19
-and 1–8 workers are available. Higher levels trade CPU time and memory for
+Compression level defaults to **3**, with **1 worker thread**. Levels 1 to 19
+and 1 to 8 workers are available. Higher levels trade CPU time and memory for
 potentially smaller archives; more workers use more CPU and memory. The space
 saved depends on the contents, and already compressed media and database dumps
 may shrink little. Scheduling, storage destinations, exclusions and retention
@@ -140,9 +170,11 @@ off removes only that file. It comes back if System Tweaks is disabled.
 
 ## Panel PHP
 
+**Panel PHP** is opt-in and keeps CloudPanel's own PHP version by default.
 Under **Addons → System Tweaks → Hardening**, choose a newer installed version
-in **Panel PHP**. The page warns while the panel is left on PHP 8.1. This changes the PHP used by CloudPanel's pages,
-phpMyAdmin and File Manager. Site PHP versions keep their own settings.
+to move CloudPanel's pages, phpMyAdmin and File Manager off PHP 8.1. The page
+warns while the panel is left on PHP 8.1. Site PHP versions keep their own
+settings.
 
 The change restarts the panel's PHP service and checks its login page and File
 Manager. If either check fails, the previous configuration is restored.
@@ -151,72 +183,45 @@ removes the override; enabling it again reapplies the saved choice through repai
 
 ## Forged visitor IPs
 
-**Block forged visitor IPs** is on by default. Without it, any client can claim
-another IP address with a header, and the panel and its logs and basic auth
-believe it. So do sites, their logs, basic auth and **Allow traffic from
-Cloudflare only**, unless Nginx is 1.30.6-2 or later, which already drops the
-sites' line. It comments out `set_real_ip_from 0.0.0.0/0` in the sites' and the
-panel's `nginx.conf`.
-Cloudflare traffic and CloudPanel's own proxying are unaffected. It never holds
-an update back: automatic updates still install Nginx, and CloudPanel when that
-is switched on.
+**Block forged visitor IPs** is on by default. It protects PHP, logs, basic
+auth, and **Allow traffic from Cloudflare only** against forged visitor IP
+headers by trusting forwarded IPs only from local proxies, private networks, and
+Cloudflare for the panel. It never holds updates back: automatic updates still
+install Nginx, and CloudPanel when enabled.
 
-A panel behind Cloudflare keeps its visitors' addresses. Switch the setting off
-only if a load balancer or proxy other than Cloudflare, on a public address,
-sits in front of this server or its panel.
-
-## Cloudflare visitor IPs
-
-**Cloudflare visitor IPs** is on by default. Sites behind Cloudflare's proxy or a
-Cloudflare Tunnel on this server get the visitor's IP in their access logs and
-in PHP, from `CF-Connecting-IP`. The header is believed only from Cloudflare and
-from the tunnel, so nobody else can set it. Visitors coming through a tunnel
-can no longer set their IP with `X-Real-IP`. Point the tunnel at port 80 or 443
-on this server: a tunnel to a site's port 8080 skips CloudPanel's front server,
-and its visitors can still set their IP.
-
-Error logs, **Allow traffic from Cloudflare only**, and CloudPanel's blocked IPs
-and basic-auth allowlist still see the connecting address: Cloudflare's, the
-tunnel's, or a direct visitor's own. In a site's `listen 8080` server block that
-address is now `127.0.0.1` for every visitor, so keep any rule you add to the
-vhost by address, such as `allow`, `deny` or a rate limit, in the first server
-block.
+A panel behind Cloudflare keeps its visitors' addresses. Switch this off only if
+a load balancer or proxy other than Cloudflare, on a public address, sits in
+front of this server or its panel. For site visitor IPs behind Cloudflare or a
+Cloudflare Tunnel, see
+[Firewall's Cloudflare visitor IPs](firewall.md#cloudflare-visitor-ips).
 
 ## phpMyAdmin
 
-**Lock down phpMyAdmin** is on by default. CloudPanel's own basic auth for the
-panel (`clpctl cloudpanel:enable:basic-auth`) skips every address that starts
-with `/phpmyadmin`, so `/phpmyadmin/../file-manager/` reached the File Manager
-without the password. With the setting on, basic auth skips only phpMyAdmin.
-phpMyAdmin's example and setup scripts, the folders its pages never load, and
-the files that show its version, such as `composer.json`, return 404. Opening
-phpMyAdmin from a site's **Databases** page works as before. Its help links
-still open the documentation that ships with it.
+**Lock down phpMyAdmin** is on by default. It hardens phpMyAdmin access rules
+and hides unused phpMyAdmin files. Opening phpMyAdmin from a site's
+**Databases** page works as before, and its help links keep working.
 
-Turning the setting off takes the rules out of CloudPanel's panel vhost. While
-it is on, repair puts them back within seconds when a CloudPanel update rewrites
-that file. The panel vhost can belong to root or `clp`; it does not need a
-change of owner. System Tweaks keeps its owner and permissions and refuses
-files writable by anyone outside root and the panel's group.
+Turning this off removes the rules from the panel vhost. While it is on, repair
+reapplies them within seconds when a CloudPanel update rewrites that file. The
+panel vhost can belong to root or `clp`; System Tweaks keeps its owner and
+permissions and refuses files writable outside root and the panel's group.
 
 ## Panel certificate
 
-**Replace the shared panel certificate** is on by default. CloudPanel serves its
-panel on port 8443 with the same certificate and private key on every server, so
-anyone who can see the traffic can read it. System Tweaks replaces it with a
-certificate made on this server for its hostname and IP addresses. Your browser
-warns about the new certificate once. Compare the SHA-256 fingerprint in the
-row with the one your browser shows, then accept it.
+**Use a unique panel certificate** is on by default. It replaces CloudPanel's
+default port 8443 certificate with one generated on this server for its hostname
+and IP addresses. Your browser warns about the new certificate once. Compare the
+SHA-256 fingerprint shown in the row with your browser, then accept it.
 
-A certificate you installed yourself is left alone. A CloudPanel custom domain,
-set under **Admin → Settings**, keeps its own Let's Encrypt certificate on port
-443. Port 8443 still answers on the server's IP, so it gets the new certificate
-too.
+Any certificate you installed yourself stays untouched. A CloudPanel custom
+domain, set under **Admin → Settings**, keeps its own Let's Encrypt certificate
+on port 443. Port 8443 still answers on the server's IP and uses the generated
+certificate.
 
-A CloudPanel update puts the shared certificate back, and the next repair,
-within 15 minutes, installs the same generated one again. Run `clp-addons
-repair` to do it at once. Switching the setting off stops that and keeps the
-certificate the panel has.
+If a CloudPanel update restores the default certificate, repair puts the
+generated one back within 15 minutes. Run `clp-addons repair` to apply it
+immediately. Switching this off stops future replacements and keeps the
+certificate currently installed.
 
 To see what the panel serves:
 
@@ -227,9 +232,9 @@ openssl s_client -connect 127.0.0.1:8443 </dev/null 2>/dev/null | openssl x509 -
 ## Unknown hostnames
 
 CloudPanel's `/etc/nginx/sites-enabled/default.conf` makes Nginx refuse any
-hostname it has no site for. Without it, a domain anyone points at this
-server, even through another Cloudflare account, reaches a site's PHP. Setup
-shows **Action needed** when it no longer holds. To put CloudPanel's file back:
+hostname it has no site for. Without it, an unknown domain pointed at this
+server reaches an existing site. Setup shows **Action needed** when it no longer
+holds. To put CloudPanel's file back:
 
 ```bash
 cat > /etc/nginx/sites-enabled/default.conf <<'EOF'
@@ -252,100 +257,77 @@ If a site's vhost has `default_server` on 80 or 443, remove it there.
 
 ## Nginx config injection
 
-**Block nginx config injection** is on by default. CloudPanel writes site
-settings such as **Root Directory** into the site's Nginx config without
-checking them, so without it any panel account with a site can take over the
-server. With it, a value that would add Nginx directives is refused with a page
-saying which field, and only administrators can save the **Vhost** editor and
-PageSpeed settings. Other users can still view the vhost.
+**Block Nginx config injection** is on by default. It validates site Nginx,
+Varnish, log, and database settings to prevent unauthorized config or
+cross-site changes. Only administrators can save the **Vhost** editor and
+PageSpeed settings; other users can still view a site's vhost.
 
 Refusals are logged to `/home/clp/logs/php/error.log` as `clp-addons vhost
-guard: refused ...`, with the reason. If an administrator is refused the Vhost
+guard: refused ...` with the reason. If an administrator is refused the Vhost
 editor and the reason is not a pending two-factor code, the guard could not read
-their session: switch the setting off until clp-addons is updated. Turning it off removes the guard.
+their session: switch this setting off until `clp-addons` is updated. Turning it
+off removes all validation checks under this switch.
 
-A site's own shell or SFTP user can also write a Varnish server into
-`~/.varnish-cache/settings.json`, which CloudPanel renders into the vhost, or
-replace `~/logs/nginx/access.log` and `error.log` with links to any file, which
-the root nginx master then appends to. With the setting on, each site's vhost
-includes `/etc/nginx/clp-addons-varnish/<domain>.conf` in place of
-`{{varnish_proxy_pass}}`, and the addon rewrites that file from the site's
-settings each time nginx reloads. A server that would add nginx directives is
-left out, and the site skips Varnish until it is fixed.
+With this setting on, Varnish backends load from root-owned files under
+`/etc/nginx/clp-addons-varnish/<domain>.conf`, refreshed on each Nginx reload.
+Invalid Varnish settings are skipped until fixed.
 
-Each site's nginx logs move to `/var/log/clp-addons-nginx/<user>/`, which only
-root can write, and `~/logs/nginx` becomes a link to it, so CloudPanel's
-**Logs** tab, the site user's shell and logrotate keep working. If the old
-directory held anything besides logs, it stays as
-`~/logs/nginx.before-clp-addons-<time>`. Deleting a site deletes its folder
-there too, as CloudPanel deletes the logs in its home. Keep the include and log lines when
-you edit a vhost: the **Vhost** editor refuses `{{varnish_proxy_pass}}`,
-`{{nginx_access_log}}`, `{{nginx_error_log}}` and log paths under `/home`.
-The addon only rewrites a vhost that root alone can write. The page lists any
-site whose vhost still writes logs in the home: make that file in
-`/etc/nginx/sites-enabled` owned by root with mode 644 (`chown root:root`,
+Each site's Nginx logs move to `/var/log/clp-addons-nginx/<user>/`, with a link
+at `~/logs/nginx`, so CloudPanel's **Logs** tab, SSH access, and logrotate keep
+working. If the old directory held files besides logs, it stays at
+`~/logs/nginx.before-clp-addons-<time>`. Deleting a site deletes its directory
+there too. Keep the managed Varnish include and log paths when editing a vhost:
+the **Vhost** editor refuses the raw template placeholders and log paths under
+`/home`. The addon only rewrites root-owned vhosts. If the page lists a site
+whose vhost still writes logs under `/home`, make its file in
+`/etc/nginx/sites-enabled/` owned by root with mode 644 (`chown root:root`,
 `chmod 644`), then run `clp-addons repair`.
 
-CloudPanel's `/etc/logrotate.d/<user>` rotates everything in `~/logs` as root,
-so the site's user could point a folder there at any directory and have root
-rotate the logs in it. With the setting on, the file rotates `~/logs/php` and
-`~/logs/varnish-cache` as the site's user and the nginx logs as root in their
-own directory. A file someone edited by hand is left as it is and listed on
-the page. Turning the setting off puts the placeholders, the `~/logs/nginx`
-directories and CloudPanel's logrotate files back. Anything it cannot copy back
-in full, such as a log over 64 MiB, stays in
-`/var/log/clp-addons-nginx-kept/<user>-<time>/`, which only root can open;
-delete that folder when you no longer need it.
+System Tweaks also updates site logrotate files so tenant-owned log folders
+rotate as the site user while Nginx logs rotate as root in their own directory.
+Hand-edited files in `/etc/logrotate.d/` are left alone and listed on the page.
+Turning this setting off restores the original placeholders, `~/logs/nginx`
+directories, and logrotate files. Anything it cannot copy back in full, such as
+a log over 64 MiB, stays in `/var/log/clp-addons-nginx-kept/<user>-<time>/`,
+which only root can open; delete that folder when you no longer need it.
 
-The setting also lists saved site settings it would refuse now, such as a Root
-Directory saved before it was on, and Varnish servers it refuses. Check each
-one and that site's vhost in `/etc/nginx/sites-enabled/`. `clp-addons repair`
-prints the same list.
+The page also lists previously saved site or Varnish settings that the guard
+would now refuse. Review each listed site and its vhost in
+`/etc/nginx/sites-enabled/`. `clp-addons repair` prints the same list.
 
 ## Isolate PHP pools
 
-CloudPanel runs each site's PHP on its own port on `127.0.0.1`, which any
-account on the server can connect to. A site's shell user, or a script on
-another site, could send PHP to that port and run it as that site's user, with
-its files and database password. With this setting on, only nginx, the panel
-and the site's own user can connect to the site's PHP port. Memcached, Redis
-and other local services are not affected.
+**Isolate PHP pools** is on by default. It limits each site's PHP-FPM pool to
+Nginx, the panel, and that site's own user to prevent cross-site PHP execution.
+Memcached, Redis, and other local services are unaffected.
 
-The rule lives in its own nftables table, `inet clp_addons_php_pools`, which
+The rules live in a dedicated nftables table, `inet clp_addons_php_pools`, which
 CloudPanel's **Firewall** page and ufw leave alone. Each PHP-FPM version
-refreshes it when it starts, and before and after it reloads, which is when
-CloudPanel adds, moves or removes a site. A tool that connects to another site's PHP port from its own
-account, such as a monitoring agent, stops working: run it as root or turn
-the setting off.
+refreshes the table on start and reload when CloudPanel adds, moves, or removes
+a site. Tools that connect to another site's PHP-FPM pool from their own
+account, such as a monitoring agent, stop working: run them as root or turn this
+setting off.
 
 ## File Manager
 
-**Restrict File Manager to site files** is on by default. CloudPanel's File
-Manager runs as root, and without the setting a panel account with a site can
-use it to read, write or take over files anywhere on the server. With it, the
-File Manager refuses a request that names a path outside the site's home or
-through a symbolic link, and an archive that holds device files or setuid
-programs. Browsing, editing, uploading, extracting, compressing and downloading
-ordinary files work as before. Links stay where they are and keep working for
-the site; the File Manager just will not open them.
+**Restrict File Manager to site files** is on by default. It confines File
+Manager access and file operations to each site's own directory and user
+permissions. Browsing, editing, uploading, extracting, compressing, and
+downloading ordinary files work as before. Symbolic links stay in place and
+keep working for the site, but File Manager will not open them.
 
-Every File Manager action that changes or reads a file runs as the site's own
-user rather than as root, so it cannot reach anywhere that user could not:
-editing, saving, downloading, uploading, renaming, deleting, creating, copying,
-moving, extracting, compressing and changing permissions. Folder listings are
-unchanged. Changing permissions still hands everything under the file to the
-site user, as before. Files and folders the site user cannot read or write can
-no longer be opened or changed from the File Manager, where root used to; fix
-their ownership with **Change Permissions** first. Each action logs `runuser`
-sessions opening and closing in the system journal.
+File reads and changes run as the site's own user: editing, saving, downloading,
+uploading, renaming, deleting, creating, copying, moving, extracting,
+compressing, and changing permissions. Files and folders the site user cannot
+read or write can no longer be opened or changed in File Manager until you fix
+their ownership with **Change Permissions**. Each action logs `runuser` session
+open and close entries in the system journal.
 
 Refusals are logged to `/home/clp/logs/php/error.log` as `clp-addons file
-manager guard: refused ...`, with the reason. If the File Manager refuses
-everything with a reason about the panel session, CloudPanel has changed its
-session format: switch the setting off until clp-addons is updated.
-
-The setting also lets only the panel's own nginx connect to the File Manager's
-PHP. Turning it off removes the guard and gives the socket back to group `clp`.
+manager guard: refused ...` with the reason. If File Manager refuses every
+request with a panel session error, CloudPanel has changed its session format:
+switch this setting off until `clp-addons` is updated. Turning it off removes
+the guard.
 
 ## Failed logins
 
@@ -398,51 +380,33 @@ PasswordAuthentication no
 PermitRootLogin prohibit-password
 ```
 
-## clpctl injection
+## clpctl restrictions
 
-**Block clpctl injection** is on by default. CloudPanel's `clpctlWrapper` lets
-every local account, including each site's own Unix user, run four clpctl
-commands as root, and a crafted option value can break out of the shell clpctl
-builds and run anything as root. A hacked site runs as its site user, so without
-this a site compromise becomes a server compromise.
+**Restrict clpctl for site users** is on by default. It restricts `clpctl` calls
+from site users to prevent privilege escalation and cross-site access while
+leaving root and panel operations unchanged.
 
-With it, System Tweaks replaces `/usr/bin/clpctlWrapper` with a version that
-passes root and the panel through unchanged and, for every other caller, allows
-only `db:export`, `system:permissions:reset` and `varnish-cache:purge` with
-option values that hold no shell metacharacter:
+For site users:
 
-- `db:import` is **refused** for site users. CloudPanel runs an imported dump as
-  the database administrator, so its SQL could read or change any site's
-  database, not just the caller's. Import your own database instead with your own
-  credentials — through phpMyAdmin, or `mysql -u<your database user> <your
-  database> < dump.sql` — which confines the import to that database.
-- `system:permissions:reset` is allowed only on the caller's own home directory
-  as a whole, which cannot be redirected by a symlink. Resetting a single
-  subfolder is no longer possible with the guard on.
-- `db:export` is written by clpctl as the caller and only for the caller's own
-  database, so it works as before.
+- `db:import` is refused. Import your own database with your own credentials
+  through phpMyAdmin or `mysql -u<your database user> <your database> < dump.sql`.
+- `system:permissions:reset` works only on the site's entire home directory, not
+  on a single subfolder.
+- `db:export` and `varnish-cache:purge` work as before with ordinary values.
 
-The panel's own operations and `clpctl db:import`, `site:add`, `db:add` and the
-rest are untouched when run as root, so the panel, the Stager and operators are
-unaffected.
+Panel operations and root commands such as `clpctl db:import`, `site:add`, and
+`db:add` are unaffected, including Stager and operator commands.
 
-The setting is version-pinned: it installs only over a wrapper and CloudPanel
-version it was built against, saving the original first. If CloudPanel ships a
-wrapper it does not recognise, or a version it does not know, the page shows
-**Paused** and leaves CloudPanel's own wrapper in place, so clpctl is never
-broken; update clp-addons to pick up the new version. Once the hardened wrapper
-is installed it stays on across a CloudPanel version bump; the version is checked
-again only if a CloudPanel update has put its own wrapper back, in which case
-`clp-addons repair` re-hardens when the version is known and otherwise leaves the
-original in place. Turning the setting off restores CloudPanel's original wrapper
-exactly. If the saved copy of the original is ever lost while the hardened
-wrapper is installed, the page says so and clpctl stops until you restore
-CloudPanel's wrapper and run `clp-addons repair`.
-
-This closes the break-out. CloudPanel itself still has to fix the root cause:
-clpctl stripping backslashes from its arguments, its commands building shell
-strings from option values, `db:import` running the dump as the database
-administrator, and the panel user `clp` having full `sudo`.
+This setting is version-pinned: it installs only over a CloudPanel version it
+was built against, saving the original wrapper first. If CloudPanel ships a
+version or wrapper it does not recognize, the page shows **Paused** and leaves
+CloudPanel's own wrapper in place so `clpctl` keeps working; update `clp-addons`
+to support the new version. Once active, it stays on across a CloudPanel version
+bump unless an update restores CloudPanel's wrapper, in which case `clp-addons
+repair` reapplies it for known versions or leaves the original in place. Turning
+this off restores CloudPanel's original wrapper. If the saved original is lost
+while the hardened wrapper is installed, the page reports it and `clpctl` stops
+until you restore CloudPanel's original wrapper and run `clp-addons repair`.
 
 ## CloudPanel telemetry
 
@@ -481,10 +445,11 @@ does the same while System Tweaks is off.
 
 ## MySQL access
 
-Under **Hardening**, **MySQL on this server only** shows where MySQL listens,
+**MySQL on this server only** is off by default; **Lock settings** turns it on.
+Under **Hardening**, it shows where MySQL listens,
 whether the firewall rules loaded now let anyone reach it (**Firewalled**,
 **Open** or **Unknown**), any client connected from another address, and whether
-its `root` account still logs in with the password `root` or none.
+its `root` account still logs in with a default or empty password.
 
 Switch on **MySQL on this server only** to restrict MySQL or MariaDB to local
 connections. It writes `zz-clp-addons-loopback.cnf` into
@@ -511,8 +476,8 @@ tunnel instead:
 ssh -L 3306:127.0.0.1:3306 root@your-server
 ```
 
-The setting is off by default, because the page cannot tell whether something
-remote uses the database. Check the **Connected now from** line and your
+It stays off by default because the page cannot tell whether something remote
+uses the database. Check the **Connected now from** line and your
 Firewall page for a rule on port 3306 before switching it on. Switching it off
 removes the addon's configuration and restarts MySQL (and its socket when used).
 Repair and addon activation/deactivation reconcile configuration without

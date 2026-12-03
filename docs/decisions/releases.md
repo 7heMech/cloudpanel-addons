@@ -10,7 +10,8 @@ panel before it reaches a release. A pull request into `dev` is not deployed:
 several are often open at once, and the one box should hold `dev` rather than
 whichever of them pushed last. A push to `dev` of a commit already on `main` is
 not deployed either: that is `dev` reset to a merged release, which its pull
-request already installed. Trying one first is
+request already installed. A change only to the clp.7he.dev Worker, its page
+or docs is not deployed, since it does not change the binary. Trying one first is
 `bun run deploy:stg` from its branch. There is one box, so it holds whatever
 deployed last; a pull request from a fork is skipped, because it cannot be
 given credentials that authenticate as root on a live machine. Some of this project's behaviour has nowhere else to be
@@ -26,6 +27,20 @@ that fails puts it back, including on a box deploying for the first time.
 It reads the box from `STG_HOST` and its credentials from `STG_SSH_KEY` and
 `STG_SSH_KNOWN_HOSTS`; the host key is pinned rather than learned on connection,
 because the deploy authenticates as root and then runs a command sequence.
+Staging is IPv6-only and hosted runners have no IPv6, so the workflow reaches
+it through the box's Cloudflare Tunnel with `cloudflared access ssh`. A
+Cloudflare Access application on the tunnel's SSH hostname admits only the
+service token in `STG_ACCESS_CLIENT_ID` and `STG_ACCESS_CLIENT_SECRET`, so
+nothing else reaches the box's sshd through the tunnel.
+
+## Code scanning
+
+CodeQL runs from `.github/workflows/codeql.yml` rather than GitHub's default
+setup, because only an advanced setup can leave out paths. It scans the
+workflows and the JavaScript/TypeScript with the default query suite, skipping
+`tests/`: tests build HTML and match hostnames with plain substring checks on
+purpose, and those lines read as security alerts. The workflow and default
+setup cannot both upload, so default setup stays off.
 
 ## Toolchain
 
@@ -34,14 +49,18 @@ Development, CI, staging, and release use the Bun version pinned by
 version through `overrides`. Cloudflare's Workers Builds installs that same
 Bun for the clp.7he.dev Worker. The workflows install Bun with
 `.github/actions/install-bun` instead of `setup-bun`: it downloads
-`@oven/bun-linux-x64` at the pinned version from npm, where a version cannot be
-republished, checks the tarball against the sha512 recorded in the action, and
+`@oven/bun-linux-x64` or `@oven/bun-linux-aarch64`, whichever matches the
+runner, at the pinned version from npm, where a version cannot be republished,
+checks the tarball against the sha512 the action records for that package, and
 fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
-Builds compile minified ESM from `tools/build.ts` into one binary. Releases
-build on x64 Linux. Script a page runs is shipped as its own `.client.js` text
-rather than read back from a server function.
+Builds compile minified ESM from `tools/build.ts` into one binary for the host,
+and CI and releases build, typecheck and test on an x64 and an arm64 Linux
+runner (`ubuntu-24.04` and `ubuntu-24.04-arm`). `tools/deploy-stg.ts` refuses
+to install a build whose architecture is not the box's. Script a page runs is
+shipped as its own `.client.js` text rather than read back from a server
+function.
 
 `bun run typecheck` runs `bun check --project tsconfig.tools.json`, covering
 the CLI, shared libraries, addons, manager, tools, and tests with the existing
@@ -71,9 +90,16 @@ a failure returns a nonzero exit code to CI.
 
 ## Verified artifacts
 
-The tag workflow builds one Linux x86-64 binary and publishes it with the
-installer, SHA-256 sums, and GitHub build provenance. Updates verify the
-checksum and repository-bound attestation before replacing the binary.
+The tag workflow builds a Linux binary for each architecture,
+`clp-addons-linux-x64` and `clp-addons-linux-arm64`, and publishes both with the
+installer, SHA-256 sums, and GitHub build provenance. Each build job checksums
+what it built; the release job checks each build against its own sums, refuses
+the release if the two builds differ on `install.sh` or `cloudpanel.json`, and
+merges them into one `SHA256SUMS` that the attestation covers with every file.
+The installer and the binary each pick the asset for the architecture they run
+on; releases from before arm64 builds have no arm64 asset, so an arm64 box
+cannot install them. Updates verify the checksum and repository-bound
+attestation before replacing the binary.
 `--skip-attestation` is an explicit operator override.
 
 The binary checks provenance itself with Sigstore's `@sigstore/verify`, the
@@ -87,6 +113,41 @@ repository, `tuf-repo-cdn.sigstore.dev`, and are cached in
 not frozen into the binary: a rotated key would then refuse the very update
 that carries the new one. An update removes the GitHub CLI earlier releases
 kept in `/usr/local/libexec/clp-addons/gh`.
+
+Updates have a second trust root for when GitHub is gone. The maintainer's
+Ed25519 key, kept offline and used only through an SSH agent, signs
+`SHA256SUMS` as an OpenSSH SSHSIG in the namespace `clp-addons-release`; the
+signature is the release asset `SHA256SUMS.sig`. The binary embeds the trusted
+public keys in `lib/release-keys.ts`, a list so a key can be rotated. The
+update tries GitHub's attestation first. It falls back to the signature only
+when there is no attestation asset, no attestation names these bytes, or
+Sigstore's keys cannot be loaded. An attestation that names the bytes and fails
+to verify is fatal, not a reason to try the signature: it means the release
+carries a forged or damaged bundle, which an operator should see. The signature
+would not weaken the check, since either root alone is enough by design.
+
+The signed message is `clp-addons-release <tag>\n` followed by the exact bytes
+of `SHA256SUMS` (`lib/release-signature.ts`, used by the client and
+`tools/sign-release.ts`), so a signed release cannot be replayed under a newer
+tag. After the signature verifies, every downloaded file must match its
+`SHA256SUMS` line by name and digest. The binary parses the SSHSIG itself and
+verifies it with `node:crypto`; it accepts version 1, that namespace, sha256 or
+sha512, and only an embedded key.
+
+The requested tag must equal the release's `tag_name`, and a pre-release is
+decided from the tag string, so unauthenticated JSON cannot swap in another
+signed release or pass off a pre-release as stable.
+
+Signatures do not expire. Every release the key signed stays installable on
+boxes that trust the key, though an update without `--version` never goes below
+the installed version, and removing a key protects only boxes updated past it.
+There is no signed "latest" pointer, so a hostile mirror can withhold newer
+releases. That is accepted, since `clp-addons update` asks GitHub first.
+
+The key can push code to every box, which is why it stays offline and is
+never exported. GitHub provenance remains the normal path. The release workflow
+does not sign; the maintainer signs afterwards and uploads the signature
+(`docs/release-without-github.md`). `--skip-attestation` skips both roots.
 
 ## Supported CloudPanel versions
 
@@ -105,21 +166,23 @@ page that changed
 ([After a CloudPanel upgrade](platform.md#after-a-cloudpanel-upgrade)).
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
-workflow publishes beside the binary, lists in `SHA256SUMS` and attests with it.
+workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
 `install` reads the range from the binary itself; `update` reads the asset
 before downloading the binary, so it can warn about the release it is about to
 install rather than the one running. The asset is checksummed when it is read
 and its provenance is checked with the binary's before anything is installed.
-A malformed range, a CloudPanel version dpkg cannot give, mid-upgrade or
-otherwise, and a release from before the asset only skip the warning.
+A malformed range and a release from before the asset skip the warning. A
+CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
+own warning naming why: dpkg has not finished installing it, does not list it,
+or did not answer.
 
 Turning `min` into a floor that `update` enforces, for a release that truly
 cannot run on an older CloudPanel, is a separate change made with that release.
 
 ## Installer
 
-`install.sh` checks the host, downloads the binary from
-`/releases/latest/download` or the `--version` tag, checks it against
+`install.sh` checks the host, downloads the binary for its architecture from
+GitHub's `/releases/latest/download` or the `--version` tag, checks it against
 `SHA256SUMS`, and installs it. It makes no GitHub API call. It then runs
 `clp-addons install --local=DIR` with the addons from `--addons`, if any. With
 none it installs the manager and its CloudPanel hooks with every addon off,
@@ -129,12 +192,40 @@ terminal. The addon names and what each addon needs, such as Docker, live only
 in the binary.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
-comes from the same release as the binary, so anyone able to substitute the
-binary could substitute the script and its check with it. The checksum catches
+comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
+able to substitute the binary or the Worker could substitute the script and its
+check with it. The checksum catches
 a damaged download; provenance protects every update, which the installed
-binary verifies. An operator who verifies `install.sh` itself, which is
-attested with the binary, before running it gets the same assurance for the
-first install. `install` takes no `--version`; changing version is `update`.
+binary verifies. An operator who verifies the release's own `install.sh`,
+which is attested with the binary, before running it gets the same assurance for
+the first install. `install` takes no `--version`; changing version is `update`.
+
+## Release fallback
+
+Installs and updates download from GitHub first, so GitHub's download counts
+stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
+at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
+`lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
+GitHub has no IPv6, or answers `403`, `429` or `5xx`. A `404` is an answer and
+is not retried.
+
+- `install.sh` falls back when the checksum or binary download cannot be
+  answered or does not match; a `404` stops it. For `latest` it reads the tag from `/releases/latest`.
+- `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
+  answer. It takes the tag from `/releases/latest` (with
+  `?channel=prerelease` when pre-releases are allowed) or `--version`, and
+  takes the release's files from what its `SHA256SUMS` lists, plus
+  `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has them, so a
+  release signed with the offline key and never on GitHub can still install.
+- Each download from a GitHub release URL that cannot be answered is fetched
+  again from the Worker.
+- The daily check asks `/releases/latest` when both `/check` and GitHub's API
+  fail.
+
+Checksums and provenance, or the offline key's signature, are checked exactly
+as for GitHub: both are bound to the tag, not to where the bytes came from. The Worker can withhold a release from an update, but cannot change one it
+accepts. A first install that falls back trusts the Worker's checksums as it
+trusts GitHub's.
 
 ## Default selection
 
@@ -162,17 +253,86 @@ them. Their daily recovery archive stops with Instatic's backup cron.
 `/var/lib/clp-addons` stays, since sites created before 1.1.3 keep their data
 there.
 
+## Daily update check
+
+Each server asks once per UTC day. `clp-addons repair --quiet`, which
+`clp-addons-reconcile.timer` runs as root every fifteen minutes, calls
+`runDailyCheck` in `lib/update-check.ts`; so do `install` and the updated
+binary's half of `update`, which ask at once because the saved answer is for
+another version. The answer goes to `/var/lib/clp-addons/update-check.json`,
+root-owned `0644`, which the manager (user `clp-addons`) reads through the state
+directory's group and the menu reads as root. Neither touches the network, so
+a page view never waits on it and each server makes one counted request a day.
+A check that reached nothing keeps the last answer, records `failedAt` and the
+version that asked, and the next try for that version waits an hour, whatever
+the saved day or version. Development builds never ask.
+
+For the default repository the check is
+`POST https://clp.7he.dev/check` with `User-Agent: clp-addons/<version>` and:
+
+```json
+{ "version": "2.2.0", "channel": "stable", "arch": "x64" }
+```
+
+`channel` is `prerelease` for a box on a pre-release, which then follows
+pre-releases. The Worker answers `200`:
+
+```json
+{ "latest": "2.2.0", "update": true, "urgent": false, "usage": "none" }
+```
+
+`latest` is the release this server should be on, which the Worker may hold back
+or stage behind the newest one; `update` says whether to move to it; `urgent`
+marks a release between the two as urgent; `usage` is `saved`, `refused` or
+`none` for the opt-in part below. The box shows an update only when `update` is
+true and `latest` is newer than what runs. Any other status or shape, or no
+answer within five seconds, falls back to GitHub's releases API as before
+(`/releases/latest`, or the list of 100 for a pre-release), and then to the
+Worker's `/releases/latest` ([Release fallback](#release-fallback)). A custom
+`repo` asks GitHub only. The Worker only decides whether to update: `clp-addons
+update` still resolves, downloads and verifies the release from GitHub, so a
+held-back release is still installed by an explicit `clp-addons update`.
+
+## Opt-in addon usage sharing
+
+Nothing beyond the check is sent until root says yes, on the Setup page (the box
+is unticked) or with `clp-addons share-usage on`. Saying yes writes a random
+128-bit install ID to `/var/lib/clp-addons/manager/usage-sharing.json`
+(root-owned `0600`), and the daily check then also carries:
+
+```json
+"usage": {
+  "id": "3f9c1e7a2b6d4058a1c9e0f7b2d4a6c8",
+  "cloudpanel": "2.5.4",
+  "addons": ["dns", "firewall"],
+  "activity": { "dns": { "assign": 2 }, "firewall": { "set": 1 } }
+}
+```
+
+`activity` counts the addon actions the root gateway (`cli/auth-action.ts`) ran
+for the panel since the last send, kept in `usage-activity.json` beside the
+state file. The gateway counts after it has answered, under a two-second lock,
+and drops the count on any error, so counting cannot slow or fail an action.
+Only the names `countedActions()` in `lib/usage-actions.ts` lists are counted:
+each catalog addon's web verbs except streams and job polling (`job`, `jobs`).
+The same list is what the Worker accepts, so no domain, path, user name or error
+text can be counted or sent. A count stops at 10,000 between sends. When the
+Worker answers `usage: "saved"`, what was sent is subtracted, keeping what ran
+meanwhile; any other answer keeps the counts for the next day.
+
+Saying no, from either place, deletes the ID and the counts on this server, so
+the daily check stops carrying `usage`; saying yes again makes a new ID. What
+was already sent stays with the Worker: a random ID with no personal data,
+pruned after 90 days. Nothing asks the Worker to delete it, and the Worker has
+no route that would tell anyone whether an ID exists. `clp-addons share-usage
+status` prints both parts with this server's values.
+
 ## Update behavior
 
 Updates are manual. The manager shows an available release and starts the same
 verified update path as `clp-addons update` only after an administrator selects
 **Install update**. The work runs in a transient systemd job because replacing
 the binary restarts the manager.
-
-Every request the manager serves asks whether a release is available, so the
-answer is held for fifteen minutes, refreshed by one call at a time, and served
-as it stands while that refresh runs. Only the first check waits for GitHub; a
-box with no route there would otherwise pay the timeout on every request.
 
 The native CloudPanel header asks the manager for update state; it does not
 depend on the updater process's compile-time version. That process can reconcile
@@ -234,9 +394,9 @@ recreated, but an existing published tag is rejected.
 
 A tag whose version carries a semver pre-release identifier -- anything after a
 hyphen, such as `v1.2.0-rc.1` -- publishes as a GitHub pre-release. GitHub
-treats the newest release that is not one as "latest", and that is the URL the
-documented `curl | bash` bootstrap fetches `install.sh` from, so a tag that says
-it is not finished must not become what a new install receives.
+treats the newest release that is not one as "latest", and that is the release
+`install.sh` installs unless given `--version`, so a tag that says it is not
+finished must not become what a new install receives.
 
 On a box running a release, the update notice and a plain `clp-addons update`
 never look past "latest", so it gets a pre-release only when asked:
@@ -252,3 +412,220 @@ older version than the one installed. That is how a release candidate is
 tried on a real box before anyone else gets it. The release is then tagged on
 the candidate's commit, so what was tried is what ships, and versions compare
 with semver's pre-release order, so a box on `2.0.0-rc.1` is offered `2.0.0`.
+
+## clp.7he.dev Worker
+
+`wrangler.jsonc` deploys one Worker on the custom domain `clp.7he.dev`, with
+`workers.dev` and preview URLs off. Workers Builds runs `bun run site` and
+deploys from `main`, so the paths below describe what `main` ships, not `dev`.
+`worker/index.ts` imports nothing from the addons, because wrangler bundles it;
+`worker/main.ts`, the entry, adds `dist/usage-allowlist.json`, which `bun run
+site` writes from the catalog and `countedActions()` in `lib/usage-actions.ts`.
+Cloudflare's Workers Logs keep the Worker's console output and an invocation
+log of each request; the Worker itself stores no IP address.
+
+| Path | Answer |
+| --- | --- |
+| `/install.sh` | The repository's `install.sh`, a static asset. |
+| `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
+| `/releases/<tag>/<file>` | That release asset, from R2 or GitHub, for servers that cannot reach GitHub. |
+| `/check` | `POST`: the daily update check, with or without opt-in usage. |
+| `/stats` | The usage dashboard and the release policy form, behind Cloudflare Access. |
+| `/stats/policy` | `POST`: saves the release policy from that form. |
+| anything else | The landing page `tools/site.ts` writes to `dist/site` from the addon catalog, `CLOUDPANEL_RANGE` and `REPO`. |
+
+There is no `/usage` or `/releases.json` route: opt-in usage rides on `/check`,
+and a server that cannot reach GitHub reads `/releases/latest`. The client
+described above still uses both until the daily check (#349) reaches `main`;
+there the landing page answers them, and the update check falls back to GitHub.
+
+`bun run site` copies `install.sh` into `dist/site`, so the Worker serves it
+from the edge as a static asset: cached, with no Worker code run and no Worker
+request counted. It is `main`'s copy, which can differ from the newest
+release's; either installs GitHub's latest release by default. Whoever
+controls the Cloudflare account can change what `curl | bash` runs, as whoever
+controls the repository can. `README.md` and the landing page show this URL.
+
+**Release files.** Installs and updates download from GitHub first, so GitHub's
+download counts stay whole, and use the Worker only when GitHub cannot answer:
+unreachable (GitHub has no IPv6, so an IPv6-only server never reaches it), rate
+limited, or failing. `/releases/latest` answers from the release list `/check`
+reads, with the same drafts and, for stable, every hyphenated tag left out.
+`/releases/<tag>/<file>` accepts only a tag matching `v1.2.3` or `v1.2.3-rc.4`
+that is a published, non-draft release, and only the asset names a release
+publishes (`SHA256SUMS`, `SHA256SUMS.sig`, `attestations.jsonl`,
+`cloudpanel.json`, `install.sh` and the two binaries); anything else is a `404`
+without a request to GitHub, so the route is no open proxy. The list holds the newest 100 releases, so when it
+is full, a well-formed tag older than all of them is asked of GitHub by name,
+and the answer kept for an hour. A release the cron has marked complete is served
+from R2, with no request to GitHub. Any other release is fetched from this
+repository's release once and kept in the data center's cache for a year, since
+a tag's files never change; a GitHub `404` passes through and other failures
+are a `502`, neither cached. A cached file is served only after the same
+release-list check, so once GitHub stops listing a release (yanked, or back to
+draft), its cached files are a `404` within the list's five minutes; with no
+list at all, the cache still serves. The check costs a cache read of the list,
+and a GitHub request only when that list, or a tag lookup, is stale. Each file is stored in the cache and then read
+back, so a binary streams into the cache rather than through the Worker's
+memory. Checksums, and for updates provenance, are checked exactly as for
+GitHub, so the Worker can withhold a release from an update but cannot change
+one it accepts.
+
+**Why R2.** The Cache API is not storage: it is per data center, can evict at
+any time and fills only when a server asks, so a GitHub outage breaks every
+install or update that lands on a cold or evicted colo. A cron every 15 minutes
+(`*/15 * * * *`) therefore keeps, in the R2 bucket bound as `RELEASES`
+(objects `<tag>/<file>`) and in D1, what the Worker needs to run without GitHub:
+
+- `release_list` holds the last release list GitHub answered with. `/check` and
+  `/releases/latest` read it when GitHub and the colo's cached list cannot
+  answer. Only the cron writes it, `mirrored` and R2; requests change none of
+  them (an opt-in `/check` writes only `reporters` and `reports`).
+- Every asset of the keep set is copied into R2: the latest stable release, the
+  latest pre-release when newer than it, and the stable before the latest, for
+  rollback. Each body streams from GitHub into an R2 `put` that carries its
+  `SHA256SUMS` hash, so R2 refuses a mismatched file and never stores it. A file
+  counts as stored only when its length equals GitHub's `Content-Length`, the
+  asset size and the stored size. An object already in R2 is reused at the
+  asset's size and, for a file `SHA256SUMS` lists, only when R2 recorded that
+  same SHA-256 at its put; otherwise it is copied again. `SHA256SUMS`, `SHA256SUMS.sig` and
+  `attestations.jsonl` cannot be listed in `SHA256SUMS`, so they are checked by
+  length only. Clients still check `SHA256SUMS` and the attestation themselves.
+- `mirrored` lists releases with `SHA256SUMS`, every file it names and the
+  three unlisted assets stored. A release whose `SHA256SUMS` leaves out any
+  other asset is never recorded. Only a recorded release is served from R2, so
+  a half-copied one never is, and a release without `SHA256SUMS` never is.
+- The account is on Workers Paid (1000 subrequests, 30 s CPU), so one run
+  copies the whole keep set, capped at 40 files. A run has a 10-minute deadline,
+  shared by its GitHub requests, and starts no copy in its last minute.
+- A run first takes a D1 lease (`mirror_lease`) in one upsert that succeeds only
+  when the lease has expired; it expires two minutes after the deadline, and an
+  overlapping run skips. Writes do not rely on it: the list is replaced only if
+  it is still the one read, and a `mirrored` row is added or pruned only while
+  the saved list is still the one the run wrote.
+
+GitHub going away (a repository deleted, an account suspended) must not erase
+this. A run does nothing when it cannot take the lease, read the saved list
+from D1, or get a `200` with at least one usable release; only a D1 with no
+saved list starts from nothing. A new list is accepted, replacing the saved one
+and allowing pruning, only if it holds every release of the keep set computed
+from the saved list. The one exception is a yank: a list lacking only the saved
+newest stable is accepted, and the keep set moves back. The same D1
+transaction that saves the list removes the release from `mirrored`, so it is
+never served from R2 again, and records it in `withdrawn`; each run deletes the
+R2 files of every `withdrawn` release outside the keep set and then its row, so
+an R2 failure is retried by the next run. Once every keep-set release is complete, the run
+removes every other stored release, `mirrored` row first, including superseded
+pre-releases and keys under no release tag.
+
+**Deciding.** `/check` reads GitHub's latest 100 releases, fresh for five
+minutes and kept in the colo's cache for a day so a GitHub outage serves the
+last list, then the one saved in D1. A `200` with no usable release counts as
+no answer and is not cached. With no list at all it answers `502` and the
+server falls back to GitHub. An optional `GITHUB_TOKEN` secret lifts GitHub's rate limit and is sent
+only to GitHub. A `stable` server is offered the newest non-draft release, a
+`prerelease` one the newest non-draft tag. The release policy holds a version
+back from everyone, offers it to a percentage of servers by the day's hash (so
+a different share each day), or marks it urgent for servers below it. The
+Worker only decides; servers download and verify as above.
+
+**Release policy.** One `release_policy` row in D1 holds it as JSON
+(`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
+the email that saved it and when. All three fields are optional (an empty `{}`
+is valid and defaults missing fields to empty values), and unknown top-level
+keys are rejected. `/check` reads it on every check; with D1 failing, no row,
+or a row that fails validation, it applies no policy. It is edited on `/stats`,
+not in a variable, because Workers Builds' `wrangler deploy` drops variables
+set in the dashboard. If `/stats` cannot load the saved row, it withholds the
+edit form so a save cannot overwrite unseen settings. The form posts to
+`/stats/policy`, which needs the same verified Access token as `/stats` with an
+`email` claim, recorded as `updated_by`, and an `Origin` of
+`https://clp.7he.dev`, so a page elsewhere cannot post it with a maintainer's
+Access cookie. The form must name only its own fields plus `expected_updated_at` (empty when
+creating the first row, or the loaded `updated_at` timestamp when updating):
+versions are `x.y.z`, staged shares whole percentages from 0 to 100, at most 50
+versions, and a version must set something or be removed; anything else is a
+`400` and nothing is saved. If the row changed after `/stats` loaded, the write
+matches zero rows and returns `409` with the current policy rendered for review.
+Only that `POST` writes the policy; `/stats` itself only reads. A release whose
+GitHub title has the word "urgent" (such as `v2.2.1 urgent`) is urgent too, so
+marking one needs only GitHub, and the policy on `/stats` still works while
+GitHub is down; to unmark an urgent release, edit its GitHub title and remove
+it from the D1 policy on `/stats` if it is listed there too. The Worker sees a
+title change with its next copy of the release list, within about 15 minutes.
+When `/check` reports `urgent: true`, the panel's header notice, `/addons/update`,
+and the CLI menu highlight it as an urgent update; installation stays manual.
+
+**Refusing.** The body is capped at 8 KiB, counted in bytes while read. The
+version must be a published, non-draft release, found as for release files,
+and `channel` `stable` or
+`prerelease`, and `arch` `x64` or `arm64`; anything else is a `400` and is not
+counted. In `usage`, addon and action names off the allowlist are dropped rather
+than refused, since a pre-release cut from `dev` can know names `main` does not
+yet, and each count is clamped to 10,000. A malformed `usage` is answered
+`"refused"` and the check itself still counted.
+
+**Counting.** Each check writes one Analytics Engine point: index the day's
+hash, blobs version, channel, arch and `opt-in` or `basic`. `GET /install.sh`
+also runs through the Worker (`run_worker_first`) before serving the static
+asset and, in `waitUntil` for HTTP 200 responses only, writes a point with
+`blob4 = "install-script"` and the day's hash and sends a best-effort
+`redirect: "manual"` ping to GitHub's `releases/latest/download/install.sh` (at
+most once per daily hash per isolate, following only a `releases/download/`
+redirect on this repository, with no token and discarding bodies) so GitHub's
+download counter tracks visits too; server queries filter on
+`blob4 IN ('basic', 'opt-in')` so script visits never inflate server counts.
+The hash is HMAC-SHA-256 of `CF-Connecting-IP`, IPv6 cut to its /64, under a
+random 32-byte key made by the first check of each UTC day and stored in KV as
+`hmac:<day>` with a two-day expiry. Nothing derives it from a fixed secret, so
+once the key expires a hash cannot be linked to an address or to another day's.
+Two colos making the first key of a day at once can each count a server once
+more that day. The address itself is never stored, and the dashboard counts
+distinct hashes per day, which is the one-report-per-server-per-day rule.
+
+**Opt-in rows.** D1 (`worker/migrations`) keeps one `reports` row per install
+ID per day, upserted with counts summed: version, channel, arch, CloudPanel
+version, addons, activity, and Cloudflare's country, ASN and AS organisation.
+No hash or address is in it. `reporters` maps each day's hash to the one
+install ID allowed to report from it that day, so made-up IDs from one address
+count once; the cron empties past days, so an ID sits beside a hash for that
+day only. The ID is random and the rows hold no personal data. `/check` reads
+the ID's row for the day only to add the new counts to it; no route looks up or
+deletes rows by ID, so none tells whether an ID exists: `/check` answers the
+same for a known ID as for a new one.
+
+**Roll-up and dashboard.** A cron at 00:20 UTC writes the last seven finished
+days into `daily` (distinct servers overall and per version, channel,
+architecture and tier, plus `/install.sh` total and unique daily visits from
+Analytics Engine's SQL API; opt-in servers, addons
+enabled, addons active, countries and networks from `reports`), then deletes
+`reports` rows older than 90 days. `daily` outlives both Analytics Engine's
+90-day retention and those rows. `/stats` shows servers per day and
+`/install.sh` visits per day (Analytics
+Engine for 30 days, `daily` before that), the last finished day's version,
+channel and architecture split, opt-in rate, and over 30 days of opt-in rows:
+each addon's enabled share, the share of servers using it with its median
+actions, countries and networks, then the release policy form. It answers only with a `Cf-Access-Jwt-Assertion`
+it verifies against the team's keys, the `ACCESS_AUD` audience and expiry, so a
+route left outside Access still shows nothing. The SQL API needs the
+`CF_ACCOUNT_ID` and `CF_ANALYTICS_TOKEN` secrets, a token with Account
+Analytics: Read only.
+
+**Deploying.** Workers Builds runs `bun run site`, then `bun run deploy:worker`:
+`wrangler deploy` with the `wrangler` pinned in `package.json`, then `wrangler d1
+migrations apply DB --remote`. The bindings carry no IDs. The first deploy
+creates the KV namespace (`cloudpanel-addons-site-secrets`), the D1 database
+(`clp-addons-usage`) and the R2 bucket, and the migration that follows creates
+the tables. Later deploys find the bindings on the deployed Worker and reuse them, and D1 is also
+found by `database_name`. The release copies start with the first 15-minute
+run after the deploy. Workers Builds writes no IDs back to the repository,
+and none are needed. Until the first migration has run, `/check` answers with
+`usage: "refused"` and `/stats` shows the D1 error.
+
+The account settings `wrangler.jsonc` cannot declare (the Analytics token,
+secrets, the Access application, the `/check` rate limit, R2 and Workers
+Builds) are set once by hand, as [Set up the clp.7he.dev Worker](../worker-setup.md)
+lists.
+
+The old `7he.dev/cloudpanel-addons` page redirects here from 7he.dev's own
+`_redirects` (7heMech/7he.dev#38).

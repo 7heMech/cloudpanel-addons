@@ -11,6 +11,7 @@ import { mountPath } from "../../../lib/mount";
 
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
+import { MAIL_HOST, MAIL_PORT } from "../mail-bridge";
 import { isNewerThan, type AvailableTags } from "./tags";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -60,11 +61,32 @@ export function pendingCreations(jobs: InstaticJobView[], instances: InstanceVie
 
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
 
+/** How a site's Instatic sends mail through this server's Postfix, and so through SMTP Relay. */
+function mailHint(instances: InstanceView[]): string {
+  const behind = instances.filter((i) => i.mail === false).map((i) => i.domain);
+  return `<p class="hint mail-hint">Email goes through this server's Postfix and SMTP Relay. Instatic gets the connector once, when a site
+  is first created, updated or recreated with email and has no email setup; a connector removed later stays removed. By hand: host
+  <span class="mono">${MAIL_HOST}</span>, port <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` Update or recreate ${behind.length === 1 ? "this site" : "these sites"} first: ${behind.map(esc).join(", ")}.` : ""}</p>`;
+}
+
+export interface InstaticDashboardOptions {
+  canWrite?: boolean;
+  canCreate?: boolean;
+  /** Deleting also removes the CloudPanel site, so it follows create. */
+  canDelete?: boolean;
+  admin?: boolean;
+}
+
 export function dashboardView(
   instances: InstanceView[],
   available: AvailableTags = { tags: [], source: "fallback", latest: null },
   jobs: InstaticJobView[] = [],
+  options: InstaticDashboardOptions = {},
 ): string {
+  const canWrite = options.canWrite !== false;
+  const canCreate = options.canCreate ?? canWrite;
+  const canDelete = options.canDelete ?? canCreate;
+  const admin = options.admin !== false;
   // Badging instances against the one-version offline fallback would invent
   // updates that do not exist.
   const latest = available.source === "fallback" ? null : available.latest;
@@ -76,7 +98,7 @@ export function dashboardView(
   const working = jobs.some(active);
 
   const jobRows = creations.map((job) => `<tr>
-  <td class="site-select"></td>
+  ${canWrite ? '<td class="site-select"></td>' : ""}
   <td class="site-cell wide-cell"><a href="${BASE}/jobs/${esc(job.id)}">${esc(job.domain)}</a></td>
   <td data-label="Version"><span class="badge">${esc(job.tag)}</span></td>
   <td data-label="State">
@@ -91,17 +113,22 @@ export function dashboardView(
       const missing = i.panelSite === false;
       const behind = behindOf(i);
       const d = escJs(i.domain);
+      const deleteButton = canDelete ? `<button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>` : "";
       const job = newest.get(i.domain);
       const updating = job?.kind === "update" && active(job) ? job : null;
       // A failed update leaves the instance on its old version.
       const failedUpdate = job?.kind === "update" && job.state === "failed" && job.tag !== i.tag ? job : null;
-      const update = updating ? ""
+      const update = !canWrite || updating ? ""
         : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
-      const actions = missing
-        ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`
-        : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
+      const actions = !canWrite
+        ? `${missing ? "" : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
+    <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>`}
+    <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>`
+        : missing
+          ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
+    ${deleteButton}`
+          : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>
     ${
       i.state === "running"
@@ -112,15 +139,16 @@ export function dashboardView(
     <button class="btn" onclick="takeSnapshot('${d}')" title="Create a backup snapshot of the SQLite database and instance data">Snapshot</button>
     <button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version, preserving data and enabling native backups for older instances">Recreate</button>
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`;
+    ${deleteButton}`;
       // A phone has no room for the menu, so the row carries the common buttons.
-      const phoneActions = missing ? actions
+      const phoneActions = !canWrite || missing ? actions
         : `${i.state === "running"
           ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
           : `<button class="btn" onclick="act('${d}','start')">Start</button>`}
     <button class="btn" onclick="takeSnapshot('${d}')">Snapshot</button>
+    ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    <button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>`;
+    ${deleteButton}`;
       const state = missing
         ? '<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>'
         : updating
@@ -129,15 +157,15 @@ export function dashboardView(
             ? `<div class="hint tone-bad">Update to ${esc(failedUpdate.tag)} failed · <a href="${BASE}/jobs/${esc(failedUpdate.id)}">Log</a></div>` : ""}`;
       const tone = missing || failedUpdate ? "bad" : updating ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
-      return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-  <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || updating ? " disabled" : ""}></td>
+      return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
+  ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || updating ? " disabled" : ""}></td>` : ""}
   <td class="site-cell">${missing ? `<span class="mono">${esc(i.domain)}</span>` : esc(i.domain)}</td>
   <td data-label="Version">
     <span class="badge">${esc(i.tag)}</span>
     ${behind ? `<span class="badge behind" title="${esc(latest)} is available">${esc(latest)} available</span>` : ""}
   </td>
   <td data-label="State">${state}</td>
-  <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>Manage</summary><div class="actions">
+  <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>${canWrite ? "Manage" : "View"}</summary><div class="actions">
     ${actions}
   </div></details></div><div class="actions instatic-phone-actions">${update}
     ${phoneActions}
@@ -159,19 +187,24 @@ export function dashboardView(
     ? `<div class="notice" role="status">${outdated} update${outdated === 1 ? "" : "s"} available (latest ${esc(latest)})</div>`
     : "";
 
-  return `<div class="page-heading"><div><h1>Instatic sites</h1><p>Host and manage static sites on CloudPanel.</p></div><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>${versionNotice}${updatesLine}
+  const headingActions = [
+    admin ? `<a class="btn" href="/addons/access">Access</a>` : "",
+    canCreate ? `<a class="btn btn-primary" href="${BASE}/new">+ New site</a>` : "",
+  ].filter(Boolean).join("");
+
+  return `<div class="page-heading"><div><h1>Instatic sites</h1><p>Host and manage static sites on CloudPanel.</p></div>${headingActions ? `<div class="actions">${headingActions}</div>` : ""}</div>${versionNotice}${updatesLine}
 
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${
     instances.length === 0 && creations.length === 0
-      ? `<div class="empty">No Instatic instances yet. <a href="${BASE}/new">Create one</a>.</div>`
+      ? `<div class="empty">No Instatic instances yet.${canCreate ? ` <a href="${BASE}/new">Create one</a>.` : ""}</div>`
       : `<div class="card-header toolbar">
     <h2>Sites</h2>
-    ${FLEET_SELECTION_HTML}
+    ${canWrite ? `${FLEET_SELECTION_HTML}
     <div class="toolbar-end actions bulk-actions">
       ${latest === null ? "" : `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')" title="Update the selected sites to ${esc(latest)}">Update to ${esc(latest)}</button>`}
       <button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('restart')">Restart</button>
-    </div>
+    </div>` : ""}
   </div>
   ${fleetFilterHtml({
     count: instances.length,
@@ -182,12 +215,13 @@ export function dashboardView(
     summary: `${instances.length} sites`,
   })}
   <div class="table-scroll"><table class="fleet-table instatic-table">
-    <thead><tr><th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th><th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
+    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
     <tbody>${jobRows}${rows}</tbody>
   </table></div>
   ${FLEET_FOOTER_HTML}`
   }
 </div>
+${instances.length === 0 ? "" : mailHint(instances)}
 
 <dialog id="logs-dialog" aria-labelledby="logs-title">
   <div class="dialog-header"><h2 id="logs-title"></h2></div>
@@ -198,7 +232,7 @@ export function dashboardView(
   </div>
 </dialog>
 
-<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
+${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
   <div class="dialog-header"><h2 id="snapshot-title">Snapshot created</h2></div>
   <p class="hint">The database and instance files were saved to:</p>
   <div class="snapshot-box">
@@ -226,7 +260,7 @@ export function dashboardView(
     <button class="btn" onclick="document.getElementById('update-dialog').close()">Cancel</button>
     <button class="btn btn-primary" onclick="confirmUpdate()">Update</button>
   </div>
-</dialog>`;
+</dialog>` : ""}`;
 }
 
 function certificateText(job: InstaticJobView): string {

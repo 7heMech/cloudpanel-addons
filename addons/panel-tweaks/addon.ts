@@ -9,7 +9,11 @@ export const PANEL_TWEAKS_ADDON: AddonDefinition = {
   name: "panel-tweaks",
   title: "Panel Tweaks",
   description: "Site search, columns and CSV download, automatic SSL for native sites, mobile layouts, theme improvements and branding.",
-  changed: [{ in: "2.0.0-rc.1", note: "The PHP version CloudPanel itself runs on moved to System Tweaks." }],
+  changed: [
+    { in: "2.2.0", note: "With Search, sort and extra columns on, Redirects' stand-in sites are hidden from CloudPanel's Sites page. A Redirects (n) control counts them and, for administrators, links to Redirects." },
+    { in: "2.2.0", note: "Panel Tweaks now splits into Sites, Appearance and Branding tabs, and aligns CloudPanel's Sites page margins with the rest of the panel." },
+    { in: "2.0.0", note: "The PHP version CloudPanel itself runs on moved to System Tweaks." },
+  ],
   targets: PANEL_TWEAKS_TARGETS,
   setup: PANEL_TWEAKS_SETUP,
   handler: handle,

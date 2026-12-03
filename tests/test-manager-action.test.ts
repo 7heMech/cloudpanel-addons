@@ -5,6 +5,7 @@
 // page: which verbs the root gateway will run at all, and the job record that
 // carries the outcome across the manager restart each of them ends with.
 import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -295,14 +296,20 @@ describe("the panel's Addons entry", () => {
 
 /**
  * Notices of a known shape, rather than whatever the catalog declares this
- * release: a DNS addon that is new in 2.0.0-rc.1 and a Stager that changed in
- * it. Pruning the catalog's old notices is routine and must not break these.
+ * release: a DNS addon that is new in 2.0.0 and a Stager that changed in it.
+ * Pruning the catalog's old notices is routine and must not break these.
  */
+const STAGER_NOTE = "Staging copies no longer send mail.";
+
+function noteKey(addon: string, release: string, note: string): string {
+  return `${addon}@${release}#${createHash("sha256").update(note).digest("hex").slice(0, 8)}`;
+}
+
 function useFixtureNotices(): void {
   const original = { dns: ADDONS.dns!, stager: ADDONS.stager! };
   beforeEach(() => {
-    ADDONS.dns = { ...original.dns, added: "2.0.0-rc.1", changed: [] };
-    ADDONS.stager = { ...original.stager, added: undefined, changed: [{ in: "2.0.0-rc.1", note: "Staging copies no longer send mail." }] };
+    ADDONS.dns = { ...original.dns, added: "2.0.0", changed: [] };
+    ADDONS.stager = { ...original.stager, added: undefined, changed: [{ in: "2.0.0", note: STAGER_NOTE }] };
   });
   afterEach(() => {
     ADDONS.dns = original.dns;
@@ -312,31 +319,34 @@ function useFixtureNotices(): void {
 
 describe("opened badges", () => {
   useFixtureNotices();
+  const stagerKey = noteKey("stager", "2.0.0", STAGER_NOTE);
+
   test("are recorded once per notice, and survive a reinstall", () => {
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
     const file = join(dir, "news-seen.json");
     try {
       expect(readNewsSeen(file, "2.0.0-rc.1", "1.5.2")).toEqual([]);
-      expect(markNewsSeen(["dns"], file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0-rc.1"]);
-      expect(markNewsSeen(["dns"], file, "v2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0-rc.1"]);
-      expect(markNewsSeen(["stager"], file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0-rc.1", "stager@2.0.0-rc.1"]);
-      // A later release still shows the notice to a box updated from before it.
-      expect(readNewsSeen(file, "2.0.0", "1.5.2")).toEqual(["dns@2.0.0-rc.1", "stager@2.0.0-rc.1"]);
-      // Once the box has run that release, the notice and its key go.
-      expect(readNewsSeen(file, "2.0.0-rc.2", "2.0.0-rc.1")).toEqual([]);
-      expect(markNewsSeen(["dns"], file, "2.0.0-rc.2", "2.0.0-rc.1")).toEqual([]);
+      expect(markNewsSeen(["dns"], file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0"]);
+      expect(markNewsSeen(["dns"], file, "v2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0"]);
+      expect(markNewsSeen(["stager"], file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0", stagerKey]);
+      // Later rcs and the release itself keep what was read on the first rc.
+      expect(readNewsSeen(file, "2.0.0-rc.4", "1.5.2")).toEqual(["dns@2.0.0", stagerKey]);
+      expect(readNewsSeen(file, "2.0.0", "1.5.2")).toEqual(["dns@2.0.0", stagerKey]);
+      // Once tracking starts at the release, the notice and its key go.
+      expect(readNewsSeen(file, "2.0.1", "2.0.0")).toEqual([]);
+      expect(markNewsSeen(["dns"], file, "2.0.1", "2.0.0")).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("for a notice not shown, an old release-line key or an invalid file are ignored", () => {
+  test("for a notice not shown, a key without the note's hash or an invalid file are ignored", () => {
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
     const file = join(dir, "news-seen.json");
     try {
-      writeFileSync(file, JSON.stringify(["dns@2.0.0-rc.1", "dns@2.0", "nope@2.0.0-rc.1", 7, "dns@2.0.0-rc.2"]));
-      expect(readNewsSeen(file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0-rc.1"]);
-      expect(readNewsSeen(file, "2.0.0-rc.1", "2.0.0-rc.1")).toEqual([]);
+      writeFileSync(file, JSON.stringify(["dns@2.0.0", "dns@2.0.0-rc.1", "stager@2.0.0", "stager@2.0.0-rc.1", "nope@2.0.0", 7, stagerKey]));
+      expect(readNewsSeen(file, "2.0.0-rc.1", "1.5.2")).toEqual(["dns@2.0.0", stagerKey]);
+      expect(readNewsSeen(file, "2.0.0-rc.1", "2.0.0")).toEqual([]);
       writeFileSync(file, "{not json");
       expect(readNewsSeen(file, "2.0.0-rc.1", "1.5.2")).toEqual([]);
     } finally {
@@ -349,50 +359,75 @@ describe("opened badges", () => {
     const file = join(dir, "news-seen.json");
     try {
       const seen = markNewsSeen(undefined, file, "2.0.0", "1.5.2");
-      expect(seen).toContain("dns@2.0.0-rc.1");
-      expect(seen).toContain("stager@2.0.0-rc.1");
+      expect(seen).toContain("dns@2.0.0");
+      expect(seen).toContain(stagerKey);
       expect(Object.keys(ADDONS).filter((name) => addonNews(name, "2.0.0", "1.5.2", seen))).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("cover the releases after the previous one, up to the installed one", () => {
-    expect(addonNews("dns", "2.0.0-rc.4", "1.5.2")?.keys).toEqual(["dns@2.0.0-rc.1"]);
+  test("cover the releases after the previous one through the installed release's line", () => {
+    expect(addonNews("dns", "2.0.0-rc.1", "1.5.2")?.keys).toEqual(["dns@2.0.0"]);
+    expect(addonNews("dns", "2.0.0-rc.4", "1.5.2")?.keys).toEqual(["dns@2.0.0"]);
     expect(addonNews("dns", "2.0.0", "1.5.2")?.kind).toBe("new");
     expect(addonNews("stager", "2.0.0", "1.5.2")?.kind).toBe("changed");
-    expect(addonNews("dns", "2.0.0-rc.4", "2.0.0-rc.1")).toBeNull();
+    // Every rc of the line, and the release itself, still offers what an earlier rc did.
+    expect(addonNews("stager", "2.0.0-rc.3", "2.0.0-rc.2")?.notes).toEqual([STAGER_NOTE]);
+    expect(addonNews("stager", "2.0.0", "2.0.0-rc.2")?.notes).toEqual([STAGER_NOTE]);
+    expect(addonNews("dns", "2.0.0", "2.0.0")).toBeNull();
+    expect(addonNews("dns", "2.0.1", "2.0.0")).toBeNull();
     expect(addonNews("dns", "1.5.2", "1.5.1")).toBeNull();
+    expect(addonNews("dns", "1.9.0-rc.1", "1.5.2")).toBeNull();
   });
 
   test("add up across releases, newest first, and an unread New covers them", () => {
     const original = ADDONS.dns!;
     try {
-      ADDONS.dns = { ...original, added: "2.0.0-rc.1", changed: [{ in: "2.0.0", note: "First." }, { in: "2.1.0", note: "Second." }] };
-      expect(addonNews("dns", "2.1.0", "2.0.0-rc.1")).toEqual({ kind: "changed", keys: ["dns@2.1.0", "dns@2.0.0"], notes: ["Second.", "First."] });
-      expect(addonNews("dns", "2.1.0", "2.0.0-rc.1", ["dns@2.1.0"])).toEqual({ kind: "changed", keys: ["dns@2.0.0"], notes: ["First."] });
-      expect(addonNews("dns", "2.1.0", "1.5.2")?.kind).toBe("new");
-      expect(addonNews("dns", "2.1.0", "1.5.2")?.keys).toEqual(["dns@2.0.0-rc.1", "dns@2.0.0", "dns@2.1.0"]);
-      expect(addonNews("dns", "2.1.0", "1.5.2", ["dns@2.0.0-rc.1", "dns@2.0.0", "dns@2.1.0"])).toBeNull();
+      ADDONS.dns = { ...original, added: "2.0.0", changed: [{ in: "2.1.0", note: "First." }, { in: "2.2.0", note: "Second." }] };
+      const first = noteKey("dns", "2.1.0", "First.");
+      const second = noteKey("dns", "2.2.0", "Second.");
+      expect(addonNews("dns", "2.2.0-rc.1", "2.0.0")).toEqual({ kind: "changed", keys: [second, first], notes: ["Second.", "First."] });
+      expect(addonNews("dns", "2.2.0", "2.0.0", [second])).toEqual({ kind: "changed", keys: [first], notes: ["First."] });
+      expect(addonNews("dns", "2.2.0", "1.5.2")?.kind).toBe("new");
+      expect(addonNews("dns", "2.2.0", "1.5.2")?.keys).toEqual(["dns@2.0.0", first, second]);
+      expect(addonNews("dns", "2.2.0", "1.5.2", ["dns@2.0.0", first, second])).toBeNull();
     } finally {
       ADDONS.dns = original;
     }
   });
 
-  test("start after the installed release on a fresh install, and after the replaced one on an update", () => {
+  test("show a note a later rc adds to a release whose earlier notes were read", () => {
+    const original = ADDONS.dns!;
+    try {
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "First." }] };
+      const read = addonNews("dns", "2.2.0-rc.2", "2.1.0")!.keys;
+      expect(addonNews("dns", "2.2.0-rc.2", "2.1.0", read)).toBeNull();
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "Second." }, { in: "2.2.0", note: "First." }] };
+      expect(addonNews("dns", "2.2.0-rc.3", "2.1.0", read)).toEqual({ kind: "changed", keys: [noteKey("dns", "2.2.0", "Second.")], notes: ["Second."] });
+    } finally {
+      ADDONS.dns = original;
+    }
+  });
+
+  test("start after the installed release's line on a fresh install, and after the replaced release on an update", () => {
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
     const file = join(dir, "news-since");
     try {
       expect(readNewsSince(file)).toBe("0.0.0");
       recordNewsSince(null, file, "v2.0.0-rc.4");
-      expect(readNewsSince(file)).toBe("2.0.0-rc.4");
+      expect(readNewsSince(file)).toBe("2.0.0");
       expect(addonNews("dns", "2.0.0-rc.4", readNewsSince(file))).toBeNull();
       // Reinstalling the same release keeps the record.
       recordNewsSince("2.0.0-rc.4", file, "2.0.0-rc.4");
-      expect(readNewsSince(file)).toBe("2.0.0-rc.4");
+      expect(readNewsSince(file)).toBe("2.0.0");
       // A later update keeps it, so notices nobody has read stay up.
-      recordNewsSince("2.0.0-rc.4", file, "2.0.0");
-      expect(readNewsSince(file)).toBe("2.0.0-rc.4");
+      recordNewsSince("2.0.0-rc.4", file, "2.0.1");
+      expect(readNewsSince(file)).toBe("2.0.0");
+      rmSync(file);
+      recordNewsSince("2.0.0-rc.3", file, "2.0.0-rc.4");
+      expect(readNewsSince(file)).toBe("2.0.0-rc.3");
+      expect(addonNews("dns", "2.0.0-rc.4", readNewsSince(file))?.kind).toBe("new");
       writeFileSync(file, "garbage\n");
       expect(readNewsSince(file)).toBe("0.0.0");
       recordNewsSince("v1.5.2", file, "2.0.0");
@@ -417,9 +452,10 @@ describe("opened badges", () => {
     const original = ADDONS.dns!;
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
     try {
-      for (const [previous, current] of [["2.0.0-rc.1", "2.0.0-rc.2"], ["2.0.0", "2.0.1"]] as const) {
+      for (const [previous, current, line] of [["2.0.0", "2.1.0-rc.1", "2.1.0"], ["2.0.0", "2.0.1", "2.0.1"]] as const) {
         const file = join(dir, `news-${current}.json`);
-        ADDONS.dns = { ...original, added: previous, changed: [{ in: current, note: "New DNS controls." }] };
+        ADDONS.dns = { ...original, added: previous, changed: [{ in: line, note: "New DNS controls." }] };
+        const key = noteKey("dns", line, "New DNS controls.");
         const openedBefore = markNewsSeen(["dns"], file, previous, "1.5.2");
         expect(openedBefore).toEqual([`dns@${previous}`]);
         expect(readNewsSeen(file, current, previous)).toEqual([]);
@@ -428,9 +464,9 @@ describe("opened badges", () => {
         expect(fresh).not.toContain(">New<");
         expect(fresh).toContain(">Changed<");
         expect(fresh).toContain("New DNS controls.");
-        expect(fresh).toContain(`data-news="dns@${current}"`);
+        expect(fresh).toContain(`data-news="${key}"`);
         const openedNow = markNewsSeen(["dns"], file, current, previous);
-        expect(openedNow).toEqual([`dns@${current}`]);
+        expect(openedNow).toEqual([key]);
         const seen = await render(openedNow);
         expect(seen).not.toContain(">Changed<");
         expect(seen).not.toContain("New DNS controls.");
@@ -470,14 +506,14 @@ describe("the manager index", () => {
       const html = await render(["dns"], null, { available: ["stager"], version, since: "1.5.2" });
       expect(html.match(/>New</g)).toHaveLength(1);
       expect(html.match(/>Changed</g)).toHaveLength(1);
-      expect(html).toContain('data-news="dns@2.0.0-rc.1"');
-      expect(html).toContain('data-news="stager@2.0.0-rc.1"');
+      expect(html).toContain('data-news="dns@2.0.0"');
+      expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
       expect(html).toContain('<ul class="addon-changed">');
       expect(html).toContain("readAllNews(this)");
     }
-    // A box that already ran the release, or was installed fresh on a later one, sees none, opened or not.
-    for (const since of ["2.0.0-rc.1", "2.0.0-rc.4"]) {
-      const updated = await render(["dns"], null, { available: ["stager"], version: "2.0.0-rc.4", since });
+    // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
+    for (const since of ["2.0.0", "2.0.1"]) {
+      const updated = await render(["dns"], null, { available: ["stager"], version: "2.0.1", since });
       expect(updated).not.toContain(">New<");
       expect(updated).not.toContain(">Changed<");
       expect(updated).not.toContain('data-news="');
@@ -487,7 +523,7 @@ describe("the manager index", () => {
   });
 
   test("leaves out a badge an administrator has opened", async () => {
-    const html = await render([], null, { available: ["dns"], version: "2.0.0-rc.1", since: "1.5.2", seen: ["dns@2.0.0-rc.1"] });
+    const html = await render([], null, { available: ["dns"], version: "2.0.0-rc.1", since: "1.5.2", seen: ["dns@2.0.0"] });
     expect(html).not.toContain(">New<");
     expect(html).not.toContain("data-news=");
   });
@@ -643,11 +679,19 @@ describe("the dedicated update page", () => {
       job: { ...job, kind: "enable", addon: "stager", step: "enabling stager" },
     }).text();
     expect(enabling).toContain('data-manager-job-card="stager"');
-    expect(enabling).toContain("Another addon operation is in progress");
+    expect(enabling).toContain("Waiting for another addon operation to finish.");
     expect(enabling.indexOf('data-manager-job-status')).toBeLessThan(enabling.indexOf('onclick="updateNow(this)" disabled'));
     const failure = await updatePage(release, "1.0.0", { job: { ...job, state: "failed", error: "checksum mismatch" } }).text();
     expect(failure).toContain("checksum mismatch");
     expect(failure).toContain('onclick="updateNow(this)">Install update</button>');
+  });
+
+  test("highlights an urgent release on the update page and in its header", async () => {
+    const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
+    expect(html).toContain('class="badge tone-warn">Urgent update</span>');
+    expect(html).toContain('class="notice">This release is marked urgent. Review the changelog and update soon.</p>');
+    expect(html).toContain('id="clp-addons-update-notice" class="is-urgent"');
+    expect(html).toContain("Addons · v1.1.0 urgent");
   });
 });
 
@@ -745,6 +789,31 @@ test.skipIf(existsSync(ADDONS["system-tweaks"]!.configFile))("the manager enable
     expect(replies[0].error).toBeUndefined();
     expect(result).toBe(0);
     expect(started).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(existsSync(ADDONS.instatic!.configFile))("the manager refuses to enable an addon this server's architecture cannot run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "manager-arch-"));
+  try {
+    for (const arch of ["arm64", "x64"]) {
+      const replies: any[] = [];
+      let started = false;
+      const result = await createJob("enable", "instatic", {
+        jobsDir: join(dir, arch, "jobs"), lockDir: join(dir, arch, "lock"), emitReply: false, arch,
+        startUnit: () => { started = true; return { ok: true, stdout: "", stderr: "" }; },
+        onReply: (data) => replies.push(data),
+      });
+      if (arch === "arm64") {
+        expect(result).not.toBe(0);
+        expect(started).toBe(false);
+        expect(replies[0].error).toBe("instatic is not available on arm64 servers; it runs on x64 only");
+      } else {
+        expect(replies[0].error).toBeUndefined();
+        expect(started).toBe(true);
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

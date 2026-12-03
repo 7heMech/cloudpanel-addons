@@ -6,7 +6,8 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { CONFIG_DIR, LOCK_DIR } from "./paths";
-import { ADDON_VERBS, type GatewayAddon, type LockDirection } from "./gateway-protocol";
+import { ActionFailure } from "./action";
+import { ADDON_VERBS, STEP_UP_ENV, type GatewayAddon, type LockDirection, type StepUpRule } from "./gateway-protocol";
 import { writeFileAtomic } from "./atomic-write";
 import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
 
@@ -26,15 +27,15 @@ export function declaresLock(addon: string, verb: string): boolean {
 
 /**
  * Whether an `"on"` verb's JSON input only switches things on: an object
- * naming at least one setting, every one of them true.
+ * naming at least one setting, every one of them true but those in `except`.
  */
-export function switchesOnOnly(input: string | undefined): boolean {
+export function switchesOnOnly(input: string | undefined, except: readonly string[] = []): boolean {
   if (input === undefined) return false;
   let body: unknown;
   try { body = JSON.parse(input); } catch { return false; }
   if (!body || typeof body !== "object" || Array.isArray(body)) return false;
-  const values = Object.values(body);
-  return values.length > 0 && values.every((value) => value === true);
+  const entries = Object.entries(body);
+  return entries.length > 0 && entries.every(([key, value]) => value === true || except.includes(key));
 }
 
 /** What the web is told when a lock refuses a change. */
@@ -47,6 +48,83 @@ export const LOCKABLE_ADDONS = (Object.keys(ADDON_VERBS) as GatewayAddon[]).filt
 
 export function isLockable(addon: string): boolean {
   return (LOCKABLE_ADDONS as string[]).includes(addon);
+}
+
+function stepUpRule(addon: string, verb: string): StepUpRule | null {
+  const verbs = (ADDON_VERBS as Record<string, Record<string, { stepUp?: StepUpRule }>>)[addon];
+  return verbs && Object.hasOwn(verbs, verb) ? verbs[verb]!.stepUp ?? null : null;
+}
+
+export const STEP_UP_PROMPT = "Confirm with your 2FA code or a passkey to switch this off.";
+
+export interface StepUpWording {
+  /** Sentence-start phrasing, e.g. "Switching this off". */
+  subject: string;
+  /** Lowercase gerund phrasing, e.g. "switching protections off". */
+  action: string;
+  /** Prompt message returned when data.stepUp is true. */
+  prompt: string;
+  /** Clause explaining what cannot happen from the panel when the ledger is broken. */
+  ledgerRefusal: string;
+}
+
+export const DEFAULT_STEP_UP_WORDING: StepUpWording = {
+  subject: "Switching this off",
+  action: "switching protections off",
+  prompt: STEP_UP_PROMPT,
+  ledgerRefusal: "nothing can be switched off from the panel",
+};
+
+export const ACCESS_STEP_UP_WORDING: StepUpWording = {
+  subject: "Raising delegated access",
+  action: "raising delegated access",
+  prompt: "Confirm with your 2FA code or a passkey to raise delegated access.",
+  ledgerRefusal: "delegated access cannot be raised from the panel",
+};
+
+export function stepUpWording(addon: string, verb: string): StepUpWording {
+  return stepUpRule(addon, verb) === "raise-access" ? ACCESS_STEP_UP_WORDING : DEFAULT_STEP_UP_WORDING;
+}
+
+/**
+ * For an action that alone can tell whether a request weakens a protection or
+ * raises access: the refusal the gateway passed in STEP_UP_ENV, or null when
+ * the session passed step-up or the action runs in a root shell.
+ */
+export function stepUpHeld(
+  env: Record<string, string | undefined> = process.env,
+  fallbackPrompt = STEP_UP_PROMPT,
+): ActionFailure | null {
+  const value = env[STEP_UP_ENV];
+  if (value === undefined || value === "1") return null;
+  try {
+    const refusal = JSON.parse(value) as { error?: unknown; data?: unknown };
+    if (typeof refusal?.error === "string") return new ActionFailure(refusal.error, refusal.data);
+  } catch {}
+  return new ActionFailure(fallbackPrompt, { stepUp: true });
+}
+
+/**
+ * Whether this request weakens a protection or raises delegated access and so
+ * needs step-up: "yes", "action" when only the action can tell, or "no".
+ * Anything it cannot read as switching on counts as off.
+ */
+export function weakens(addon: string, verb: string, args: readonly string[], input: string | undefined): "yes" | "action" | "no" {
+  const rule = stepUpRule(addon, verb);
+  if (rule === null) return "no";
+  if (rule === "older" || rule === "raise-access") return "action";
+  if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
+  if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
+  if (rule === "enabled-no") {
+    const at = args.indexOf("--enabled");
+    return at >= 0 && args.lastIndexOf("--enabled") === at && args[at + 1] === "yes" && !args.some((arg) => arg.startsWith("--enabled=")) ? "no" : "yes";
+  }
+  return namedAddons(args).some(isLockable) || !args.length ? "yes" : "no";
+}
+
+/** Every addon a manager verb's arguments could name, read the widest way. */
+export function namedAddons(args: readonly string[]): string[] {
+  return args.flatMap((arg) => arg.startsWith("--addon=") ? [arg.slice("--addon=".length)] : [arg]);
 }
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;

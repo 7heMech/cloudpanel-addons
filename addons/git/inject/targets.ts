@@ -6,25 +6,22 @@ import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
 
 const LABEL = ADDON_SITE_TABS.find((tab) => tab.slug === "git")!.label;
 
-// Both roles are named in every condition rather than relying on CloudPanel's
-// role hierarchy, which this addon does not own: a site manager reaches these
-// pages because the manager's gate lets that role into this addon's mount.
+// Admins always get the tab directly; non-admin tabs start hidden and are
+// revealed by lib/assets/site-embed.client.js only when /addons/api/my-access
+// confirms a Read or Site Write grant for this site.
 export const GIT_TARGETS: AddonTarget[] = [
   {
-    // The anchor the Maintenance and Staging tabs use. The injector applies
-    // anchorAfter snippets in reverse addon order, so `git` is inserted last
-    // and therefore sits first: Logs, Git, Maintenance, Staging -- the order
-    // ADDON_SITE_TABS gives the reproduced strip too.
+    // The anchor the DNS, Maintenance and Staging tabs use. The injector applies
+    // anchorAfter snippets in reverse addon order, so the strip renders Logs,
+    // DNS, Git, Maintenance, Staging -- matching ADDON_SITE_TABS.
     slug: "site-tab",
     template: TEMPLATES.siteTabs,
     anchorAfter: ANCHORS.siteLogsTab,
     required: true,
     snippet: (url) => `
-        {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
-          <li>
-            <a href="${url}?domain={{ site.domainName|url_encode }}">${LABEL}</a>
-          </li>
-        {% endif %}`,
+        <li{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-tab="git" hidden{% endif %}>
+          <a href="${url}?domain={{ site.domainName|url_encode }}">${LABEL}</a>
+        </li>`,
   },
   {
     // Left of the panel's own Manage, which keeps the rightmost place: the
@@ -40,10 +37,8 @@ export const GIT_TARGETS: AddonTarget[] = [
     anchorBefore: ANCHORS.siteManageLink,
     required: false,
     snippet: (url) => `
-        {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
-          <a class="clp-addons-git-row ${ROW_ACTION_CLASS}" data-domain="{{ site.domainName }}" hidden
-            href="${url}?domain={{ site.domainName|url_encode }}" style="margin-right: 0.75rem; white-space: nowrap;">${LABEL}</a>
-        {% endif %}`,
+        <a class="clp-addons-git-row ${ROW_ACTION_CLASS}"{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-git="1"{% endif %} data-domain="{{ site.domainName }}" hidden
+          href="${url}?domain={{ site.domainName|url_encode }}" style="margin-right: 0.75rem; white-space: nowrap;">${LABEL}</a>`,
   },
   {
     // After the table rather than inside the loop, so one page asks once.
@@ -53,8 +48,6 @@ export const GIT_TARGETS: AddonTarget[] = [
               </table>`,
     required: false,
     snippet: (url) => `
-              {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
-              <script>${SITE_LIST_SCRIPT.split("ADDON_URL").join(url)}</script>
-              {% endif %}`,
+              <script>${SITE_LIST_SCRIPT.split("ADDON_URL").join(url)}</script>`,
   },
 ];

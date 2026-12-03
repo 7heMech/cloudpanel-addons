@@ -15,6 +15,13 @@ export function withPanelDb<T>(path: string, read: (db: Database) => T): T {
   }
 }
 
+/** A CloudPanel `created_at`, stored as UTC without a zone, in Unix milliseconds; 0 when it does not parse. */
+export function panelTime(value: unknown): number {
+  const text = String(value ?? "").replace(" ", "T");
+  const time = Date.parse(/Z$|[+-]\d\d:\d\d$/.test(text) ? text : `${text}Z`);
+  return Number.isFinite(time) ? time : 0;
+}
+
 export function openPanelDatabase(path: string, readOnly = false, busyTimeoutMs = 5000): Database {
   try {
     const db = new Database(path, { create: false, ...(readOnly ? { readonly: true } : { readwrite: true }) });
@@ -29,7 +36,7 @@ export function hasSite(db: Database, domain: string): boolean {
   return db.query("SELECT 1 FROM site WHERE domain_name = ? LIMIT 1;").get(domain) != null;
 }
 
-/** Site rows less DNS's stand-ins, which hold a domain for a site that is not there yet. */
+/** Site rows less Redirects' stand-ins, which hold a domain for a site that is not there yet. */
 export function withoutStandIns<T extends { domain_name?: unknown }>(rows: T[], standIns = standInDomains()): T[] {
   return rows.filter((row) => !standIns.has(String(row.domain_name)));
 }

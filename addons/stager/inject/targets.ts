@@ -17,18 +17,37 @@ const TAB_LABEL = ADDON_SITE_TABS.find((tab) => tab.slug === "stager")!.label;
  */
 const CLONABLE = "{% if site.type in ['php', 'static', 'reverse-proxy'] %}";
 
+const DELEGATED_CLONE_SCRIPT = `(function () {
+  var links = document.querySelectorAll('a[data-clp-delegated-stager-clone]');
+  if (!links.length) return;
+  function dropAll() {
+    Array.prototype.forEach.call(links, function (link) { link.remove(); });
+  }
+  fetch('/addons/api/my-access', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    .then(function (res) { return res.ok ? res.json() : null; })
+    .then(function (reply) {
+      if (reply && reply.ok && reply.data && reply.data.grants && reply.data.grants.stager === 'write') {
+        Array.prototype.forEach.call(links, function (link) { link.removeAttribute('hidden'); });
+      } else {
+        dropAll();
+      }
+    })
+    .catch(dropAll);
+})();`;
+
 export const STAGER_TARGETS: AddonTarget[] = [
   {
-    // Shares the Maintenance tab's anchor. anchorAfter snippets go in in
-    // reverse addon order, giving Logs, Maintenance, Staging, the order
-    // ADDON_SITE_TABS gives the reproduced strip.
+    // Shares the DNS, Git and Maintenance tabs' anchor. anchorAfter snippets
+    // go in reverse addon order, giving Logs, DNS, Git, Maintenance, Staging --
+    // the order ADDON_SITE_TABS gives the reproduced strip.
+    // CloudPanel Users never receive Stager.
     slug: "site-tab",
     template: TEMPLATES.siteTabs,
     anchorAfter: ANCHORS.siteLogsTab,
     required: true,
     snippet: (url) => `
-        {% if is_granted('ROLE_ADMIN') %}${CLONABLE}
-          <li>
+        {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}${CLONABLE}
+          <li{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-tab="stager" hidden{% endif %}>
             <a href="${url}?domain={{ site.domainName|url_encode }}">${TAB_LABEL}</a>
           </li>
         {% endif %}{% endif %}`,
@@ -42,7 +61,7 @@ export const STAGER_TARGETS: AddonTarget[] = [
     anchorBefore: ANCHORS.sitesTable,
     required: false,
     snippet: () => `
-          {% if is_granted('ROLE_ADMIN') %}
+          {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}
           <style>${MENU_ONLY_STYLE}</style>
           {% endif %}`,
   },
@@ -52,8 +71,19 @@ export const STAGER_TARGETS: AddonTarget[] = [
     anchorAfter: ANCHORS.siteManageLink,
     required: false,
     snippet: (url) => `
-        {% if is_granted('ROLE_ADMIN') %}${CLONABLE}
-          <a class="${MENU_ONLY_CLASS}" href="${url}/new?source={{ site.domainName|url_encode }}">Clone</a>
+        {% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}${CLONABLE}
+          <a class="${MENU_ONLY_CLASS}"{% if not is_granted('ROLE_ADMIN') %} data-clp-delegated-stager-clone="1" hidden{% endif %} href="${url}/new?source={{ site.domainName|url_encode }}">Clone</a>
         {% endif %}{% endif %}`,
+  },
+  {
+    slug: "site-list-script",
+    template: TEMPLATES.sites,
+    anchorAfter: `                </tbody>
+              </table>`,
+    required: false,
+    snippet: () => `
+              {% if is_granted('ROLE_SITE_MANAGER') and not is_granted('ROLE_ADMIN') %}
+              <script>${DELEGATED_CLONE_SCRIPT}</script>
+              {% endif %}`,
   },
 ];

@@ -663,7 +663,7 @@ function defaultPasswordNote(state: DatabaseStatus): string {
   if ("error" in found) return `<p class="st-status hint">Root's password could not be checked: ${esc(found.error)}</p>`;
   if (!state.running) return "";
   if (!found.length) return `<p class="st-status hint">Root does not log in with a default password.</p>`;
-  const what = found.map((hit) => `${hit.password === "root" ? "the password root" : "no password"} from ${hit.from === "loopback" ? "this server" : "other hosts"}`);
+  const what = found.map((hit) => `${hit.password === "root" ? "a default password" : "no password"} from ${hit.from === "loopback" ? "this server" : "other hosts"}`);
   return warning(`MySQL's root account logs in with ${listing(what)}. Change it in MySQL first, then enter the new password under
     Admin → Settings → <a href="/admin/database-servers">Database Servers</a> on the 127.0.0.1 server. CloudPanel logs in with the password stored there,
     so changing it only in MySQL breaks its Databases page.`);
@@ -671,8 +671,8 @@ function defaultPasswordNote(state: DatabaseStatus): string {
 
 function databaseRow(state: DatabaseState, locked: boolean): string {
   const description = [
-    "Allows MySQL and MariaDB connections only from this server. Sites and the panel connect over localhost or a Unix socket and keep working. Apps on other machines lose access; reach it over an SSH tunnel instead.",
-    "Off by default: CloudPanel creates every database user for any host, so System Tweaks cannot tell whether something remote uses one. A change restarts MySQL, so sites lose their database for a few seconds.",
+    "Limits MySQL and MariaDB connections to this server. Sites and the panel keep working; apps on other machines lose access and need an SSH tunnel.",
+    "Off by default because remote apps may rely on direct access. Switching this restarts MySQL, briefly disconnecting sites.",
   ];
   if ("error" in state) {
     return settingRow({ key: "databaseLoopback", title: "MySQL on this server only", description, control: "",

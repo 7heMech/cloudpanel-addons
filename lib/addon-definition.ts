@@ -5,10 +5,10 @@ import type { PanelHold } from "./panel-holds";
 export type AddonHandler = (
   req: Request,
   path: string,
-  updateNotice?: { current: string; latest: string } | null,
+  updateNotice?: { current: string; latest: string; urgent?: boolean } | null,
   server?: Server<unknown> | null,
-  /** The session behind the request, for the few routes a non-admin reaches. */
-  auth?: { user: string; roles: string[] } | null,
+  /** The session behind the request, for routes a non-admin reaches. */
+  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
 ) => Promise<Response>;
 
 export interface AddonHook {
@@ -61,12 +61,11 @@ interface PanelBlock {
   inspect: () => { ok: boolean; text: string; hold?: PanelHold };
 }
 
-/** The Setup checklist's groups, in the order it shows them. */
+/** The Setup checklist's goal-oriented paths, in the order its tabs show them. */
 export const SETUP_LEVELS = {
-  domain: "Connect your domain",
-  secure: "Secure the server",
-  sites: "Run sites",
-  provision: "Provision automatically",
+  domain: "Panel domain & sign-in",
+  secure: "Secure this server",
+  sites: "Automate & run sites",
 } as const;
 export type SetupLevel = keyof typeof SETUP_LEVELS;
 
@@ -74,6 +73,8 @@ export interface SetupCheck {
   state: "done" | "todo" | "na";
   /** One line: what was found, or what is missing. */
   reason: string;
+  /** Optional destination override when the check routes elsewhere, such as /admin/settings without Cloudflare. */
+  href?: string;
 }
 
 /** A step the Setup checklist suggests; an administrator may skip any. */
@@ -84,6 +85,12 @@ export interface SetupStep {
   title: string;
   /** The page, and card, that sets it up. */
   href: string;
+  /** One short sentence explaining why this step matters, shown on the Setup page. */
+  why?: string;
+  /** Step ids that must be done before this step can run; unmet ones lock it inline behind its prerequisite. */
+  requires?: string[];
+  /** Omit from Setup when the check answers `na`, for host-specific cloud vendors such as Hetzner or netcup. */
+  hostSpecific?: true;
   /**
    * Run as root on every addon page an administrator opens, so it reads local
    * state only. To do means the step lacks something it needs, such as a
@@ -133,7 +140,7 @@ export interface AddonDefinition {
   requiresUnits?: string[];
   /** The only architectures it can be enabled on; every one if unset. */
   supportedArches?: readonly AddonArch[];
-  /** The release it first shipped in, such as `2.0.0-rc.1`; the Addons page marks it New for boxes updated past it. */
+  /** The stable release it first ships in, such as `2.0.0`, never an rc; the Addons page marks it New from that release's first rc. */
   added?: string;
   /** Changes an operator must know about, such as moved settings or new effects on sites, each shown as Changed on the same terms as `added`; not for layout or speed. */
   changed?: { in: string; note: string }[];
@@ -152,11 +159,10 @@ export interface AddonDefinition {
   /** Reapply the kept state outside addon state once enabled; `wasEnabled` when it already was, as on a re-run of the installer. */
   activate?: (wasEnabled: boolean) => void;
   /**
-   * Whether a `ROLE_SITE_MANAGER` session reaches this addon's routes.
-   * CloudPanel does not narrow that role's site list, so an addon whose pages
-   * are about sites is already the right page for it.
+   * Whether this addon participates in delegated, site-scoped non-admin access
+   * controlled by root-owned `manager/access.json` (`Off`, `Read`, `Site Write`).
    */
-  siteManager?: boolean;
+  delegatable?: true;
   /**
    * Routes under the mount, as `METHOD /path`, that any signed-in panel user
    * reaches. Each scopes itself: its handler decides whom it answers for and
@@ -197,6 +203,16 @@ export interface AddonDefinition {
   withdraw?: (removeConfig: () => void) => void;
 }
 
+export function addonSupportsArch(definition: Pick<AddonDefinition, "supportedArches">, arch: string = process.arch): boolean {
+  return !definition.supportedArches || (definition.supportedArches as readonly string[]).includes(arch);
+}
+
+/** Why it cannot be enabled on `arch`, or null when it can. */
+export function archRefusal(definition: Pick<AddonDefinition, "name" | "supportedArches">, arch: string = process.arch): string | null {
+  if (addonSupportsArch(definition, arch)) return null;
+  return `${definition.name} is not available on ${arch} servers; it runs on ${definition.supportedArches!.join(", ")} only`;
+}
+
 export interface AddonSpec extends AddonDefinition {
   configFile: string;
   stateDir: string;
@@ -205,7 +221,7 @@ export interface AddonSpec extends AddonDefinition {
 /** What the Addons page says is new about an addon until it is read. */
 export interface AddonNews {
   kind: "new" | "changed";
-  /** The notices the badge stands for, such as `dns@2.0.0-rc.1`; reading the badge reads them all. */
+  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.2.0#1a2b3c4d` for one change; reading the badge reads them all. */
   keys: string[];
   /** What changed, newest first. */
   notes: string[];
