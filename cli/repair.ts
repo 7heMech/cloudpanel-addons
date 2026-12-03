@@ -2,6 +2,7 @@ import { errorMessage } from "../lib/errors";
 import type { AddonSpec } from "../lib/addon-definition";
 import { enabledAddons, phpGuardOptedOut } from "../addons/catalog";
 import { cloudflareEdgeMigrationPending } from "../addons/firewall/migration";
+import { redirectsMigrationPending } from "../addons/redirects/migration";
 import { legacyDnsCloudflarePending } from "../lib/cloudflare/store";
 import { resolveAddon, migrateOldAddonNames } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork } from "./reconcile";
@@ -70,7 +71,8 @@ async function applyRepair(positional: string[], flags: Record<string, string | 
 export function repairTargets(
   all: AddonSpec[],
   migrationFailed: boolean,
-  dnsMigrationPending: () => boolean = () => cloudflareEdgeMigrationPending() || legacyDnsCloudflarePending(),
+  dnsMigrationPending: () => boolean = () =>
+    cloudflareEdgeMigrationPending() || legacyDnsCloudflarePending() || redirectsMigrationPending(),
 ): AddonSpec[] {
   if (!migrationFailed || !dnsMigrationPending()) return all;
   log.warn("DNS repair skipped until pending DNS migration completes");
