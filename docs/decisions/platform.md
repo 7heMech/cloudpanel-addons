@@ -52,9 +52,8 @@ later release adds another, so a box that skips releases sees every one it
 missed.
 
 An addon with `recommended` is marked Recommended on the Addons page while it
-is off, since that is where the choice is made; System Tweaks carries it for the
-security fixes, Panel Tweaks for the Sites page and phone layouts most
-operators want.
+is off, since that is where the choice is made. Only System Tweaks carries it,
+for the security fixes.
 
 Where tracking starts is `manager/news-since` under the state directory, written
 once: the first update writes the release it replaced, `install --local` the one
