@@ -49,7 +49,7 @@ function addonRow(name: string, enabled: boolean, job: ManagerJobView | null, ne
   const notice = addonNews(spec.name, news.version, news.since, news.seen);
   return `<article class="addon-row" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
   <div class="addon-about">
-    <h3>${heading}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
+    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
       : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>
     ${spec.description ? `<p>${esc(spec.description)}</p>` : ""}${notice?.notes.length
       ? `<ul class="addon-changed">${notice.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}

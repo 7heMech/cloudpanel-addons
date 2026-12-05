@@ -142,6 +142,8 @@ export interface AddonDefinition {
   supportedArches?: readonly AddonArch[];
   /** The stable release it first ships in, such as `2.0.0`, never an rc; the Addons page marks it New from that release's first rc. */
   added?: string;
+  /** Marked Recommended on the Addons page while it is off. */
+  recommended?: true;
   /** Changes an operator must know about, such as moved settings or new effects on sites, each shown as Changed on the same terms as `added`; not for layout or speed. */
   changed?: { in: string; note: string }[];
   targets: AddonTarget[];
