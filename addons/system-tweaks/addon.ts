@@ -15,6 +15,7 @@ export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
   title: "System Tweaks",
   description: "Server security, automatic updates, panel PHP, remote backup compression, SSH login message.",
   docs: "docs/system-tweaks.md",
+  recommended: true,
   added: "2.0.0",
   changed: [
     { in: "2.2.0", note: "Switching a protection or automatic updates (or their Nginx, MySQL or CloudPanel option) off, moving the panel's PHP to an older version or disabling System Tweaks now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },

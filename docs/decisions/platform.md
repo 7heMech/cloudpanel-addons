@@ -51,6 +51,11 @@ changelog's, which the update page links. An entry stays in the list when a
 later release adds another, so a box that skips releases sees every one it
 missed.
 
+An addon with `recommended` is marked Recommended on the Addons page while it
+is off, since that is where the choice is made; System Tweaks carries it for the
+security fixes, Panel Tweaks for the Sites page and phone layouts most
+operators want.
+
 Where tracking starts is `manager/news-since` under the state directory, written
 once: the first update writes the release it replaced, `install --local` the one
 its artifact manifest named, or the installed release's stable line on a fresh
