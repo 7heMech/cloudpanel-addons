@@ -10,6 +10,8 @@ import { panelSessionId } from "../../../lib/sso-auth";
 import { DIRECTORY_SLUG_RE, MAX_UPLOAD_BYTES } from "../plugin-zip";
 import { searchDirectory, searchTerm } from "./plugin-search";
 import { wpToolsService, type NewSiteChoice } from "./service";
+import { isPasswordManager, type WpNewSiteAccess } from "../new-site-access";
+import { WP_ADMIN_USER_RE } from "../two-factor";
 import { validateJobId } from "../../../lib/job-id";
 import { dashboardBody, dashboardView, layout } from "./views";
 
@@ -41,10 +43,15 @@ function newSiteChoice(body: Record<string, unknown>): NewSiteChoice | string {
     item && typeof item === "object" && typeof item[key] === "string" && pattern.test(item[key]) && typeof item.activate === "boolean";
   if (!plugins.every((item) => valid(item, "slug", DIRECTORY_SLUG_RE))) return "that is not a WordPress.org plugin slug";
   if (!uploads.every((item) => valid(item, "id", UPLOAD_ID_RE))) return "an uploaded plugin is no longer waiting; upload it again";
+  const twoFactor = body.twoFactor as Record<string, unknown> | undefined;
+  if (twoFactor !== undefined && (!twoFactor || typeof twoFactor.user !== "string" || !WP_ADMIN_USER_RE.test(twoFactor.user))) {
+    return "enter the WordPress administrator's name first";
+  }
   return {
     domain,
     plugins: plugins.map((item) => ({ slug: item.slug as string, activate: item.activate as boolean })),
     uploads: uploads.map((item) => ({ id: item.id as string, activate: item.activate as boolean })),
+    ...(twoFactor ? { twoFactorUser: twoFactor.user as string } : {}),
   };
 }
 
@@ -269,11 +276,22 @@ export async function handle(
         return jsonResponse({ ok: false, error: `Saved, but CloudPanel's site pages still show the old link: ${why}`, data: result.data }, 500);
       }
     } else if (path === "/api/new-site-settings") {
-      if (typeof body.siteManagers !== "boolean") return jsonResponse({ ok: false, error: "siteManagers must be true or false" }, 400);
-      result = await wpToolsService.newSiteSettings(body.siteManagers);
+      const change: Partial<WpNewSiteAccess> = {};
+      for (const key of ["siteManagers", "twoFactor"] as const) {
+        if (body[key] === undefined) continue;
+        if (typeof body[key] !== "boolean") return jsonResponse({ ok: false, error: `${key} must be true or false` }, 400);
+        change[key] = body[key];
+      }
+      if (body.passwordManager !== undefined) {
+        if (!isPasswordManager(body.passwordManager)) return jsonResponse({ ok: false, error: "choose a password manager from the list" }, 400);
+        change.passwordManager = body.passwordManager;
+      }
+      if (!Object.keys(change).length) return jsonResponse({ ok: false, error: "nothing to change" }, 400);
+      result = await wpToolsService.newSiteSettings(change);
       if (!result.ok) return jsonResponse(result, 400);
-      // Who sees the form's Plugins row is decided in the templates, as the
-      // domain link is: saved either way, and the page says if they are stale.
+      // What the form and the page a site lands on offer is decided in the
+      // templates, as the domain link is: saved either way, and the page says
+      // if they are stale.
       const rendered = await wpToolsService.renderPanelTemplates();
       if (!rendered.ok) {
         const why = rendered.error ?? "the CloudPanel templates could not be updated";

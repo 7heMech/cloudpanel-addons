@@ -90,3 +90,4 @@
   .wp-site-table td[data-label] { min-width: 240px; }
   .wp-site-table .wp-error { max-width: 420px; }
 }
+.wp-password-manager { flex: 0 0 auto; width: auto; min-width: 170px; }

@@ -55,7 +55,8 @@ import {
   runNewSitePlugins, stageUploadPart, type NewSiteLookup, type NewSiteOptions, type NewSitePlugin,
 } from "./new-site-plugins";
 import { DIRECTORY_SLUG_RE } from "./plugin-zip";
-import { DEFAULT_NEW_SITE_ACCESS, readNewSiteAccess, saveNewSiteAccess, type WpNewSiteAccess } from "./new-site-access";
+import { DEFAULT_NEW_SITE_ACCESS, isPasswordManager, readNewSiteAccess, saveNewSiteAccess, type WpNewSiteAccess } from "./new-site-access";
+import { TWO_FACTOR_PLUGIN, TOTP_SECRET_RE, WP_ADMIN_USER_RE, totpSecret, twoFactorSetup, type TwoFactorPlan, type TwoFactorSetup } from "./two-factor";
 import {
   accountDefault, defaultPluginList, readPluginDefaults, savePluginDefaults, withAccountDefault, type DefaultPlugin, type PluginDefaults,
 } from "./new-site-defaults";
@@ -282,11 +283,13 @@ function siteManagerMayChoose(paths: WpToolsActionPaths, userName: string): void
   if (accountRole(paths, userName) !== "ROLE_SITE_MANAGER") failAction("only administrators and site managers choose plugins for new sites");
 }
 
+function newSiteSettings(paths: WpToolsActionPaths): WpNewSiteAccess {
+  try { return readNewSiteAccess(paths.newSiteAccessState); }
+  catch { failAction("the new-site settings cannot be read; an administrator can save them again"); }
+}
+
 function siteManagersAllowed(paths: WpToolsActionPaths): void {
-  let access: WpNewSiteAccess;
-  try { access = readNewSiteAccess(paths.newSiteAccessState); }
-  catch { failAction("the new-site plugins setting cannot be read; an administrator can save it again"); }
-  if (!access.siteManagers) failAction("an administrator has not let site managers choose plugins for new sites");
+  if (!newSiteSettings(paths).siteManagers) failAction("an administrator has not let site managers choose plugins for new sites");
 }
 
 /** The account's role in CloudPanel's own database, or null when it is not an active account. */
@@ -1057,10 +1060,12 @@ function discard(paths: WpToolsActionPaths, rest: string[]): unknown {
  * with no plugins only clears it: CloudPanel sent the form back, and it was
  * submitted again with a different choice, or none.
  */
-async function recordNewSite(paths: WpToolsActionPaths, rest: string[], options: WpToolsActionOptions): Promise<{ job: WpJobView | null }> {
+async function recordNewSite(
+  paths: WpToolsActionPaths, rest: string[], options: WpToolsActionOptions,
+): Promise<{ job: WpJobView | null; twoFactor?: TwoFactorSetup }> {
   const fields: Record<string, string> = {};
   for (const argument of rest) {
-    const match = /^--(domain|plugins|uploads|as-user)=(.*)$/.exec(argument);
+    const match = /^--(domain|plugins|uploads|as-user|two-factor-user)=(.*)$/.exec(argument);
     if (!match || fields[match[1]!] !== undefined) failAction(`unexpected argument '${argument}'`);
     fields[match[1]!] = match[2]!;
   }
@@ -1076,10 +1081,21 @@ async function recordNewSite(paths: WpToolsActionPaths, rest: string[], options:
   const asUser = asUserArgument(fields["as-user"]);
   // A zip is code nobody has reviewed: only an administrator hands one to a site.
   if (asUser && uploads.length) failAction("only an administrator can upload plugins");
-  const total = directory.length + uploads.length;
-  if (total > MAX_NEW_SITE_PLUGINS) failAction(`a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`);
+  if (directory.length + uploads.length > MAX_NEW_SITE_PLUGINS) failAction(`a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`);
   if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled first");
   if (asUser) siteManagerMayChoose(paths, asUser);
+  const twoFactorUser = fields["two-factor-user"];
+  let twoFactor: TwoFactorPlan | null = null;
+  if (twoFactorUser !== undefined) {
+    if (!WP_ADMIN_USER_RE.test(twoFactorUser)) failAction("that is not a WordPress administrator name");
+    if (!newSiteSettings(paths).twoFactor) failAction("an administrator has turned off two-factor sign-in for new sites");
+    twoFactor = { user: twoFactorUser, secret: totpSecret() };
+    // Two Factor is installed with the other plugins, and has to be active.
+    const chosen = directory.find((plugin) => plugin.key === TWO_FACTOR_PLUGIN);
+    if (chosen) chosen.activate = true;
+    else directory.push({ key: TWO_FACTOR_PLUGIN, activate: true });
+  }
+  const total = directory.length + uploads.length;
   return withFileLock(paths.pluginsLockFile, 15, "another plugin choice is being saved", async () => {
     // Only a site that does not exist yet: this is no way into an existing one.
     if (total && panelSites(paths).some((row) => row.domain_name.toLowerCase() === domain)) {
@@ -1121,14 +1137,48 @@ async function recordNewSite(paths: WpToolsActionPaths, rest: string[], options:
           jobsDir: paths.jobsDir, task: "new-site-plugins", domains: [domain], plugins: plan, chosenBy: asUser,
           // Under the lock, so a creation logged after this is the one this job waits for.
           ...(asUser ? { eventsAfter: String(latestEventId(paths)) } : {}),
+          ...(twoFactor ? { twoFactor: JSON.stringify(twoFactor) } : {}),
           actionBinary: paths.actionBinary, start: options.startJob,
         }),
+        ...(twoFactor ? { twoFactor: twoFactorSetup(domain, twoFactor) } : {}),
       };
     } catch (error) {
       releaseUploads(paths.uploadsDir, claimed.map((upload) => upload.id));
       throw error;
     }
   });
+}
+
+const NEW_SITE_SETTINGS_USAGE = "'new-site-settings' takes --site-managers=true|false, --two-factor=true|false and --password-manager=none|bitwarden";
+
+/**
+ * `new-site-settings [--site-managers=…] [--two-factor=…] [--password-manager=…]`:
+ * an administrator's; what is not named keeps its value, and a file that
+ * cannot be read is replaced from the defaults. The manager renders the
+ * templates again once it is saved.
+ */
+function saveNewSiteSettings(paths: WpToolsActionPaths, rest: string[]): { newSiteAccess: WpNewSiteAccess } {
+  const change: Partial<WpNewSiteAccess> = {};
+  for (const argument of rest) {
+    const match = /^--(site-managers|two-factor|password-manager)=(.*)$/.exec(argument);
+    if (!match) failAction(NEW_SITE_SETTINGS_USAGE);
+    const [, name, value] = match;
+    if (name === "password-manager") {
+      if (!isPasswordManager(value) || change.passwordManager !== undefined) failAction(NEW_SITE_SETTINGS_USAGE);
+      change.passwordManager = value;
+      continue;
+    }
+    const key = name === "site-managers" ? "siteManagers" : "twoFactor";
+    if ((value !== "true" && value !== "false") || change[key] !== undefined) failAction(NEW_SITE_SETTINGS_USAGE);
+    change[key] = value === "true";
+  }
+  if (!Object.keys(change).length) failAction(NEW_SITE_SETTINGS_USAGE);
+  if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before changing the new-site settings");
+  let current: WpNewSiteAccess = { ...DEFAULT_NEW_SITE_ACCESS };
+  try { current = readNewSiteAccess(paths.newSiteAccessState); } catch { /* replaced below */ }
+  const newSiteAccess = { ...current, ...change };
+  saveNewSiteAccess(paths.newSiteAccessState, newSiteAccess);
+  return { newSiteAccess };
 }
 
 /** What the page a new site lands on is told about its job: no upload ids, no log. */
@@ -1292,11 +1342,19 @@ function runNewSiteJob(
 ) {
   const dir = jobDir(paths.jobsDir, view.id);
   const superseded = () => jobGet(dir, "superseded") === "1";
+  const twoFactor = storedTwoFactor(jobGet(dir, "twoFactor"));
+  // However the job ends, the secret has nothing left to do here.
+  const forget = () => { if (twoFactor) jobSet(dir, "twoFactor", JSON.stringify({ user: twoFactor.user })); };
+  if (!existsSync(paths.configFile)) {
+    forget();
+    failAction("WordPress Tools is not enabled");
+  }
   return runNewSitePlugins({
     runuser: paths.runuser,
     uploadsDir: paths.uploadsDir,
     domain: view.domains[0]!,
     plugins: view.plugins,
+    twoFactor,
     chosenAt: view.createdAt,
     chosenBy: view.chosenBy,
     lookup: () => newSiteLookup(paths, view.domains[0]!, Number.parseInt(jobGet(dir, "eventsAfter") || "-1", 10)),
@@ -1310,17 +1368,26 @@ function runNewSiteJob(
     }),
     enabled: () => existsSync(paths.configFile),
     deadline: Date.now() + JOB_BUDGET_MS,
-  }, options, onProgress, step);
+  }, options, onProgress, step).finally(forget);
+}
+
+/** A job's two-factor plan, or null once its secret is spent or it never had one. */
+function storedTwoFactor(value: string): TwoFactorPlan | null {
+  if (!value) return null;
+  try {
+    const plan = JSON.parse(value) as Partial<TwoFactorPlan>;
+    return typeof plan.user === "string" && WP_ADMIN_USER_RE.test(plan.user) && typeof plan.secret === "string" && TOTP_SECRET_RE.test(plan.secret)
+      ? { user: plan.user, secret: plan.secret } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** systemd's half: wait for the policy's lock, which a timer pass may hold, then do the work. */
 async function runJob(paths: WpToolsActionPaths, id: string, options: WpToolsActionOptions): Promise<WpJobView | null> {
   await runWpJob(paths.jobsDir, id, async (view, onProgress, step) => {
     const { task, domains } = view;
-    if (task === "new-site-plugins") {
-      if (!existsSync(paths.configFile)) failAction("WordPress Tools is not enabled");
-      return runNewSiteJob(paths, view, options, onProgress, step);
-    }
+    if (task === "new-site-plugins") return runNewSiteJob(paths, view, options, onProgress, step);
     const varnish = policyOf(task) === "varnish";
     const lock = varnish ? paths.varnishLockFile : paths.mainwpLockFile;
     const busy = varnish ? "a WordPress Varnish change is still running" : "a MainWP change is still running";
@@ -1379,14 +1446,7 @@ export async function executeWpToolsAction(
   if (argv[0] === "save-my-new-site-defaults") return saveMyNewSiteDefaults(paths, argv.slice(1), options.input ?? await Bun.stdin.text());
   if (argv[0] === "new-site-defaults") return saveServerDefaults(paths, argv.slice(1), options.input ?? await Bun.stdin.text());
   // An administrator's; the manager renders the templates again once it is saved.
-  if (argv[0] === "new-site-settings") {
-    const enabled = argv.length === 2 ? /^--site-managers=(true|false)$/.exec(argv[1]!)?.[1] : undefined;
-    if (!enabled) failAction("'new-site-settings' takes --site-managers=true|false");
-    if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before changing who chooses plugins");
-    const newSiteAccess = { siteManagers: enabled === "true" };
-    saveNewSiteAccess(paths.newSiteAccessState, newSiteAccess);
-    return { newSiteAccess };
-  }
+  if (argv[0] === "new-site-settings") return saveNewSiteSettings(paths, argv.slice(1));
   if (argv[0] === "plugin-upload") return uploadPart(paths, argv.slice(1), options.input ?? await Bun.stdin.text());
   if (argv[0] === "plugin-discard") return discard(paths, argv.slice(1));
   if (argv[0] === "run") return runJob(paths, jobIdArgument(argv.slice(1)), options);

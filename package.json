@@ -28,6 +28,7 @@
     "@sigstore/protobuf-specs": "^0.5.2",
     "@sigstore/tuf": "^5.0.0",
     "@sigstore/verify": "^4.1.2",
+    "qrcode-generator": "^2.0.4",
     "tldts": "^7.4.18"
   },
   "overrides": {

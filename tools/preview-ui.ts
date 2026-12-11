@@ -64,6 +64,8 @@ import {
 } from "../addons/wp-tools/inject/targets";
 import type { NewSitePlugin, NewSiteResult } from "../addons/wp-tools/new-site-plugins";
 import type { DefaultPlugin } from "../addons/wp-tools/new-site-defaults";
+import { isPasswordManager, type WpNewSiteAccess } from "../addons/wp-tools/new-site-access";
+import { TWO_FACTOR_PLUGIN, totpSecret, twoFactorSetup, type TwoFactorPlan } from "../addons/wp-tools/two-factor";
 import {
   dashboardBody as wpToolsDashboardBody, dashboardView as wpToolsDashboardView, layout as wpToolsLayout,
 } from "../addons/wp-tools/app/views";
@@ -1639,7 +1641,7 @@ function panelNewSiteStub(url: URL, dark: boolean): string {
                 <div class="col-6">${field("adminPassword", "Admin Password", "preview-only-password")}</div>
               </div>
             </div>
-${seed}${manager && !wpNewSiteManagers ? "" : twigForRole(wpToolsNewSiteForm("/addons/wp-tools", wpNewSiteManagers), !manager)}${redirectBlock}${search}
+${seed}${manager && !wpNewSiteSettings.siteManagers ? "" : twigForRole(wpToolsNewSiteForm("/addons/wp-tools", wpNewSiteSettings), !manager)}${redirectBlock}${search}
             <div class="row">
               <div class="col-6 text-start">
                 <a href="/sites" class="btn btn-lg btn-gray">Back</a>
@@ -1669,8 +1671,10 @@ function twigForRole(block: string, admin: boolean): string {
 
 /** Frontend/Site/New/wordpress-installed.html.twig, for the domain the form above sent. */
 function panelNewSiteDoneStub(domain: string, dark: boolean): string {
-  const block = twigForRole(wpToolsNewSiteDone("/addons/wp-tools", true), true)
-    .replace("{{ clpWpPluginsDomain }}", () => Bun.escapeHTML(domain.toLowerCase()));
+  const block = twigForRole(wpToolsNewSiteDone("/addons/wp-tools", { ...wpNewSiteSettings, siteManagers: true }), true)
+    .replace("{{ clpWpPluginsDomain }}", () => Bun.escapeHTML(domain.toLowerCase()))
+    .replace(/\{\{ clpWpPluginsWordPress\['Admin User Name'[^}]*\}\}/, "admin")
+    .replace(/\{\{ clpWpPluginsWordPress\['Admin Password'[^}]*\}\}/, "preview-only-password");
   return panelPageStub("WordPress Site has been created!", "", ["frontend/new-site.css"], `<main class="main-container"><div class="container-fluid container-limited-width new-site-container-fix">
   <div class="wordpress-site-created-container">
     <div class="page-header"><div class="page-title"><h1>WordPress Site has been created!</h1></div></div>
@@ -1968,7 +1972,7 @@ let wpDomainSignIn = true;
 let wpToolsPreview = { sites: [] as WpSiteView[], automatic: false, error: "", mainwp: mainwpPreview(new URL("http://localhost")), mainwpError: "" };
 // A job advances one site a second from when it was started; ?wpjob=varnish or
 // ?wpjob=mainwp draws the page with one part-way through.
-type PreviewJob = WpJobView & { startedMs: number; finish: () => void };
+type PreviewJob = WpJobView & { startedMs: number; finish: () => void; twoFactor?: boolean };
 let wpToolsJobs: Record<"varnish" | "mainwp", PreviewJob | null> = { varnish: null, mainwp: null };
 function wpToolsPreviewJob(task: WpJobView["task"], domains: string[], finish: () => void, startedMs = Date.now()): PreviewJob {
   const id = `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
@@ -1987,8 +1991,8 @@ function wpToolsPreviewJob(task: WpJobView["task"], domains: string[], finish: (
  * plugin a second; one named "broken" fails, as a zip WordPress refuses would.
  */
 let wpNewSiteJobs: PreviewJob[] = [];
-/** The WP Tools switch that lets site managers use the form's Plugins row. */
-let wpNewSiteManagers = false;
+/** WP Tools' new-site settings: site managers' Plugins row, two-factor sign-in and the password manager. */
+let wpNewSiteSettings: WpNewSiteAccess = { siteManagers: false, twoFactor: true, passwordManager: "bitwarden" };
 /** The server's default plugins, and the previewing account's own (null follows the server's). */
 let wpServerDefaults: DefaultPlugin[] = [
   { slug: "wordpress-seo", name: "Yoast SEO", activate: true },
@@ -2004,12 +2008,12 @@ function wpPreviewAutomatic(referer: string | null): string[] {
   return referer && new URL(referer).searchParams.has("auto") ? ["clp-varnish-cache", "mainwp-child"]
     : [...(wpToolsPreview.automatic ? ["clp-varnish-cache"] : []), ...(wpToolsPreview.mainwp.enabled ? ["mainwp-child"] : [])];
 }
-function wpNewSitePreviewJob(domain: string, plugins: NewSitePlugin[], startedMs = Date.now()): PreviewJob {
+function wpNewSitePreviewJob(domain: string, plugins: NewSitePlugin[], startedMs = Date.now(), twoFactor = false): PreviewJob {
   const id = `${new Date(startedMs).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
   const job: PreviewJob = {
     id, task: "new-site-plugins", policy: "plugins", domains: [domain], state: "running", step: `Waiting for WordPress on ${domain}`, error: "",
     createdAt: new Date(startedMs).toISOString().slice(0, 19) + "Z", startedAt: "", finishedAt: "", completed: 0, total: 0, site: "", plugins, chosenBy: "", result: null,
-    startedMs, finish: () => {},
+    startedMs, finish: () => {}, twoFactor,
   };
   wpNewSiteJobs.unshift(job);
   return wpNewSiteTick(job);
@@ -2031,6 +2035,7 @@ function wpNewSiteTick(job: PreviewJob): PreviewJob {
     plugins: job.plugins.map(({ upload: _upload, ...plugin }) => /broken/i.test(plugin.name)
       ? { ...plugin, status: "failed" as const, error: "WP-CLI failed: Error: The plugin could not be activated: Plugin file does not exist." }
       : { ...plugin, status: plugin.activate ? "activated" as const : "installed" as const, error: "" }),
+    ...(job.twoFactor ? { twoFactor: { status: "on" as const, error: "" } } : {}),
   } satisfies NewSiteResult;
   return job;
 }
@@ -2086,7 +2091,7 @@ const wpToolsPreviewData = () => {
   for (const job of wpNewSiteJobs) wpNewSiteTick(job);
   return {
     newSites: wpNewSiteJobs,
-    newSiteAccess: { siteManagers: wpNewSiteManagers },
+    newSiteAccess: wpNewSiteSettings,
     pluginDefaults: { server: wpServerDefaults, automatic: wpPreviewAutomatic(null) }, pluginDefaultsError: "",
     sites: wpToolsPreview.sites,
     varnish: { enabled: wpToolsPreview.automatic, sites: {} },
@@ -2166,8 +2171,19 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
         })),
       ];
       if (domain === "shop.example.com") return Response.json({ ok: false, error: "CloudPanel already has a site called shop.example.com; plugins are chosen here only for a new one" }, { status: 400 });
+      const twoFactorUser = (body.twoFactor as { user?: unknown } | undefined)?.user;
+      let twoFactor: TwoFactorPlan | null = null;
+      if (typeof twoFactorUser === "string" && wpNewSiteSettings.twoFactor) {
+        twoFactor = { user: twoFactorUser, secret: totpSecret() };
+        if (!chosen.some((plugin) => plugin.slug === TWO_FACTOR_PLUGIN)) {
+          chosen.push({ source: "wordpress.org" as const, slug: TWO_FACTOR_PLUGIN, activate: true, name: "Two Factor" });
+        }
+      }
       // An empty choice only clears an earlier one, as on a box.
-      return ok({ job: chosen.length ? wpNewSitePreviewJob(domain, chosen) : null });
+      return ok({
+        job: chosen.length ? wpNewSitePreviewJob(domain, chosen, Date.now(), Boolean(twoFactor)) : null,
+        ...(twoFactor ? { twoFactor: twoFactorSetup(domain, twoFactor) } : {}),
+      });
     }
     case "dashboard":
       return ok({ html: wpToolsDashboardBody(wpToolsPreviewData()) });
@@ -2198,8 +2214,10 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
       wpToolsPreview.automatic = body.enabled === true;
       return ok({});
     case "new-site-settings":
-      wpNewSiteManagers = body.siteManagers === true;
-      return ok({ newSiteAccess: { siteManagers: wpNewSiteManagers } });
+      if (typeof body.siteManagers === "boolean") wpNewSiteSettings.siteManagers = body.siteManagers;
+      if (typeof body.twoFactor === "boolean") wpNewSiteSettings.twoFactor = body.twoFactor;
+      if (isPasswordManager(body.passwordManager)) wpNewSiteSettings.passwordManager = body.passwordManager;
+      return ok({ newSiteAccess: wpNewSiteSettings });
     case "new-site-status": {
       const found = wpNewSiteJobs.find((entry) => entry.id === new URL(req.url).searchParams.get("job"));
       if (!found) return Response.json({ ok: false, error: "no such job" }, { status: 404 });

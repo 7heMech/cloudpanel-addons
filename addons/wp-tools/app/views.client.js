@@ -158,6 +158,25 @@ async function setNewSiteManagers(input) {
   })) input.checked = !siteManagers;
 }
 
+async function setNewSiteTwoFactor(input) {
+  const twoFactor = input.checked;
+  if (!await change('/api/new-site-settings', { twoFactor: twoFactor }, function () {
+    return { text: twoFactor
+      ? 'CloudPanel\'s New WordPress Site form now offers two-factor sign-in for the admin user.'
+      : 'CloudPanel\'s New WordPress Site form no longer offers two-factor sign-in. Sites that have it keep it.' };
+  })) input.checked = !twoFactor;
+}
+
+async function setPasswordManager(select) {
+  const passwordManager = select.value;
+  const before = select.querySelector('option[selected]');
+  if (!await change('/api/new-site-settings', { passwordManager: passwordManager }, function () {
+    return { text: passwordManager === 'bitwarden'
+      ? 'The page a new WordPress site lands on now offers its sign-in for Bitwarden.'
+      : 'The page a new WordPress site lands on no longer offers a password manager file.' };
+  }) && before) select.value = before.value;
+}
+
 // --- the server's default plugins for new sites ------------------------------
 
 const MAX_DEFAULTS = 20;

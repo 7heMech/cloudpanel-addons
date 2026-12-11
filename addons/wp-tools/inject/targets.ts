@@ -20,12 +20,14 @@
 // non-administrator sees are already theirs, and the sign-in route checks that again as root
 // rather than trusting the page it was clicked on.
 //
-// The New WordPress Site form gets a Plugins row, and the page a new site
-// lands on says how they were installed. Unlike the links, both are for
-// administrators, and for site managers only while an administrator allows it
-// -- a setting read at render time, like the domain link's -- and the upload
-// control is an administrator's whatever it says: see "Plugins for a new site"
-// in docs/decisions/wp-tools.md.
+// The New WordPress Site form gets a Plugins row, with two-factor sign-in under
+// it while that is on, and the page a new site lands on says how they were
+// installed, shows the code to scan and offers the sign-in to a password
+// manager. Unlike the links, these are for administrators, and for site
+// managers only while an administrator allows it -- settings read at render
+// time, like the domain link's -- and the upload control is an
+// administrator's whatever they say: see "Plugins for a new site" and
+// "Two-factor sign-in for new sites" in docs/decisions/wp-tools.md.
 //
 // None is `required`: a CloudPanel release that renames the sites card, the
 // Manage link or the Domain box should cost the link, not stop the addon from
@@ -35,7 +37,7 @@ import type { AddonTarget } from "../../../lib/addon-target";
 import { ROW_ACTION_CLASS } from "../../../lib/row-actions";
 import { DEFAULT_WP_TOOLS_PATHS, WORDPRESS_APPLICATIONS } from "../action";
 import { DEFAULT_DOMAIN_LINK, readDomainLink } from "../domain-link";
-import { DEFAULT_NEW_SITE_ACCESS, readNewSiteAccess } from "../new-site-access";
+import { DEFAULT_NEW_SITE_ACCESS, readNewSiteAccess, type WpNewSiteAccess } from "../new-site-access";
 
 const WORDPRESS = `{% if site.application in [${WORDPRESS_APPLICATIONS.map((name) => `'${name}'`).join(", ")}] %}`;
 
@@ -89,9 +91,17 @@ function choosers(siteManagers: boolean): string {
  * control is drawn for administrators only. It starts from the account's own
  * default plugins, or the server's, which its script asks WordPress Tools for.
  */
-export function newSiteFormSnippet(url: string, siteManagers: boolean): string {
+export function newSiteFormSnippet(url: string, settings: WpNewSiteAccess): string {
+  const twoFactor = settings.twoFactor
+    ? `
+                <div class="form-check clp-wp-two-factor">
+                  <input class="form-check-input" type="checkbox" id="clp-wp-two-factor" aria-describedby="clp-wp-two-factor-note" checked>
+                  <label class="form-check-label" for="clp-wp-two-factor">Turn on two-factor sign-in for the admin user</label>
+                  <div class="form-text" id="clp-wp-two-factor-note">Installs the Two Factor plugin. The page the site lands on shows the code to scan.</div>
+                </div>`
+    : "";
   return `
-            ${choosers(siteManagers)}
+            ${choosers(settings.siteManagers)}
             <div class="row clp-wp-plugins" id="clp-wp-plugins" data-url="${url}">
               <div class="col-12">
                 <div class="clp-wp-plugins-head">
@@ -110,7 +120,7 @@ export function newSiteFormSnippet(url: string, siteManagers: boolean): string {
                 <ul class="clp-wp-plugin-results" id="clp-wp-plugin-results" role="listbox" aria-label="WordPress.org plugins" hidden></ul>
                 <ul class="clp-wp-plugin-chosen" id="clp-wp-plugin-chosen" aria-label="Plugins to install" hidden></ul>
                 <div class="form-text" id="clp-wp-plugins-note">Installed as the site's own user once WordPress is set up.{% if is_granted('ROLE_ADMIN') %} A zip may be up to 32 MB.{% endif %}</div>
-                <div class="alert alert-danger clp-wp-plugins-error" id="clp-wp-plugins-error" role="alert" hidden></div>
+                <div class="alert alert-danger clp-wp-plugins-error" id="clp-wp-plugins-error" role="alert" hidden></div>${twoFactor}
               </div>
             </div>
             <style>${NEW_SITE_STYLE}</style>
@@ -121,27 +131,34 @@ export function newSiteFormSnippet(url: string, siteManagers: boolean): string {
 /**
  * Where a created WordPress site lands, shaped like CloudPanel's flash
  * messages above it. The domain is read as Panel Tweaks' certificate status
- * reads it, from the credentials the panel keeps for this page.
+ * reads it, from the credentials the panel keeps for this page; for a password
+ * manager, so are the administrator's name and password, which the page
+ * already shows.
  */
-export function newSiteDoneSnippet(url: string, siteManagers: boolean): string {
+export function newSiteDoneSnippet(url: string, settings: WpNewSiteAccess): string {
+  const signIn = settings.passwordManager === "none" ? "" : `
+      {% set clpWpPluginsWordPress = (app.session.get('siteCredentials')|default({}))['WordPress']|default({}) %}`;
+  const signInData = settings.passwordManager === "none" ? ""
+    : ` data-password-manager="${settings.passwordManager}" data-wp-user="{{ clpWpPluginsWordPress['Admin User Name'|trans]|default('') }}" data-wp-password="{{ clpWpPluginsWordPress['Admin Password'|trans]|default('') }}"`;
   return `
-      ${choosers(siteManagers)}
+      ${choosers(settings.siteManagers)}
       {% set clpWpPluginsSite = (app.session.get('siteCredentials')|default({}))['Site'|trans]|default({}) %}
-      {% set clpWpPluginsDomain = (clpWpPluginsSite['Domain Name'|trans]|default(''))|replace({'https://': '', 'http://': ''})|trim('/')|lower %}
-      <div class="alert-container" id="clp-wp-plugins-status" data-url="${url}" data-domain="{{ clpWpPluginsDomain }}"{% if is_granted('ROLE_ADMIN') %} data-admin{% endif %} hidden>
-        <div class="alert alert-info" role="status"></div>
+      {% set clpWpPluginsDomain = (clpWpPluginsSite['Domain Name'|trans]|default(''))|replace({'https://': '', 'http://': ''})|trim('/')|lower %}${signIn}
+      <div class="alert-container" id="clp-wp-plugins-status" data-url="${url}" data-domain="{{ clpWpPluginsDomain }}"{% if is_granted('ROLE_ADMIN') %} data-admin{% endif %}${signInData} hidden>
+        <div class="alert alert-info" role="status" hidden></div>
+        <div class="card clp-wp-sign-in" hidden></div>
       </div>
       <style>${NEW_SITE_STYLE}</style>
       <script>${NEW_SITE_DONE_SCRIPT}</script>
       {% endif %}`;
 }
 
-/** Root work, at render time; an unreadable setting is the default, off. */
-function storedSiteManagers(): boolean {
+/** Root work, at render time; unreadable settings are the defaults, all off. */
+function storedNewSiteSettings(): WpNewSiteAccess {
   try {
-    return readNewSiteAccess(DEFAULT_WP_TOOLS_PATHS.newSiteAccessState).siteManagers;
+    return readNewSiteAccess(DEFAULT_WP_TOOLS_PATHS.newSiteAccessState);
   } catch {
-    return DEFAULT_NEW_SITE_ACCESS.siteManagers;
+    return { ...DEFAULT_NEW_SITE_ACCESS };
   }
 }
 
@@ -185,13 +202,13 @@ export const WP_TOOLS_TARGETS: AddonTarget[] = [
     template: TEMPLATES.newWordPressSite,
     anchorBefore: ANCHORS.newSiteButtons,
     required: false,
-    snippet: (url) => newSiteFormSnippet(url, storedSiteManagers()),
+    snippet: (url) => newSiteFormSnippet(url, storedNewSiteSettings()),
   },
   {
     slug: "new-site-plugins-status",
     template: TEMPLATES.wordPressInstalled,
     anchorBefore: ANCHORS.wordPressInstalledCard,
     required: false,
-    snippet: (url) => newSiteDoneSnippet(url, storedSiteManagers()),
+    snippet: (url) => newSiteDoneSnippet(url, storedNewSiteSettings()),
   },
 ];

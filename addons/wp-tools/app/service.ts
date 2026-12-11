@@ -10,6 +10,7 @@ import type { WpVarnishState } from "../varnish";
 import type { WpDomainLink } from "../domain-link";
 import { UPLOAD_PART_BYTES, type StagedUpload } from "../new-site-plugins";
 import type { WpNewSiteAccess } from "../new-site-access";
+import type { TwoFactorSetup } from "../two-factor";
 import type { DefaultPlugin } from "../new-site-defaults";
 
 /** `varnishError` is set when the Varnish settings cannot be read; sign-in still works. */
@@ -49,6 +50,8 @@ export interface NewSiteChoice {
   uploads: { id: string; activate: boolean }[];
   /** The site manager the choice is for; root holds them to what an administrator allowed. */
   asUser?: string;
+  /** The WordPress administrator to turn two-factor sign-in on for. */
+  twoFactorUser?: string;
 }
 
 function call<T>(verb: WebVerb<"wp-tools">, args: string[] = [], timeout?: number): Promise<ActionResult<T>> {
@@ -143,13 +146,14 @@ export const wpToolsService = {
    * replaces any choice still waiting for the same domain, and an empty one
    * only clears that.
    */
-  newSite(choice: NewSiteChoice): Promise<ActionResult<{ job: WpJobView | null }>> {
+  newSite(choice: NewSiteChoice): Promise<ActionResult<{ job: WpJobView | null; twoFactor?: TwoFactorSetup }>> {
     const list = (items: { key: string; activate: boolean }[]) => items.map((item) => `${item.key}:${item.activate ? 1 : 0}`).join(",");
     return call("new-site", [
       `--domain=${choice.domain}`,
       ...(choice.plugins.length ? [`--plugins=${list(choice.plugins.map((plugin) => ({ key: plugin.slug, activate: plugin.activate })))}`] : []),
       ...(choice.uploads.length ? [`--uploads=${list(choice.uploads.map((upload) => ({ key: upload.id, activate: upload.activate })))}`] : []),
       ...(choice.asUser ? [`--as-user=${choice.asUser}`] : []),
+      ...(choice.twoFactorUser ? [`--two-factor-user=${choice.twoFactorUser}`] : []),
     ]);
   },
   /** One new site's job, for the page it lands on; a site manager only sees their own. */
@@ -160,8 +164,12 @@ export const wpToolsService = {
   newSiteAccess(asUser?: string): Promise<ActionResult<{ uploads: boolean; automatic: string[] }>> {
     return call("new-site-access", asUser ? [`--as-user=${asUser}`] : []);
   },
-  newSiteSettings(siteManagers: boolean): Promise<ActionResult<{ newSiteAccess: WpNewSiteAccess }>> {
-    return call("new-site-settings", [`--site-managers=${siteManagers}`]);
+  newSiteSettings(change: Partial<WpNewSiteAccess>): Promise<ActionResult<{ newSiteAccess: WpNewSiteAccess }>> {
+    return call("new-site-settings", [
+      ...(change.siteManagers === undefined ? [] : [`--site-managers=${change.siteManagers}`]),
+      ...(change.twoFactor === undefined ? [] : [`--two-factor=${change.twoFactor}`]),
+      ...(change.passwordManager === undefined ? [] : [`--password-manager=${change.passwordManager}`]),
+    ]);
   },
   saveNewSiteDefaults(plugins: DefaultPlugin[]): Promise<ActionResult<{ pluginDefaults: ServerPluginDefaults }>> {
     return callGatewayAction("wp-tools", "new-site-defaults", [], JSON.stringify({ plugins }));

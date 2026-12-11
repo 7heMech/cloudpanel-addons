@@ -798,6 +798,45 @@ as **Automatic**, as automation stood when the form loaded, and
 leaves it out of the choice it records and of a default it saves; the WordPress
 Tools page drops it with its next save.
 
+### Two-factor sign-in for new sites
+
+While **Two-factor sign-in for new sites** is on, the Plugins row gets a ticked
+checkbox for it, and a submit with it ticked records a job even with no
+plugins. It rides on the row: the same people, the same job, the same refusals.
+The WordPress.org `two-factor` plugin is added to the plan, activated even if it
+was chosen inactive, because it is small, maintained by WordPress core
+contributors, makes no outside calls, and keeps working if this addon is
+removed. Sign-in code of our own inside customers' sites would be ours to keep
+secure.
+
+Root picks the TOTP secret, 160 bits as the plugin does, when `new-site` records
+the job with `--two-factor-user`, and returns it with its `otpauth://` URI and
+QR rows to the browser that submitted the form, once. The browser keeps it in
+that tab's session storage with the job's id. The job keeps it in its root-only
+record until it ends, however it ends, and then keeps only the user's name. It
+reaches WP-CLI on stdin, never as an argument, and a failure there is reported
+without WP-CLI's output. WP-CLI runs with `--skip-plugins`, so the job writes
+the plugin's own user meta (`_two_factor_totp_key`, `_two_factor_enabled_providers`,
+`_two_factor_provider`) rather than calling its classes, and only for a user with
+the administrator role. Job views, the dashboard and `new-site-status` never
+carry the secret. The landing page shows the code only once the result says it
+is on, so nobody scans a code for a site where it did not take.
+
+**Password manager** decides what the landing page offers to save. With
+**Bitwarden**, the block reads the administrator's name and password from the
+`siteCredentials` CloudPanel keeps for that page and already shows on it, under
+its untranslated `WordPress` key, and the script builds a Bitwarden JSON import
+in the browser. Each URI has `match: 1` (Host), for the domain and its `www.`
+name, so the login fills on `wp-admin` too. Only that format keeps the match
+type; a CSV import drops it. "Other or none" shows only the QR code and key.
+Both settings are in `new-site-access.json` beside the site-manager switch, read
+at render time; a file from before them reads them as off and "none".
+
+The secret and the password sit in one vault item, which makes them one factor
+against whoever holds the vault. That still stops password guessing against
+`wp-login.php`. The panel's **WP Login** skips the prompt, since it sets the
+session cookie directly, so losing the code never locks the panel out.
+
 ## New sites
 
 A new site is checked as soon as it is ready, rather than at the next 15-minute
