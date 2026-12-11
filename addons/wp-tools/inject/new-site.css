@@ -59,3 +59,15 @@ html.dark .clp-wp-plugin-remove { filter: invert(1) grayscale(100%) brightness(2
 }
 /* The landing page's status, beside CloudPanel's own flash messages. */
 .clp-wp-plugins-outcome { margin: 8px 0 8px; padding-left: 20px; }
+/* Two-factor sign-in under the plugins, and its code on the landing page. */
+.clp-wp-two-factor { margin: 16px 0 0; }
+.clp-wp-sign-in { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px 24px; margin: 0 0 20px; padding: 18px 20px;
+  border: 1px solid #e2e2e2; border-radius: 4px; }
+.clp-wp-sign-in[hidden] { display: none; }
+.clp-wp-qr { flex: 0 0 auto; width: 176px; height: 176px; }
+.clp-wp-sign-in-text { flex: 1 1 260px; min-width: 0; }
+.clp-wp-sign-in-text p { margin: 6px 0 8px; }
+.clp-wp-sign-in-text .btn { margin-top: 4px; }
+.clp-wp-totp-key { display: inline-block; font-size: 15px; letter-spacing: .04em; overflow-wrap: anywhere; user-select: all; }
+.clp-wp-sign-in-note { color: #9bacb6; font-size: 13px; }
+html.dark .clp-wp-sign-in { border-color: var(--clp-border-color); }

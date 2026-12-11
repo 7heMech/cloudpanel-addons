@@ -48,6 +48,23 @@ A zip must hold one folder with the plugin in it, as WordPress.org's do. An
 upload nobody creates a site with is deleted after six hours. WP-CLI and the
 site's PHP command must be installed on the server, as for CLP Varnish Cache.
 
+## Two-factor sign-in for new sites
+
+Turn on **Two-factor sign-in for new sites** under **CloudPanel's pages** to
+add **Turn on two-factor sign-in for the admin user** below the Plugins row,
+ticked. With it ticked, the new site gets the Two Factor plugin from WordPress.org,
+and its admin user has to enter an authenticator code at `wp-login.php`. The
+page the site lands on shows a QR code and the key once that is done. Scan it
+or enter it in an authenticator app then: only that browser tab has it. **WP
+Login** in CloudPanel still signs in without a code.
+
+Set **Password manager** to **Bitwarden** to get **Download for Bitwarden** on
+that page. It saves a file with the site's admin user, password and
+two-factor code, matched to the site's host and its `www.` name. In Bitwarden,
+choose **Import data** with the **Bitwarden (json)** format, then delete the
+file. The button shows even without two-factor sign-in. Filling in the codes
+needs Bitwarden Premium or an organization plan.
+
 ## CLP Varnish Cache
 
 Enable Varnish for a site in CloudPanel, then open WordPress Tools. Under

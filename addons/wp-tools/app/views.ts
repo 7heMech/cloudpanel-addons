@@ -9,6 +9,7 @@ import type { VarnishPluginStatus } from "../varnish";
 import type { MainwpStatus, MainwpView } from "../mainwp";
 import type { NewSitePluginOutcome, NewSitePluginStatus, NewSiteResult } from "../new-site-plugins";
 import type { WpDashboard } from "./service";
+import { PASSWORD_MANAGERS, type PasswordManager } from "../new-site-access";
 
 const BASE = mountPath("wp-tools");
 
@@ -402,7 +403,30 @@ function panelPagesCard(data: WpDashboard): string {
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
     "Site managers get the Plugins row on the New WordPress Site form too, with WordPress.org plugins only, and can save their own default there. Uploading a zip stays with administrators.",
     data.newSiteAccessError ?? "")}
+      ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
+    "The New WordPress Site form offers to install the Two Factor plugin and turn on authenticator codes for the admin user. The page the site lands on shows the code to scan. WP Login still signs in without one.",
+    data.newSiteAccessError ?? "")}
+      ${passwordManagerSection(data)}
     </div>`;
+}
+
+const PASSWORD_MANAGER_LABELS: Record<PasswordManager, string> = { none: "Other or none", bitwarden: "Bitwarden" };
+
+function passwordManagerSection(data: WpDashboard): string {
+  if (data.newSiteAccessError) return "";
+  const current = data.newSiteAccess?.passwordManager ?? "none";
+  const options = PASSWORD_MANAGERS.map((value) =>
+    `<option value="${value}"${value === current ? " selected" : ""}>${PASSWORD_MANAGER_LABELS[value]}</option>`).join("");
+  return `
+      <div class="wp-section">
+        <div class="split-card">
+          <div>
+            <h3><label for="password-manager">Password manager</label></h3>
+            <p class="hint">With Bitwarden, the page a new WordPress site lands on offers its sign-in as a file to import, two-factor code included, matched to the site's host.</p>
+          </div>
+          <select id="password-manager" class="wp-password-manager" onchange="setPasswordManager(this)">${options}</select>
+        </div>
+      </div>`;
 }
 
 function automationCard(data: WpDashboard): string {

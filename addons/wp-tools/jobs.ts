@@ -147,6 +147,8 @@ export function startWpJob(options: {
   chosenBy?: string;
   /** The newest CloudPanel event when a site manager chose; their site's creation is logged after it. */
   eventsAfter?: string;
+  /** A new site's two-factor plan, secret and all, which the job drops when it ends. */
+  twoFactor?: string;
 }): WpJobView {
   const { jobsDir, task, domains } = options;
   const policy = policyOf(task);
@@ -162,6 +164,7 @@ export function startWpJob(options: {
       ...(options.plugins ? { plugins: JSON.stringify(options.plugins) } : {}),
       ...(options.chosenBy ? { chosenBy: options.chosenBy } : {}),
       ...(options.eventsAfter ? { eventsAfter: options.eventsAfter } : {}),
+      ...(options.twoFactor ? { twoFactor: options.twoFactor } : {}),
     },
     description: `clp-addons: WordPress Tools ${task}`,
     actionBinary: options.actionBinary,
