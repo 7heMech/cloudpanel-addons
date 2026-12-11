@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { readBoundedBytes, readBoundedText } from "../../lib/app-http";
 import { commandOutput, runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { TWO_FACTOR_PLUGIN, enableTwoFactor, type TwoFactorOutcome, type TwoFactorPlan } from "./two-factor";
 import {
   DIRECTORY_SLUG_RE, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, PluginZipError, cleanLabel, inspectPluginZip, type PluginZip,
 } from "./plugin-zip";
@@ -70,6 +71,8 @@ export interface NewSitePluginOutcome extends Omit<NewSitePlugin, "upload"> {
 export interface NewSiteResult {
   outcome: "done" | "not-created" | "superseded";
   plugins: NewSitePluginOutcome[];
+  /** Set when two-factor sign-in was asked for and the job got as far as the plugins. */
+  twoFactor?: TwoFactorOutcome;
 }
 
 export interface StagedUpload extends PluginZip {
@@ -309,6 +312,8 @@ interface NewSiteRun {
   uploadsDir: string;
   domain: string;
   plugins: NewSitePlugin[];
+  /** Turned on once the plugins are in, which include Two Factor then. */
+  twoFactor: TwoFactorPlan | null;
   /** When the plugins were chosen: the job's own `createdAt`. */
   chosenAt: string;
   /** The site manager who chose them, or "" for an administrator. */
@@ -492,7 +497,19 @@ export async function runNewSitePlugins(
       onProgress({ completed: index, total: run.plugins.length, site: plugin.name });
       plugins.push(await installOne(run, site, plugin, options));
     }
-    return { outcome: "done", plugins };
+    if (!run.twoFactor) return { outcome: "done", plugins };
+    let twoFactor: TwoFactorOutcome = { status: "on", error: "" };
+    if (plugins.find((plugin) => plugin.slug === TWO_FACTOR_PLUGIN)?.status === "failed") {
+      twoFactor = { status: "failed", error: "the Two Factor plugin could not be installed" };
+    } else {
+      step(`Turning on two-factor sign-in for ${run.twoFactor.user}`);
+      try {
+        await enableTwoFactor(run, site, run.twoFactor, options);
+      } catch (error) {
+        twoFactor = { status: "failed", error: cleanLabel(errorMessage(error)).slice(0, 500) };
+      }
+    }
+    return { outcome: "done", plugins, twoFactor };
   } finally {
     // A superseded job's uploads were handed to the job that replaced it.
     if (!superseded) removeUploads(run.uploadsDir, run.plugins.flatMap((plugin) => plugin.upload ? [plugin.upload] : []));
