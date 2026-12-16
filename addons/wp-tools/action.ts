@@ -177,8 +177,9 @@ interface WpToolsActionPaths {
   mainwpLockFile: string;
   wpCronState: string;
   wpCronLockFile: string;
-  /** Where CloudPanel writes each site user's crontab. */
+  /** Where CloudPanel writes each site user's crontab, and who owns them. */
   cronDir: string;
+  cronUid: number;
   jobsDir: string;
   /** Held while a job is recorded, so one policy never gets two. */
   jobsLockFile: string;
@@ -237,6 +238,7 @@ export const DEFAULT_WP_TOOLS_PATHS: WpToolsActionPaths = {
   wpCronState: `${addonStateDir("wp-tools")}/wp-cron.json`,
   wpCronLockFile: `${LOCK_DIR}/wp-cron.lock`,
   cronDir: "/etc/cron.d",
+  cronUid: 0,
   jobsDir: `${addonStateDir("wp-tools")}/jobs`,
   jobsLockFile: `${LOCK_DIR}/wp-jobs.lock`,
   newSitesState: `${addonStateDir("wp-tools")}/new-sites.json`,
@@ -478,6 +480,7 @@ function wpCronRun(paths: WpToolsActionPaths): WpCronRun {
     runuser: paths.runuser,
     panelDb: paths.panelDb,
     cronDir: paths.cronDir,
+    cronUid: paths.cronUid,
     wpCli: existsSync("/usr/bin/wp") ? "/usr/bin/wp" : "/usr/local/bin/wp",
     sites: resolvedSites(paths).map((site) => ({
       siteId: Number(site.row.id), domain: site.row.domain_name, user: site.row.user, root: site.root, home: site.account.home,

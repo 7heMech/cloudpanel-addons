@@ -23,7 +23,7 @@ function options(): WpToolsActionOptions {
       configFile: join(root, "wp-tools.conf"), panelDb: join(root, "panel.sq3"), passwd: join(root, "passwd"),
       lockFile: join(root, "wp.lock"), varnishState: join(root, "varnish.json"), varnishLockFile: join(root, "wp-varnish.lock"),
       mainwpState: join(root, "mainwp.json"), mainwpLockFile: join(root, "wp-mainwp.lock"),
-      wpCronState: join(root, "wp-cron.json"), wpCronLockFile: join(root, "wp-cron.lock"), cronDir: join(root, "cron.d"),
+      wpCronState: join(root, "wp-cron.json"), wpCronLockFile: join(root, "wp-cron.lock"), cronDir: join(root, "cron.d"), cronUid: process.getuid!(),
       jobsDir: join(root, "jobs"), jobsLockFile: join(root, "wp-jobs.lock"),
     },
     domainValidator: (domain) => domain,
@@ -258,4 +258,94 @@ test("WP-CLI output alone cannot fake a reply", async () => {
   const result: WpCronResult = await reconcileWpCron(lying);
   expect(result.failed).toHaveLength(2);
   expect(jobs(1)).toEqual([]);
+});
+
+test("an edited path or URL makes the job the operator's, and turning off leaves it", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const id = jobs(1)[0]!.id;
+  sql(`UPDATE cron_job SET command = replace(command, '--url=https://shop.example.com', '--url=https://www.shop.example.com') WHERE id = ${id};`);
+  await reconcileWpCron(options());
+  expect(jobs(1).map((job) => job.command)).toEqual([expect.stringContaining("--url=https://www.shop.example.com")]);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "own-job", job: null });
+  await act("wp-cron-settings", "--enabled=false");
+  await reconcileWpCron(options());
+  expect(jobs(1)).toHaveLength(1);
+});
+
+test("a site whose account cannot be resolved keeps DISABLE_WP_CRON and its record when turned off", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  await act("wp-cron-settings", "--enabled=false");
+  const passwd = readFileSync(join(root, "passwd"), "utf8");
+  writeFileSync(join(root, "passwd"), passwd.split("\n").filter((line) => !line.startsWith("shop:")).join("\n"));
+  expect((await reconcileWpCron(options())).failed).toEqual([expect.stringContaining("shop.example.com: the site's account cannot be resolved")]);
+  expect(state().sites["shop.example.com"]).toMatchObject({ constant: true, status: "error" });
+  expect(disabled.has("shop.example.com")).toBe(true);
+
+  writeFileSync(join(root, "passwd"), passwd);
+  expect((await reconcileWpCron(options())).failed).toEqual([]);
+  expect(disabled).toEqual(new Set());
+  expect(jobs(1)).toEqual([]);
+});
+
+test("a setup that fails at the constant is checked again in full, and switch-off removes a constant that may have landed", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  const failing = options();
+  const run = failing.runWpCommand!;
+  failing.runWpCommand = async (command) => {
+    // The write lands, then WP-CLI reports a failure.
+    if (command.argv.includes("set")) { await run(command); throw new Error("WP-CLI timed out"); }
+    return run(command);
+  };
+  await reconcileWpCron(failing);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "error", constant: true });
+  expect(jobs(1)).toHaveLength(1);
+
+  commands = [];
+  await reconcileWpCron(options());
+  expect(commands.some((command) => command.argv.includes("eval"))).toBe(true);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "server", constant: true, error: "" });
+  await act("wp-cron-settings", "--enabled=false");
+  await reconcileWpCron(options());
+  expect(disabled).toEqual(new Set());
+});
+
+test("a crontab that cannot be written leaves the record and the rows as they were", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const before = state().sites["shop.example.com"];
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*/15', '*', '*', '*', '*', 'php /home/shop/htdocs/shop.example.com/wp-cron.php');`);
+  // Not the site's crontab any more, so it may not be replaced.
+  writeFileSync(join(root, "cron.d", "shop"), "SHELL=/bin/sh\n0 3 * * * root /usr/lib/something\n");
+  const result = await reconcileWpCron(options());
+  expect(result.failed).toEqual([expect.stringContaining("is not this site's crontab")]);
+  expect(jobs(1)).toHaveLength(2);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "error", job: before!.job, constant: true });
+  expect(crontab("shop")).toBe("SHELL=/bin/sh\n0 3 * * * root /usr/lib/something\n");
+});
+
+test("a row that could add a crontab line of its own stops the change for that site", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*', '*', '*', '*', '* root /tmp/x #', 'true');`);
+  await act("wp-cron-settings", "--enabled=true");
+  const result = await reconcileWpCron(options());
+  expect(result.failed).toEqual([expect.stringContaining("shop.example.com: one of the site's cron jobs cannot be written")]);
+  expect(existsSync(join(root, "cron.d", "shop"))).toBe(false);
+  expect(jobs(1)).toHaveLength(1);
+  expect(jobs(2)).toHaveLength(1);
+});
+
+test("a site deleted during the pass gets no row and no crontab", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  const deleting = options();
+  const run = deleting.runWpCommand!;
+  deleting.runWpCommand = async (command) => {
+    if (command.argv.includes("--url=https://blog.example.com")) sql("DELETE FROM site WHERE id = 2;");
+    return run(command);
+  };
+  await reconcileWpCron(deleting);
+  expect(jobs(2)).toEqual([]);
+  expect(existsSync(join(root, "cron.d", "blog"))).toBe(false);
 });

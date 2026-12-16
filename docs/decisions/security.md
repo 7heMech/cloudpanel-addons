@@ -616,5 +616,12 @@ never bypassed. Every MainWP route is administrator-only behind CSRF; Connect an
 cleanup need explicit confirmation. Repair only queues a runtime-bounded policy
 pass; site code and enrollment run outside the global operation lock. Each
 policy checks the enabled config under its lock, and disable holds
-both policy locks while withdrawing it. Revoking MainWP access does not undo
+every policy lock while withdrawing it. Revoking MainWP access does not undo
 what was done through it or end WordPress sessions it opened.
+
+WP-Cron from the server has root write CloudPanel's `cron_job` table and
+`/etc/cron.d/<site user>`, which carry rows panel users make. A row that could
+add a crontab line of its own, a domain or path that is not plain, or a file
+that is not that site user's crontab stops the change for that site; see
+[WordPress Tools](wp-tools.md#wp-cron-from-the-server). The job runs as the site
+user, as CloudPanel's own jobs do.

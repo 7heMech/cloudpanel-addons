@@ -47,7 +47,7 @@ Every 15 minutes repair queues `clp-addons action wp-tools sync` through
 `queueAddonPass`. That pass runs outside repair's operation lock. The transient
 unit has a 180-second runtime limit and skips an already running pass. Each policy checks
 the enabled config under its own lock before reading state or discovering sites;
-disable holds both locks while removing config. The
+disable holds every policy's lock while removing config. The
 Varnish pass checks only sites automation can still act on: no record yet, or a
 plugin not yet seen. It has a 30-second budget. **Check now** checks every
 eligible site in a background job (see below) and refreshes what the page
@@ -123,7 +123,7 @@ is missing or inactive, Install is a guess, and the same holds for MainWP's
 Connect. With a Dashboard on this server the table also gets a selection column
 and **Connect selected to MainWP** and **Connect all unconnected** above it, for
 sites checked or not; see Background jobs. On a phone the two batch buttons
-share a line under shorter labels. The two automation policies and CloudPanel's
+share a line under shorter labels. The automation policies and CloudPanel's
 pages switches live under Settings. A row has no automation switch of its own: Varnish automation
 acts only on a site it has never seen, so a listed site has normally been
 handled by a pass already, and MainWP automation acts on every site. The
@@ -898,32 +898,52 @@ The command is `/usr/bin/php<version> <wp-cli> --path=<root>
 site user. WP-CLI rather than `php wp-cron.php`, because `--url` gives WordPress
 the host a command-line `wp-cron.php` lacks. The minute is `N-59/5`, N from a
 hash of the domain, so a box's sites do not all start on the same minute. A
-root or WP-CLI path outside `[A-Za-z0-9._/-]` is refused rather than quoted,
-since cron hands the command to a shell.
+root or WP-CLI path outside `[A-Za-z0-9._/-]`, or a domain that is not a plain
+hostname, is refused rather than quoted, since cron hands the command to a
+shell.
+
+Root writes every row of the site into that file, including ones a panel user
+made, so a row whose schedule field is not one token of `[0-9A-Za-z*,/-]`, or
+whose command holds a control character, stops the change for that site: such a
+row could add a line of its own, run as any user. The file is replaced only
+while it is a root-owned regular file whose lines are `MAILTO=""` or run as the
+site user, so a site user named after a package's `/etc/cron.d` file, such as
+`php`, cannot cost the server that file; names starting `clp-addons` are
+refused outright. Inside the transaction the site must still have that id,
+domain and user, and no other site that user, since the pass read the sites
+before it. A site gone meanwhile is left alone. If the commit fails after the
+file was written, the file is put back as it was.
 
 Root-only `/var/lib/clp-addons/wp-tools/wp-cron.json` (`0600`) holds the switch
 and, per site, its status, the id of the row the addon added, and whether it set
-the constant. A row is the addon's only while both its id is recorded and its
-command has that exact form: an operator who edits the command makes it theirs.
-A schedule edited in the panel is kept, and the command follows the site's PHP
-version. Any other row with `wp-cron.php` or `cron event run` is the site's own
-job: no row is added, and the addon's is taken out if both exist. A row of the
+the constant. A row is the addon's only while its id is recorded and its
+command is the one the addon writes for that site, apart from the PHP version
+and WP-CLI location: the command follows the site's PHP version, and a schedule
+edited in the panel is kept. Any other row with `wp-cron.php` or `cron event
+run`, including the addon's with its path or URL edited, is the site's own job:
+no row is added, and the addon's is taken out if both exist. A command that
+runs neither is not recognized, and the site gets the addon's row beside it.
+The record changes only once the transaction has committed. A row of the
 addon's that is deleted while the switch is on is added again: with
 `DISABLE_WP_CRON` set, a site without a job would run no cron at all.
 
 A marked `wp eval` reads `is_multisite()` and `DISABLE_WP_CRON`. A network is
 left alone, since each of its sites would need its own run, and not checked
-again until the switch goes off and on. Otherwise the row is recorded first, then
-`wp config set DISABLE_WP_CRON true --raw --type=constant` runs as the site
-user. A constant already true is not the addon's and stays when the switch goes
-off.
+again until the switch goes off and on. Otherwise the row is recorded first,
+then the record is saved unfinished, with the constant marked as the addon's,
+before `wp config set DISABLE_WP_CRON true --raw --type=constant` runs as the
+site user. An interrupted or failed setup is therefore checked again in full,
+and switch-off takes out a constant that may have landed; removing one that is
+not there is not an error. A constant already true is not the addon's and stays
+when the switch goes off.
 
 The pass is part of the queued `sync`, under its own `wp-cron.lock` and with a
 45-second budget. A site already checked costs one transaction and no WP-CLI;
 only a site not yet checked, or one that failed, runs WordPress. The switch
 saves and queues that pass at once; if it cannot, the timer does within 15
 minutes. Off, each recorded site loses the constant first, so visits start
-cron again, then its row, and its record goes. CloudPanel deletes a deleted
+cron again, then its row, and its record goes. A site whose account cannot be
+resolved keeps both, and its record, for a later pass. CloudPanel deletes a deleted
 site's cron jobs with it, so its record is only dropped. Unreadable state is
 shown on the page and stops the pass rather than reading as off. The switch
 and its verb are administrators' only.

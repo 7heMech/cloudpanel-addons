@@ -170,9 +170,11 @@ Each WordPress site gets a job in its **Cron Jobs** tab in CloudPanel, running
 `wp-config.php`, so visits stop starting them. The switch applies at once;
 after that, sites are checked every 15 minutes, so a new site gets the job
 within 15 minutes. You can change the job's schedule in CloudPanel. A job
-deleted there comes back while the switch is on; change its command instead
-and it is yours. A site that already has a job running `wp-cron.php` or
-`wp cron event run` keeps its own. Multisite networks are left alone.
+deleted there comes back while the switch is on. A site with a job of its own
+that runs `wp-cron.php` or `wp cron event run` keeps it and gets none of
+ours; editing our job's command into such a job makes it yours. Any other
+command, such as a script of your own, is not recognized, and the site gets
+our job beside it. Multisite networks are left alone.
 
 Turning it off removes the jobs WordPress Tools added, and `DISABLE_WP_CRON`
 where it set it. Disabling WordPress Tools leaves both, and they keep

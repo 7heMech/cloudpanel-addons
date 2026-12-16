@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
 import { openPanelDatabase } from "../../lib/panel-db";
+import { HOSTNAME_RE, matchesEntire } from "../../lib/validate";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 
@@ -41,6 +42,8 @@ export interface WpCronRun {
   panelDb: string;
   /** Where CloudPanel writes each site user's crontab, `/etc/cron.d`. */
   cronDir: string;
+  /** Who owns the crontabs there: root. */
+  cronUid: number;
   /** The WP-CLI the job runs. */
   wpCli: string;
   /** Every site the addon can act as; only WordPress ones get a job. */
@@ -83,8 +86,12 @@ export function wpCronActive(state: WpCronState): boolean {
   return state.enabled || Object.keys(state.sites).length > 0;
 }
 
-// The job WordPress Tools writes, with any PHP version: the site's may change.
-const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp --path=\S+ --url=https:\/\/\S+ cron event run --due-now --quiet$/;
+// The job WordPress Tools writes for the site, with any PHP version or WP-CLI location: the site's PHP may change.
+const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
+
+function isOurs(command: string, site: WpCronSite): boolean {
+  return OURS.exec(command)?.[1] === `--path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
+}
 // Anything else that already runs the site's WP-Cron.
 const OWN = /wp-cron\.php|\bcron event run\b/;
 const SAFE_PATH = /^\/[A-Za-z0-9._/-]+$/;
@@ -92,6 +99,7 @@ const SAFE_PATH = /^\/[A-Za-z0-9._/-]+$/;
 export function wpCronCommand(site: WpCronSite, wpCli: string): string {
   if (!/^\d+\.\d+$/.test(site.phpVersion)) throw new Error("the site's PHP version is unavailable");
   if (!SAFE_PATH.test(site.root) || !SAFE_PATH.test(wpCli)) throw new Error("the site's path cannot go into a cron job");
+  if (!matchesEntire(HOSTNAME_RE, site.domain)) throw new Error("the site's domain cannot go into a cron job");
   return `/usr/bin/php${site.phpVersion} ${wpCli} --path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
 }
 
@@ -121,22 +129,64 @@ export function crontabContent(user: string, rows: CronRow[]): string {
   return `${['MAILTO=""', ...rows.map((row) => `${row.minute} ${row.hour} ${row.day} ${row.month} ${row.weekday} ${user} ${row.command}`)].join("\n")}\n`;
 }
 
+// Root writes these rows: a schedule field that is not one token, or a line
+// break anywhere, would let a row add a line of its own, run as anyone.
+const SCHEDULE_FIELD = /^[0-9A-Za-z*,/-]{1,16}$/;
+
+function checkRows(rows: CronRow[]): void {
+  for (const row of rows) {
+    if (![row.minute, row.hour, row.day, row.month, row.weekday].every((field) => SCHEDULE_FIELD.test(field))
+      || !row.command || /[\x00-\x1f\x7f]/.test(row.command)) {
+      throw new Error("one of the site's cron jobs cannot be written to its crontab; fix it in CloudPanel's Cron Jobs tab");
+    }
+  }
+}
+
+/** Only a file that is the site user's crontab as CloudPanel writes it may be replaced. */
+function replaceable(path: string, user: string, uid: number): boolean {
+  if (!existsSync(path)) return true;
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.uid !== uid) return false;
+  return readFileSync(path, "utf8").split("\n").every((line) =>
+    !line || line === 'MAILTO=""' || line.trim().split(/\s+/)[5] === user);
+}
+
 /**
  * Changes a site's cron jobs as CloudPanel's Cron Jobs tab does: the rows in
  * its database, then the site user's crontab rewritten from them, in one write
  * transaction so CloudPanel's own edit cannot land in between.
  */
-function changeCronJobs<T>(run: WpCronRun, site: WpCronSite, change: (db: Database, rows: CronRow[]) => T): T {
-  if (!/^[A-Za-z0-9_-]+$/.test(site.user)) throw new Error("the site user's name cannot be a crontab file");
+function changeCronJobs<T>(run: WpCronRun, site: WpCronSite, change: (db: Database, rows: CronRow[]) => T): T | null {
+  if (!/^[A-Za-z0-9_-]+$/.test(site.user) || site.user.startsWith("clp-addons")) throw new Error("the site user's name cannot be a crontab file");
+  const path = join(run.cronDir, site.user);
   const db = openPanelDatabase(run.panelDb, false, 5000);
+  // What the file held before this change, for a commit that fails after it was written.
+  let previous: string | null | undefined;
   try {
     return db.transaction(() => {
-      const result = change(db, cronRows(db, site.siteId));
-      const path = join(run.cronDir, site.user);
-      const content = crontabContent(site.user, cronRows(db, site.siteId));
-      if (!existsSync(path) || readFileSync(path, "utf8") !== content) writeFileAtomic(path, content, { mode: 0o644 });
+      // The site may have gone, or its user been given to another, since the pass read the sites.
+      const owners = db.query<{ id: number; domain_name: string }, [string]>("SELECT id, domain_name FROM site WHERE user = ?;").all(site.user);
+      if (!owners.some((owner) => owner.id === site.siteId && owner.domain_name === site.domain)) return null;
+      if (owners.length > 1) throw new Error("another site shares this site's user, so its crontab is left alone");
+      const before = cronRows(db, site.siteId);
+      checkRows(before);
+      const result = change(db, before);
+      const after = cronRows(db, site.siteId);
+      checkRows(after);
+      const content = crontabContent(site.user, after);
+      const exists = existsSync(path);
+      const changed = JSON.stringify(before) !== JSON.stringify(after);
+      if (changed || (exists ? readFileSync(path, "utf8") !== content : after.length > 0)) {
+        if (!replaceable(path, site.user, run.cronUid)) throw new Error(`${path} is not this site's crontab, so it is left alone`);
+        previous = exists ? readFileSync(path, "utf8") : null;
+        writeFileAtomic(path, content, { mode: 0o644 });
+      }
       return result;
     }).immediate();
+  } catch (error) {
+    if (previous === null) rmSync(path, { force: true });
+    else if (previous !== undefined) writeFileAtomic(path, previous, { mode: 0o644 });
+    throw error;
   } finally {
     db.close();
   }
@@ -152,33 +202,40 @@ function panelNow(): string {
  * A schedule changed in CloudPanel is kept. Returns whether a job was added.
  */
 function ensureJob(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord): boolean {
-  return changeCronJobs(run, site, (db, rows) => {
-    const ours = record.job === null ? undefined : rows.find((row) => row.id === record.job && OURS.test(row.command));
-    if (!ours) record.job = null;
-    if (rows.some((row) => row !== ours && OWN.test(row.command))) {
-      if (ours) db.query("DELETE FROM cron_job WHERE id = ?;").run(ours.id);
-      record.job = null;
-      record.status = "own-job";
-      return false;
-    }
-    record.status = "server";
-    const command = wpCronCommand(site, run.wpCli);
-    if (ours) {
-      if (ours.command !== command) db.query("UPDATE cron_job SET command = ?, updated_at = ? WHERE id = ?;").run(command, panelNow(), ours.id);
-      return false;
-    }
-    const now = panelNow();
-    const inserted = db.query(
-      "INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command) VALUES (?, ?, ?, ?, '*', '*', '*', '*', ?);",
-    ).run(site.siteId, now, now, wpCronMinute(site.domain), command);
-    record.job = Number(inserted.lastInsertRowid);
-    return true;
-  });
+  // Only a committed change reaches the record; a rolled-back one leaves it as it was.
+  const draft = { ...record };
+  const added = changeCronJobs(run, site, (db, rows) => applyJob(run, site, draft, db, rows));
+  if (added === null) throw new Error("CloudPanel no longer has this site");
+  Object.assign(record, draft);
+  return added;
+}
+
+function applyJob(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord, db: Database, rows: CronRow[]): boolean {
+  const ours = record.job === null ? undefined : rows.find((row) => row.id === record.job && isOurs(row.command, site));
+  if (!ours) record.job = null;
+  if (rows.some((row) => row !== ours && OWN.test(row.command))) {
+    if (ours) db.query("DELETE FROM cron_job WHERE id = ?;").run(ours.id);
+    record.job = null;
+    record.status = "own-job";
+    return false;
+  }
+  record.status = "server";
+  const command = wpCronCommand(site, run.wpCli);
+  if (ours) {
+    if (ours.command !== command) db.query("UPDATE cron_job SET command = ?, updated_at = ? WHERE id = ?;").run(command, panelNow(), ours.id);
+    return false;
+  }
+  const now = panelNow();
+  const inserted = db.query(
+    "INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command) VALUES (?, ?, ?, ?, '*', '*', '*', '*', ?);",
+  ).run(site.siteId, now, now, wpCronMinute(site.domain), command);
+  record.job = Number(inserted.lastInsertRowid);
+  return true;
 }
 
 function removeJob(run: WpCronRun, site: WpCronSite, job: number): void {
   changeCronJobs(run, site, (db, rows) => {
-    const ours = rows.find((row) => row.id === job && OURS.test(row.command));
+    const ours = rows.find((row) => row.id === job && isOurs(row.command, site));
     if (ours) db.query("DELETE FROM cron_job WHERE id = ?;").run(ours.id);
   });
 }
@@ -228,8 +285,11 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
       const site = sites.get(domain);
       try {
         // WordPress starts its cron on visits again before the job goes.
-        if (record.constant && site?.wordpress) await removeConstant(run, site, options, deadline);
-        record.constant = false;
+        if (record.constant) {
+          if (!site) throw new Error("the site's account cannot be resolved, so DISABLE_WP_CRON stays");
+          if (site.wordpress) await removeConstant(run, site, options, deadline);
+          record.constant = false;
+        }
         if (record.job !== null) {
           if (!site) throw new Error("the site's account cannot be resolved, so its cron job stays");
           removeJob(run, site, record.job);
@@ -265,12 +325,16 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
         } else {
           // The job is recorded before WordPress stops starting its cron on visits.
           if (ensureJob(run, site, record)) result.added++;
+          const status = record.status;
+          // Saved unfinished, with the constant marked as ours before WP-CLI
+          // writes it: an interrupted setup is checked again, and switch-off
+          // takes out a constant that may have landed.
+          if (!found.disabled) record.constant = true;
+          Object.assign(record, { status: "error", error: "the setup was interrupted; the next pass finishes it" });
           state.sites[site.domain] = record;
           save();
-          if (!found.disabled) {
-            await runWp(run, site, ["config", "set", "DISABLE_WP_CRON", "true", "--raw", "--type=constant"], options, deadline);
-            record.constant = true;
-          }
+          if (!found.disabled) await runWp(run, site, ["config", "set", "DISABLE_WP_CRON", "true", "--raw", "--type=constant"], options, deadline);
+          record.status = status;
         }
         record.checkedAt = now();
         record.error = "";

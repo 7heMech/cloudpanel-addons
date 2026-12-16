@@ -21,6 +21,7 @@ export function withdrawWpTools(removeConfig: () => void): void {
   withFileLockSync(paths.mainwpLockFile, 15, "a MainWP change is still running", () => {
     requireMainwpSettled(paths.mainwpState);
     withFileLockSync(paths.varnishLockFile, 15, "a WordPress Varnish change is still running", () =>
+      withFileLockSync(paths.wpCronLockFile, 15, "a WP-Cron change is still running", () =>
       withFileLockSync(paths.lockFile, 30, "a WordPress sign-in is still running", () => {
         try {
           const { removed, failed } = removeWpLogin();
@@ -37,6 +38,6 @@ export function withdrawWpTools(removeConfig: () => void): void {
           log.warn(`the MainWP guard could not be removed from every site: ${errorMessage(error)}`);
         }
         removeConfig();
-      }));
+      })));
   });
 }
