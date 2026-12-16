@@ -11,6 +11,7 @@ import type { WpDomainLink } from "../domain-link";
 import { UPLOAD_PART_BYTES, type StagedUpload } from "../new-site-plugins";
 import type { WpNewSiteAccess } from "../new-site-access";
 import type { DefaultPlugin } from "../new-site-defaults";
+import type { WpCronState } from "../wp-cron";
 
 /** `varnishError` is set when the Varnish settings cannot be read; sign-in still works. */
 export interface WpDashboard {
@@ -34,6 +35,9 @@ export interface WpDashboard {
   pluginDefaults?: ServerPluginDefaults;
   /** Set when the defaults cannot be read; the form then starts empty. */
   pluginDefaultsError?: string;
+  /** Whether WP-Cron runs from the server, and each site's record; absent on a page drawn without it. */
+  wpCron?: WpCronState;
+  wpCronError?: string;
 }
 
 export interface ServerPluginDefaults {
@@ -95,6 +99,9 @@ export const wpToolsService = {
   },
   varnishSettings(enabled: boolean): Promise<ActionResult<{ varnish: WpVarnishState }>> {
     return call("varnish-settings", [`--enabled=${enabled}`]);
+  },
+  wpCronSettings(enabled: boolean): Promise<ActionResult<{ wpCron: WpCronState; queued: boolean }>> {
+    return call("wp-cron-settings", [`--enabled=${enabled}`]);
   },
   domainLinkSettings(signIn: boolean): Promise<ActionResult<{ domainLink: WpDomainLink }>> {
     return call("domain-link-settings", [`--enabled=${signIn}`]);

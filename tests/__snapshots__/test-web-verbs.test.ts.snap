@@ -211,7 +211,8 @@ wp-tools:site-kind                 panel-user
 wp-tools:sites                     admin
 wp-tools:start                     admin
 wp-tools:varnish-settings          admin
-wp-tools:watch-job                 admin stream"
+wp-tools:watch-job                 admin stream
+wp-tools:wp-cron-settings          admin"
 `;
 
 exports[`the routes that do not need an administrator 1`] = `

@@ -405,12 +405,45 @@ function panelPagesCard(data: WpDashboard): string {
     </div>`;
 }
 
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function wpCronSection(data: WpDashboard): string {
+  const title = "Run WP-Cron from the server";
+  if (data.wpCronError) return `<div class="wp-section"><h3>${title}</h3><div class="alert" role="alert">${esc(data.wpCronError)}</div></div>`;
+  const state = data.wpCron ?? { enabled: false, sites: {} };
+  const records = Object.entries(state.sites);
+  const count = (status: string) => records.filter(([, record]) => record.status === status).length;
+  const summary = state.enabled
+    ? [
+      count("server") ? `Cron job on ${plural(count("server"), "site")}` : "",
+      count("own-job") ? `${plural(count("own-job"), "site")} with their own` : "",
+      count("multisite") ? `${plural(count("multisite"), "multisite network")} left alone` : "",
+    ].filter(Boolean).join(" · ")
+    : records.length ? `Removing from ${plural(records.length, "site")}` : "";
+  const failed = records.filter(([, record]) => record.status === "error");
+  return `
+      <div class="wp-section">
+        <div class="split-card">
+          <div>
+            <h3>${title}</h3>
+            <p class="hint">Every 5 minutes, a cron job in each WordPress site's Cron Jobs tab runs its scheduled tasks, and WordPress stops starting them on visits, which cached and password-protected sites seldom get. Sites are checked every 15 minutes; a multisite network is left alone. Off removes what WordPress Tools added.</p>${
+  summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
+  failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}
+          </div>
+          <label class="switch"><input id="wp-cron" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} onchange="setWpCron(this)"><span></span></label>
+        </div>
+      </div>`;
+}
+
 function automationCard(data: WpDashboard): string {
   return `
     <div class="card">
       <div class="card-header"><h2>Automation</h2></div>
       ${varnishSection(data.varnish.enabled, data.varnishError, data.jobs.varnish)}
       ${mainwpSection(data.sites, data.mainwp, data.mainwpError, data.jobs.mainwp)}
+      ${wpCronSection(data)}
     </div>`;
 }
 
@@ -443,8 +476,8 @@ function newSitesAttention(data: WpDashboard): "bad" | undefined {
 }
 
 function settingsAttention(data: WpDashboard): "bad" | "warn" | undefined {
-  if (data.varnishError || data.mainwpError || data.domainLinkError || data.newSiteAccessError) return "bad";
-  if (data.mainwp.cleanup) return "warn";
+  if (data.varnishError || data.mainwpError || data.domainLinkError || data.newSiteAccessError || data.wpCronError) return "bad";
+  if (data.mainwp.cleanup || Object.values(data.wpCron?.sites ?? {}).some((record) => record.status === "error")) return "warn";
   return undefined;
 }
 
@@ -464,7 +497,7 @@ export function dashboardView(data: WpDashboard): string {
     <div class="page-heading">
       <div>
         <h1>WordPress Tools</h1>
-        <p>Sign in to any WordPress on this server as its first administrator, choose plugins for new WordPress sites, and install CLP Varnish Cache and MainWP Child automatically.</p>
+        <p>Sign in to any WordPress on this server as its first administrator, choose plugins for new sites, install CLP Varnish Cache and MainWP Child, and run WP-Cron from the server.</p>
       </div>
     </div>
     <div id="wp-dashboard">${dashboardBody(data)}</div>`;

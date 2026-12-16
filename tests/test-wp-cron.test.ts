@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { executeWpToolsAction, reconcileWpCron, wpPoliciesActive, type WpToolsActionOptions } from "../addons/wp-tools/action";
+import { readWpCronState, wpCronMinute, type WpCronResult, type WpCronState } from "../addons/wp-tools/wp-cron";
+import type { WpCommand } from "../addons/wp-tools/wp-cli";
+import { dashboardBody } from "../addons/wp-tools/app/views";
+import { emptyMainwpState, mainwpView } from "../addons/wp-tools/mainwp";
+import { webVerb } from "../lib/gateway-protocol";
+
+let root = "";
+let commands: WpCommand[];
+let multisite: Set<string>;
+let disabled: Set<string>;
+let queued: number;
+
+function options(): WpToolsActionOptions {
+  return {
+    processUid: 0,
+    paths: {
+      configFile: join(root, "wp-tools.conf"), panelDb: join(root, "panel.sq3"), passwd: join(root, "passwd"),
+      lockFile: join(root, "wp.lock"), varnishState: join(root, "varnish.json"), varnishLockFile: join(root, "wp-varnish.lock"),
+      mainwpState: join(root, "mainwp.json"), mainwpLockFile: join(root, "wp-mainwp.lock"),
+      wpCronState: join(root, "wp-cron.json"), wpCronLockFile: join(root, "wp-cron.lock"), cronDir: join(root, "cron.d"),
+      jobsDir: join(root, "jobs"), jobsLockFile: join(root, "wp-jobs.lock"),
+    },
+    domainValidator: (domain) => domain,
+    queuePass: () => { queued++; return true; },
+    runWpCommand: async (command) => {
+      commands.push(command);
+      const domain = command.argv.find((arg) => arg.startsWith("--url="))!.slice("--url=https://".length);
+      if (command.argv.includes("eval")) {
+        return `Notice: printed by the site\nCLP-ADDONS-WP-CRON:${JSON.stringify({ multisite: multisite.has(domain), disabled: disabled.has(domain) })}`;
+      }
+      const tail = command.argv.slice(-6).join(" ");
+      if (tail.endsWith("config set DISABLE_WP_CRON true --raw --type=constant")) disabled.add(domain);
+      else if (command.argv.slice(-3).join(" ") === "delete DISABLE_WP_CRON --type=constant") {
+        if (!disabled.delete(domain)) throw new Error("WP-CLI failed: Error: The constant 'DISABLE_WP_CRON' is not defined in the 'wp-config.php' file.");
+      }
+      return "Success";
+    },
+  };
+}
+
+async function act<T = unknown>(...argv: string[]): Promise<T> {
+  return await executeWpToolsAction(argv, options()) as T;
+}
+
+function db(): Database {
+  return new Database(join(root, "panel.sq3"));
+}
+
+function jobs(siteId: number): { id: number; minute: string; command: string }[] {
+  const panel = db();
+  try { return panel.query<{ id: number; minute: string; command: string }, [number]>("SELECT id, minute, command FROM cron_job WHERE site_id = ? ORDER BY id").all(siteId); }
+  finally { panel.close(); }
+}
+
+function sql(statement: string): void {
+  const panel = db();
+  try { panel.exec(statement); } finally { panel.close(); }
+}
+
+const state = () => readWpCronState(join(root, "wp-cron.json"));
+const crontab = (user: string) => readFileSync(join(root, "cron.d", user), "utf8");
+const WP = /^\/usr(?:\/local)?\/bin\/wp$/;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "clp-wp-cron-"));
+  writeFileSync(join(root, "wp-tools.conf"), "");
+  mkdirSync(join(root, "cron.d"));
+  commands = [];
+  multisite = new Set();
+  disabled = new Set();
+  queued = 0;
+  const panel = new Database(join(root, "panel.sq3"), { create: true });
+  panel.exec(`
+    CREATE TABLE site (id INTEGER PRIMARY KEY, type TEXT, domain_name TEXT, root_directory TEXT, user TEXT, application TEXT, varnish_cache INTEGER);
+    CREATE TABLE php_settings (site_id INTEGER, php_version TEXT);
+    CREATE TABLE cron_job (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, site_id INTEGER NOT NULL, created_at DATETIME NOT NULL,
+      updated_at DATETIME NOT NULL, minute VARCHAR(16) NOT NULL, hour VARCHAR(16) NOT NULL, day VARCHAR(16) NOT NULL,
+      month VARCHAR(16) NOT NULL, weekday VARCHAR(16) NOT NULL, command VARCHAR(255) NOT NULL);
+    INSERT INTO site VALUES (1, 'php', 'shop.example.com', 'shop.example.com', 'shop', 'WordPress', 1);
+    INSERT INTO site VALUES (2, 'php', 'blog.example.com', 'blog.example.com', 'blog', 'Generic', 0);
+    INSERT INTO site VALUES (3, 'static', 'docs.example.com', 'docs.example.com', 'docs', 'Static', 0);
+    INSERT INTO php_settings VALUES (1, '8.2'), (2, '8.3');
+  `);
+  panel.close();
+  writeFileSync(join(root, "passwd"), ["shop", "blog", "docs"].map((user, i) => `${user}:x:${1100 + i}:${1100 + i}::${join(root, "home", user)}:/bin/sh`).join("\n"));
+  for (const [user, domain] of [["shop", "shop.example.com"], ["blog", "blog.example.com"]]) {
+    for (const directory of ["wp-includes", "wp-content"]) mkdirSync(join(root, "home", user!, "htdocs", domain!, directory), { recursive: true });
+  }
+});
+
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+test("off by default: nothing is queued, checked or written", async () => {
+  expect(wpPoliciesActive(options())).toBe(false);
+  expect(await reconcileWpCron(options())).toEqual({ added: 0, removed: 0, checked: 0, pending: 0, failed: [] });
+  expect(commands).toEqual([]);
+  expect(existsSync(join(root, "cron.d", "shop"))).toBe(false);
+  expect(webVerb("wp-tools", "wp-cron-settings")).toEqual({ web: "admin" });
+});
+
+test("turning on queues a pass that gives every WordPress site a CloudPanel cron job and DISABLE_WP_CRON", async () => {
+  const saved = await act<{ wpCron: WpCronState; queued: boolean }>("wp-cron-settings", "--enabled=true");
+  expect(saved).toEqual({ wpCron: { enabled: true, sites: {} }, queued: true });
+  expect(queued).toBe(1);
+  expect(wpPoliciesActive(options())).toBe(true);
+
+  const result = await reconcileWpCron(options());
+  expect(result).toEqual({ added: 2, removed: 0, checked: 2, pending: 0, failed: [] });
+  const [job] = jobs(1);
+  const [php, wp, ...rest] = job!.command.split(" ");
+  expect(php).toBe("/usr/bin/php8.2");
+  expect(wp).toMatch(WP);
+  expect(rest.join(" ")).toBe(`--path=${join(root, "home/shop/htdocs/shop.example.com")} --url=https://shop.example.com cron event run --due-now --quiet`);
+  expect(job!.minute).toBe(wpCronMinute("shop.example.com"));
+  expect(wpCronMinute("shop.example.com")).toMatch(/^[0-4]-59\/5$/);
+  expect(jobs(2)).toHaveLength(1);
+  expect(jobs(3)).toEqual([]);
+  // Exactly what CloudPanel's own Cron Jobs tab would write for those rows.
+  expect(crontab("shop")).toBe(`MAILTO=""\n${job!.minute} * * * * shop ${job!.command}\n`);
+  expect(statSync(join(root, "cron.d", "shop")).mode & 0o777).toBe(0o644);
+  expect(existsSync(join(root, "cron.d", "docs"))).toBe(false);
+  expect(disabled).toEqual(new Set(["shop.example.com", "blog.example.com"]));
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "server", job: job!.id, constant: true, error: "" });
+  expect(statSync(join(root, "wp-cron.json")).mode & 0o777).toBe(0o600);
+  const set = commands.find((command) => command.argv.includes("set") && command.argv.includes("--url=https://shop.example.com"))!;
+  expect(set.argv.slice(0, 4)).toEqual(["/usr/sbin/runuser", "-u", "shop", "--"]);
+
+  // A site already done costs no WP-CLI call.
+  commands = [];
+  expect((await reconcileWpCron(options())).added).toBe(0);
+  expect(commands).toEqual([]);
+  expect(jobs(1)).toHaveLength(1);
+});
+
+test("later passes keep a changed schedule, follow the site's PHP version and put back a deleted job", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const id = jobs(1)[0]!.id;
+  sql(`UPDATE cron_job SET minute = '*' WHERE id = ${id}; UPDATE php_settings SET php_version = '8.4' WHERE site_id = 1;`);
+  await reconcileWpCron(options());
+  const [job] = jobs(1);
+  expect(job!.minute).toBe("*");
+  expect(job!.command.startsWith("/usr/bin/php8.4 ")).toBe(true);
+  expect(crontab("shop")).toBe(`MAILTO=""\n* * * * * shop ${job!.command}\n`);
+
+  sql(`DELETE FROM cron_job WHERE id = ${id};`);
+  commands = [];
+  expect((await reconcileWpCron(options())).added).toBe(1);
+  expect(commands).toEqual([]);
+  expect(jobs(1)).toHaveLength(1);
+  expect(state().sites["shop.example.com"]!.job).toBe(jobs(1)[0]!.id);
+});
+
+test("a site with a WP-Cron job of its own keeps it, and gets ours if it goes", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*/15', '*', '*', '*', '*', 'php8.2 /home/shop/htdocs/shop.example.com/wp-cron.php');`);
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(jobs(1)).toHaveLength(1);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "own-job", job: null, constant: true });
+
+  sql("DELETE FROM cron_job WHERE site_id = 1;");
+  await reconcileWpCron(options());
+  expect(jobs(1)).toHaveLength(1);
+  expect(jobs(1)[0]!.command).toContain("cron event run --due-now");
+  expect(state().sites["shop.example.com"]!.status).toBe("server");
+});
+
+test("a multisite network is left alone, and a DISABLE_WP_CRON already set stays when turned off", async () => {
+  multisite.add("blog.example.com");
+  disabled.add("shop.example.com");
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(jobs(2)).toEqual([]);
+  expect(state().sites["blog.example.com"]).toMatchObject({ status: "multisite", job: null, constant: false });
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "server", constant: false });
+  expect(commands.some((command) => command.argv.includes("set"))).toBe(false);
+
+  await act("wp-cron-settings", "--enabled=false");
+  const result = await reconcileWpCron(options());
+  expect(result).toMatchObject({ removed: 2, failed: [] });
+  expect(disabled.has("shop.example.com")).toBe(true);
+  expect(commands.some((command) => command.argv.includes("delete"))).toBe(false);
+});
+
+test("turning off removes only what WordPress Tools added, and the state empties", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '0', '3', '*', '*', '*', '/home/shop/backup.sh');`);
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(jobs(1)).toHaveLength(2);
+  // An operator who edits our command makes the job theirs.
+  sql(`UPDATE cron_job SET command = 'php8.3 /home/blog/htdocs/blog.example.com/wp-cron.php' WHERE site_id = 2;`);
+
+  await act("wp-cron-settings", "--enabled=false");
+  expect(queued).toBe(2);
+  const result = await reconcileWpCron(options());
+  expect(result).toEqual({ added: 0, removed: 2, checked: 0, pending: 0, failed: [] });
+  expect(jobs(1).map((job) => job.command)).toEqual(["/home/shop/backup.sh"]);
+  expect(crontab("shop")).toBe('MAILTO=""\n0 3 * * * shop /home/shop/backup.sh\n');
+  expect(jobs(2).map((job) => job.command)).toEqual(["php8.3 /home/blog/htdocs/blog.example.com/wp-cron.php"]);
+  expect(disabled).toEqual(new Set());
+  expect(state()).toEqual({ enabled: false, sites: {} });
+  expect(wpPoliciesActive(options())).toBe(false);
+});
+
+test("a site that fails is retried with WP-CLI and shown on the page", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  const failing = options();
+  const run = failing.runWpCommand!;
+  failing.runWpCommand = async (command) => {
+    if (command.argv.includes("--url=https://blog.example.com")) throw new Error("WP-CLI failed: Error: Error establishing a database connection.");
+    return run(command);
+  };
+  const result = await reconcileWpCron(failing);
+  expect(result.failed).toEqual(["blog.example.com: WP-CLI failed: Error: Error establishing a database connection."]);
+  expect(state().sites["blog.example.com"]).toMatchObject({ status: "error", job: null });
+
+  const html = dashboardBody({
+    sites: [], varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(emptyMainwpState()), mainwpError: "",
+    domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null }, wpCron: state(), wpCronError: "",
+  });
+  expect(html).toContain('id="wp-cron" type="checkbox" aria-label="Run WP-Cron from the server" checked');
+  expect(html).toContain("Cron job on 1 site");
+  expect(html).toContain("blog.example.com: WP-CLI failed: Error: Error establishing a database connection.");
+
+  commands = [];
+  expect((await reconcileWpCron(options())).added).toBe(1);
+  expect(commands.some((command) => command.argv.includes("eval"))).toBe(true);
+  expect(state().sites["blog.example.com"]!.status).toBe("server");
+});
+
+test("the setting needs the addon enabled and a boolean", async () => {
+  await expect(act("wp-cron-settings")).rejects.toThrow("invalid --enabled");
+  rmSync(join(root, "wp-tools.conf"));
+  await expect(act("wp-cron-settings", "--enabled=true")).rejects.toThrow("must be enabled");
+  expect(queued).toBe(0);
+});
+
+test("unreadable state is reported on the page rather than taken for off", async () => {
+  writeFileSync(join(root, "wp-cron.json"), "{");
+  const view = await act<{ wpCronError: string }>("sites");
+  expect(view.wpCronError).toContain("wp-cron.json cannot be read");
+  await expect(reconcileWpCron(options())).rejects.toThrow();
+  expect(commands).toEqual([]);
+});
+
+test("WP-CLI output alone cannot fake a reply", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  const lying = options();
+  lying.runWpCommand = async (command) => { commands.push(command); return "CLP-ADDONS-WP-CRON:{}"; };
+  const result: WpCronResult = await reconcileWpCron(lying);
+  expect(result.failed).toHaveLength(2);
+  expect(jobs(1)).toEqual([]);
+});

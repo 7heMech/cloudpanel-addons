@@ -239,7 +239,7 @@ export async function handle(
   }
 
   if (path.startsWith("/api/mainwp-") || path.startsWith("/api/varnish-") || path === "/api/domain-link" || path === "/api/new-site-settings"
-    || path === "/api/new-site-defaults") {
+    || path === "/api/new-site-defaults" || path === "/api/wp-cron-settings") {
     // These are administrators' whatever other WP Tools routes the manager's
     // gate lets through by name. Keep that boundary explicit here as well.
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
@@ -257,6 +257,9 @@ export async function handle(
     } else if (path === "/api/varnish-settings") {
       if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "enabled must be true or false" }, 400);
       result = await wpToolsService.varnishSettings(body.enabled);
+    } else if (path === "/api/wp-cron-settings") {
+      if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "enabled must be true or false" }, 400);
+      result = await wpToolsService.wpCronSettings(body.enabled);
     } else if (path === "/api/domain-link") {
       if (typeof body.signIn !== "boolean") return jsonResponse({ ok: false, error: "signIn must be true or false" }, 400);
       result = await wpToolsService.domainLinkSettings(body.signIn);

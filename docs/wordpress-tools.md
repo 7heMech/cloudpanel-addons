@@ -156,3 +156,25 @@ it through any firewall or Cloudflare-only rule.
 **Turn off and clean up…** deletes the MainWP Child plugins WordPress Tools
 installed and deactivates any it activated, except on sites a Dashboard has
 connected since.
+
+## WP-Cron
+
+WordPress runs scheduled tasks, such as scheduled posts and plugin jobs, when
+someone visits. Pages served from Varnish, and sites behind basic
+authentication or a maintenance page, can leave them waiting for hours. Under
+**Automation**, turn on **Run WP-Cron from the server** to run them every 5
+minutes instead.
+
+Each WordPress site gets a job in its **Cron Jobs** tab in CloudPanel, running
+`wp cron event run --due-now` as the site's user, and `DISABLE_WP_CRON` in its
+`wp-config.php`, so visits stop starting them. The switch applies at once;
+after that, sites are checked every 15 minutes, so a new site gets the job
+within 15 minutes. You can change the job's schedule in CloudPanel. A job
+deleted there comes back while the switch is on; change its command instead
+and it is yours. A site that already has a job running `wp-cron.php` or
+`wp cron event run` keeps its own. Multisite networks are left alone.
+
+Turning it off removes the jobs WordPress Tools added, and `DISABLE_WP_CRON`
+where it set it. Disabling WordPress Tools leaves both, and they keep
+working; turn the switch off first to remove them. WP-CLI and the site's PHP
+command must be installed, as for CLP Varnish Cache.
