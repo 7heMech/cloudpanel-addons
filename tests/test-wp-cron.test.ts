@@ -390,3 +390,50 @@ test("a site deleted during the pass gets no row and no crontab", async () => {
   expect(jobs(2)).toEqual([]);
   expect(existsSync(join(root, "cron.d", "blog"))).toBe(false);
 });
+
+test("a WordPress in a subfolder does not count as the site's own job", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*/5', '*', '*', '*', '*', 'php8.2 /home/shop/htdocs/shop.example.com/blog/wp-cron.php'),
+           (1, '2026-01-01 00:00:01', '2026-01-01 00:00:01', '*/5', '*', '*', '*', '*', 'wp --path=/home/shop/htdocs/shop.example.com/blog cron event run --due-now'),
+           (1, '2026-01-01 00:00:02', '2026-01-01 00:00:02', '*/5', '*', '*', '*', '*', 'curl -s https://shop.example.com/blog/wp-cron.php');`);
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]!.status).toBe("server");
+  expect(jobs(1)).toHaveLength(4);
+
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:03', '2026-01-01 00:00:03', '*/5', '*', '*', '*', '*', 'curl -s https://shop.example.com/wp-cron.php');`);
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]!.status).toBe("own-job");
+  expect(jobs(1)).toHaveLength(4);
+});
+
+test("switch-off removes a row of ours whose id a stopped pass never recorded", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const saved = state();
+  // What a pass stopped between the row's commit and saving its id leaves.
+  saved.sites["shop.example.com"] = { status: "error", job: null, constant: false, checkedAt: "", error: "the setup was interrupted; the next pass finishes it" };
+  saved.enabled = false;
+  writeFileSync(join(root, "wp-cron.json"), JSON.stringify(saved));
+  expect((await reconcileWpCron(options())).failed).toEqual([]);
+  expect(jobs(1)).toEqual([]);
+  expect(crontab("shop")).toBe('MAILTO=""\n');
+});
+
+test("a site whose user changed during cleanup keeps its record and its row", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  await act("wp-cron-settings", "--enabled=false");
+  const changing = options();
+  const run = changing.runWpCommand!;
+  changing.runWpCommand = async (command) => {
+    if (command.argv.includes("delete") && command.argv.includes("--url=https://shop.example.com")) sql("UPDATE site SET user = 'shop2' WHERE id = 1;");
+    return run(command);
+  };
+  const result = await reconcileWpCron(changing);
+  expect(result.failed).toEqual([expect.stringContaining("shop.example.com: the site changed in CloudPanel during cleanup")]);
+  expect(jobs(1)).toHaveLength(1);
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "error", constant: false });
+  expect(state().sites["shop.example.com"]!.job).not.toBeNull();
+});

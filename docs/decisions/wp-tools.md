@@ -926,11 +926,11 @@ the constant. A row is the addon's while its command is the one the addon
 writes for that site, apart from the PHP version and WP-CLI location: the
 recorded id first, else such a row whose id an interrupted pass lost, and any
 further copy is deleted. The command follows the site's PHP version, and a
-schedule edited in the panel is kept. Any other row with `wp-cron.php` or
-`cron event run` that names the site's `htdocs/<folder>` or domain, including
-the addon's with its path or URL edited, is the site's own job: no row is
-added, and the addon's is taken out if both exist. One for another site or a
-WordPress in a subfolder is not. A command that
+schedule edited in the panel is kept. Any other row that runs `wp-cron.php`
+from the site's `htdocs/<folder>` or at its domain, or `cron event run` naming
+that folder or domain itself, including the addon's with its path or URL
+edited, is the site's own job: no row is added, and the addon's is taken out if
+both exist. One for another site, or for a WordPress in a subfolder, is not. A command that
 runs neither is not recognized, and the site gets the addon's row beside it.
 The record changes only once the transaction has committed. A row of the
 addon's that is deleted while the switch is on is added again: with
@@ -938,8 +938,11 @@ addon's that is deleted while the switch is on is added again: with
 
 A marked `wp eval` reads `is_multisite()` and `DISABLE_WP_CRON`. A network is
 left alone, since each of its sites would need its own run, and not checked
-again until the switch goes off and on. Otherwise the row is recorded first,
-then the record is saved unfinished, with the constant marked as the addon's,
+again until the switch goes off and on. Otherwise the record is saved
+unfinished before the row is added, so a pass stopped before recording the
+row's id still leaves switch-off a record, and switch-off removes every row of
+the addon's form for that site, recorded or not. Once the row is recorded, the
+record is saved unfinished again, with the constant marked as the addon's,
 before `wp config set DISABLE_WP_CRON true --raw --type=constant` runs as the
 site user. An interrupted or failed setup is therefore checked again in full,
 and switch-off takes out a constant that may have landed; removing one that is

@@ -92,12 +92,15 @@ const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
 function isOurs(command: string, site: WpCronSite): boolean {
   return OURS.exec(command)?.[1] === `--path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
 }
-// Anything else that already runs this site's WP-Cron: it names the site's root or domain.
-const OWN = /wp-cron\.php|\bcron event run\b/;
-
+// Anything else that already runs this site's WP-Cron: `wp-cron.php` in the
+// site's own folder or at its domain, or `cron event run` naming that folder or
+// domain itself, not a WordPress in a subfolder.
 function isOwnJob(command: string, site: WpCronSite): boolean {
-  return OWN.test(command) && !isOurs(command, site)
-    && [`htdocs/${basename(site.root)}`, site.domain].some((name) => new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w.-])`).test(command));
+  if (isOurs(command, site)) return false;
+  const folder = `(?<![\\w.-])${escapeRegExp(`htdocs/${basename(site.root)}`)}`;
+  const domain = `//${escapeRegExp(site.domain)}`;
+  if (new RegExp(`(?:${folder}|${domain})/wp-cron\\.php`).test(command)) return true;
+  return /\bcron event run\b/.test(command) && new RegExp(`(?:${folder}|${domain})/?(?=$|[\\s;&|'"])`).test(command);
 }
 
 function escapeRegExp(text: string): string {
@@ -244,11 +247,15 @@ function applyJob(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord, db
   return true;
 }
 
-function removeJob(run: WpCronRun, site: WpCronSite, job: number): void {
-  changeCronJobs(run, site, (db, rows) => {
-    const ours = rows.find((row) => row.id === job && isOurs(row.command, site));
-    if (ours) db.query("DELETE FROM cron_job WHERE id = ?;").run(ours.id);
+/** Every row of ours, the recorded one or one whose id an interrupted pass never saved. */
+function removeJob(run: WpCronRun, site: WpCronSite): void {
+  const removed = changeCronJobs(run, site, (db, rows) => {
+    for (const row of rows.filter((row) => isOurs(row.command, site))) {
+      db.query("DELETE FROM cron_job WHERE id = ?;").run(row.id);
+    }
+    return true;
   });
+  if (removed === null) throw new Error("the site changed in CloudPanel during cleanup, so its cron job stays for the next pass");
 }
 
 const STATUS_MARKER = "CLP-ADDONS-WP-CRON:";
@@ -303,11 +310,10 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
           if (site.wordpress) await removeConstant(run, site, options, deadline);
           record.constant = false;
         }
-        if (record.job !== null) {
-          if (!site) throw new Error("the site's account cannot be resolved, so its cron job stays");
-          removeJob(run, site, record.job);
-          record.job = null;
-        }
+        if (record.job !== null && !site) throw new Error("the site's account cannot be resolved, so its cron job stays");
+        // A setup that never finished may have added a row it did not record.
+        if (site && (record.job !== null || record.status === "server" || record.status === "error")) removeJob(run, site);
+        record.job = null;
         delete state.sites[domain];
         result.removed++;
       } catch (error) {
@@ -336,6 +342,11 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
         if (found.multisite) {
           record.status = "multisite";
         } else {
+          // Saved unfinished before the row is added, so a pass that stops
+          // before recording it leaves switch-off a record to find it by.
+          Object.assign(record, { status: "error", error: "the setup was interrupted; the next pass finishes it" });
+          state.sites[site.domain] = record;
+          save();
           // The job is recorded before WordPress stops starting its cron on visits.
           if (ensureJob(run, site, record)) result.added++;
           const status = record.status;
