@@ -172,8 +172,9 @@ test("a site with a WP-Cron job of its own keeps it, and gets ours if it goes", 
   expect(state().sites["shop.example.com"]!.status).toBe("server");
 });
 
-test("a multisite network is left alone, and a DISABLE_WP_CRON already set stays when turned off", async () => {
+test("a multisite network is left alone, and a site that loses our job loses DISABLE_WP_CRON whoever set it", async () => {
   multisite.add("blog.example.com");
+  // Already set, as in a Stager clone of a site that had it.
   disabled.add("shop.example.com");
   await act("wp-cron-settings", "--enabled=true");
   await reconcileWpCron(options());
@@ -185,8 +186,48 @@ test("a multisite network is left alone, and a DISABLE_WP_CRON already set stays
   await act("wp-cron-settings", "--enabled=false");
   const result = await reconcileWpCron(options());
   expect(result).toMatchObject({ removed: 2, failed: [] });
+  expect(disabled.has("shop.example.com")).toBe(false);
+  expect(jobs(1)).toEqual([]);
+});
+
+test("a site with its own job keeps a DISABLE_WP_CRON it already had", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*/5', '*', '*', '*', '*', 'cd ~/htdocs/shop.example.com && wp cron event run --due-now');`);
+  disabled.add("shop.example.com");
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "own-job", job: null, constant: false });
+  await act("wp-cron-settings", "--enabled=false");
+  await reconcileWpCron(options());
   expect(disabled.has("shop.example.com")).toBe(true);
-  expect(commands.some((command) => command.argv.includes("delete"))).toBe(false);
+  expect(jobs(1)).toHaveLength(1);
+});
+
+test("a WP-Cron job for another site or folder is not this site's own", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '*/5', '*', '*', '*', '*', 'curl -s https://other.example.org/wp-cron.php'),
+           (1, '2026-01-01 00:00:01', '2026-01-01 00:00:01', '*/5', '*', '*', '*', '*', 'php /home/shop/htdocs/shop.example.com.old/blog/wp-cron.php');`);
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]!.status).toBe("server");
+  expect(jobs(1)).toHaveLength(3);
+});
+
+test("a row whose id a pass lost is adopted rather than taken for the site's own, and the crontab lists rows newest first", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const [ours] = jobs(1);
+  const saved = state();
+  saved.sites["shop.example.com"]!.job = null;
+  writeFileSync(join(root, "wp-cron.json"), JSON.stringify(saved));
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2099-01-01 00:00:00', '2099-01-01 00:00:00', '0', '3', '*', '*', '*', '/home/shop/backup.sh');`);
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "server", job: ours!.id });
+  expect(crontab("shop")).toBe(`MAILTO=""\n0 3 * * * shop /home/shop/backup.sh\n${ours!.minute} * * * * shop ${ours!.command}\n`);
+  await act("wp-cron-settings", "--enabled=false");
+  await reconcileWpCron(options());
+  expect(jobs(1).map((job) => job.command)).toEqual(["/home/shop/backup.sh"]);
 });
 
 test("turning off removes only what WordPress Tools added, and the state empties", async () => {

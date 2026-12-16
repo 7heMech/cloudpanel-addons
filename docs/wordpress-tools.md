@@ -169,14 +169,19 @@ Each WordPress site gets a job in its **Cron Jobs** tab in CloudPanel, running
 `wp cron event run --due-now` as the site's user, and `DISABLE_WP_CRON` in its
 `wp-config.php`, so visits stop starting them. The switch applies at once;
 after that, sites are checked every 15 minutes, so a new site gets the job
-within 15 minutes. You can change the job's schedule in CloudPanel. A job
-deleted there comes back while the switch is on. A site with a job of its own
-that runs `wp-cron.php` or `wp cron event run` keeps it and gets none of
-ours; editing our job's command into such a job makes it yours. Any other
-command, such as a script of your own, is not recognized, and the site gets
-our job beside it. Multisite networks are left alone.
+within 15 minutes. You can change the job's schedule in CloudPanel, unless the
+site's domain or path contains `clp`, `root`, `ubuntu` or `www-data`, which
+CloudPanel refuses to save in a command. A job deleted there comes back while
+the switch is on. A site with a job of its own that runs `wp-cron.php` or
+`wp cron event run` for that site's folder or domain keeps it, and gets
+`DISABLE_WP_CRON` but no job of ours; editing our job's command into such a
+job makes it yours. Any other command, such as a script of your own, is not
+recognized, and the site gets our job beside it. Multisite networks are left
+alone.
 
-Turning it off removes the jobs WordPress Tools added, and `DISABLE_WP_CRON`
-where it set it. Disabling WordPress Tools leaves both, and they keep
-working; turn the switch off first to remove them. WP-CLI and the site's PHP
+Turning it off removes the jobs WordPress Tools added and, on those sites,
+`DISABLE_WP_CRON`, or nothing would run their scheduled tasks. A site with a
+job of its own loses the constant only if WordPress Tools set it. Disabling
+WordPress Tools leaves both, and they keep working; turn the switch off first
+to remove them. WP-CLI and the site's PHP
 command must be installed, as for CLP Varnish Cache.

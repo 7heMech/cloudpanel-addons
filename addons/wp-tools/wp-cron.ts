@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
@@ -92,8 +92,17 @@ const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
 function isOurs(command: string, site: WpCronSite): boolean {
   return OURS.exec(command)?.[1] === `--path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
 }
-// Anything else that already runs the site's WP-Cron.
+// Anything else that already runs this site's WP-Cron: it names the site's root or domain.
 const OWN = /wp-cron\.php|\bcron event run\b/;
+
+function isOwnJob(command: string, site: WpCronSite): boolean {
+  return OWN.test(command) && !isOurs(command, site)
+    && [`htdocs/${basename(site.root)}`, site.domain].some((name) => new RegExp(`(?<![\\w.-])${escapeRegExp(name)}(?![\\w.-])`).test(command));
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 const SAFE_PATH = /^\/[A-Za-z0-9._/-]+$/;
 
 export function wpCronCommand(site: WpCronSite, wpCli: string): string {
@@ -120,7 +129,7 @@ interface CronRow {
 
 function cronRows(db: Database, siteId: number): CronRow[] {
   return db.query<CronRow, [number]>(
-    "SELECT id, minute, hour, day, month, weekday, command FROM cron_job WHERE site_id = ? ORDER BY id;",
+    "SELECT id, minute, hour, day, month, weekday, command FROM cron_job WHERE site_id = ? ORDER BY created_at DESC, id DESC;",
   ).all(siteId);
 }
 
@@ -211,9 +220,11 @@ function ensureJob(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord): 
 }
 
 function applyJob(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord, db: Database, rows: CronRow[]): boolean {
-  const ours = record.job === null ? undefined : rows.find((row) => row.id === record.job && isOurs(row.command, site));
-  if (!ours) record.job = null;
-  if (rows.some((row) => row !== ours && OWN.test(row.command))) {
+  // The recorded row, or one whose id was lost to an interrupted pass.
+  const ours = rows.find((row) => row.id === record.job && isOurs(row.command, site)) ?? rows.find((row) => isOurs(row.command, site));
+  record.job = ours?.id ?? null;
+  for (const extra of rows.filter((row) => row !== ours && isOurs(row.command, site))) db.query("DELETE FROM cron_job WHERE id = ?;").run(extra.id);
+  if (rows.some((row) => isOwnJob(row.command, site))) {
     if (ours) db.query("DELETE FROM cron_job WHERE id = ?;").run(ours.id);
     record.job = null;
     record.status = "own-job";
@@ -284,8 +295,10 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
       if (Date.now() > deadline - 1_000) { result.pending++; continue; }
       const site = sites.get(domain);
       try {
-        // WordPress starts its cron on visits again before the job goes.
-        if (record.constant) {
+        // WordPress starts its cron on visits again before the job goes. A
+        // site that loses our job loses the constant too, whoever set it, or
+        // nothing would run its cron: a Stager clone copies it, for one.
+        if (record.constant || record.job !== null) {
           if (!site) throw new Error("the site's account cannot be resolved, so DISABLE_WP_CRON stays");
           if (site.wordpress) await removeConstant(run, site, options, deadline);
           record.constant = false;
