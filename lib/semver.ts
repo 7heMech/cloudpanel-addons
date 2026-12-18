@@ -1,5 +1,3 @@
-// Semver comparison, pre-release detection, and release selection shared by
-// catalog notices, update checks, and release tooling.
 function precedence(value: string): { core: number[]; pre: string[] } {
   const version = value.replace(/^v/, "").split("+")[0] ?? "";
   const hyphen = version.indexOf("-");

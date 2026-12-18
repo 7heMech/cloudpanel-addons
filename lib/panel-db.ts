@@ -1,5 +1,3 @@
-// Root-side read/write helpers for CloudPanel's SQLite database
-// (/home/clp/htdocs/app/data/db.sq3).
 import { errorMessage } from "./errors";
 import { Database } from "bun:sqlite";
 import { failAction } from "./action";

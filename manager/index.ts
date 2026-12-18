@@ -1,5 +1,3 @@
-// Unprivileged manager HTTP API routes (/addons/api/*) for setup, step-up 2FA,
-// shared Cloudflare connections, delegated access, addon toggles, updates, and jobs.
 import { guardMutation, jsonResponse, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
 import { callGatewayAction, streamGatewayAction, type ActionResult } from "../lib/gateway-client";
 import { panelSessionId } from "../lib/sso-auth";

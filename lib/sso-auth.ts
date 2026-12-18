@@ -1,5 +1,4 @@
-// CloudPanel PHP session parsing, expiry checks, and manager SSO/admin request
-// gating (shared between the unprivileged manager and the root auth gateway).
+// Shared between manager and root gateway: CloudPanel session parsing and SSO/admin gating.
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "node:constants";
 import { dirname } from "node:path";

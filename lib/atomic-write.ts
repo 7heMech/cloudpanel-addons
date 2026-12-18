@@ -1,5 +1,3 @@
-// Atomic file replacement via exclusive temporary files and rename, used by
-// root-side CLI commands and addon actions.
 import { randomBytes } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";

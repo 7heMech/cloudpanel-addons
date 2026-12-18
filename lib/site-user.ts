@@ -1,5 +1,3 @@
-// Root-side helpers for generating CloudPanel-style site Unix usernames and
-// database names, and checking whether an account is already taken.
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { parse as parseDomain } from "tldts";

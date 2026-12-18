@@ -1,5 +1,3 @@
-// Addon URL mount-path helpers (/addons/<name>) shared by the manager router,
-// addon views, and CloudPanel template injection.
 export const ADDONS_BASE_PATH = "/addons";
 
 export function mountPath(addon: string): string {

@@ -1,5 +1,3 @@
-// Unprivileged manager helper that requests live sanitized CloudPanel sites
-// and allocated ports from the root gateway and selects free reserved ports.
 import { callGatewayPanelInfo, type GatewayClientOptions } from "./gateway-client";
 import {
   type SanitizedSite,

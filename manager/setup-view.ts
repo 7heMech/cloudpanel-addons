@@ -1,5 +1,3 @@
-// Unprivileged server-rendered HTML for /addons/setup (goal paths, inline step
-// actions, Action needed banner, and cross-addon workflow guides).
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
 import { orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";

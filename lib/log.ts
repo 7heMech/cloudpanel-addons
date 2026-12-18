@@ -1,5 +1,3 @@
-// Stream-aware CLI logging, fatal errors, and root-privilege checks used by
-// CLI commands and reconcilers.
 export function paint(code: string, text: string, stream: NodeJS.WriteStream = process.stdout): string {
   return stream.isTTY && stream.hasColors(16) ? `\x1b[${code}m${text}\x1b[0m` : text;
 }

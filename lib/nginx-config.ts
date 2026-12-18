@@ -1,5 +1,3 @@
-// Tokenizer and block parser for Nginx server blocks and CloudPanel vhost
-// templates, used by root-side reconcilers and actions.
 interface NginxDirective {
   words: string[];
   start: number;

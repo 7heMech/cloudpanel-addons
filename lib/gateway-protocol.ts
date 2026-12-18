@@ -1,5 +1,4 @@
-// Shared wire protocol and allowlist (ADDON_VERBS) between the unprivileged
-// manager (lib/gateway-client.ts) and the root gateway (cli/auth-action.ts).
+// Verb allowlist and wire types shared by the manager and the root gateway.
 import { DNS_VERBS } from "../addons/dns/verbs";
 import { FIREWALL_VERBS } from "../addons/firewall/verbs";
 import { GIT_VERBS } from "../addons/git/verbs";

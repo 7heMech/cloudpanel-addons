@@ -1,5 +1,4 @@
-// Root-side transactional Nginx vhost and CloudPanel SQLite updates with
-// file-trust checks, nginx -t validation, reload, and automatic rollback.
+// Root-side vhost edits as one transaction: nginx -t, reload, roll back on failure.
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";

@@ -1,6 +1,3 @@
-// Compiled-in addon registry shared by CLI, manager, and tests: declares addon
-// order, derives config/state paths, checks enablement and arch support, and
-// evaluates New/Changed notices.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { TEMPLATES_DIR, addonConfigFile, addonStateDir } from "../lib/paths";

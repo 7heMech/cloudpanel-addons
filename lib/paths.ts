@@ -1,5 +1,3 @@
-// Canonical filesystem paths, systemd unit names, and CloudPanel Nginx layout
-// detection shared by CLI, manager, and addons.
 import { existsSync } from "node:fs";
 
 export const PANEL_IDENTITY_PATH = "/etc/clp-addons/panel-identity.conf";

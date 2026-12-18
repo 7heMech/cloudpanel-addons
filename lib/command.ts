@@ -1,5 +1,3 @@
-// Synchronous child-process runners using argv arrays (no shell interpolation),
-// used by root-side CLI commands and addon actions.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { ActionCommandFailure, failAction } from "./action";
 import { errorMessage } from "./errors";
