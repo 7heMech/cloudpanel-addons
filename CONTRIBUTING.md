@@ -13,6 +13,7 @@ bun run test                      # one file: bun run test ./tests/<file>
 bun run preview:ui                # every page, sample data, http://127.0.0.1:4100/addons/
 bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; quote ?dark or ?setup where supported
 bun run build
+bun run smoke:binary              # trim blockers, binary size, and FFI/Intl probe
 ```
 
 ## Layout
@@ -39,13 +40,13 @@ The web manager runs as the unprivileged `clp-addons` account and validates Clou
 - `app/`: manager routes and views, with `views.css` and `views.client.js` beside them
 - `inject/`, `setup.ts`: optional CloudPanel template snippets and Setup checks
 
-To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts` and `ADDON_VERBS`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
+To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts`, `ADDON_VERBS`, and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
 
 If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review the snapshot diff.
 
 ## Before opening a PR
 
-- `bun run typecheck`, `bun run test`, and `bun run build` pass (`bun run lint:install` if `install.sh` changed)
+- `bun run typecheck`, `bun run test`, `bun run build`, and `bun run smoke:binary` pass (`bun run lint:install` if `install.sh` changed)
 - UI changes: inspect unconfigured, mid-setup, narrow, and dark views
 - Docs and `clp-addons help` updated in the same change
 - Follow the security, layout, and `changed` notice rules in [AGENTS.md](AGENTS.md)
