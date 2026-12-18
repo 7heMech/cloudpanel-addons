@@ -8,7 +8,7 @@ import { syncHetzner } from "./hetzner";
 import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
-import { keepPanelGateNginx, panelGateOffLocally, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { keepPanelGateNginx, repairPanelGate, runFirewallCommand, withdrawPanelGate } from "./panel-gate";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
@@ -16,7 +16,7 @@ import { CLI_BIN } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
 import type { AddonDefinition } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
-import { fatal, log } from "../../lib/log";
+import { log } from "../../lib/log";
 
 async function protectNewSites(options?: Record<string, unknown>): Promise<string | null> {
   const paths = { ...DEFAULT_CLOUDFLARE_ACTION_PATHS, ...(options?.paths as Partial<CloudflareActionPaths> | undefined) };
@@ -137,10 +137,7 @@ export const FIREWALL_ADDON: AddonDefinition = {
     firewall: {
       usage: "firewall panel-gate off",
       root: true,
-      run: async (argv) => {
-        if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
-        log.plain(await panelGateOffLocally());
-      },
+      run: runFirewallCommand,
     },
   },
   // CloudPanel's next change on its Firewall page rebuilds ufw without these rules anyway.

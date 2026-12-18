@@ -17,6 +17,7 @@ test("a snapshot's stamp is the local time date(1) would print", () => {
 
 test("a domain's dots match only dots", () => {
   expect(replaceHostname("x a.example.com y", "a.example.com", "B")).toBe("x B y");
+  expect(replaceHostname("a.example.com a.example.com", "a.example.com", "B")).toBe("B B");
   expect(replaceHostname("x aXexampleYcom y", "a.example.com", "B")).toBe("x aXexampleYcom y");
   expect(replaceHostname("x sub.a.example.com y", "a.example.com", "B")).toBe("x sub.a.example.com y");
 

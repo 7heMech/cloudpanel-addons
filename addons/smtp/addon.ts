@@ -17,7 +17,7 @@ export const SMTP_ADDON: AddonDefinition = {
   handler: handle,
   action: runSmtpAction,
   // Postfix's sendmail for every site user, holding each to its own domains.
-  commands: { "smtp-submit": { run: (argv) => runSmtpSubmit(argv) } },
+  commands: { "smtp-submit": { run: runSmtpSubmit } },
   deactivate: deactivateSmtp,
   activate: activateSmtp,
   newSites: {

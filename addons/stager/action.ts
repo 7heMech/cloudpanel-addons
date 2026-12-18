@@ -1415,33 +1415,22 @@ export function rewriteWpConfig(content: string, target: string, db: { name: str
 
 const DOTENV_KEYS = ["DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as const;
 
-/** A `.env` line setting each DB key, with or without `export` in front. */
-const DOTENV_PATTERNS: Record<(typeof DOTENV_KEYS)[number], { test: RegExp; replace: RegExp }> = {
-  DB_DATABASE: {
-    test: /^([ \t]*(?:export[ \t]+)?)DB_DATABASE[ \t]*=.*$/m,
-    replace: /^([ \t]*(?:export[ \t]+)?)DB_DATABASE[ \t]*=.*$/gm,
-  },
-  DB_USERNAME: {
-    test: /^([ \t]*(?:export[ \t]+)?)DB_USERNAME[ \t]*=.*$/m,
-    replace: /^([ \t]*(?:export[ \t]+)?)DB_USERNAME[ \t]*=.*$/gm,
-  },
-  DB_PASSWORD: {
-    test: /^([ \t]*(?:export[ \t]+)?)DB_PASSWORD[ \t]*=.*$/m,
-    replace: /^([ \t]*(?:export[ \t]+)?)DB_PASSWORD[ \t]*=.*$/gm,
-  },
-};
+/** A `.env` line setting `key`, with or without `export` in front. */
+function dotenvLine(key: (typeof DOTENV_KEYS)[number]): RegExp {
+  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=.*$`, "gm");
+}
 
 /** Why a `.env` cannot be pointed at the clone's database by its three DB_ keys, if it cannot. */
 export function dotenvProblem(content: string): string | null {
   if (/^\s*(?:export\s+)?(?:DATABASE_URL|DB_URL)\s*=/m.test(content)) return "the .env sets a database URL, which this clone cannot rewrite";
-  const missing = DOTENV_KEYS.filter((key) => !DOTENV_PATTERNS[key].test.test(content));
+  const missing = DOTENV_KEYS.filter((key) => !dotenvLine(key).test(content));
   return missing.length ? `the .env does not set ${missing.join(", ")}` : null;
 }
 
 /** Sets the three DB_ keys, keeping any `export` in front of each. */
 export function rewriteDotenvContent(content: string, db: { name: string; user: string; pass: string }): string {
   const values: Record<(typeof DOTENV_KEYS)[number], string> = { DB_DATABASE: db.name, DB_USERNAME: db.user, DB_PASSWORD: db.pass };
-  return DOTENV_KEYS.reduce((text, key) => text.replace(DOTENV_PATTERNS[key].replace, (_line, prefix: string) => `${prefix}${key}=${values[key]}`), content);
+  return DOTENV_KEYS.reduce((text, key) => text.replace(dotenvLine(key), (_line, prefix: string) => `${prefix}${key}=${values[key]}`), content);
 }
 
 function rewriteDotenv(file: string, ctx: RunContext): void {

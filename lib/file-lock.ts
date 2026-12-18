@@ -6,6 +6,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "./action";
+import { errorMessage } from "./errors";
 
 type FlockLib = ReturnType<typeof loadFlockLib>;
 
@@ -17,6 +18,7 @@ function loadFlockLib() {
 
 let libcLoaded = false;
 let libcCache: FlockLib | null = null;
+let libcError: string | null = null;
 
 function flockLib(): FlockLib | null {
   if (!libcLoaded) {
@@ -24,12 +26,21 @@ function flockLib(): FlockLib | null {
     if (process.platform === "linux") {
       try {
         libcCache = loadFlockLib();
-      } catch {
+      } catch (error) {
         libcCache = null;
+        libcError = errorMessage(error);
       }
+    } else {
+      libcError = `unsupported platform ${process.platform}`;
     }
   }
   return libcCache;
+}
+
+function requireFlockLib(): FlockLib {
+  const libc = flockLib();
+  if (!libc) failAction(`flock is unavailable (${libcError ?? "unknown error"}); refusing to run a privileged action`);
+  return libc;
 }
 
 const LOCK_EX = 2;
@@ -118,8 +129,7 @@ export async function acquireFileLock(
   onTimeout: LockTimeoutMessage,
   options: FileLockOptions = {},
 ): Promise<FileLockHandle> {
-  const libc = flockLib();
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const libc = requireFlockLib();
   const fd = openLockFile(path);
   const state = { locked: false };
   let handedOff = false;
@@ -148,8 +158,7 @@ export function acquireFileLockSync(
   onTimeout: LockTimeoutMessage,
   options: FileLockOptions = {},
 ): FileLockHandle {
-  const libc = flockLib();
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const libc = requireFlockLib();
   const fd = openLockFile(path);
   const state = { locked: false };
   let handedOff = false;
@@ -177,8 +186,7 @@ export function tryAcquireFileLockSync(
   path: string,
   options: FileLockOptions = {},
 ): FileLockHandle | null {
-  const libc = flockLib();
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const libc = requireFlockLib();
   const fd = openLockFile(path);
   const state = { locked: false };
   let handedOff = false;

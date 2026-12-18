@@ -187,7 +187,6 @@ export function serveOptions(unix: string) {
     development: false,
     // Bun's 10-second default drops a request whose gateway call takes
     // longer; Nginx and each call's own deadline bound the wait instead.
-    // idleTimeout is typed natively on UnixServeOptions in Bun 1.5+.
     idleTimeout: 0,
     error(error: Error) {
       console.error("[clp-addons] request failed:", error);

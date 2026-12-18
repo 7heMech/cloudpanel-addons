@@ -2,6 +2,7 @@
 import { addonConfigFile, addonStateDir, LOCK_DIR } from "../../lib/paths";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { errorMessage } from "../../lib/errors";
+import { fatal } from "../../lib/log";
 import { failAction } from "../../lib/action";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -129,4 +130,9 @@ export function resourceLimitsMemory(kind: "mysql" | "redis", options: ResourceM
   // A disable may have removed its files while the hook was running.
   if (!existsSync(paths.enabledConfig)) withdrawResourceMemory(options);
   return changed;
+}
+
+export function runSyncMemoryCommand(argv: string[]): void {
+  if (argv.length !== 1 || (argv[0] !== "mysql" && argv[0] !== "redis")) fatal("sync-memory takes mysql or redis");
+  resourceLimitsMemory(argv[0]);
 }

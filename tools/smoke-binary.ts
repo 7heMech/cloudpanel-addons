@@ -5,45 +5,72 @@ import { CLI_ADDON_NAMES } from "../cli/addon-dispatch";
 import { CLI_ARTIFACT } from "../lib/paths";
 import { DEV_VERSION } from "../lib/version";
 import { minifyAssetsPlugin } from "./browser-assets";
-import { hostCompileTarget, noopDebugPlugin } from "./build";
+import { hostCompileTarget, noopDebugPlugin, TRIM_OPTIONS } from "./build";
 
 const MAX_BINARY_BYTES = 64 * 1024 * 1024;
+const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
+// Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
+// shared subsystems (e.g. fetch tagging s3), even though the feature is unused.
+const ALLOWED_REMOVED_FALSE_POSITIVES = new Set(["s3@cli/release.ts"]);
+const REPO_PREFIXES = ["addons/", "cli/", "lib/", "manager/"];
+
+class SmokeError extends Error {}
 
 function fail(message: string): never {
-  console.error(`[smoke:binary] FAIL: ${message}`);
-  process.exit(1);
+  throw new SmokeError(message);
 }
 
-async function checkTrimBlockers(workDir: string): Promise<void> {
+/**
+ * Verifies the compiled module graph has only the expected `bun:ffi.dlopen`
+ * trim blocker and that no repo file uses a feature listed in `TRIM_OPTIONS.remove`.
+ */
+async function checkTrimGate(workDir: string): Promise<void> {
+  const version = process.env.VERSION;
+  const define: Record<string, string> = version
+    ? { "process.env.CLP_ADDONS_VERSION": JSON.stringify(version) }
+    : {};
   const result = await Bun.build({
     entrypoints: ["cli/index.ts"],
     compile: {
       target: hostCompileTarget(),
-      outfile: join(workDir, "trim-check.aot"),
+      outfile: join(workDir, "trim-check"),
       aot: true,
       runtime: false,
+      functionSource: false,
+      autoloadDotenv: false,
       explain: "trim",
-      disallowCodeGenerationFromStrings: "strict",
     },
-    minify: true,
-    format: "esm",
+    define,
     plugins: [await minifyAssetsPlugin(), noopDebugPlugin()],
     throw: true,
   });
 
-  const trimLogs = result.logs.map((entry) => String(entry.message)).filter((msg) => msg.includes("trim:"));
-  if (trimLogs.length === 0) {
-    fail("AOT explain=trim produced no trim diagnostics");
+  const messages = result.logs.map((entry) => entry.message);
+  const blocked = messages.filter((line) => line.includes("blocked by"));
+  const unexpected = blocked.filter((line) => !line.includes(ALLOWED_TRIM_BLOCKER));
+  if (blocked.length !== 1 || unexpected.length > 0) {
+    fail(
+      `unexpected trim blockers (expected 1 '${ALLOWED_TRIM_BLOCKER}', got ${blocked.length}):\n` +
+      blocked.map((line) => `  - ${line}`).join("\n"),
+    );
   }
 
-  const blocked = trimLogs.filter((msg) => msg.includes("blocked by"));
-  const unexpected = blocked.filter(
-    (msg) => !(msg.includes("blocked by native-code:") && msg.includes("(bun:ffi.dlopen)")),
-  );
-  if (unexpected.length > 0) {
-    fail(`unexpected trim blockers:\n${unexpected.map((line) => `  - ${line}`).join("\n")}`);
+  const removed = new Set<string>(TRIM_OPTIONS.remove ?? []);
+  const usedRemoved: string[] = [];
+  for (const line of messages) {
+    const match = /\(([a-z0-9-]+)\): used .+ at ([^:\s]+):\d+:\d+/.exec(line);
+    if (!match) continue;
+    const [, feature, file] = match;
+    if (!feature || !file || !removed.has(feature)) continue;
+    if (!REPO_PREFIXES.some((prefix) => file.startsWith(prefix))) continue;
+    if (!ALLOWED_REMOVED_FALSE_POSITIVES.has(`${feature}@${file}`)) {
+      usedRemoved.push(`${feature} at ${file} (${line})`);
+    }
   }
-  console.log(`[smoke:binary] trim gate ok (${blocked.length} allowed blocker: bun:ffi.dlopen)`);
+  if (usedRemoved.length > 0) {
+    fail(`repo code uses feature(s) stripped by TRIM_OPTIONS.remove:\n${usedRemoved.map((line) => `  - ${line}`).join("\n")}`);
+  }
+  console.log(`[smoke:binary] trim gate ok (1 allowed blocker: ${ALLOWED_TRIM_BLOCKER}, 0 removed-feature uses)`);
 }
 
 function checkBinarySize(binaryPath: string): void {
@@ -98,20 +125,79 @@ function assertRun(
   }
 }
 
+/**
+ * Compiles and runs a small probe with the exact `TRIM_OPTIONS` to verify
+ * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, default-locale `Intl`,
+ * and disabled `.env` autoload) actually work in the trimmed AOT runtime.
+ */
+async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>): Promise<void> {
+  const probeSrc = join(workDir, "probe.ts");
+  const probeBin = join(workDir, "probe");
+  const lockFile = join(workDir, "probe.lock");
+  writeFileSync(
+    probeSrc,
+    `import { dlopen, FFIType } from "bun:ffi";
+import { closeSync, openSync } from "node:fs";
+
+if (process.env.CLP_ADDONS_SMOKE_POISON !== undefined) {
+  throw new Error("dotenv poisoned process.env");
+}
+const libc = dlopen("libc.so.6", {
+  flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  getsockopt: { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.pointer, FFIType.pointer], returns: FFIType.i32 },
+});
+if (typeof libc.symbols.getsockopt !== "function") throw new Error("getsockopt symbol missing");
+const fd = openSync(${JSON.stringify(lockFile)}, "w");
+try {
+  if (libc.symbols.flock(fd, 2 | 4) !== 0) throw new Error("flock LOCK_EX failed");
+  if (libc.symbols.flock(fd, 8) !== 0) throw new Error("flock LOCK_UN failed");
+} finally {
+  closeSync(fd);
+}
+const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+if (tz !== "Europe/Berlin") throw new Error("unexpected timezone: " + tz);
+if ("b".localeCompare("a") <= 0) throw new Error("localeCompare failed");
+console.log("PROBE_OK");
+`,
+  );
+
+  await Bun.build({
+    entrypoints: [probeSrc],
+    compile: {
+      target: hostCompileTarget(),
+      outfile: probeBin,
+      aot: true,
+      functionSource: false,
+      autoloadDotenv: false,
+      trim: TRIM_OPTIONS,
+    },
+    throw: true,
+  });
+
+  assertRun("trimmed runtime probe", runBinary(probeBin, [], { cwd: workDir, env }), 0, (stdout) => {
+    return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
+  });
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, Intl de_DE fallback, dotenv isolated)");
+}
+
 async function main(): Promise<void> {
   const binaryPath = resolve("dist", CLI_ARTIFACT);
   const expectedVersion = process.env.VERSION || DEV_VERSION;
   const workDir = mkdtempSync(join(tmpdir(), "clp-addons-smoke-"));
 
   try {
-    await checkTrimBlockers(workDir);
+    await checkTrimGate(workDir);
     checkBinarySize(binaryPath);
 
-    // Hostile working directory: disabled autoloadDotenv / autoloadBunfig must
-    // ignore both files rather than poisoning env or trying to preload them.
+    // Hostile working directory: disabled dotenv/bunfig autoload must ignore
+    // both files. CLP_ADDONS_NGINX_VHOST is read by `overview` even in release
+    // builds where VERSION is stamped via define; CLP_ADDONS_VERSION catches
+    // dev builds; CLP_ADDONS_SMOKE_POISON is checked by the trimmed probe.
+    const poisonVhost = join(workDir, "poison.conf");
+    writeFileSync(poisonVhost, "server { listen 8443 ssl; server_name dotenv-poison.example; }\n");
     writeFileSync(
       join(workDir, ".env"),
-      "CLP_ADDONS_TEST_POISON=1\nNODE_ENV=development\nPATH=/nonexistent\n",
+      `CLP_ADDONS_VERSION=dotenv-poison\nCLP_ADDONS_NGINX_VHOST=${poisonVhost}\nCLP_ADDONS_SMOKE_POISON=1\n`,
     );
     writeFileSync(
       join(workDir, "bunfig.toml"),
@@ -140,9 +226,13 @@ async function main(): Promise<void> {
     });
 
     assertRun("overview", runBinary(binaryPath, ["overview"], { cwd: workDir, env: baseEnv }), 0, (stdout) => {
-      return stdout.includes("CloudPanel Addons v") && stdout.includes("Dashboard:")
-        ? null
-        : "missing expected overview lines";
+      if (!stdout.includes("CloudPanel Addons v") || !stdout.includes("Dashboard:")) {
+        return "missing expected overview lines";
+      }
+      if (stdout.includes("dotenv-poison.example")) {
+        return "hostile .env leaked CLP_ADDONS_NGINX_VHOST into overview";
+      }
+      return null;
     });
 
     assertRun("lock", runBinary(binaryPath, ["lock"], { cwd: workDir, env: baseEnv }), 0, (stdout) => {
@@ -157,16 +247,14 @@ async function main(): Promise<void> {
       return stderr.includes("unknown command") ? null : "missing 'unknown command' on stderr";
     });
 
-    const bunBeBun = runBinary(binaryPath, ["-e", "1"], {
-      cwd: workDir,
-      env: { ...baseEnv, BUN_BE_BUN: "1" },
-    });
-    if (bunBeBun.exitCode !== 70) {
-      fail(
-        `BUN_BE_BUN=1 -e 1: expected exit code 70 (stripped CLI), got ${bunBeBun.exitCode}\n` +
-        `stdout: ${bunBeBun.stdout}\nstderr: ${bunBeBun.stderr}`,
-      );
-    }
+    assertRun(
+      "BUN_BE_BUN=1 -e 1",
+      runBinary(binaryPath, ["-e", "console.log(12345)"], { cwd: workDir, env: { ...baseEnv, BUN_BE_BUN: "1" } }),
+      70,
+      (stdout) => stdout.includes("12345") ? "BUN_BE_BUN executed JavaScript" : null,
+    );
+
+    await checkTrimmedRuntimeProbe(workDir, baseEnv);
 
     console.log("[smoke:binary] runtime smoke checks ok (hostile .env/bunfig, de_DE locale, BUN_BE_BUN stripped)");
   } finally {
@@ -174,4 +262,13 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
+try {
+  await main();
+} catch (error) {
+  if (error instanceof SmokeError) {
+    console.error(`[smoke:binary] FAIL: ${error.message}`);
+    process.exitCode = 1;
+  } else {
+    throw error;
+  }
+}

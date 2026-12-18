@@ -1,19 +1,19 @@
 /**
- * Static lazy dispatch tables for `cli/index.ts`.
+ * Lazy dispatch tables for `cli/index.ts`.
  *
- * Every `import(...)` uses a literal path so Bun's `--trim` never sees a
- * dynamic import, and one-shot commands (`--version`, `help`, `lock`,
- * `action <addon>`, hooks) avoid evaluating `addons/catalog.ts`, `tldts`,
- * `@sigstore/*`, `manager/server.ts`, or unrelated addons on startup.
- *
- * `tests/test-addon-catalog.test.ts` checks these tables against `ADDONS`.
+ * Loading only the command or addon action being invoked cuts startup latency
+ * and RSS on one-shot CLI calls (`--version`, `help`, `lock`, `action <addon>`).
+ * Every `import(...)` uses a static string literal so Bun bundles each module
+ * without blocking `--trim`. `tests/test-addon-catalog.test.ts` verifies that
+ * every loader, flag, and usage string matches `addons/catalog.ts`.
  */
 import { existsSync } from "node:fs";
-import { fatal, log, requireRoot } from "../lib/log";
+import type { AddonDefinition } from "../lib/addon-definition";
+import { fatal, requireRoot } from "../lib/log";
 import { addonConfigFile } from "../lib/paths";
 
-/** Addon names in catalog order; tested against `ADDON_NAMES` in `addons/catalog.ts`. */
-export const CLI_ADDON_NAMES: readonly string[] = [
+/** Addon names in catalog order; verified against `ADDON_NAMES` in `addons/catalog.ts`. */
+export const CLI_ADDON_NAMES = [
   "system-tweaks",
   "firewall",
   "redirects",
@@ -28,30 +28,90 @@ export const CLI_ADDON_NAMES: readonly string[] = [
   "git",
   "instatic",
   "terminal",
-];
+] as const;
 
-/** Operator command usage lines in catalog order; tested against `ADDONS`. */
-export const CLI_ADDON_USAGE: readonly string[] = [
-  "firewall panel-gate off",
-  "maintenance <domain> [on|off|status]",
-  "terminal root [allow|deny <user>]",
-];
+export type CliAddonName = (typeof CLI_ADDON_NAMES)[number];
+type AddonAction = NonNullable<AddonDefinition["action"]>;
+type AddonCommandRun = NonNullable<AddonDefinition["commands"]>[string]["run"];
 
-/** Addons that handle `clp-addons action <addon>`; tested against `ADDONS`. */
-export const CLI_ACTION_ADDONS = CLI_ADDON_NAMES;
+export const CLI_ACTION_LOADERS: Record<CliAddonName, () => Promise<AddonAction>> = {
+  "system-tweaks": () => import("../addons/system-tweaks/action").then((m) => m.runSystemTweaksAction),
+  firewall: () => import("../addons/firewall/action").then((m) => m.runFirewallAction),
+  redirects: () => import("../addons/redirects/action").then((m) => m.runRedirectsAction),
+  dns: () => import("../addons/dns/action").then((m) => m.runDnsAction),
+  "security-keys": () => import("../addons/security-keys/action").then((m) => m.runSecurityKeysAction),
+  "panel-tweaks": () => import("../addons/panel-tweaks/action").then((m) => m.runPanelTweaksAction),
+  "resource-limits": () => import("../addons/resource-limits/action").then((m) => m.runResourceLimitsAction),
+  smtp: () => import("../addons/smtp/action").then((m) => m.runSmtpAction),
+  "wp-tools": () => import("../addons/wp-tools/action").then((m) => m.runWpToolsAction),
+  stager: () => import("../addons/stager/action").then((m) => m.runStagerAction),
+  maintenance: () => import("../addons/maintenance/action").then((m) => m.runMaintenanceAction),
+  git: () => import("../addons/git/action").then((m) => m.runGitAction),
+  instatic: () => import("../addons/instatic/action").then((m) => m.runInstaticAction),
+  terminal: () => import("../addons/terminal/action").then((m) => m.runTerminalAction),
+};
 
-/** Top-level commands owned by addons; tested against `ADDONS`. */
-export const CLI_ADDON_COMMANDS: readonly string[] = [
-  "firewall",
-  "instatic-mail",
-  "maintenance",
-  "smtp-submit",
-  "sync-memory",
-  "sync-php-pools",
-  "sync-varnish",
-  "terminal",
-  "terminal-pty",
-];
+export interface CliCommandSpec {
+  addon: CliAddonName;
+  usage?: string;
+  root?: boolean;
+  enabledOnly?: boolean;
+  load: () => Promise<AddonCommandRun>;
+}
+
+/** Addon-owned top-level commands in catalog order; verified against `ADDONS`. */
+export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
+  "sync-varnish": {
+    addon: "system-tweaks",
+    root: true,
+    load: () => import("../addons/system-tweaks/varnish-backend").then((m) => m.runSyncVarnishCommand),
+  },
+  "sync-php-pools": {
+    addon: "system-tweaks",
+    root: true,
+    load: () => import("../addons/system-tweaks/action").then((m) => m.runSyncPhpPoolsCommand),
+  },
+  firewall: {
+    addon: "firewall",
+    usage: "firewall panel-gate off",
+    root: true,
+    load: () => import("../addons/firewall/panel-gate").then((m) => m.runFirewallCommand),
+  },
+  "sync-memory": {
+    addon: "resource-limits",
+    root: true,
+    load: () => import("../addons/resource-limits/memory-settings").then((m) => m.runSyncMemoryCommand),
+  },
+  "smtp-submit": {
+    addon: "smtp",
+    load: () => import("../addons/smtp/submit").then((m) => m.runSmtpSubmit),
+  },
+  maintenance: {
+    addon: "maintenance",
+    usage: "maintenance <domain> [on|off|status]",
+    root: true,
+    enabledOnly: true,
+    load: () => import("../addons/maintenance/cli").then((m) => m.cmdMaintenance),
+  },
+  "instatic-mail": {
+    addon: "instatic",
+    root: true,
+    enabledOnly: true,
+    load: () => import("../addons/instatic/mail").then((m) => m.runInstaticMail),
+  },
+  terminal: {
+    addon: "terminal",
+    usage: "terminal root [allow|deny <user>]",
+    load: () => import("../addons/terminal/root-access").then((m) => m.runTerminalRootCommand),
+  },
+  "terminal-pty": {
+    addon: "terminal",
+    load: () => import("../addons/terminal/pty").then((m) => m.runTerminalPty),
+  },
+};
+
+export const CLI_ADDON_USAGE: readonly string[] = Object.values(CLI_COMMAND_SPECS)
+  .flatMap((spec) => spec.usage ? [spec.usage] : []);
 
 export function enabledAddonNamesFast(): string[] {
   return CLI_ADDON_NAMES.filter((name) => existsSync(addonConfigFile(name)));
@@ -62,112 +122,20 @@ function requireAddonEnabled(name: string): void {
 }
 
 export async function dispatchAddonAction(addon: string | undefined, rest: string[]): Promise<number> {
-  switch (addon) {
-    case "dns":
-      requireAddonEnabled(addon);
-      return (await import("../addons/dns/action")).runDnsAction(rest);
-    case "firewall":
-      requireAddonEnabled(addon);
-      return (await import("../addons/firewall/action")).runFirewallAction(rest);
-    case "git":
-      requireAddonEnabled(addon);
-      return (await import("../addons/git/action")).runGitAction(rest);
-    case "instatic":
-      requireAddonEnabled(addon);
-      return (await import("../addons/instatic/action")).runInstaticAction(rest);
-    case "maintenance":
-      requireAddonEnabled(addon);
-      return (await import("../addons/maintenance/action")).runMaintenanceAction(rest);
-    case "panel-tweaks":
-      requireAddonEnabled(addon);
-      return (await import("../addons/panel-tweaks/action")).runPanelTweaksAction(rest);
-    case "redirects":
-      requireAddonEnabled(addon);
-      return (await import("../addons/redirects/action")).runRedirectsAction(rest);
-    case "resource-limits":
-      requireAddonEnabled(addon);
-      return (await import("../addons/resource-limits/action")).runResourceLimitsAction(rest);
-    case "security-keys":
-      requireAddonEnabled(addon);
-      return (await import("../addons/security-keys/action")).runSecurityKeysAction(rest);
-    case "smtp":
-      requireAddonEnabled(addon);
-      return (await import("../addons/smtp/action")).runSmtpAction(rest);
-    case "stager":
-      requireAddonEnabled(addon);
-      return (await import("../addons/stager/action")).runStagerAction(rest);
-    case "system-tweaks":
-      requireAddonEnabled(addon);
-      return (await import("../addons/system-tweaks/action")).runSystemTweaksAction(rest);
-    case "terminal":
-      requireAddonEnabled(addon);
-      return (await import("../addons/terminal/action")).runTerminalAction(rest);
-    case "wp-tools":
-      requireAddonEnabled(addon);
-      return (await import("../addons/wp-tools/action")).runWpToolsAction(rest);
-    default:
-      fatal(`unknown action addon '${addon ?? ""}'`);
+  if (!addon || !Object.hasOwn(CLI_ACTION_LOADERS, addon)) {
+    fatal(`unknown action addon '${addon ?? ""}'`);
   }
+  requireAddonEnabled(addon);
+  const run = await CLI_ACTION_LOADERS[addon as CliAddonName]();
+  return run(rest);
 }
 
 /** Dispatches an addon-owned top-level command, or returns null when `verb` is unknown. */
 export async function dispatchAddonCommand(verb: string, argv: string[]): Promise<number | null> {
-  switch (verb) {
-    case "firewall": {
-      requireRoot("firewall");
-      if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
-      const { panelGateOffLocally } = await import("../addons/firewall/panel-gate");
-      log.plain(await panelGateOffLocally());
-      return 0;
-    }
-    case "instatic-mail": {
-      requireRoot("instatic-mail");
-      requireAddonEnabled("instatic");
-      const { runInstaticMail } = await import("../addons/instatic/mail");
-      await runInstaticMail();
-      return 0;
-    }
-    case "maintenance": {
-      requireRoot("maintenance");
-      requireAddonEnabled("maintenance");
-      const { cmdMaintenance } = await import("../addons/maintenance/cli");
-      return (await cmdMaintenance(argv)) ?? 0;
-    }
-    case "smtp-submit": {
-      const { runSmtpSubmit } = await import("../addons/smtp/submit");
-      return (await runSmtpSubmit(argv)) ?? 0;
-    }
-    case "sync-memory": {
-      requireRoot("sync-memory");
-      if (argv.length !== 1 || (argv[0] !== "mysql" && argv[0] !== "redis")) fatal("sync-memory takes mysql or redis");
-      const { resourceLimitsMemory } = await import("../addons/resource-limits/memory-settings");
-      resourceLimitsMemory(argv[0]);
-      return 0;
-    }
-    case "sync-php-pools": {
-      requireRoot("sync-php-pools");
-      if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--before-reload")) fatal("sync-php-pools takes only --before-reload");
-      const { systemTweaksPhpPools } = await import("../addons/system-tweaks/action");
-      systemTweaksPhpPools({}, argv[0] === "--before-reload");
-      return 0;
-    }
-    case "sync-varnish": {
-      requireRoot("sync-varnish");
-      if (argv.length) fatal("sync-varnish takes no arguments");
-      const { syncVarnishBackends } = await import("../addons/system-tweaks/varnish-backend");
-      const refused = syncVarnishBackends();
-      if (refused.length) log.warn(`Varnish server refused, so these sites skip Varnish: ${refused.join(", ")}`);
-      return 0;
-    }
-    case "terminal": {
-      const { runTerminalRootCommand } = await import("../addons/terminal/root-access");
-      return (await runTerminalRootCommand(argv)) ?? 0;
-    }
-    case "terminal-pty": {
-      const { runTerminalPty } = await import("../addons/terminal/pty");
-      return (await runTerminalPty(argv)) ?? 0;
-    }
-    default:
-      return null;
-  }
+  if (!Object.hasOwn(CLI_COMMAND_SPECS, verb)) return null;
+  const spec = CLI_COMMAND_SPECS[verb]!;
+  if (spec.root) requireRoot(verb);
+  if (spec.enabledOnly) requireAddonEnabled(spec.addon);
+  const run = await spec.load();
+  return (await run(argv)) ?? 0;
 }

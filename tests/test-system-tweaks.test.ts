@@ -237,6 +237,14 @@ test("fnmatch follows Python's fnmatchcase", () => {
   expect(fnmatch("a\nb", "a?b")).toBe(true);
   expect(fnmatch("abcc", "a*c*c")).toBe(true);
   expect(fnmatch("abc", "a*c*c")).toBe(false);
+  expect(fnmatch("^", "[^a]")).toBe(true);
+  expect(fnmatch("b", "[^a]")).toBe(false);
+  expect(fnmatch("]", "[!]]")).toBe(false);
+  expect(fnmatch("a", "[!]]")).toBe(true);
+  expect(fnmatch("m", "[z-a]")).toBe(false);
+  expect(fnmatch("m", "[!z-a]")).toBe(true);
+  expect(fnmatch("-", "[a-]")).toBe(true);
+  expect(fnmatch("a", "[a-]")).toBe(true);
 });
 
 // --- a fake box ---------------------------------------------------------------
