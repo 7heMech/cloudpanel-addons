@@ -1,3 +1,5 @@
+// Root-side readers for CloudPanel's custom domain (/etc/.clp_custom_domain)
+// and whether its TLS certificate was issued by a CA.
 import { X509Certificate } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { trustedText } from "./trusted-file";

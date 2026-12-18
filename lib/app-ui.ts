@@ -1,3 +1,6 @@
+// Shared unprivileged HTML shell, UI components (cards, badges, fleet tables,
+// section shell, confirm/notice/step-up dialogs), and embedded browser assets
+// used by manager/ and every addon's app/views.ts.
 import { esc, escJs } from "./app-http";
 import { panelLogos, type PanelLogos } from "./panel-logos";
 import { shadowStyle, type EmbedFragment } from "./shadow-embed";

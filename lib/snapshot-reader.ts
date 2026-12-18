@@ -1,15 +1,16 @@
+// Unprivileged manager helper that requests live sanitized CloudPanel sites
+// and allocated ports from the root gateway and selects free reserved ports.
 import { callGatewayPanelInfo, type GatewayClientOptions } from "./gateway-client";
 import {
   type SanitizedSite,
   type PanelSnapshot,
-  type PanelInfo,
 } from "./gateway-protocol";
 
 // A reserved block well clear of where CloudPanel hands out app ports, so a
 // collision needs someone to deliberately type one of these into the panel.
 export const PORT_RANGE = { min: 39000, max: 39999 } as const;
 
-export type { SanitizedSite, PanelSnapshot, PanelInfo };
+export type { SanitizedSite, PanelSnapshot };
 
 export async function fetchPanelInfo(
   options?: GatewayClientOptions,

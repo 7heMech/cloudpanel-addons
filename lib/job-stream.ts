@@ -1,3 +1,6 @@
+// Unprivileged HTTP handlers for background job polling (/api/jobs/:id) and
+// SSE streaming (/api/jobs/:id/events) through the root gateway, with periodic
+// session rechecks.
 import { errorMessage } from "./errors";
 import { jsonResponse, policyHeaders, safeDecodePathSegment } from "./app-http";
 import { streamGatewayAction, type ActionResult, type GatewayStream } from "./gateway-client";
@@ -166,21 +169,22 @@ export async function jobEventStream<J extends JobProgress>(options: {
   let lastLog = first.log;
   let lastEvent = eventName(first.job);
 
+  const clearResources = () => {
+    if (pollTimer) clearInterval(pollTimer);
+    if (keepaliveTimer) clearInterval(keepaliveTimer);
+    if (authTimer) clearInterval(authTimer);
+    pollTimer = null;
+    keepaliveTimer = null;
+    authTimer = null;
+    if (watcher) {
+      const current = watcher;
+      watcher = null;
+      try { current.close(); } catch {}
+    }
+  };
+
   const stream = new ReadableStream({
     start(controller) {
-      const clearResources = () => {
-        if (pollTimer) clearInterval(pollTimer);
-        if (keepaliveTimer) clearInterval(keepaliveTimer);
-        if (authTimer) clearInterval(authTimer);
-        pollTimer = null;
-        keepaliveTimer = null;
-        authTimer = null;
-        if (watcher) {
-          const current = watcher;
-          watcher = null;
-          try { current.close(); } catch {}
-        }
-      };
       const stop = () => {
         closed = true;
         clearResources();
@@ -280,17 +284,7 @@ export async function jobEventStream<J extends JobProgress>(options: {
     },
     cancel() {
       closed = true;
-      if (pollTimer) clearInterval(pollTimer);
-      if (keepaliveTimer) clearInterval(keepaliveTimer);
-      if (authTimer) clearInterval(authTimer);
-      pollTimer = null;
-      keepaliveTimer = null;
-      authTimer = null;
-      if (watcher) {
-        const current = watcher;
-        watcher = null;
-        try { current.close(); } catch {}
-      }
+      clearResources();
     },
   });
 

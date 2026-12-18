@@ -1,3 +1,5 @@
+// Shared wire protocol and allowlist (ADDON_VERBS) between the unprivileged
+// manager (lib/gateway-client.ts) and the root gateway (cli/auth-action.ts).
 import { DNS_VERBS } from "../addons/dns/verbs";
 import { FIREWALL_VERBS } from "../addons/firewall/verbs";
 import { GIT_VERBS } from "../addons/git/verbs";
@@ -175,8 +177,6 @@ export interface PanelSnapshot {
    */
   publicIp?: string;
 }
-
-export type PanelInfo = PanelSnapshot;
 
 export type GatewayRequest =
   | { kind: "auth"; sessionId: string }

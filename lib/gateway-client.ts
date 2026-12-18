@@ -1,3 +1,6 @@
+// Unprivileged manager client for the root gateway (/run/clp-addons/auth.sock):
+// one-shot actions, one-way and duplex streams, live panel info, session auth,
+// and AsyncLocalStorage caller/session context guards.
 import { errorMessage } from "./errors";
 import { AUTH_SOCKET_PATH, CLI_BIN } from "./paths";
 import { AsyncLocalStorage } from "node:async_hooks";

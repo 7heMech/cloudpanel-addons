@@ -1,3 +1,5 @@
+// Shared CloudPanel template injection targets: the Addons header link, the
+// update notice, the scrollable site-tab strip, and the shadow-embed loader.
 import type { AddonTarget } from "./addon-target";
 import { SITE_EMBED_SCRIPT, SITE_EMBED_STYLE } from "./shadow-embed";
 import { esc, escJs } from "./app-http";

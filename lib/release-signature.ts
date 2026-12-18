@@ -1,3 +1,5 @@
+// Offline Ed25519 SSHSIG verification for SHA256SUMS.sig against pinned
+// release keys, used during root-side updates.
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { RELEASE_KEYS } from "./release-keys";
 

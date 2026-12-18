@@ -1,3 +1,5 @@
+// Shared addon contract types (AddonDefinition, AddonSpec, SetupStep,
+// ActionNeededCheck) consumed by addons/catalog.ts, cli/, manager/, and addons/.
 import type { Server } from "bun";
 import type { AddonTarget } from "./addon-target";
 import type { PanelHold } from "./panel-holds";

@@ -1,3 +1,5 @@
+// Shared HTML and CSS for the "Addons update available" notice rendered in
+// addon pages and CloudPanel's injected header.
 import { DEV_VERSION } from "./version";
 import { esc } from "./app-http";
 import { VERSION_TAG_RE } from "./semver";

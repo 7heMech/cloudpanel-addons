@@ -1,3 +1,5 @@
+// Root-side transactional Nginx vhost and CloudPanel SQLite updates with
+// file-trust checks, nginx -t validation, reload, and automatic rollback.
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";

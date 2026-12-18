@@ -1,3 +1,5 @@
+// Root-side CloudPanel user and site-ownership queries used to enforce
+// delegated and self-scoped non-admin access boundaries.
 import type { Database } from "bun:sqlite";
 
 type PanelUserSites = "all" | Set<string> | null;

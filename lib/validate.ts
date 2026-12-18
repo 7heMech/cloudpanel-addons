@@ -1,3 +1,5 @@
+// Strict input validators (hostnames, ports, tags, job IDs, emails, slugs)
+// shared by root actions and unprivileged HTTP handlers.
 import { failAction } from "./action";
 import { JOB_ID_RE } from "./job-id";
 

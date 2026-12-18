@@ -168,7 +168,8 @@ staging CloudPanel box, so a change can be tried on a real panel; `main` is what
 gets tagged and released.
 
 Architecture and security choices are indexed in
-[Decisions](docs/DECISIONS.md).
+[Decisions](docs/DECISIONS.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+repository map, addon layout, and contributor guide.
 
 ## Acknowledgments
 

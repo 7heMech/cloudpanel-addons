@@ -1,3 +1,5 @@
+// Root-side reader for CloudPanel's cached instance public IPv4 inside
+// Symfony's filesystem cache pool.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
