@@ -1,4 +1,4 @@
-// Shared between manager and root gateway: CloudPanel session parsing and SSO/admin gating.
+// Shared between manager and root gateway: CloudPanel session parsing and SSO/access gating.
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "node:constants";
 import { dirname } from "node:path";

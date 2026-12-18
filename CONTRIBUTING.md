@@ -1,6 +1,6 @@
 # Contributing
 
-Pull requests target `dev` (each deploys to staging); `main` is tagged releases.
+Pull requests target `dev`, which deploys to the staging panel; `main` is tagged releases.
 
 ## Setup
 
@@ -11,7 +11,7 @@ bun install
 bun run typecheck                 # not tsc: covers tools/, worker/, and tests/
 bun run test                      # one file: bun run test ./tests/<file>
 bun run preview:ui                # every page, sample data, http://127.0.0.1:4100/addons/
-bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; supports ?dark, ?setup
+bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; quote ?dark or ?setup where supported
 bun run build
 ```
 
@@ -29,7 +29,7 @@ Imports point one way (`cli/` to `manager/` to `addons/` to `lib/`), enforced by
 
 ## Root and unprivileged
 
-The web manager runs as the unprivileged `clp-addons` account. Host changes run as root verbs: the manager calls `/run/clp-addons/auth.sock`, and the root gateway checks `ADDON_VERBS` (`lib/gateway-protocol.ts`) and the caller's session before running `clp-addons action <addon> <verb>`. Root actions re-check every argument and site ownership themselves. See [Security](docs/decisions/security.md).
+The web manager runs as the unprivileged `clp-addons` account and validates CloudPanel sessions through the gateway's `auth` call. Host changes run as root verbs: the manager calls `/run/clp-addons/auth.sock`, and the root gateway checks the peer process (`SO_PEERCRED`), `ADDON_VERBS` (`lib/gateway-protocol.ts`), and (for `own-account`, `delegated-*`, `stepUp`, and `duplex` verbs) the caller's session before running `clp-addons action <addon> <verb>`. Root actions re-check every argument and site ownership themselves. See [Security](docs/decisions/security.md).
 
 ## An addon
 
@@ -39,13 +39,13 @@ The web manager runs as the unprivileged `clp-addons` account. Host changes run 
 - `app/`: manager routes and views, with `views.css` and `views.client.js` beside them
 - `inject/`, `setup.ts`: optional CloudPanel template snippets and Setup checks
 
-To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts` and `ADDON_VERBS`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md`. Failing tests name anything else that is missing.
+To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts` and `ADDON_VERBS`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
 
-If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshot` and review the snapshot diff.
+If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review the snapshot diff.
 
 ## Before opening a PR
 
-- `bun run typecheck` and `bun run test` pass (`bun run lint:install` if `install.sh` changed)
+- `bun run typecheck`, `bun run test`, and `bun run build` pass (`bun run lint:install` if `install.sh` changed)
 - UI changes: inspect unconfigured, mid-setup, narrow, and dark views
 - Docs and `clp-addons help` updated in the same change
 - Follow the security, layout, and `changed` notice rules in [AGENTS.md](AGENTS.md)
