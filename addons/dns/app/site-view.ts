@@ -38,10 +38,6 @@ export function siteFragment(title: string, content: string): EmbedFragment {
   return renderFragment(title, content, SITE_CHROME);
 }
 
-export function siteViewStyle(): string {
-  return SITE_CSS;
-}
-
 function recordBadge(status: SiteDnsRecordRow["status"]): string {
   if (status === "ok") return badgeHtml("In sync", "ok");
   if (status === "missing") return badgeHtml("Missing", "warn");

@@ -1,3 +1,4 @@
+// Verb allowlist and wire types shared by the manager and the root gateway.
 import { DNS_VERBS } from "../addons/dns/verbs";
 import { FIREWALL_VERBS } from "../addons/firewall/verbs";
 import { GIT_VERBS } from "../addons/git/verbs";
@@ -175,8 +176,6 @@ export interface PanelSnapshot {
    */
   publicIp?: string;
 }
-
-export type PanelInfo = PanelSnapshot;
 
 export type GatewayRequest =
   | { kind: "auth"; sessionId: string }

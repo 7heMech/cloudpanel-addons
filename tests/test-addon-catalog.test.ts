@@ -39,12 +39,10 @@ test("every declared injection target is represented in the watch paths", () => 
   expect([...watched].sort()).toEqual(watched);
 });
 
-test("every addon with privileged verbs declares them", () => {
-  for (const name of ["firewall", "dns", "redirects", "instatic", "stager", "maintenance", "resource-limits", "git", "smtp", "terminal"]) {
+test("every addon in the catalog declares its privileged action", () => {
+  for (const name of ADDON_NAMES) {
     expect(typeof ADDONS[name]!.action).toBe("function");
   }
-  // It is markup injected into the panel's login page and has nothing to do as
-  // root; the absence is the declaration.
 });
 
 test("new-site work runs Redirects before DNS, and DNS before SMTP Relay", () => {

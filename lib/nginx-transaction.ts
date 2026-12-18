@@ -1,3 +1,4 @@
+// Root-side Nginx config and DB edits as one transaction: nginx -t, reload, roll back on failure.
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";

@@ -19,7 +19,7 @@ export const MANAGER_VERBS = {
   // The Setup checklist for the administrator --user names, and their skips and Hide.
   setup: { web: "admin" },
   "setup-pref": { web: "admin" },
-  // Shared Cloudflare API connections, used by DNS and Firewall's Panel gate.
+  // Shared Cloudflare API connections, used by DNS, Redirects, and Firewall.
   "cloudflare-list": { web: "admin" },
   "cloudflare-save": { web: "admin" },
   "cloudflare-remove": { web: "admin" },

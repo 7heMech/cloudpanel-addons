@@ -1,3 +1,4 @@
+// Unprivileged manager client for the root gateway socket.
 import { errorMessage } from "./errors";
 import { AUTH_SOCKET_PATH, CLI_BIN } from "./paths";
 import { AsyncLocalStorage } from "node:async_hooks";

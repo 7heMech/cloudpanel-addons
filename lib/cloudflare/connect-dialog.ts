@@ -1,6 +1,6 @@
 /**
  * Shared Connect Cloudflare modal and token-permission view helpers used by
- * both DNS and Firewall pages.
+ * DNS, Redirects, and Firewall pages.
  */
 import { esc } from "../app-http";
 import type { AccessView } from "./access";
