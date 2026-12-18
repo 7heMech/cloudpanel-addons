@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { ADDONS, ADDON_NAMES, addonHandler, offeredAddonNames, releaseLine, templateWatchPaths } from "../addons/catalog";
 import { addonSupportsArch, archRefusal, type AddonSpec } from "../lib/addon-definition";
 import { dashboardUrlFor, resolveEnableable } from "../cli/addons";
+import { CLI_ACTION_ADDONS, CLI_ADDON_COMMANDS, CLI_ADDON_NAMES, CLI_ADDON_USAGE } from "../cli/addon-dispatch";
 import { runNewSiteWork } from "../cli/addon-hooks";
 import { CLI_ARTIFACT, cliArtifactForArch } from "../lib/paths";
 
@@ -164,4 +165,16 @@ test("a release's rcs are on its line", () => {
   expect(releaseLine("2.2.0-rc.3")).toBe("2.2.0");
   expect(releaseLine("v2.2.0")).toBe("2.2.0");
   expect(releaseLine("2.2.0+build.1")).toBe("2.2.0");
+});
+
+test("cli lazy dispatch tables match the addon catalog", () => {
+  expect([...CLI_ADDON_NAMES]).toEqual(ADDON_NAMES);
+  const catalogUsage = Object.values(ADDONS).flatMap((spec) =>
+    Object.values(spec.commands ?? {}).flatMap((command) => command.usage ? [command.usage] : []),
+  );
+  expect([...CLI_ADDON_USAGE]).toEqual(catalogUsage);
+  const catalogActions = ADDON_NAMES.filter((name) => typeof ADDONS[name]!.action === "function");
+  expect([...CLI_ACTION_ADDONS]).toEqual(catalogActions);
+  const catalogCommands = Object.values(ADDONS).flatMap((spec) => Object.keys(spec.commands ?? {})).sort();
+  expect([...CLI_ADDON_COMMANDS].sort()).toEqual(catalogCommands);
 });

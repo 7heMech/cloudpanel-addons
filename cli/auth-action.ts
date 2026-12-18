@@ -88,14 +88,33 @@ const SOL_SOCKET = 1;
 const SO_PEERCRED = 17;
 const PEER_CREDENTIAL_BYTES = 12;
 
-const peerCredLibc = process.platform === "linux"
-  ? dlopen("libc.so.6", {
-      getsockopt: {
-        args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.pointer, FFIType.pointer],
-        returns: FFIType.i32,
-      },
-    })
-  : null;
+type PeerCredLib = ReturnType<typeof loadPeerCredLib>;
+
+function loadPeerCredLib() {
+  return dlopen("libc.so.6", {
+    getsockopt: {
+      args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.pointer, FFIType.pointer],
+      returns: FFIType.i32,
+    },
+  });
+}
+
+let peerCredLoaded = false;
+let peerCredCache: PeerCredLib | null = null;
+
+function peerCredLib(): PeerCredLib | null {
+  if (!peerCredLoaded) {
+    peerCredLoaded = true;
+    if (process.platform === "linux") {
+      try {
+        peerCredCache = loadPeerCredLib();
+      } catch {
+        peerCredCache = null;
+      }
+    }
+  }
+  return peerCredCache;
+}
 
 function accountId(path: string, name: string, field: number): number | null {
   try {
@@ -116,13 +135,14 @@ function accountId(path: string, name: string, field: number): number | null {
  * unrelated process under the same account therefore fails closed.
  */
 function trustedManagerPeer(socket: net.Socket): boolean {
-  if (!peerCredLibc) return false;
+  const libc = peerCredLib();
+  if (!libc) return false;
   const fd = Number((socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd);
   if (!Number.isInteger(fd) || fd < 0) return false;
   const credentials = new Int32Array(3);
   const length = new Uint32Array([PEER_CREDENTIAL_BYTES]);
   try {
-    if (peerCredLibc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, credentials, length) !== 0
+    if (libc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, credentials, length) !== 0
       || length[0]! < PEER_CREDENTIAL_BYTES) return false;
     const [pid, uid, gid] = credentials;
     const expectedUid = accountId("/etc/passwd", SERVICE_USER, 2);

@@ -153,8 +153,13 @@ addons toggle through the same enable and disable the Addons page runs, and
 status, repair and update run the commands of those names. Without a terminal or
 root it prints the plain overview. Help lists operator commands only. `action`
 is how the gateway runs an addon's root verbs, and `serve`, `smtp-submit` and
-`terminal-pty` are started by systemd, Postfix and the terminal action. A
-command no platform verb answers is looked up among the addons' `commands`.
+`terminal-pty` are started by systemd, Postfix and the terminal action.
+`cli/index.ts` and `cli/addon-dispatch.ts` load each command and addon action
+through static `import()` paths, and `lib/file-lock.ts` and `cli/auth-action.ts`
+defer `dlopen("libc.so.6")` until a lock or peer-credential check runs, so
+short-lived CLI calls avoid evaluating `addons/catalog.ts`, `manager/server.ts`,
+`tldts`, or `@sigstore/*`. `tests/test-addon-catalog.test.ts` checks the static
+dispatch tables against `ADDONS`.
 
 Color is decided per stream: `paint` in `lib/log.ts` colors only when the
 stream it writes to is a terminal and `hasColors` allows it, so `NO_COLOR` and

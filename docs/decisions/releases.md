@@ -45,7 +45,7 @@ setup cannot both upload, so default setup stays off.
 ## Toolchain
 
 Development, CI, staging, and release use the Bun version pinned by
-`packageManager` in `package.json`, Bun `1.4.5`, with `bun-types` at the same
+`packageManager` in `package.json`, Bun `1.5.0`, with `bun-types` at the same
 version through `overrides`. Cloudflare's Workers Builds installs that same
 Bun for the clp.7he.dev Worker. The workflows install Bun with
 `.github/actions/install-bun` instead of `setup-bun`: it downloads
@@ -55,12 +55,32 @@ checks the tarball against the sha512 the action records for that package, and
 fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
-Builds compile minified ESM from `tools/build.ts` into one binary for the host,
-and CI and releases build, typecheck and test on an x64 and an arm64 Linux
-runner (`ubuntu-24.04` and `ubuntu-24.04-arm`). `tools/deploy-stg.ts` refuses
-to install a build whose architecture is not the box's. Script a page runs is
-shipped as its own `.client.js` text rather than read back from a server
-function.
+Builds compile minified ESM from `tools/build.ts` into one ahead-of-time
+(`aot: true`) trimmed binary for the host. The build strips unused runtime
+features and keeps only the `en` locale (`trim: { locales: ["en"], remove: [...] }`),
+replaces `tuf-js`'s `debug` dependency with a no-op CommonJS stub
+(`noopDebugPlugin`) so its optional `require("supports-color")` and formatter
+helpers do not block trimming, omits function source text
+(`functionSource: false`), blocks runtime code generation from strings
+(`disallowCodeGenerationFromStrings: "strict"`), and disables automatic loading
+of `.env` and `bunfig.toml` files (`autoloadDotenv: false`,
+`autoloadBunfig: false`). A two-pass profile-guided layout step first compiles
+a temporary recording executable (`aotRecordOrder: true`), runs it on
+`--version`, `help`, and `lock` with `BUN_AOT_ORDER_OUT` in a clean temporary
+directory, and passes those order files into `aotOrder` for the final binary.
+
+CI and releases build, typecheck, test, and run `bun run smoke:binary`
+(`tools/smoke-binary.ts`) on both an x64 and an arm64 Linux runner
+(`ubuntu-24.04` and `ubuntu-24.04-arm`). The smoke check asserts that AOT trim
+analysis reports no `blocked by` entry other than `bun:ffi.dlopen`, verifies
+the compiled binary stays under its 64 MiB size budget, and executes the binary
+from a temporary directory containing hostile `.env` and `bunfig.toml` files
+under a non-English locale (`de_DE.UTF-8`, `Europe/Berlin`) to confirm
+`--version`, `help`, `overview`, `lock`, `share-usage status`, unknown command
+handling (exit 2), and the stripped Bun CLI (`BUN_BE_BUN=1`, exit 70).
+`tools/deploy-stg.ts` refuses to install a build whose architecture is not the
+box's. Script a page runs is shipped as its own `.client.js` text rather than
+read back from a server function.
 
 `bun run typecheck` runs `bun check --project tsconfig.tools.json`, covering
 the CLI, shared libraries, addons, manager, tools, and tests with the existing

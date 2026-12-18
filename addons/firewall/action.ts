@@ -33,6 +33,7 @@ import { setVisitorIpEnabled, visitorIpState, type VisitorIpOptions, type Visito
 const POLICY_VERSION = 1;
 const MAX_SITES_PER_REQUEST = 10_000;
 const CLOUDFLARE_INCLUDE = "include /etc/nginx/cloudflare/ips;";
+const CLOUDFLARE_INCLUDE_LINE_RE = /^[ \t]*include \/etc\/nginx\/cloudflare\/ips;[ \t]*(?:\r?\n|$)/gm;
 
 type FirewallVerb = keyof typeof FIREWALL_VERBS;
 
@@ -232,8 +233,7 @@ export function transformVhost(content: string, siteUser: string, enabled: boole
   if (matches.length !== 1) failAction("the site's generated Nginx access-log marker is missing or ambiguous");
 
   let result = content.replace(access, `$1${enabled ? "cloudflare" : "main"}$3`);
-  const includeLine = new RegExp(`^[ \\t]*${RegExp.escape(CLOUDFLARE_INCLUDE)}[ \\t]*(?:\\r?\\n|$)`, "gm");
-  result = result.replace(includeLine, "");
+  result = result.replace(CLOUDFLARE_INCLUDE_LINE_RE, "");
   if (enabled) {
     access.lastIndex = 0;
     result = result.replace(access, (line) => `${line}\n  ${CLOUDFLARE_INCLUDE}`);

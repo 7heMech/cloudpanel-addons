@@ -150,7 +150,7 @@ unrecognized upstream file changes pause only the affected block until checked.
 
 ## Develop
 
-Requires Bun 1.4.5-canary.20261202.1 (`npm install -g bun@1.4.5-canary.20261202.1`) and ShellCheck.
+Requires Bun 1.5.0 (`npm install -g bun@1.5.0`) and ShellCheck.
 
 ```bash
 bun install
@@ -158,6 +158,7 @@ bun run typecheck
 bun run test
 bun run lint:install
 bun run build
+bun run smoke:binary
 ```
 
 Run `bun run preview:ui` to preview the interface at

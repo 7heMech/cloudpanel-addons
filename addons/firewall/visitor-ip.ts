@@ -48,27 +48,61 @@ export interface VisitorIpOptions {
 
 export const UNTRUSTED_LOOPBACK = "#clp-addons:hop ";
 
-/** Each edit: what follows `lead` as the file ships, and with the setting on. */
-const EDITS: Record<"nginxConf" | "fastcgiParams", { lead: RegExp; off: string; on: string }[]> = {
+interface VisitorIpEdit {
+  off: string;
+  on: string;
+  offTest: RegExp;
+  offReplace: RegExp;
+  onTest: RegExp;
+  onReplace: RegExp;
+}
+
+/** Each edit: precompiled matchers for the line as shipped and with visitor IPs enabled. */
+const EDITS: Record<"nginxConf" | "fastcgiParams", readonly VisitorIpEdit[]> = {
   nginxConf: [
-    { lead: /^([ \t]*log_format[ \t]+main[ \t]+')/, off: "$remote_addr", on: VISITOR_IP },
-    { lead: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')/, off: "$http_cf_connecting_ip", on: VISITOR_IP },
-    { lead: /^([ \t]*)/, off: "set_real_ip_from 127.0.0.1;", on: `${UNTRUSTED_LOOPBACK}set_real_ip_from 127.0.0.1;` },
+    {
+      off: "$remote_addr",
+      on: VISITOR_IP,
+      offTest: /^([ \t]*log_format[ \t]+main[ \t]+')\$remote_addr(?=[ \t;']|$)/m,
+      offReplace: /^([ \t]*log_format[ \t]+main[ \t]+')\$remote_addr(?=[ \t;']|$)/gm,
+      onTest: /^([ \t]*log_format[ \t]+main[ \t]+')\$clp_visitor_ip(?=[ \t;']|$)/m,
+      onReplace: /^([ \t]*log_format[ \t]+main[ \t]+')\$clp_visitor_ip(?=[ \t;']|$)/gm,
+    },
+    {
+      off: "$http_cf_connecting_ip",
+      on: VISITOR_IP,
+      offTest: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')\$http_cf_connecting_ip(?=[ \t;']|$)/m,
+      offReplace: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')\$http_cf_connecting_ip(?=[ \t;']|$)/gm,
+      onTest: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')\$clp_visitor_ip(?=[ \t;']|$)/m,
+      onReplace: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')\$clp_visitor_ip(?=[ \t;']|$)/gm,
+    },
+    {
+      off: "set_real_ip_from 127.0.0.1;",
+      on: `${UNTRUSTED_LOOPBACK}set_real_ip_from 127.0.0.1;`,
+      offTest: /^([ \t]*)set_real_ip_from 127\.0\.0\.1;(?=[ \t;']|$)/m,
+      offReplace: /^([ \t]*)set_real_ip_from 127\.0\.0\.1;(?=[ \t;']|$)/gm,
+      onTest: /^([ \t]*)#clp-addons:hop set_real_ip_from 127\.0\.0\.1;(?=[ \t;']|$)/m,
+      onReplace: /^([ \t]*)#clp-addons:hop set_real_ip_from 127\.0\.0\.1;(?=[ \t;']|$)/gm,
+    },
   ],
-  fastcgiParams: [{ lead: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)/, off: "$remote_addr", on: VISITOR_IP }],
+  fastcgiParams: [
+    {
+      off: "$remote_addr",
+      on: VISITOR_IP,
+      offTest: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)\$remote_addr(?=[ \t;']|$)/m,
+      offReplace: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)\$remote_addr(?=[ \t;']|$)/gm,
+      onTest: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)\$clp_visitor_ip(?=[ \t;']|$)/m,
+      onReplace: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)\$clp_visitor_ip(?=[ \t;']|$)/gm,
+    },
+  ],
 };
-
-const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-type Edit = (typeof EDITS)[keyof typeof EDITS][number];
-
-const line = (edit: Edit, text: string, flags = "m") => new RegExp(`${edit.lead.source}${literal(text)}(?=[ \\t;']|$)`, flags);
 
 /** Every matching line, so a directive the file repeats is never left half edited. */
 function swap(content: string, file: keyof typeof EDITS, on: boolean): string {
   return EDITS[file].reduce((text, edit) => {
-    const [from, to] = on ? [edit.off, edit.on] : [edit.on, edit.off];
-    return text.replace(line(edit, from, "gm"), (_match, start: string) => `${start}${to}`);
+    const pattern = on ? edit.offReplace : edit.onReplace;
+    const to = on ? edit.on : edit.off;
+    return text.replace(pattern, (_match, start: string) => `${start}${to}`);
   }, content);
 }
 
@@ -98,8 +132,8 @@ export function visitorIpStatus(options: VisitorIpOptions = {}): VisitorIpStatus
     for (const file of ["nginxConf", "fastcgiParams"] as const) {
       const { content } = trustedVhost(paths[file], paths.rootUid);
       for (const edit of EDITS[file]) {
-        if (line(edit, edit.off).test(content)) applied = false;
-        else if (!line(edit, edit.on).test(content)) unknown.push(`${paths[file]} has no line with ${edit.off}`);
+        if (edit.offTest.test(content)) applied = false;
+        else if (!edit.onTest.test(content)) unknown.push(`${paths[file]} has no line with ${edit.off}`);
       }
     }
     return { applied: applied && unknown.length === 0, problem: unknown.join("; ") };

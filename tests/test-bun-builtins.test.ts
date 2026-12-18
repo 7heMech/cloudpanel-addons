@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { transformVhost } from "../addons/firewall/action";
 import { dateStamp } from "../addons/instatic/action";
-import { foldServerName, hostnameBoundary } from "../addons/stager/action";
+import { foldServerName, replaceHostname } from "../addons/stager/action";
 import { provenancePolicy } from "../cli/release";
 
 test("a snapshot's stamp is the local time date(1) would print", () => {
@@ -16,10 +16,9 @@ test("a snapshot's stamp is the local time date(1) would print", () => {
 });
 
 test("a domain's dots match only dots", () => {
-  const boundary = hostnameBoundary("a.example.com");
-  expect("x a.example.com y".replace(boundary, "$1B$2")).toBe("x B y");
-  expect("x aXexampleYcom y".replace(boundary, "$1B$2")).toBe("x aXexampleYcom y");
-  expect("x sub.a.example.com y".replace(boundary, "$1B$2")).toBe("x sub.a.example.com y");
+  expect(replaceHostname("x a.example.com y", "a.example.com", "B")).toBe("x B y");
+  expect(replaceHostname("x aXexampleYcom y", "a.example.com", "B")).toBe("x aXexampleYcom y");
+  expect(replaceHostname("x sub.a.example.com y", "a.example.com", "B")).toBe("x sub.a.example.com y");
 
   const body = "  server_name a.example.com www1.a.example.com;\n  server_name aXexample.com;";
   expect(foldServerName(body, "a.example.com", "server_name staged.example.com;")).toBe(
