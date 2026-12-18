@@ -182,14 +182,12 @@ export function installCrashGuards(): void {
 export function serveOptions(unix: string) {
   return {
     unix,
-    // Bun renders its own error page, stack trace included, unless NODE_ENV
-    // is production, and the unit sets no NODE_ENV.
+    // Bun.serve defaults to production; keep development off explicitly so
+    // stack traces are never rendered even if NODE_ENV changes.
     development: false,
     // Bun's 10-second default drops a request whose gateway call takes
     // longer; Nginx and each call's own deadline bound the wait instead.
-    // Its types offer idleTimeout to TCP servers only, and per-request
-    // server.timeout() does not reach a Unix socket, but this does.
-    ...({ idleTimeout: 0 } as object),
+    idleTimeout: 0,
     error(error: Error) {
       console.error("[clp-addons] request failed:", error);
       return jsonResponse({ ok: false, error: "internal error" }, { status: 500 });

@@ -10,6 +10,7 @@ import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, rmSyn
 import { ActionFailure, failAction } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
+import { fatal, log } from "../../lib/log";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { withOperationLock, withOperationLockSync } from "../../lib/operation-lock";
 import { nginxFileChange, trustedVhost, withNginxTransaction, withRecoveryFailures } from "../../lib/nginx-transaction";
@@ -904,4 +905,9 @@ export async function panelGateView(options: GateOptions = {}): Promise<PanelGat
     on: false, hostname: found.hostname, problems: found.problems, drift: [], checkedAt: null,
     leftover: Boolean(state.leftover), editUrl: found.editUrl,
   };
+}
+
+export async function runFirewallCommand(argv: string[]): Promise<void> {
+  if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
+  log.plain(await panelGateOffLocally());
 }

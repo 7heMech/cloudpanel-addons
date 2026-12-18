@@ -82,6 +82,11 @@ jobs:
           # CloudPanel versions this release supports.
           bun run build
 
+      - name: Smoke check the compiled binary
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: bun run smoke:binary
+
       - name: Stage the bootstrap installer
         # install.sh is part of the release, not just a file in the repo. Being
         # a release asset gets it into SHA256SUMS, under the same provenance

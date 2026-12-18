@@ -78,18 +78,19 @@ it shows again.
 
 ## One catalog, compiled in
 
-`addons/catalog.ts` is the only registration seam. An addon declares itself
+`addons/catalog.ts` declares every addon in the binary (with its privileged
+verbs registered in `ADDON_VERBS` in `lib/gateway-protocol.ts`, and its lazy
+CLI entry points mirrored in `cli/addon-dispatch.ts`). An addon declares itself
 in `addons/<name>/addon.ts` -- title, description, injection targets, required
 systemd units, its manager handler, its privileged action, the routes it opens
 to non-administrators or answers ahead of the gate, and any repair upkeep -- and
 the catalog derives its config file and state directory from its name
 (`addonConfigFile` and `addonStateDir` in `lib/paths.ts`), so a definition
 cannot name a file provisioning will not look for. An addon is enabled while
-its config file exists; `addonEnabled` and `enabledAddons` in the catalog are
-the only places that ask.
+its config file exists, checked via `addonConfigFile`.
 
-Everything the platform does for one addon is declared there too, so no
-command, reconciler or toggle names an addon:
+Everything else the platform does for one addon is declared in `addon.ts`, so
+reconcilers, toggles, and lifecycle hooks stay generic:
 
 - `commands`: top-level commands the addon owns, such as `maintenance` or the
   `sync-*` hooks systemd runs, each with its `help` line if it has one.
@@ -153,8 +154,11 @@ addons toggle through the same enable and disable the Addons page runs, and
 status, repair and update run the commands of those names. Without a terminal or
 root it prints the plain overview. Help lists operator commands only. `action`
 is how the gateway runs an addon's root verbs, and `serve`, `smtp-submit` and
-`terminal-pty` are started by systemd, Postfix and the terminal action. A
-command no platform verb answers is looked up among the addons' `commands`.
+`terminal-pty` are started by systemd, Postfix and the terminal action.
+`cli/index.ts` and `cli/addon-dispatch.ts` load each command and addon action
+only when it runs so `--version`, `help`, and gateway `action` calls skip
+evaluating the full catalog and manager. `tests/test-addon-catalog.test.ts`
+checks function identity, flags, and usage strings against `ADDONS`.
 
 Color is decided per stream: `paint` in `lib/log.ts` colors only when the
 stream it writes to is a terminal and `hasColors` allows it, so `NO_COLOR` and

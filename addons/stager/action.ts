@@ -589,8 +589,50 @@ function setStep(ctx: { dir: string; step: string }, value: string): void {
   setJobStep("stager", ctx.dir, value);
 }
 
-export function hostnameBoundary(domain: string): RegExp {
-  return new RegExp(`(^|[^A-Za-z0-9.-])${RegExp.escape(domain)}([^A-Za-z0-9-]|$)`, "g");
+function isHostChar(code: number): boolean {
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 45;
+}
+
+function isHostLeadChar(code: number): boolean {
+  return isHostChar(code) || code === 46;
+}
+
+/** Replaces `domain` bounded on the left by `[^A-Za-z0-9.-]` and on the right by `[^A-Za-z0-9-]`. */
+export function replaceHostname(text: string, domain: string, replacement: string): string {
+  if (!domain) return text;
+  let out = "";
+  let cursor = 0;
+  let at = 0;
+  while ((at = text.indexOf(domain, at)) !== -1) {
+    const end = at + domain.length;
+    const beforeOk = at === 0 || !isHostLeadChar(text.charCodeAt(at - 1));
+    const afterOk = end === text.length || !isHostChar(text.charCodeAt(end));
+    if (beforeOk && afterOk) {
+      out += text.slice(cursor, at) + replacement;
+      cursor = end;
+      at = end;
+    } else {
+      at += 1;
+    }
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function hasHostnameLeak(line: string, lowerDomain: string): boolean {
+  if (!lowerDomain) return false;
+  const lowerLine = line.toLowerCase();
+  let at = 0;
+  while ((at = lowerLine.indexOf(lowerDomain, at)) !== -1) {
+    const end = at + lowerDomain.length;
+    const beforeOk = at === 0 || !isHostLeadChar(lowerLine.charCodeAt(at - 1));
+    const afterOk = end === lowerLine.length || !isHostChar(lowerLine.charCodeAt(end));
+    if (beforeOk && afterOk) return true;
+    at += 1;
+  }
+  return false;
 }
 
 function stripTrailingNewlines(value: string): string {
@@ -638,15 +680,17 @@ function takeRedirectBlock(body: string): string {
   return "";
 }
 
+const LEADING_WS_RE = /^(\s*)/;
+
 export function foldServerName(body: string, domain: string, replacement: string): string {
-  const escaped = RegExp.escape(domain);
-  const generatedApex = new RegExp(`^(\\s*)server_name ${escaped} www1\\.${escaped};\\s*$`);
-  const generatedSubdomain = new RegExp(`^(\\s*)server_name ${escaped};\\s*$`);
+  const apex = `server_name ${domain} www1.${domain};`;
+  const subdomain = `server_name ${domain};`;
   return body.split("\n").map((line) => {
-    const apex = line.match(generatedApex);
-    if (apex) return `${apex[1]}${replacement}`;
-    const subdomain = line.match(generatedSubdomain);
-    return subdomain ? `${subdomain[1]}${replacement}` : line;
+    const trimmed = line.trim();
+    if (trimmed === apex || trimmed === subdomain) {
+      return `${LEADING_WS_RE.exec(line)![1]}${replacement}`;
+    }
+    return line;
   }).join("\n");
 }
 
@@ -716,7 +760,7 @@ function dropVhostStage(ctx: RunContext): void {
 export function vhostTemplateBodyFromContent(body: string, source: string, target: string): string | null {
   if (!body) return null;
   let candidate = foldServerName(stripRedirectBlock(body), source, "{{server_name}}");
-  candidate = candidate.replace(hostnameBoundary(source), `$1${target}$2`);
+  candidate = replaceHostname(candidate, source, target);
   return candidate || null;
 }
 
@@ -838,14 +882,9 @@ let vhostReject = "";
 
 function vhostBodyOk(body: string, source: string, target: string): boolean {
   vhostReject = "";
-  const boundary = hostnameBoundary(source);
-  const leak = new RegExp(boundary.source, "gi");
-  leak.lastIndex = 0;
+  const lowerSource = source.toLowerCase();
   const lines = body.split("\n");
-  const leakedLines = lines.filter((line) => {
-    leak.lastIndex = 0;
-    return leak.test(line);
-  }).length;
+  const leakedLines = lines.filter((line) => hasHostnameLeak(line, lowerSource)).length;
   if (leakedLines > 0) {
     vhostReject = `the source hostname still appears on ${leakedLines} line(s) after substitution`;
     return false;
@@ -898,7 +937,7 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
   if (!nameLine) return null;
 
   let candidate = foldServerName(stripRedirectBlock(sourceBody), source, nameLine);
-  candidate = candidate.replace(hostnameBoundary(source), `$1${target}$2`);
+  candidate = replaceHostname(candidate, source, target);
   const targetAccess = /^[ \t]*(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/m.exec(targetBody)?.[1]
     ?? (targetBody.includes("{{nginx_access_log}}") ? "{{nginx_access_log}}" : null);
   const targetError = /^[ \t]*(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/m.exec(targetBody)?.[1]
@@ -1377,7 +1416,7 @@ export function rewriteWpConfig(content: string, target: string, db: { name: str
 const DOTENV_KEYS = ["DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as const;
 
 /** A `.env` line setting `key`, with or without `export` in front. */
-function dotenvLine(key: string): RegExp {
+function dotenvLine(key: (typeof DOTENV_KEYS)[number]): RegExp {
   return new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=.*$`, "gm");
 }
 

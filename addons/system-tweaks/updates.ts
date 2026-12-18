@@ -222,23 +222,77 @@ export function parsePolicy(output: string): AptSource[] {
   return sources;
 }
 
+function matchCharClass(ch: string, pattern: string, start: number, end: number, negated: boolean): boolean {
+  const code = ch.charCodeAt(0);
+  let matched = false;
+  for (let k = start; k < end; k++) {
+    if (k + 2 < end && pattern[k + 1] === "-") {
+      if (code >= pattern.charCodeAt(k) && code <= pattern.charCodeAt(k + 2)) {
+        matched = true;
+        break;
+      }
+      k += 2;
+    } else if (pattern[k] === ch) {
+      matched = true;
+      break;
+    }
+  }
+  return negated ? !matched : matched;
+}
+
 /** Python's `fnmatch.fnmatchcase`, which is what unattended-upgrades matches with on Linux. */
 export function fnmatch(value: string, pattern: string): boolean {
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]!;
-    if (char === "*") source += ".*";
-    else if (char === "?") source += ".";
-    else if (char === "[") {
-      const end = pattern.indexOf("]", i + 2);
-      if (end < 0) { source += "\\["; continue; }
-      let set = pattern.slice(i + 1, end).replace(/\\/g, "\\\\");
-      if (set.startsWith("!")) set = `^${set.slice(1)}`;
-      source += `[${set}]`;
-      i = end;
-    } else source += char.replace(/[.+^${}()|\\/]/g, "\\$&");
+  let vi = 0;
+  let pi = 0;
+  let starPi = -1;
+  let starVi = 0;
+
+  while (vi < value.length) {
+    const p = pi < pattern.length ? pattern[pi] : undefined;
+    if (p === "*") {
+      starPi = pi++;
+      starVi = vi;
+    } else if (p === "?") {
+      pi++;
+      vi++;
+    } else if (p === "[") {
+      let j = pi + 1;
+      const negated = j < pattern.length && pattern[j] === "!";
+      if (negated) j++;
+      const setStart = j;
+      if (j < pattern.length && pattern[j] === "]") j++;
+      const end = pattern.indexOf("]", j);
+      if (end < 0) {
+        if (value[vi] === "[") {
+          pi++;
+          vi++;
+        } else if (starPi !== -1) {
+          pi = starPi + 1;
+          vi = ++starVi;
+        } else {
+          return false;
+        }
+      } else if (matchCharClass(value[vi]!, pattern, setStart, end, negated)) {
+        pi = end + 1;
+        vi++;
+      } else if (starPi !== -1) {
+        pi = starPi + 1;
+        vi = ++starVi;
+      } else {
+        return false;
+      }
+    } else if (p !== undefined && p === value[vi]) {
+      pi++;
+      vi++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      vi = ++starVi;
+    } else {
+      return false;
+    }
   }
-  return new RegExp(`^${source}$`, "s").test(value);
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
 }
 
 const MATCH_FIELDS: Record<string, keyof AptSource> = {

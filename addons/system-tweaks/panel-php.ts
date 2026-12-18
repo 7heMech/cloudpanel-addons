@@ -177,6 +177,8 @@ function foreignOverride(ctx: Context, unit: BaseUnit): string | undefined {
     && /^\s*ExecStart\s*=/m.test(trustedText(path, ctx.paths.rootUid) ?? "ExecStart="));
 }
 
+const PHP_FPM_BINARY_RE = /^php-fpm([0-9]+\.[0-9]+)$/;
+
 /**
  * The version the unit starts once this addon's drop-in is gone: CloudPanel's
  * own, unless another drop-in sets ExecStart. Null when a drop-in cannot be
@@ -190,7 +192,9 @@ function versionWithoutDropIn(ctx: Context, unit: BaseUnit): string | null {
     if (text === null) return null;
     for (const line of text.matchAll(/^[ \t]*ExecStart[ \t]*=[ \t]*[-@:+!]*(\S*)/gm)) binary = line[1]!;
   }
-  return new RegExp(`^${ctx.paths.fpmBinDir}/php-fpm([0-9]+\\.[0-9]+)$`).exec(binary)?.[1] ?? null;
+  const prefix = `${ctx.paths.fpmBinDir}/`;
+  if (!binary.startsWith(prefix)) return null;
+  return PHP_FPM_BINARY_RE.exec(binary.slice(prefix.length))?.[1] ?? null;
 }
 
 function installedVersions(ctx: Context): string[] {

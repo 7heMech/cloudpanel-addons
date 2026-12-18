@@ -45,7 +45,7 @@ setup cannot both upload, so default setup stays off.
 ## Toolchain
 
 Development, CI, staging, and release use the Bun version pinned by
-`packageManager` in `package.json`, Bun `1.4.5`, with `bun-types` at the same
+`packageManager` in `package.json`, Bun `1.5.0`, with `bun-types` at the same
 version through `overrides`. Cloudflare's Workers Builds installs that same
 Bun for the clp.7he.dev Worker. The workflows install Bun with
 `.github/actions/install-bun` instead of `setup-bun`: it downloads
@@ -55,10 +55,20 @@ checks the tarball against the sha512 the action records for that package, and
 fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
-Builds compile minified ESM from `tools/build.ts` into one binary for the host,
-and CI and releases build, typecheck and test on an x64 and an arm64 Linux
-runner (`ubuntu-24.04` and `ubuntu-24.04-arm`). `tools/deploy-stg.ts` refuses
-to install a build whose architecture is not the box's. Script a page runs is
+`tools/build.ts` compiles `cli/index.ts` ahead of time (`aot: true`) into one
+trimmed binary for the host. Trim keeps only the `en` locale and removes the
+unused runtime features in `TRIM_OPTIONS`; `noopDebugPlugin` stubs `tuf-js`'s
+`debug` dependency so it does not block trimming. The binary omits function
+source text and disables `.env` and `bunfig.toml` autoloading.
+
+CI and releases run typecheck, tests, build, and `bun run smoke:binary`
+(`tools/smoke-binary.ts`) on both x64 and arm64 Linux runners (`ubuntu-24.04`
+and `ubuntu-24.04-arm`). The smoke check asserts that `bun:ffi.dlopen` is the
+only trim blocker, checks that no repo file uses a removed feature, enforces the
+64 MiB size budget, exercises `bun:ffi` and default-locale `Intl` in a trimmed
+probe, and runs the binary from a directory with hostile `.env` and
+`bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
+install a build whose architecture is not the box's. Script a page runs is
 shipped as its own `.client.js` text rather than read back from a server
 function.
 

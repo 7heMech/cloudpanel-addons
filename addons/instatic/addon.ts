@@ -35,7 +35,7 @@ export const INSTATIC_ADDON: AddonDefinition = {
   // Write for Site Managers and Off for Users). Creating and deleting sites
   // always requires Site Manager or Administrator.
   delegatable: true,
-  commands: { "instatic-mail": { root: true, enabledOnly: true, run: () => runInstaticMail() } },
+  commands: { "instatic-mail": { root: true, enabledOnly: true, run: runInstaticMail } },
   // The network exists once a container has been started on it.
   activate: () => { keepMailBridge(); },
   deactivate: () => withdrawMailBridge(),

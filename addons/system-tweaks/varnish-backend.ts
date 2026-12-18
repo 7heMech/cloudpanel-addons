@@ -18,6 +18,7 @@ import {
 import { join } from "node:path";
 import { at } from "../../lib/no-follow";
 import { failAction } from "../../lib/action";
+import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
@@ -773,4 +774,10 @@ export function varnishBackendsActive(options: VarnishBackendOptions = {}): bool
   } catch {
     return false;
   }
+}
+
+export function runSyncVarnishCommand(argv: string[]): void {
+  if (argv.length) fatal("sync-varnish takes no arguments");
+  const refused = syncVarnishBackends();
+  if (refused.length) log.warn(`Varnish server refused, so these sites skip Varnish: ${refused.join(", ")}`);
 }

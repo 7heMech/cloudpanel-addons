@@ -78,3 +78,6 @@ jobs:
         # Compiling is part of the check: a type error the checker tolerates
         # can still fail the compile.
         run: bun run build
+
+      - name: Smoke check the compiled binary
+        run: bun run smoke:binary

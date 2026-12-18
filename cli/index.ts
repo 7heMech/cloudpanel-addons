@@ -1,63 +1,17 @@
-import { dashboardUrl, resolveAddon, resolveEnableable } from "./addons";
-import { enabledAddons, ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
-import { panelHolds, reconcileAnchors } from "./reconcile";
-import { cmdMenu } from "./menu";
-import { cmdStatus } from "./status";
-import { cmdInstall } from "./install";
-import { cmdAptHook } from "./apt-hook";
-import { cmdRepair } from "./repair";
-import { applyDisable, applyEnable } from "./toggle";
-import { cmdSelfUninstall } from "./uninstall";
-import { cmdUpdate } from "./update";
 import { CLI_VERSION } from "../lib/version";
-import { reconcile } from "./inject";
 import { fatal, Fatal, log, requireRoot } from "../lib/log";
 import { errorMessage } from "../lib/errors";
-import type { AddonSpec } from "../lib/addon-definition";
-import { LOCKABLE_ADDONS, isLockable, lockedAddons } from "../lib/root-locks";
-import { changeLock, lockFailure, lockFileProblem } from "../lib/lock-addon";
-import { withOperationLockSync } from "../lib/operation-lock";
-import { runRecon } from "./recon";
-import { cmdServe } from "../manager/server";
-import { runAuthActionStdin } from "./auth-action";
-import { enabledAddonNames, runManagerAction, type ManagerOps } from "../manager/action";
-import { switchSetup } from "../manager/setup";
-import { resetStepUp, stepUpListing, trustStepUp } from "../manager/step-up";
-import { formatUsageSharingStatus, saveUsageSharing } from "../lib/usage-share";
-import { runCertificateWork, runFirewallWork } from "./addon-hooks";
-import { runSyncSites } from "./new-sites";
-
-/**
- * `update` is `clp-addons update` with no arguments: the same resolver,
- * checksum and provenance verification and installer, so the panel's button
- * has no download path of its own to get right.
- */
-const MANAGER_OPS: ManagerOps = {
-  enable: applyEnable,
-  disable: applyDisable,
-  update: (beforeManagerRestart, onStep, onProgress) => cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
-  // Short: this one answers a live request from the panel, so it refuses and
-  // names the operation in the way rather than making the page wait it out.
-  reconcile: () => withOperationLockSync("reconcile", () => {
-    if (!reconcileAnchors(true)) fatal("could not safely patch the CloudPanel templates");
-  }, { timeoutSeconds: 15 }),
-  holds: panelHolds,
-};
-
-function addonUsage(): string {
-  return Object.values(ADDONS)
-    .flatMap((spec) => Object.values(spec.commands ?? {}).flatMap((command) => command.usage ? [`  clp-addons ${command.usage}`] : []))
-    .join("\n");
-}
-
-async function runAddonCommand(spec: AddonSpec, name: string, argv: string[]): Promise<number> {
-  const command = spec.commands![name]!;
-  if (command.root) requireRoot(name);
-  if (command.enabledOnly && !addonEnabled(spec)) fatal(`the ${spec.name} addon is not installed`);
-  return (await command.run(argv)) ?? 0;
-}
+import type { ManagerOps } from "../manager/action";
+import {
+  CLI_ADDON_NAMES,
+  CLI_ADDON_USAGE,
+  dispatchAddonAction,
+  dispatchAddonCommand,
+  enabledAddonNamesFast,
+} from "./addon-dispatch";
 
 function usage(): void {
+  const addonUsage = CLI_ADDON_USAGE.map((line) => `  clp-addons ${line}`).join("\n");
   log.plain(`clp-addons ${CLI_VERSION} — CloudPanel Addons
 
   clp-addons
@@ -68,32 +22,60 @@ function usage(): void {
   clp-addons status
   clp-addons setup on|off
   clp-addons share-usage on|off|status
-${addonUsage()}
+${addonUsage}
   clp-addons lock [<addon>]
   clp-addons unlock <addon>
   clp-addons step-up [trust <user>|reset]
   clp-addons self-uninstall --yes
   clp-addons --version
 
-Addons: ${ADDON_NAMES.join(", ")}`);
+Addons: ${CLI_ADDON_NAMES.join(", ")}`);
 }
 
 async function cmdAction(argv: string[]): Promise<number> {
   const [addon, ...rest] = argv;
   // Platform verbs, not addon verbs: the auth gateway and the manager are not
   // things an operator can enable, so they are dispatched before the catalog.
-  if (addon === "auth") return runAuthActionStdin(rest);
-  if (addon === "manager") return runManagerAction(rest, MANAGER_OPS);
+  if (addon === "auth") {
+    const { runAuthActionStdin } = await import("./auth-action");
+    return runAuthActionStdin(rest);
+  }
+  if (addon === "manager") {
+    const [{ runManagerAction }, { panelHolds, reconcileAnchors }, { withOperationLockSync }] = await Promise.all([
+      import("../manager/action"),
+      import("./reconcile"),
+      import("../lib/operation-lock"),
+    ]);
+    /**
+     * `update` is `clp-addons update` with no arguments: the same resolver,
+     * checksum and provenance verification and installer, so the panel's button
+     * has no download path of its own to get right.
+     */
+    const ops: ManagerOps = {
+      enable: async (name) => (await import("./toggle")).applyEnable(name),
+      disable: async (name) => (await import("./toggle")).applyDisable(name),
+      update: async (beforeManagerRestart, onStep, onProgress) =>
+        (await import("./update")).cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
+      // Short: this one answers a live request from the panel, so it refuses and
+      // names the operation in the way rather than making the page wait it out.
+      reconcile: () => withOperationLockSync("reconcile", () => {
+        if (!reconcileAnchors(true)) fatal("could not safely patch the CloudPanel templates");
+      }, { timeoutSeconds: 15 }),
+      holds: panelHolds,
+    };
+    return runManagerAction(rest, ops);
+  }
 
-  const spec = addon ? ADDONS[addon] : undefined;
-  if (!spec?.action) fatal(`unknown action addon '${addon ?? ""}'`);
-  if (!addonEnabled(spec)) fatal(`the ${spec.name} addon is not installed`);
-  return spec.action(rest);
+  return dispatchAddonAction(addon, rest);
 }
 
-function cmdLock(argv: string[], lock: boolean): void {
+async function cmdLock(argv: string[], lock: boolean): Promise<void> {
   const [addon, ...extra] = argv;
   if (extra.length || (!lock && !addon)) fatal(`usage: clp-addons ${lock ? "lock [<addon>]" : "unlock <addon>"}`);
+  const [{ LOCKABLE_ADDONS, isLockable, lockedAddons }, { changeLock, lockFailure, lockFileProblem }] = await Promise.all([
+    import("../lib/root-locks"),
+    import("../lib/lock-addon"),
+  ]);
   let locked: string[];
   try {
     locked = lockedAddons();
@@ -108,6 +90,7 @@ function cmdLock(argv: string[], lock: boolean): void {
   requireRoot(lock ? "lock" : "unlock");
   // An entry for an addon that no longer declares anything can still be unlocked.
   if (lock && !isLockable(addon)) fatal(`${addon} has nothing to lock; lockable: ${LOCKABLE_ADDONS.join(", ")}`);
+  const { withOperationLockSync } = await import("../lib/operation-lock");
   let changed: boolean;
   try {
     changed = withOperationLockSync(`${lock ? "lock" : "unlock"} ${addon}`, () => changeLock(addon, lock));
@@ -123,12 +106,13 @@ function cmdLock(argv: string[], lock: boolean): void {
     : `${addon} is unlocked: administrators can change it from the panel again`);
 }
 
-function cmdStepUp(argv: string[]): void {
+async function cmdStepUp(argv: string[]): Promise<void> {
   const [verb, user, ...extra] = argv;
   if (extra.length || (verb !== undefined && verb !== "trust" && verb !== "reset") || (verb === "trust") !== !!user) {
     fatal("usage: clp-addons step-up [trust <user>|reset]");
   }
   requireRoot("step-up");
+  const { resetStepUp, stepUpListing, trustStepUp } = await import("../manager/step-up");
   try {
     if (!verb) {
       for (const line of stepUpListing()) log.plain(line);
@@ -146,10 +130,11 @@ function cmdStepUp(argv: string[]): void {
   }
 }
 
-function cmdSetup(argv: string[]): void {
+async function cmdSetup(argv: string[]): Promise<void> {
   const [state, ...extra] = argv;
   if (extra.length || (state !== "on" && state !== "off")) fatal("usage: clp-addons setup on|off");
   requireRoot("setup");
+  const { switchSetup } = await import("../manager/setup");
   const on = state === "on";
   if (!switchSetup(on)) log.plain(`Setup is already ${state}`);
   else log.ok(on ? "Setup is on: administrators see its suggestions and Action needed again" : "Setup is off: nothing is checked and no page shows it");
@@ -160,9 +145,10 @@ async function cmdShareUsage(argv: string[]): Promise<void> {
   if (extra.length || (state !== "on" && state !== "off" && state !== "status")) {
     fatal("usage: clp-addons share-usage on|off|status");
   }
+  const { formatUsageSharingStatus, saveUsageSharing } = await import("../lib/usage-share");
   if (state === "status") {
     try {
-      log.plain(formatUsageSharingStatus(enabledAddonNames()));
+      log.plain(formatUsageSharingStatus(enabledAddonNamesFast()));
     } catch (error) {
       fatal(errorMessage(error));
     }
@@ -180,23 +166,29 @@ async function cmdShareUsage(argv: string[]): Promise<void> {
 }
 
 async function cmdOverview(): Promise<void> {
+  const { dashboardUrl } = await import("./dashboard");
   log.plain(`CloudPanel Addons v${CLI_VERSION.replace(/^v/, "")}`);
   log.plain(`Dashboard: ${dashboardUrl()}`);
-  const specs = enabledAddons();
-  log.plain(specs.length ? `Enabled: ${specs.map((spec) => spec.name).join(", ")}` : "No addons enabled");
+  const enabled = enabledAddonNamesFast();
+  log.plain(enabled.length ? `Enabled: ${enabled.join(", ")}` : "No addons enabled");
   log.plain("Run 'clp-addons status' for service and integration details.");
 }
 
-function addonArgs(verb: string, argv: string[]) {
+async function addonArgs(verb: string, argv: string[]) {
   if (argv.length === 0 || argv.some((arg) => arg.startsWith("-"))) fatal(`usage: clp-addons ${verb} <addon>...`);
+  const { resolveAddon, resolveEnableable } = await import("./addons");
   return [...new Set(argv)].map((name) => verb === "enable" ? resolveEnableable(name) : resolveAddon(name));
 }
 
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args.length === 0) {
-    if (process.stdin.isTTY && process.stdout.isTTY && process.getuid?.() === 0) await cmdMenu();
-    else await cmdOverview();
+    if (process.stdin.isTTY && process.stdout.isTTY && process.getuid?.() === 0) {
+      const { cmdMenu } = await import("./menu");
+      await cmdMenu();
+    } else {
+      await cmdOverview();
+    }
     return 0;
   }
   const [verb = "help", ...rest] = args;
@@ -204,50 +196,105 @@ async function main(): Promise<number> {
     case "overview": await cmdOverview(); return 0;
     case "--version":
     case "-v": log.plain(CLI_VERSION); return 0;
-    case "install": await cmdInstall(rest); return 0;
-    case "enable":
-      for (const spec of addonArgs("enable", rest)) {
+    case "install": {
+      const { cmdInstall } = await import("./install");
+      await cmdInstall(rest);
+      return 0;
+    }
+    case "enable": {
+      const specs = await addonArgs("enable", rest);
+      const [{ addonEnabled }, { applyEnable }] = await Promise.all([
+        import("../addons/catalog"),
+        import("./toggle"),
+      ]);
+      for (const spec of specs) {
         if (addonEnabled(spec)) log.ok(`${spec.name} is already enabled`);
         else await applyEnable(spec.name);
       }
       return 0;
-    case "disable":
-      for (const spec of addonArgs("disable", rest)) await applyDisable(spec.name);
+    }
+    case "disable": {
+      const specs = await addonArgs("disable", rest);
+      const { applyDisable } = await import("./toggle");
+      for (const spec of specs) await applyDisable(spec.name);
       return 0;
-    case "update": await cmdUpdate(rest); return 0;
-    case "recon": await runRecon(); return 0;
-    case "repair": await cmdRepair(rest); return 0;
-    case "apt-hook": await cmdAptHook(rest); return 0;
-    case "sync-sites":
+    }
+    case "update": {
+      const { cmdUpdate } = await import("./update");
+      await cmdUpdate(rest);
+      return 0;
+    }
+    case "recon": {
+      const { runRecon } = await import("./recon");
+      await runRecon();
+      return 0;
+    }
+    case "repair": {
+      const { cmdRepair } = await import("./repair");
+      await cmdRepair(rest);
+      return 0;
+    }
+    case "apt-hook": {
+      const { cmdAptHook } = await import("./apt-hook");
+      await cmdAptHook(rest);
+      return 0;
+    }
+    case "sync-sites": {
       requireRoot("sync-sites");
       if (rest.length) fatal("sync-sites takes no arguments");
+      const [{ enabledAddons }, { runSyncSites }] = await Promise.all([
+        import("../addons/catalog"),
+        import("./new-sites"),
+      ]);
       await runSyncSites(enabledAddons());
       return 0;
-    case "sync-certificates":
+    }
+    case "sync-certificates": {
       requireRoot("sync-certificates");
       if (rest.length) fatal("sync-certificates takes no arguments");
+      const [{ enabledAddons }, { runCertificateWork }] = await Promise.all([
+        import("../addons/catalog"),
+        import("./addon-hooks"),
+      ]);
       await runCertificateWork(enabledAddons());
       return 0;
-    case "sync-firewall":
+    }
+    case "sync-firewall": {
       requireRoot("sync-firewall");
       if (rest.length) fatal("sync-firewall takes no arguments");
+      const [{ enabledAddons }, { runFirewallWork }] = await Promise.all([
+        import("../addons/catalog"),
+        import("./addon-hooks"),
+      ]);
       await runFirewallWork(enabledAddons());
       return 0;
-    case "status": await cmdStatus(); return 0;
-    case "setup": cmdSetup(rest); return 0;
+    }
+    case "status": {
+      const { cmdStatus } = await import("./status");
+      await cmdStatus();
+      return 0;
+    }
+    case "setup": await cmdSetup(rest); return 0;
     case "share-usage": await cmdShareUsage(rest); return 0;
-    case "self-uninstall": cmdSelfUninstall(rest); return 0;
-    case "lock": cmdLock(rest, true); return 0;
-    case "unlock": cmdLock(rest, false); return 0;
-    case "step-up": cmdStepUp(rest); return 0;
+    case "self-uninstall": {
+      const { cmdSelfUninstall } = await import("./uninstall");
+      cmdSelfUninstall(rest);
+      return 0;
+    }
+    case "lock": await cmdLock(rest, true); return 0;
+    case "unlock": await cmdLock(rest, false); return 0;
+    case "step-up": await cmdStepUp(rest); return 0;
     case "action": return await cmdAction(rest);
-    case "serve": return await cmdServe();
+    case "serve": {
+      const { cmdServe } = await import("../manager/server");
+      return await cmdServe();
+    }
     case "help":
     case "--help":
     case "-h": usage(); return 0;
     default: {
-      const owner = Object.values(ADDONS).find((spec) => spec.commands?.[verb]);
-      if (owner) return await runAddonCommand(owner, verb, rest);
+      const code = await dispatchAddonCommand(verb, rest);
+      if (code !== null) return code;
       log.err(`unknown command '${verb}'`);
       usage();
       return 2;

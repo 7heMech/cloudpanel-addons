@@ -7,7 +7,7 @@ import { errorMessage } from "../../lib/errors";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
-import { log } from "../../lib/log";
+import { fatal, log } from "../../lib/log";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { RECONCILE_SERVICE } from "../../lib/paths";
 import { COMMAND_MS } from "./limits";
@@ -464,4 +464,9 @@ export function systemTweaksPhpPools(options: SystemTweaksOptions = {}, beforeRe
   // Switched off meanwhile: the switch-off may have removed the table before this loaded it.
   if (!readSettings(paths).isolatePhpPools) removePoolIsolation(options.phpPools);
   return changed;
+}
+
+export function runSyncPhpPoolsCommand(argv: string[]): void {
+  if (argv.length > 1 || (argv.length === 1 && argv[0] !== "--before-reload")) fatal("sync-php-pools takes only --before-reload");
+  systemTweaksPhpPools({}, argv[0] === "--before-reload");
 }

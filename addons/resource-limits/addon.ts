@@ -1,4 +1,4 @@
-import { resourceLimitsMemory, restoreResourceMemory, withdrawResourceMemory } from "./memory-settings";
+import { restoreResourceMemory, runSyncMemoryCommand, withdrawResourceMemory } from "./memory-settings";
 import { handle } from "./app/index";
 import {
   DEFAULT_RESOURCE_LIMITS_ACTION_PATHS, executeResourceLimitsAction, runResourceLimitsAction,
@@ -9,7 +9,7 @@ import type { AddonDefinition } from "../../lib/addon-definition";
 import { existsSync } from "node:fs";
 import { clearAbandonedTmpFiles } from "../../lib/tmp-cleanup";
 import { errorMessage } from "../../lib/errors";
-import { fatal, log } from "../../lib/log";
+import { log } from "../../lib/log";
 import { RESOURCE_LIMITS_SETUP } from "./setup";
 
 const count = (value: number, word: string) => `${value} ${word}${value === 1 ? "" : "s"}`;
@@ -35,10 +35,7 @@ export const RESOURCE_LIMITS_ADDON: AddonDefinition = {
     // MySQL's unit runs this before it starts and Redis's after; its failure does not stop either.
     "sync-memory": {
       root: true,
-      run: (argv) => {
-        if (argv.length !== 1 || (argv[0] !== "mysql" && argv[0] !== "redis")) fatal("sync-memory takes mysql or redis");
-        resourceLimitsMemory(argv[0]);
-      },
+      run: runSyncMemoryCommand,
     },
   },
   newSites: {

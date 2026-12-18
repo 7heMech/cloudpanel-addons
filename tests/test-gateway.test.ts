@@ -456,7 +456,7 @@ describe("one request may not kill the manager", () => {
       console.error = () => {};
       setTimeout(() => { throw new Error("out of band"); }, 0);
       Promise.reject(new Error("unawaited"));
-      setTimeout(() => console.log("SURVIVED", before), 50);
+      setTimeout(() => console.log(\`SURVIVED \${before}\`), 50);
     `;
     const run = spawnSync(process.execPath, ["-e", driver], { encoding: "utf-8", env: { ...process.env, CLP_ADDONS_ACTION_TEST_BIN: "/bin/true" } });
     expect(run.stdout.trim(), run.stderr.slice(-400)).toBe("SURVIVED 0");
