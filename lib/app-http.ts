@@ -9,6 +9,8 @@ import { isIP } from "node:net";
 import { secretEquals } from "./secret-equals";
 import { normalizeMappedIpv4 } from "./ip-address";
 import { visibleAddonTabSlugs } from "./delegated-access";
+import type { AddonHandler, AddonRequestContext } from "./addon-definition";
+import type { UpdateNotice } from "./update-ui";
 
 export interface RequestAuth {
   user: string;
@@ -422,8 +424,8 @@ export function errorBlock(error: unknown): string {
  */
 export async function addonPageResponse(
   title: string,
-  layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
-  updateNotice: { current: string; latest: string; urgent?: boolean } | null | undefined,
+  layout: (title: string, content: string, options: { notice?: UpdateNotice | null; admin: boolean }) => string,
+  updateNotice: UpdateNotice | null | undefined,
   render: () => Promise<string>,
   options: { admin: boolean; headers?: Record<string, string> },
 ): Promise<Response> {
@@ -434,4 +436,131 @@ export async function addonPageResponse(
   } catch (error) {
     return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options.headers });
   }
+}
+
+export type AddonRouteHandler = (ctx: AddonRequestContext) => Promise<Response> | Response;
+
+export type PostRouteHandler = (
+  ctx: AddonRequestContext,
+  body: Record<string, unknown>,
+) => Promise<Response> | Response;
+
+export type PostRoute =
+  | PostRouteHandler
+  | {
+      body?: true;
+      /** Maximum JSON request body size in bytes (defaults to `MAX_BODY_BYTES`). */
+      maxBodyBytes?: number;
+      handle: PostRouteHandler;
+    }
+  | {
+      /** Skips JSON body parsing for POST routes that accept an empty body. Still enforces CSRF and Origin. */
+      body: false;
+      handle: AddonRouteHandler;
+    };
+
+export interface AddonPageConfig {
+  title: string;
+  layout: (
+    title: string,
+    content: string,
+    options: { notice?: UpdateNotice | null; admin: boolean },
+  ) => string;
+  /** Explicitly controls whether administrator chrome is rendered. Never defaults to `true`. */
+  admin: boolean | ((ctx: AddonRequestContext) => boolean);
+  headers?: Record<string, string> | ((ctx: AddonRequestContext) => Record<string, string>);
+  render: (ctx: AddonRequestContext) => Promise<string> | string;
+}
+
+export interface AddonAppConfig {
+  /** Landing page served at `GET /` via `addonPageResponse()`. */
+  page?: AddonPageConfig;
+  /** Static `GET` JSON or HTML routes keyed by path relative to `/addons/<name>`. */
+  get?: Record<string, AddonRouteHandler>;
+  /** Static `POST` routes. Each runs `guardMutation(req)` and bounded `readBody()` before invoking the handler. */
+  post?: Record<string, PostRoute>;
+  /** Escape hatch for dynamic paths, SSE streams, binary uploads, or other HTTP methods. Return `null` for 404. */
+  fallback?: (ctx: AddonRequestContext) => Promise<Response | null> | Response | null;
+}
+
+/**
+ * Builds an unprivileged `AddonHandler` from declarative page, GET, POST, and
+ * fallback routes.
+ *
+ * Every `post` route runs `guardMutation(req)` (Origin and CSRF check) and
+ * bounded `readBody(req)` automatically before calling the handler. `page.admin`
+ * is required so non-admin routes never render administrator chrome by mistake.
+ *
+ * @example
+ * ```ts
+ * export const handle = createAddonApp({
+ *   page: {
+ *     title: "SMTP Relay",
+ *     layout,
+ *     admin: true,
+ *     render: async () => dashboardView(unwrapAction(await smtpService.state(), "SMTP state is unavailable")),
+ *   },
+ *   post: {
+ *     "/api/test": {
+ *       maxBodyBytes: 256 * 1024,
+ *       handle: async (_ctx, body) => actionReply(await smtpService.test(body)),
+ *     },
+ *   },
+ * });
+ * ```
+ */
+export function createAddonApp(config: AddonAppConfig): AddonHandler {
+  return async (req, path, updateNotice = null, server = null, auth = null) => {
+    const ctx: AddonRequestContext = {
+      req,
+      path,
+      method: req.method,
+      url: new URL(req.url),
+      auth: auth ?? null,
+      updateNotice: updateNotice ?? null,
+      server: server ?? null,
+    };
+
+    if (ctx.method === "GET" && path === "/" && config.page) {
+      const { title, layout, admin, headers, render } = config.page;
+      return addonPageResponse(
+        title,
+        layout,
+        ctx.updateNotice,
+        async () => render(ctx),
+        {
+          admin: typeof admin === "function" ? admin(ctx) : admin,
+          headers: typeof headers === "function" ? headers(ctx) : headers,
+        },
+      );
+    }
+
+    if (ctx.method === "GET" && config.get && Object.hasOwn(config.get, path)) {
+      return config.get[path]!(ctx);
+    }
+
+    if (ctx.method === "POST" && config.post && Object.hasOwn(config.post, path)) {
+      const denied = guardMutation(req);
+      if (denied) return denied;
+      const route = config.post[path]!;
+      if (typeof route === "function") {
+        const body = await readBody(req);
+        if (body instanceof Response) return body;
+        return route(ctx, body);
+      }
+      if (route.body === false) {
+        return route.handle(ctx);
+      }
+      const body = await readBody(req, route.maxBodyBytes);
+      if (body instanceof Response) return body;
+      return route.handle(ctx, body);
+    }
+
+    if (config.fallback) {
+      const response = await config.fallback(ctx);
+      if (response) return response;
+    }
+
+    return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
+  };
 }
