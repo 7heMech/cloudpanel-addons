@@ -230,6 +230,7 @@ interface SitePlanCache {
   mail: Profile | null;
   profile: Profile | null;
   resolved?: Resolution;
+  renderedKey?: string;
   rendered?: Rendered;
   httpNames?: Set<string>;
 }
@@ -770,8 +771,14 @@ export class DnsRun {
     }
     plan.problems.push(...this.failures.get(site.domain) ?? []);
     if (profile?.mailcow) this.mailChanges(site.domain, profile, plan);
-    const render = (zoneName: string, provider: DnsProvider): Rendered =>
-      cached.rendered ?? (cached.rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile)), provider));
+    const render = (zoneName: string, provider: DnsProvider): Rendered => {
+      const renderKey = `${zoneName}:${provider.kind}`;
+      if (cached.rendered && cached.renderedKey === renderKey) return cached.rendered;
+      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile)), provider);
+      cached.renderedKey = renderKey;
+      cached.rendered = rendered;
+      return rendered;
+    };
 
     if (resolved.kind === "missing") {
       const { createIn } = resolved;

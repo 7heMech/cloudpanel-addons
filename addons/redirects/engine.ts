@@ -173,19 +173,8 @@ function zoneMapKey(connectionId: string, zoneId: string): string {
   return `${connectionId}:${zoneId}`;
 }
 
-const IPV6_CACHE_LIMIT = 256;
-const ipv6Cache = new Map<string, string>();
-
 function canonicalIpv6(value: string): string {
-  const cached = ipv6Cache.get(value);
-  if (cached !== undefined) return cached;
-  const result = isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : value;
-  if (ipv6Cache.size >= IPV6_CACHE_LIMIT) {
-    const oldest = ipv6Cache.keys().next().value;
-    if (oldest !== undefined) ipv6Cache.delete(oldest);
-  }
-  ipv6Cache.set(value, result);
-  return result;
+  return isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : value;
 }
 
 function describeWebRecord(record: Pick<RecordWrite, "type" | "content" | "proxied" | "ttl">): string {
@@ -659,7 +648,7 @@ export class RedirectsRun {
     const shared = new Map<string, string[]>();
     for (const host of hosts) {
       const owners = this.hostOwners.get(host);
-      if (!owners || owners.length < 2) continue;
+      if (!owners) continue;
       for (const other of owners) {
         if (other !== redirect.source) {
           let names = shared.get(other);

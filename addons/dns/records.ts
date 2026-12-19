@@ -137,23 +137,8 @@ function contentProblem(type: string, content: string): string | null {
   return null;
 }
 
-const IPV6_CACHE_LIMIT = 256;
-const ipv6CanonicalCache = new Map<string, string>();
-
-function canonicalIpv6(content: string): string {
-  const cached = ipv6CanonicalCache.get(content);
-  if (cached !== undefined) return cached;
-  const result = isIP(content) === 6 ? new URL(`http://[${content}]/`).hostname.slice(1, -1) : content;
-  if (ipv6CanonicalCache.size >= IPV6_CACHE_LIMIT) {
-    const oldest = ipv6CanonicalCache.keys().next().value;
-    if (oldest !== undefined) ipv6CanonicalCache.delete(oldest);
-  }
-  ipv6CanonicalCache.set(content, result);
-  return result;
-}
-
 function canonical(type: string, content: string): string {
-  if (type === "AAAA") return canonicalIpv6(content);
+  if (type === "AAAA") return isIP(content) === 6 ? new URL(`http://[${content}]/`).hostname.slice(1, -1) : content;
   if (type === "CNAME" || type === "MX") {
     const lower = content.toLowerCase();
     return lower.endsWith(".") ? lower.slice(0, -1) : lower;
@@ -628,18 +613,16 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   }
 
   // In place first, so a merged SPF is saved before its duplicates go; then conflicts blocking creates, then creates, then wildcard-handoff deletes.
-  if (updates.length || unmatched.length || used.size < pool.length) {
-    const conflictDeletes: RecordOp[] = [];
-    const coveredDeletes: RecordOp[] = [];
-    if (used.size < pool.length) {
-      for (let i = 0; i < pool.length; i++) {
-        const current = pool[i]!;
-        if (used.has(current)) continue;
-        const op: RecordOp = { action: "delete", record: current, current };
-        if (diff.covered[current.name]) coveredDeletes.push(op);
-        else conflictDeletes.push(op);
-      }
-    }
+  const conflictDeletes: RecordOp[] = [];
+  const coveredDeletes: RecordOp[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const current = pool[i]!;
+    if (used.has(current)) continue;
+    const op: RecordOp = { action: "delete", record: current, current };
+    if (diff.covered[current.name]) coveredDeletes.push(op);
+    else conflictDeletes.push(op);
+  }
+  if (updates.length || unmatched.length || conflictDeletes.length || coveredDeletes.length) {
     const creates: RecordOp[] = unmatched.map(({ record }) => ({ action: "create", record }));
     diff.ops = [...updates, ...conflictDeletes, ...creates, ...coveredDeletes];
   }

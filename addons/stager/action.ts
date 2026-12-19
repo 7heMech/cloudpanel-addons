@@ -1372,20 +1372,14 @@ function runWpSearchReplace(user: string, path: string, from: string, to: string
   return result.ok;
 }
 
-const WP_DEFINE_KEYS = ["DB_NAME", "DB_USER", "DB_PASSWORD", "WP_HOME", "WP_SITEURL", "DOMAIN_CURRENT_SITE"] as const;
-type WpDefineKey = (typeof WP_DEFINE_KEYS)[number];
+/** A `define()` of `name` with a quoted literal value, in either quote and any spacing. */
+function wpDefine(name: string, flags = "g"): RegExp {
+  return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
+}
 
-/** Precompiled `define()` and mention matchers for each constant `rewriteWpConfig` touches. */
-const WP_DEFINE_GLOBAL: Record<WpDefineKey, RegExp> = Object.fromEntries(
-  WP_DEFINE_KEYS.map((name) => [name, new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, "g")]),
-) as Record<WpDefineKey, RegExp>;
-const WP_DEFINE_DB_PASSWORD_FIRST = new RegExp(WP_DEFINE_GLOBAL.DB_PASSWORD.source);
-const WP_DEFINE_MENTION: Record<WpDefineKey, RegExp> = Object.fromEntries(
-  WP_DEFINE_KEYS.map((name) => [name, new RegExp(`define\\(\\s*['"]${name}['"]`, "g")]),
-) as Record<WpDefineKey, RegExp>;
-
-function wpDefineMentions(content: string, name: WpDefineKey): number {
-  return (content.match(WP_DEFINE_MENTION[name]) ?? []).length;
+/** Every mention of `name` in a `define()`, so one the rewrite cannot read is noticed. */
+function wpDefineMentions(content: string, name: string): number {
+  return (content.match(new RegExp(`define\\(\\s*['"]${name}['"]`, "g")) ?? []).length;
 }
 
 /**
@@ -1396,61 +1390,47 @@ function wpDefineMentions(content: string, name: WpDefineKey): number {
  * writing to the live database.
  */
 export function rewriteWpConfig(content: string, target: string, db: { name: string; user: string; pass: string }): string {
-  const values: [WpDefineKey, string][] = [["DB_NAME", db.name], ["DB_USER", db.user], ["DB_PASSWORD", db.pass]];
-  for (let i = 0; i < values.length; i++) {
-    const [name, value] = values[i]!;
+  const values: Record<string, string> = { DB_NAME: db.name, DB_USER: db.user, DB_PASSWORD: db.pass };
+  for (const [name, value] of Object.entries(values)) {
     const mentions = wpDefineMentions(content, name);
-    const re = WP_DEFINE_GLOBAL[name];
-    const literal = (content.match(re) ?? []).length;
+    const literal = (content.match(wpDefine(name)) ?? []).length;
     if (mentions === 0 || literal !== mentions) {
       failAction(`wp-config.php does not set ${name} as one quoted value this clone can rewrite`);
     }
-    content = content.replace(re, () => `define( '${name}', '${value}' );`);
+    content = content.replace(wpDefine(name), () => `define( '${name}', '${value}' );`);
   }
   const url = `https://${target}`;
   if (wpDefineMentions(content, "WP_HOME") > 0) {
     content = content
-      .replace(WP_DEFINE_GLOBAL.WP_HOME, () => `define( 'WP_HOME', '${url}' );`)
-      .replace(WP_DEFINE_GLOBAL.WP_SITEURL, () => `define( 'WP_SITEURL', '${url}' );`);
+      .replace(wpDefine("WP_HOME"), () => `define( 'WP_HOME', '${url}' );`)
+      .replace(wpDefine("WP_SITEURL"), () => `define( 'WP_SITEURL', '${url}' );`);
   } else {
-    content = content.replace(WP_DEFINE_DB_PASSWORD_FIRST, (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}' );`);
+    content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}' );`);
   }
   if (content.includes("DOMAIN_CURRENT_SITE")) {
-    content = content.replace(WP_DEFINE_GLOBAL.DOMAIN_CURRENT_SITE, () => `define( 'DOMAIN_CURRENT_SITE', '${target}' );`);
+    content = content.replace(wpDefine("DOMAIN_CURRENT_SITE"), () => `define( 'DOMAIN_CURRENT_SITE', '${target}' );`);
   }
   return content;
 }
 
 const DOTENV_KEYS = ["DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as const;
-const DOTENV_URL_RE = /^\s*(?:export\s+)?(?:DATABASE_URL|DB_URL)\s*=/m;
-const DOTENV_TEST_RE: Record<(typeof DOTENV_KEYS)[number], RegExp> = {
-  DB_DATABASE: /^[ \t]*(?:export[ \t]+)?DB_DATABASE[ \t]*=.*$/m,
-  DB_USERNAME: /^[ \t]*(?:export[ \t]+)?DB_USERNAME[ \t]*=.*$/m,
-  DB_PASSWORD: /^[ \t]*(?:export[ \t]+)?DB_PASSWORD[ \t]*=.*$/m,
-};
-const DOTENV_REPLACE_RE: Record<(typeof DOTENV_KEYS)[number], RegExp> = {
-  DB_DATABASE: /^([ \t]*(?:export[ \t]+)?)DB_DATABASE[ \t]*=.*$/gm,
-  DB_USERNAME: /^([ \t]*(?:export[ \t]+)?)DB_USERNAME[ \t]*=.*$/gm,
-  DB_PASSWORD: /^([ \t]*(?:export[ \t]+)?)DB_PASSWORD[ \t]*=.*$/gm,
-};
+
+/** A `.env` line setting `key`, with or without `export` in front. */
+function dotenvLine(key: (typeof DOTENV_KEYS)[number]): RegExp {
+  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=.*$`, "gm");
+}
 
 /** Why a `.env` cannot be pointed at the clone's database by its three DB_ keys, if it cannot. */
 export function dotenvProblem(content: string): string | null {
-  if (DOTENV_URL_RE.test(content)) return "the .env sets a database URL, which this clone cannot rewrite";
-  const missing: string[] = [];
-  for (let i = 0; i < DOTENV_KEYS.length; i++) {
-    const key = DOTENV_KEYS[i]!;
-    if (!DOTENV_TEST_RE[key].test(content)) missing.push(key);
-  }
+  if (/^\s*(?:export\s+)?(?:DATABASE_URL|DB_URL)\s*=/m.test(content)) return "the .env sets a database URL, which this clone cannot rewrite";
+  const missing = DOTENV_KEYS.filter((key) => !dotenvLine(key).test(content));
   return missing.length ? `the .env does not set ${missing.join(", ")}` : null;
 }
 
 /** Sets the three DB_ keys, keeping any `export` in front of each. */
 export function rewriteDotenvContent(content: string, db: { name: string; user: string; pass: string }): string {
-  return content
-    .replace(DOTENV_REPLACE_RE.DB_DATABASE, (_line, prefix: string) => `${prefix}DB_DATABASE=${db.name}`)
-    .replace(DOTENV_REPLACE_RE.DB_USERNAME, (_line, prefix: string) => `${prefix}DB_USERNAME=${db.user}`)
-    .replace(DOTENV_REPLACE_RE.DB_PASSWORD, (_line, prefix: string) => `${prefix}DB_PASSWORD=${db.pass}`);
+  const values: Record<(typeof DOTENV_KEYS)[number], string> = { DB_DATABASE: db.name, DB_USERNAME: db.user, DB_PASSWORD: db.pass };
+  return DOTENV_KEYS.reduce((text, key) => text.replace(dotenvLine(key), (_line, prefix: string) => `${prefix}${key}=${values[key]}`), content);
 }
 
 function rewriteDotenv(file: string, ctx: RunContext): void {

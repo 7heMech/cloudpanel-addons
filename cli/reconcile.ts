@@ -141,7 +141,7 @@ export async function runAnchorWork(quiet: boolean): Promise<void> {
 
 const MANAGER_LABEL = "Addons tab";
 
-function versionReaderFrom(initial: string | null): () => string | null {
+export function versionReaderFrom(initial: string | null): () => string | null {
   let first = true;
   return () => {
     if (first) {

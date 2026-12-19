@@ -111,10 +111,8 @@ function ownLogrotateWarning(domains: string[]): string {
 export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options, { vhostGuard: VhostGuardState }>()({
   defaults: { blockVhostInjection: true },
   state: async ({ options, settings }) => {
-    const [guardStatus, varnish] = await Promise.all([
-      vhostGuardStatus(options.vhostGuard),
-      Promise.resolve().then(() => varnishBackendSummary(options.varnishBackend, settings.blockVhostInjection)),
-    ]);
+    const guardStatus = await vhostGuardStatus(options.vhostGuard);
+    const varnish = varnishBackendSummary(options.varnishBackend, settings.blockVhostInjection);
     return {
       vhostGuard: {
         enabled: settings.blockVhostInjection,

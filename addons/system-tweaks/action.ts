@@ -61,27 +61,9 @@ function pathsFor(options: SystemTweaksOptions): SystemTweaksPaths {
 }
 
 const DEFAULTS = Object.assign({}, ...TWEAKS.map((tweak) => "defaults" in tweak ? tweak.defaults : {})) as SystemTweaksSettings;
-const CUSTOM_READ_TWEAKS = TWEAKS.filter((tweak): tweak is Extract<(typeof TWEAKS)[number], { read: unknown }> => "defaults" in tweak && "read" in tweak);
-const BOOLEAN_DEFAULT_KEYS: string[] = [];
-for (const tweak of TWEAKS) {
-  if (!("defaults" in tweak) || "read" in tweak) continue;
-  for (const [key, value] of Object.entries(tweak.defaults)) {
-    if (typeof value === "boolean") BOOLEAN_DEFAULT_KEYS.push(key);
-  }
-}
-
-function cloneDefaults(): SystemTweaksSettings {
-  return {
-    ...DEFAULTS,
-    updates: { ...DEFAULTS.updates },
-    enabledTimers: [...DEFAULTS.enabledTimers],
-    loginJails: { ...DEFAULTS.loginJails },
-    backupCompression: { ...DEFAULTS.backupCompression },
-  };
-}
 
 export function readSettings(paths: SystemTweaksPaths): SystemTweaksSettings {
-  const settings = cloneDefaults();
+  const settings = structuredClone(DEFAULTS);
   if (!existsSync(paths.settingsFile)) return settings;
   if (!isTrustedFile(lstatSync(paths.settingsFile), paths.rootUid)) {
     failAction("the system tweaks settings file is not a trusted regular file");
@@ -93,13 +75,16 @@ export function readSettings(paths: SystemTweaksPaths): SystemTweaksSettings {
     return settings;
   }
   if (stored?.version !== SETTINGS_VERSION) return settings;
-  for (let i = 0; i < CUSTOM_READ_TWEAKS.length; i++) {
-    CUSTOM_READ_TWEAKS[i]!.read(stored, settings);
-  }
-  const own = settings as unknown as Record<string, unknown>;
-  for (let i = 0; i < BOOLEAN_DEFAULT_KEYS.length; i++) {
-    const key = BOOLEAN_DEFAULT_KEYS[i]!;
-    if (typeof stored[key] === "boolean") own[key] = stored[key];
+  for (const tweak of TWEAKS) {
+    if (!("defaults" in tweak)) continue;
+    if ("read" in tweak) {
+      tweak.read(stored, settings);
+      continue;
+    }
+    const own = settings as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(tweak.defaults)) {
+      if (typeof value === "boolean" && typeof stored[key] === "boolean") own[key] = stored[key];
+    }
   }
   return settings;
 }
@@ -162,8 +147,9 @@ export function systemTweaksPhpGuardOff(options: SystemTweaksOptions = {}): bool
 
 async function stateOf(options: SystemTweaksOptions): Promise<SystemTweaksState> {
   const ctx = { options, settings: readSettings(pathsFor(options)) };
-  const parts = await Promise.all(STATE.map((tweak) => tweak.state(ctx)));
-  return Object.assign({}, ...parts) as SystemTweaksState;
+  const state = {};
+  for (const tweak of STATE) Object.assign(state, await tweak.state(ctx));
+  return state as SystemTweaksState;
 }
 
 const SETTINGS_BUSY = "another system tweaks change is still running";

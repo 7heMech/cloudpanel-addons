@@ -173,11 +173,12 @@ export function usageSharingStatus(
   arch: string = process.arch,
 ): UsageSharingStatus {
   const state = readUsageSharing(options);
-  const cp = cloudpanel ? upstreamVersion(cloudpanel) || null : null;
-  const sortedAddons = [...addons].sort();
-  const usage: UsageReport = state.enabled && state.id
-    ? { id: state.id, cloudpanel: cp, addons: sortedAddons, activity: readActivity(options) }
-    : { id: ID_PLACEHOLDER, cloudpanel: cp, addons: sortedAddons, activity: {} };
+  const usage = usageReport(addons, options, cloudpanel) ?? {
+    id: ID_PLACEHOLDER,
+    cloudpanel: cloudpanel ? upstreamVersion(cloudpanel) || null : null,
+    addons: [...addons].sort(),
+    activity: {},
+  };
   return { answered: state.answered, enabled: state.enabled, lastSentAt: state.lastSentAt, payload: checkRequest(version, arch, usage) };
 }
 

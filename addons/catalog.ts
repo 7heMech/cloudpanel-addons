@@ -73,65 +73,39 @@ export function releaseLine(version: string): string {
   return version.replace(/^v/, "").split(/[-+]/)[0]!;
 }
 
-type KeyedChange = { key: string; in: string; note: string };
-
-const keyedChangesCache = new WeakMap<AddonSpec, { source: AddonSpec["changed"]; list: KeyedChange[] }>();
-
 function changeKey(name: string, change: { in: string; note: string }): string {
   return `${name}@${change.in}#${createHash("sha256").update(change.note).digest("hex").slice(0, 8)}`;
 }
 
-function keyedChanges(spec: AddonSpec): KeyedChange[] {
-  const cached = keyedChangesCache.get(spec);
-  if (cached !== undefined && cached.source === spec.changed) return cached.list;
-  const list = (spec.changed ?? []).map((change) => ({ ...change, key: changeKey(spec.name, change) }));
-  keyedChangesCache.set(spec, { source: spec.changed, list });
-  return list;
+function pendingChanges(spec: AddonSpec, version: string, since: string): { key: string; in: string; note: string }[] {
+  const line = releaseLine(version);
+  return (spec.changed ?? [])
+    .filter((change) => compareSemver(change.in, since) > 0 && compareSemver(change.in, line) <= 0)
+    .map((change) => ({ ...change, key: changeKey(spec.name, change) }));
 }
 
-function pendingChanges(spec: AddonSpec, line: string, since: string): KeyedChange[] {
-  const all = keyedChanges(spec);
-  if (all.length === 0) return all;
-  const result: KeyedChange[] = [];
-  for (let i = 0; i < all.length; i++) {
-    const change = all[i]!;
-    if (compareSemver(change.in, since) > 0 && compareSemver(change.in, line) <= 0) result.push(change);
-  }
-  return result;
-}
-
-function addedPending(spec: AddonSpec, line: string, since: string): boolean {
-  return spec.added !== undefined && compareSemver(spec.added, since) > 0 && compareSemver(spec.added, line) <= 0;
+function addedPending(spec: AddonSpec, version: string, since: string): boolean {
+  return spec.added !== undefined && compareSemver(spec.added, since) > 0 && compareSemver(spec.added, releaseLine(version)) <= 0;
 }
 
 /** Notices count from the release after `since` through the stable line `version` is on, so every rc of a release shows its notes. */
 export function addonNoticeKeys(name: string, version: string, since: string): string[] {
   const spec = ADDONS[name];
   if (!spec) return [];
-  const line = releaseLine(version);
-  const keys: string[] = [];
-  if (addedPending(spec, line, since)) keys.push(`${name}@${spec.added}`);
-  for (const change of pendingChanges(spec, line, since)) keys.push(change.key);
-  return keys;
+  return [
+    ...(addedPending(spec, version, since) ? [`${name}@${spec.added}`] : []),
+    ...pendingChanges(spec, version, since).map((change) => change.key),
+  ];
 }
 
 export function addonNews(name: string, version: string, since: string, seen: readonly string[] = []): AddonNews | null {
   const spec = ADDONS[name];
-  if (!spec) return null;
-  const line = releaseLine(version);
-  const added = addedPending(spec, line, since);
-  const addedKey = added ? `${name}@${spec.added}` : null;
-  const pending = pendingChanges(spec, line, since);
-  if (!added && pending.length === 0) return null;
-  const seenSet = seen.length > 0 ? new Set(seen) : null;
-  const isSeen = (key: string) => seenSet !== null && seenSet.has(key);
-  if (addedKey && !isSeen(addedKey)) {
-    const keys = [addedKey, ...pending.map((change) => change.key)];
-    return { kind: "new", keys, notes: [] };
-  }
-  const unread = seenSet ? pending.filter((change) => !seenSet.has(change.key)) : [...pending];
-  if (unread.length === 0) return null;
-  if (unread.length > 1) unread.sort((a, b) => compareSemver(b.in, a.in));
+  const keys = addonNoticeKeys(name, version, since);
+  if (!spec || !keys.some((key) => !seen.includes(key))) return null;
+  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: [] };
+  const unread = pendingChanges(spec, version, since)
+    .filter((change) => !seen.includes(change.key))
+    .sort((a, b) => compareSemver(b.in, a.in));
   return { kind: "changed", keys: unread.map((change) => change.key), notes: unread.map((change) => change.note) };
 }
 

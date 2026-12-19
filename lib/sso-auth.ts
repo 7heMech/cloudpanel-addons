@@ -427,48 +427,21 @@ function uniqueIntegerEntry(
   return matches.length === 1 ? matches[0]!.value : null;
 }
 
-const NATIVE_USERNAME_KEY = `\u0000${USER_CLASS}\u0000userName`;
-const NATIVE_MFA_KEY = `\u0000${USER_CLASS}\u0000mfa`;
-const NATIVE_STATUS_KEY = `\u0000${USER_CLASS}\u0000status`;
-
-function extractUserProperties(user: PhpNode): { usernameNode: PhpNode | null; mfaNode: PhpNode | null; statusNode: PhpNode | null } | null {
+function uniqueUserProperty(user: PhpNode, name: string): PhpNode | null {
   if (user.type !== "object" || user.className !== USER_CLASS) return null;
-  let userCount = 0;
-  let mfaCount = 0;
-  let statusCount = 0;
-  let usernameNode: PhpNode | null = null;
-  let mfaNode: PhpNode | null = null;
-  let statusNode: PhpNode | null = null;
-  for (let i = 0; i < user.properties.length; i++) {
-    const entry = user.properties[i]!;
+  const nativeKey = `\u0000${USER_CLASS}\u0000${name}`;
+  const matches = user.properties.filter((entry) => {
     const key = keyText(entry.key);
-    if (!key) continue;
     // Any public or differently scoped property with this name is ambiguous,
     // even when the native private property is also present. Only the exact
     // private key CloudPanel serializes is trusted. The structured private-key
     // check is used only to detect collisions; it never authorizes a value.
-    let bare = key;
-    if (key.charCodeAt(0) === 0) {
-      const separator = key.indexOf("\u0000", 1);
-      if (separator <= 1) continue;
-      bare = key.slice(separator + 1);
-    }
-    if (bare === "userName") {
-      userCount++;
-      if (key === NATIVE_USERNAME_KEY) usernameNode = entry.value;
-    } else if (bare === "mfa") {
-      mfaCount++;
-      if (key === NATIVE_MFA_KEY) mfaNode = entry.value;
-    } else if (bare === "status") {
-      statusCount++;
-      if (key === NATIVE_STATUS_KEY) statusNode = entry.value;
-    }
-  }
-  return {
-    usernameNode: userCount === 1 ? usernameNode : null,
-    mfaNode: mfaCount === 1 ? mfaNode : null,
-    statusNode: statusCount === 1 ? statusNode : null,
-  };
+    if (key === nativeKey || key === name) return true;
+    if (!key || key.charCodeAt(0) !== 0) return false;
+    const separator = key.indexOf("\u0000", 1);
+    return separator > 1 && key.slice(separator + 1) === name;
+  });
+  return matches.length === 1 && keyText(matches[0]!.key) === nativeKey ? matches[0]!.value : null;
 }
 
 function roleNamesFromTokenState(value: PhpNode): string[] | null {
@@ -512,9 +485,9 @@ function identityFromToken(token: PhpNode): TokenIdentity | null {
   if (roles === null) return null;
   if (user?.type !== "object" || user.className !== USER_CLASS) return null;
 
-  const props = extractUserProperties(user);
-  if (!props) return null;
-  const { usernameNode, mfaNode, statusNode } = props;
+  const usernameNode = uniqueUserProperty(user, "userName");
+  const mfaNode = uniqueUserProperty(user, "mfa");
+  const statusNode = uniqueUserProperty(user, "status");
   if (usernameNode?.type !== "string" || mfaNode?.type !== "boolean" || statusNode?.type !== "boolean" || !statusNode.value) return null;
   const username = decodeUtf8(usernameNode.value);
   return username !== null && USER_RE.test(username)

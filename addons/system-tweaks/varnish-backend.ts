@@ -733,28 +733,7 @@ function renderedHomeLogs(site: Site, paths: VarnishBackendPaths): boolean {
 
 /** Sites whose logrotate file is neither CloudPanel's nor the addon's, so the sync leaves it as it is. */
 export function sitesWithOwnLogrotate(options: VarnishBackendOptions = {}): string[] {
-  const { paths } = contextOf(options);
-  try {
-    return withPanelDb(paths.panelDb, sites).filter((site) => {
-      const current = logrotateText(site, paths) ?? (present(join(paths.logrotateDir, site.user)) ? "" : null);
-      return current !== null && current !== addonLogrotate(site.user, paths.logDir);
-    }).map((site) => site.domain);
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Sites whose rendered vhost still names a log in the user's home. The sync
- * leaves a vhost alone when root is not the only one who can write it.
- */
-export function sitesWithHomeLogs(options: VarnishBackendOptions = {}): string[] {
-  const { paths } = contextOf(options);
-  try {
-    return withPanelDb(paths.panelDb, sites).filter((site) => renderedHomeLogs(site, paths)).map((site) => site.domain);
-  } catch {
-    return [];
-  }
+  return varnishBackendSummary(options, true).ownLogrotate;
 }
 
 /**

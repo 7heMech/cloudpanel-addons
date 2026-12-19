@@ -74,13 +74,7 @@ export function parseResources(value: unknown): { resources: Resource[]; unknown
   return { resources, unknown };
 }
 
-const namesPermission = (grant: Grant, permission: PermissionDef) => {
-  const grantedBy = permission.grantedBy;
-  for (let i = 0; i < grant.permissions.length; i++) {
-    if (grantedBy.includes(grant.permissions[i]!)) return true;
-  }
-  return false;
-};
+const namesPermission = (grant: Grant, permission: PermissionDef) => grant.permissions.some((name) => permission.grantedBy.includes(name));
 const matches = (pattern: string, value: string) => pattern === "*" || pattern === value;
 
 type Target = { accountId: string; zoneId?: string } | "user";
@@ -91,31 +85,10 @@ function covers(resource: Resource, target: Target): boolean {
   return target.zoneId ? matches(resource.zone, target.zoneId) : resource.zone === "*";
 }
 
-function anyGrantCovers(grantsList: readonly Grant[], target: Target): boolean {
-  for (let i = 0; i < grantsList.length; i++) {
-    const resources = grantsList[i]!.resources;
-    for (let j = 0; j < resources.length; j++) {
-      if (covers(resources[j]!, target)) return true;
-    }
-  }
-  return false;
-}
-
 /** A deny policy wins over an allow, as Cloudflare evaluates them. */
 export function grants(list: Grant[], permission: PermissionDef, target: Target): boolean {
-  let allowed = false;
-  for (let i = 0; i < list.length; i++) {
-    const grant = list[i]!;
-    if (!namesPermission(grant, permission)) continue;
-    let hit = false;
-    for (let j = 0; j < grant.resources.length; j++) {
-      if (covers(grant.resources[j]!, target)) { hit = true; break; }
-    }
-    if (!hit) continue;
-    if (!grant.allow) return false;
-    allowed = true;
-  }
-  return allowed;
+  const relevant = list.filter((grant) => namesPermission(grant, permission) && grant.resources.some((resource) => covers(resource, target)));
+  return relevant.some((grant) => grant.allow) && !relevant.some((grant) => !grant.allow);
 }
 
 /**
@@ -123,12 +96,8 @@ export function grants(list: Grant[], permission: PermissionDef, target: Target)
  * could add what reads as missing, a deny take away what reads as held.
  */
 export function uncertain(list: Grant[], permission: PermissionDef, held: Held): boolean {
-  for (let i = 0; i < list.length; i++) {
-    const grant = list[i]!;
-    if (!grant.unknown || !namesPermission(grant, permission)) continue;
-    if (grant.allow ? held !== "yes" : held !== "no") return true;
-  }
-  return false;
+  const odd = list.filter((grant) => grant.unknown && namesPermission(grant, permission));
+  return odd.some((grant) => grant.allow ? held !== "yes" : held !== "no");
 }
 
 /** What a permission is checked against for a zone: the zone, its account, or the token's owner (an account-owned token's account). */
@@ -146,14 +115,6 @@ export interface Reached {
 }
 
 function coverageOf(list: Grant[], permission: PermissionDef, reached: Reached): Coverage {
-  const allows: Grant[] = [];
-  const denies: Grant[] = [];
-  for (let i = 0; i < list.length; i++) {
-    const grant = list[i]!;
-    if (!namesPermission(grant, permission)) continue;
-    if (grant.allow) allows.push(grant);
-    else denies.push(grant);
-  }
   const targets = permission.scope === "zone"
     ? reached.zones.map((zone) => ({ name: zone.name, target: { accountId: zone.accountId, zoneId: zone.id } }))
     : permission.scope === "account"
@@ -161,21 +122,12 @@ function coverageOf(list: Grant[], permission: PermissionDef, reached: Reached):
       : [];
   // Nothing reached to check against: only a grant on every zone or account, with no deny anywhere, holds it.
   if (!targets.length) {
-    if (!allows.length || denies.length) return { held: "no" };
-    const every = anyGrantCovers(allows, permission.scope === "zone" ? { accountId: ANY, zoneId: ANY } : { accountId: ANY });
-    return { held: every ? "yes" : "no" };
+    const every = grants(list, permission, permission.scope === "zone" ? { accountId: ANY, zoneId: ANY } : { accountId: ANY });
+    return { held: every && !list.some((grant) => !grant.allow && namesPermission(grant, permission)) ? "yes" : "no" };
   }
-  if (!allows.length) return { held: "no" };
-  const lacking: string[] = [];
-  for (let i = 0; i < targets.length; i++) {
-    const entry = targets[i]!;
-    if (!anyGrantCovers(allows, entry.target) || (denies.length > 0 && anyGrantCovers(denies, entry.target))) {
-      lacking.push(entry.name);
-    }
-  }
+  const lacking = targets.filter(({ target }) => !grants(list, permission, target)).map(({ name }) => name).sort();
   if (!lacking.length) return { held: "yes" };
   if (lacking.length === targets.length) return { held: "no" };
-  lacking.sort();
   return { held: "some", lacking: lacking.slice(0, LACKING_SHOWN), lackingCount: lacking.length };
 }
 

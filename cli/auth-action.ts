@@ -173,19 +173,19 @@ function decodeInput(input: Uint8Array): string | null {
 }
 
 interface RoleDbHandle {
+  path: string;
   dev: number;
   ino: number;
   db: Database;
   stmt: Statement<{ role: string | null; status: number | boolean | null }, [string]>;
 }
 
-const MAX_ROLE_DB_HANDLES = 4;
-const roleDbHandles = new Map<string, RoleDbHandle>();
+let cachedRoleDb: RoleDbHandle | null = null;
 
-function closeRoleDb(path: string): void {
-  const existing = roleDbHandles.get(path);
-  if (!existing) return;
-  roleDbHandles.delete(path);
+function closeRoleDb(): void {
+  if (!cachedRoleDb) return;
+  const existing = cachedRoleDb;
+  cachedRoleDb = null;
   try { existing.db.close(); } catch {}
 }
 
@@ -194,51 +194,44 @@ function openRoleDb(dbPath: string): RoleDbHandle | null {
   try {
     info = statSync(dbPath);
   } catch {
-    closeRoleDb(dbPath);
+    if (cachedRoleDb?.path === dbPath) closeRoleDb();
     return null;
   }
-  const existing = roleDbHandles.get(dbPath);
-  if (existing && existing.dev === info.dev && existing.ino === info.ino) {
-    return existing;
+  if (cachedRoleDb && cachedRoleDb.path === dbPath && cachedRoleDb.dev === info.dev && cachedRoleDb.ino === info.ino) {
+    return cachedRoleDb;
   }
-  if (existing) closeRoleDb(dbPath);
-  if (roleDbHandles.size >= MAX_ROLE_DB_HANDLES) {
-    const oldest = roleDbHandles.keys().next().value;
-    if (oldest !== undefined) closeRoleDb(oldest);
-  }
-  const db = new Database(dbPath, { readonly: true });
+  closeRoleDb();
+  let db: Database | undefined;
   try {
+    db = new Database(dbPath, { readonly: true });
     db.exec("PRAGMA busy_timeout = 5000;");
     const stmt = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
       "SELECT role, status FROM user WHERE user_name = ?",
     );
-    const handle: RoleDbHandle = { dev: info.dev, ino: info.ino, db, stmt };
-    roleDbHandles.set(dbPath, handle);
-    return handle;
+    cachedRoleDb = { path: dbPath, dev: info.dev, ino: info.ino, db, stmt };
+    return cachedRoleDb;
   } catch {
-    try { db.close(); } catch {}
+    if (db) try { db.close(); } catch {}
     return null;
   }
 }
 
 /** CloudPanel's user table marks an active account with status 1. */
 function lookupUserRole(dbPath: string, username: string): string | null {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const handle = openRoleDb(dbPath);
-    if (!handle) return null;
-    try {
-      const row = handle.stmt.get(username);
-      if (!row) return null;
-      const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
-      if (status !== 1) return null;
-      const role = typeof row.role === "string" ? row.role : null;
-      if (!role || !ROLE_RE.test(role)) return null;
-      return role;
-    } catch {
-      closeRoleDb(dbPath);
-    }
+  const handle = openRoleDb(dbPath);
+  if (!handle) return null;
+  try {
+    const row = handle.stmt.get(username) as { role: string | null; status: number | boolean | null } | null;
+    if (!row) return null;
+    const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
+    if (status !== 1) return null;
+    const role = typeof row.role === "string" ? row.role : null;
+    if (!role || !ROLE_RE.test(role)) return null;
+    return role;
+  } catch {
+    closeRoleDb();
+    return null;
   }
-  return null;
 }
 
 async function authReplyForSessionId(

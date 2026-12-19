@@ -8,8 +8,8 @@ import { mountPath } from "../lib/mount";
 import { inspectPhpGuard } from "../lib/php-guard";
 import { managerSocketProblem, unitPid } from "./provision";
 import { unitActive } from "../lib/systemd";
-import { installedInjections, panelHolds } from "./reconcile";
-import { CLOUDPANEL_RANGE, describeRange, panelVersion, rangeFit, readPanelVersion, unplacedPanelVersion, type PanelReading } from "../lib/cloudpanel-version";
+import { installedInjections, panelHolds, versionReaderFrom } from "./reconcile";
+import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion, type PanelReading } from "../lib/cloudpanel-version";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 import { CLI_VERSION } from "../lib/version";
 import { log, paint, requireRoot } from "../lib/log";
@@ -56,18 +56,6 @@ function panelStatus(reading: PanelReading): string {
   if (fit === "within") return statusValue(`${installed} (${range}) ✓`, true);
   if (fit === "unknown") return statusValue(`${unplacedPanelVersion(reading)} (${range})`, false);
   return statusValue(`${installed}, ${fit === "below" ? "older" : "newer"} than this release supports (${describeRange(CLOUDPANEL_RANGE)})`, false);
-}
-
-/** Reuses the version read at the start of status for `before`, while still re-querying dpkg on a baseline mismatch. */
-function versionReaderFrom(initial: string | null): () => string | null {
-  let first = true;
-  return () => {
-    if (first) {
-      first = false;
-      return initial;
-    }
-    return panelVersion();
-  };
 }
 
 function socketStatus(): string {
