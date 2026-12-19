@@ -19,6 +19,9 @@ export function embedLandingUrl(domain: string, slug: string): string {
   return `/site/${encodeURIComponent(domain)}/settings?${EMBED_MARKER}=${encodeURIComponent(slug)}`;
 }
 
+const SHADOW_STYLE_CACHE_LIMIT = 64;
+const shadowStyleCache = new Map<string, string>();
+
 /**
  * The shell's stylesheet, rewritten for a shadow root.
  *
@@ -28,14 +31,22 @@ export function embedLandingUrl(domain: string, slug: string): string {
  * document belongs to CloudPanel.
  */
 export function shadowStyle(css: string): string {
+  const cached = shadowStyleCache.get(css);
+  if (cached !== undefined) return cached;
   // Wherever a selector starts, so minified, nested and listed selectors match too.
-  return css
+  const rewritten = css
     .replace(/(^|[\s,{}])html\.dark(?=[\s{,.#:[>+~])/g, "$1:host(.dark)")
     .replace(/(^|[\s,{}]):root(?=\s*[{,])/g, "$1:host")
     .replace(
       /(^|[\s{}])body\s*\{[^}]*\}/g,
       "$1:host { display: block; color: var(--text); font-family: var(--clp-addon-font-family);\n  font-size: 16px; line-height: 1.5; }",
     );
+  if (shadowStyleCache.size >= SHADOW_STYLE_CACHE_LIMIT) {
+    const oldest = shadowStyleCache.keys().next().value;
+    if (oldest !== undefined) shadowStyleCache.delete(oldest);
+  }
+  shadowStyleCache.set(css, rewritten);
+  return rewritten;
 }
 
 export interface EmbedFragment {
