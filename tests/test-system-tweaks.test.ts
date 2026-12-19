@@ -719,7 +719,7 @@ test("Hardening's header offers Lock settings until root's lock is there, then s
     expect(html).not.toContain("lockSettings(this)");
     expect(header(html)).toContain(">Locked by root</span>");
     expect(pageHeading(html)).not.toContain("notice");
-    expect(html.indexOf('class="notice st-lock-notice"')).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
+    expect(html.indexOf(lock === "locked" ? 'class="hint st-lock-note"' : 'class="notice st-lock-notice"')).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
   }
 });
 
