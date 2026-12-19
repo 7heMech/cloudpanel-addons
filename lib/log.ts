@@ -1,5 +1,5 @@
 export function paint(code: string, text: string, stream: NodeJS.WriteStream = process.stdout): string {
-  return stream.isTTY && stream.hasColors(16) ? `\x1b[${code}m${text}\x1b[0m` : text;
+  return stream.isTTY && stream.hasColors?.(16) ? `\x1b[${code}m${text}\x1b[0m` : text;
 }
 
 let redrawing = false;
@@ -7,6 +7,13 @@ const endRedraw = () => {
   if (redrawing) process.stdout.write("\n");
   redrawing = false;
 };
+
+/** Keep an in-place progress tick on one terminal row so `\r\x1b[K` clears all of it. */
+function fitProgress(message: string, columns = process.stdout.columns || 80): string {
+  const max = Math.max(1, columns - 3);
+  if (message.length <= max) return message;
+  return max === 1 ? "…" : `${message.slice(0, max - 1)}…`;
+}
 
 export type OnProgress = (progress: string, done: boolean) => void;
 
@@ -21,7 +28,8 @@ export const log = {
       if (done) log.step(m);
       return;
     }
-    process.stdout.write(`\r\x1b[K${paint("2", "›")} ${m}`);
+    const text = done ? m : fitProgress(m);
+    process.stdout.write(`\r\x1b[K${paint("2", "›")} ${text}`);
     redrawing = !done;
     if (done) process.stdout.write("\n");
   },
@@ -30,6 +38,7 @@ export const log = {
 export class Fatal extends Error {}
 
 export function fatal(message: string): never {
+  endRedraw();
   throw new Fatal(message);
 }
 
