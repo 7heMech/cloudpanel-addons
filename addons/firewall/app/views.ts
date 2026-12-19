@@ -45,9 +45,16 @@ function protocolsCard(status: FirewallPageState["protocols"]): string {
   return `
     <div class="card split-card cf-policy">
       <div><h2>Protocols</h2>
-        <p class="hint">Each rule on CloudPanel's ${link} page gets a Protocol: TCP, UDP or both. Off, every rule is TCP again; the choices are kept.</p>${detail}</div>
+        <p class="hint">Lets rules on CloudPanel's ${link} page open UDP too: each rule there gets a Protocol of TCP, UDP or both. Off, every rule is TCP only again, and the choices are kept for next time.</p>${detail}</div>
       <label class="switch"><input id="protocols-switch" type="checkbox" aria-label="Protocols on CloudPanel's Firewall page" ${on ? "checked" : ""} ${"error" in status ? "disabled" : ""} onchange="setProtocols(this)"><span></span></label>
     </div>`;
+}
+
+/** CloudPanel's page for its custom domain, which refusals name as Admin → Settings. */
+const PANEL_SETTINGS = { text: "Admin → Settings", href: "/admin/settings" };
+
+function linkPanelSettings(html: string): string {
+  return html.replace(PANEL_SETTINGS.text, `<a href="${PANEL_SETTINGS.href}">${PANEL_SETTINGS.text}</a>`);
 }
 
 const WAY_BACK = "Shut out? <code>ssh -L 8443:127.0.0.1:8443 root@&lt;server&gt;</code>, then open https://127.0.0.1:8443, or run <code>clp-addons firewall panel-gate off</code> as root.";
@@ -55,27 +62,27 @@ const WAY_BACK = "Shut out? <code>ssh -L 8443:127.0.0.1:8443 root@&lt;server&gt;
 /** The Panel gate: what it needs, or what differs from what it set up. */
 export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
-  const card = (body: string, on: boolean, ready: boolean) => `
+  const card = (body: string, on: boolean, ready: boolean, wayBack = true) => `
     <div class="card hz-card" id="panel-gate-card"${pending ? " data-pending" : ""}>
       <div class="hz-row hz-first">
         <div><h2>Panel gate</h2>
-          <p class="hint">Only requests through Cloudflare for CloudPanel's custom domain, after a Cloudflare Access sign-in with a code sent to a panel user's email, reach the panel. Opening it at the server's IP on port 8443 stops working.</p></div>
+          <p class="hint">The panel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in that emails a code to a panel user. Opening it at the server's IP on port 8443 stops working.</p></div>
         <label class="switch"><input id="panel-gate-switch" type="checkbox" aria-label="Panel gate" ${on ? "checked" : ""} ${ready ? "" : "disabled"} onchange="setPanelGate(this)"><span></span></label>
-      </div>${body}
-      <p class="hint pg-way-back">${WAY_BACK}</p>
+      </div>${body}${wayBack ? `
+      <p class="hint pg-way-back">${WAY_BACK}</p>` : ""}
     </div>`;
   if ("error" in view) return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, false, false);
-  const list = (lines: string[]) => `<ul class="pg-list">${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`;
+  const list = (lines: string[]) => `<ul class="pg-list">${lines.map((line) => `<li>${linkPanelSettings(esc(line))}</li>`).join("")}</ul>`;
   const leftover = view.leftover ? '<div class="notice" role="status">Cloudflare still has the Access application or origin-pull certificate of a gate turned off; the next repair deletes them.</div>' : "";
   if (view.on) {
     const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
     const drift = view.drift.length ? `<div class="pg-drift">${list(view.drift)}</div>` : "";
     return card(`<p class="hint pg-lead">On for <strong>${esc(view.hostname ?? "")}</strong>.${checked}</p>${drift}`, true, true);
   }
-  if (view.pending) return card(`${leftover}<p class="hint pg-lead" role="status">Checking what it needs in Cloudflare…</p>`, false, false);
+  if (view.pending) return card(`${leftover}<p class="hint pg-lead" role="status">Checking what it needs in Cloudflare…</p>`, false, false, false);
   if (view.problems.length) {
     const edit = view.editUrl ? ` <a href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare</a>.` : "";
-    return card(`${leftover}<p class="hint pg-lead">Before it can be turned on:${edit}</p>${list(view.problems)}`, false, false);
+    return card(`${leftover}<p class="hint pg-lead">Before it can be turned on:${edit}</p>${list(view.problems)}`, false, false, false);
   }
   return card(`${leftover}<p class="hint pg-lead">Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p>`, false, true);
 }
@@ -92,13 +99,13 @@ const CARD: Record<Provider, { title: string; intro: string; noun: string; on: s
     title: "Hetzner Cloud Firewall",
     intro: "Hetzner drops what these firewalls do not allow before it reaches this server.",
     noun: "firewall", on: "is attached too",
-    sshFix: "Allow it in another firewall in Hetzner Console to open it again.",
+    sshFix: "Allow it in another firewall in Hetzner Console.",
   },
   netcup: {
     title: "netcup firewall",
     intro: "netcup drops what these policies do not allow before it reaches this server.",
     noun: "policy", on: "is on this server too",
-    sshFix: "Allow it in a policy in SCP to open it again.",
+    sshFix: "Allow it in a policy in SCP.",
   },
 };
 
@@ -121,7 +128,10 @@ function connectDialog(serverName: string | null, replacing: boolean): string {
   </form></dialog>`;
 }
 
-/** netcup's device sign-in: the page fills in the link and the code, then waits for netcup. */
+/**
+ * netcup's device sign-in: the page fills in the link, then waits for netcup.
+ * The link carries the code, so netcup asks for it only when it gave no such link.
+ */
 const NETCUP_DIALOG = `
   <dialog id="nc-connect-dialog" aria-labelledby="nc-connect-heading" onclose="stopNetcupConnect()"><form method="dialog">
     <div class="dialog-header"><h2 id="nc-connect-heading">Connect netcup</h2></div>
@@ -129,8 +139,9 @@ const NETCUP_DIALOG = `
       <li><strong>Sign in to netcup</strong>
         <p class="hint">Use the customer number of the account that holds this server.</p>
         <a class="btn" id="nc-connect-link" href="${NETCUP_HOST}/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open netcup ↗</a></li>
-      <li><strong>Check the code and grant access</strong>
-        <p class="hint">netcup shows <strong class="nc-code" id="nc-connect-code"></strong>.</p></li>
+      <li><strong>Grant access</strong>
+        <p class="hint">netcup then asks you to grant access. This dialog closes once you have.</p>
+        <p class="hint" id="nc-connect-code-line" hidden>If netcup asks for a code, enter <strong class="nc-code" id="nc-connect-code"></strong>.</p></li>
     </ol>
     <p class="hint nc-connect-status" id="nc-connect-status" role="status">Waiting for netcup…</p>
     <div class="alert hz-connect-error" id="nc-connect-error" role="alert" hidden></div>
@@ -196,8 +207,8 @@ function problems(provider: Provider, view: ConnectedView): string {
   const ports = view.sshClosed;
   const blocked = view.blocked ? `<div class="notice" role="status">${esc(view.blocked)}</div>` : "";
   const ssh = ports.length
-    ? `<div class="notice" role="status">SSH is closed: no ${CARD[provider].noun} on this server allows port ${esc(ports.join(", "))}, so site users cannot connect over SFTP. ${view.terminal
-      ? `<a href="${mountPath("terminal")}/">Terminal</a> gives a root shell to an administrator root allows one.` : CARD[provider].sshFix}</div>`
+    ? `<div class="notice" role="status">SSH is closed: no ${CARD[provider].noun} on this server allows port ${esc(ports.join(", "))}, so site users cannot connect over SFTP. ${CARD[provider].sshFix}${view.terminal
+      ? ` Until then, <a href="${mountPath("terminal")}/">Terminal</a> still gives a root shell to administrators root has allowed.` : ""}</div>`
     : "";
   return blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
 }
@@ -243,7 +254,7 @@ function hetznerCard(view: FirewallPageState["hetzner"]): string {
     tokenButtons, connectDialog(view.serverName, true));
 }
 
-/** The netcup firewall card: sign in with a code netcup shows, then a switch for the sites and one for the panel. */
+/** The netcup firewall card: sign in to netcup and grant access, then a switch for the sites and one for the panel. */
 function netcupCard(view: FirewallPageState["netcup"]): string {
   const signInButtons = `
       <div class="actions hz-token-actions">
@@ -308,9 +319,9 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
         : `${badgeHtml("Off", "plain")} <span>Behind Cloudflare, sites see Cloudflare's or the tunnel's address.</span>`;
   const locked = lock !== "unlocked" && state.enabled;
   const lockHint = lock === "damaged"
-    ? '<p class="hint tone-warn">The root lock file cannot be trusted, so this switch can only go on until root fixes /etc/clp-addons/locks.json.</p>'
+    ? '<p class="hint tone-warn">Root\'s lock file cannot be trusted, so this switch can go on but not off. Run <code>clp-addons lock</code> as root to see how to fix it.</p>'
     : locked
-      ? '<p class="hint">Locked by root. Run <code>clp-addons unlock firewall</code> on the server to switch it off.</p>'
+      ? '<p class="hint">Locked by root: it can go on but not off. To unlock, run <code>clp-addons unlock firewall</code> as root.</p>'
       : "";
   return `
     <div class="card split-card cf-policy" id="visitor-ip-card">
@@ -621,7 +632,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
 
   return `
     <div class="page-heading">
-      <div><h1>Firewall</h1><p>Cloudflare-only access, visitor IPs, and zone-wide edge defaults for every site, a protocol for each rule on CloudPanel's Firewall page, a gate in front of the panel, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
+      <div><h1>Firewall</h1><p>Cloudflare-only sites and edge defaults, a gate in front of the panel, UDP rules on CloudPanel's Firewall page, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
     </div>
     ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${review}`;
 }

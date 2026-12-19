@@ -73,8 +73,9 @@ at any time to stop automatic enforcement without modifying existing zones.
 
 ## Protocols
 
-With **Protocols** on, CloudPanel's own **Admin → Security → Firewall** gets a
-**Protocol** for each rule: TCP, UDP, or TCP and UDP. Choose it on **Add Rule**
+Rules on CloudPanel's own **Admin → Security → Firewall** are TCP only.
+**Protocols** lets them open UDP too: each rule gets a **Protocol** of TCP,
+UDP, or TCP and UDP. Choose it on **Add Rule**
 or a rule's edit page, after **Port Range**. The rules table shows it in its
 **Protocol** column, and Firewall's page lists the UDP ports that are open. A
 protocol belongs to the rule's port range and source. UDP alone is refused for
@@ -192,9 +193,9 @@ On a netcup server (vServer or root server), Firewall can do the same with
 netcup's firewall policies. The card shows only on a netcup server; on one,
 the Hetzner card is hidden.
 
-Choose **Connect netcup**. The dialog shows a code and a link to netcup's
-sign-in: sign in with the customer number of the account that holds this
-server, check that netcup shows the same code, and grant access. The card
+Choose **Connect netcup**. The dialog links to netcup's sign-in: sign in with
+the customer number of the account that holds this server and grant access.
+The dialog closes by itself once you have. The card
 finds this server in the account by its network card or public addresses (IPv4
 or IPv6), and says so when no server there has it. **Connect again** and
 **Disconnect** are on the card; Disconnect also asks netcup to revoke the

@@ -1,3 +1,13 @@
+// A refusal that names one of CloudPanel's pages links to it.
+const FW_PANEL_PAGES = [
+  { text: 'Admin → Security → Firewall', href: '/admin/firewall' },
+  { text: 'Admin → Settings', href: '/admin/settings' },
+];
+
+function fwPageLink(message) {
+  return FW_PANEL_PAGES.find(function (page) { return message.indexOf(page.text) !== -1; });
+}
+
 function rowState(row) {
   return {
     domain: row.dataset.domain,
@@ -76,7 +86,7 @@ async function change(path, body, failedAs) {
     loadPanelGate();
   }
   if (failure) {
-    notify(failedAs + failure, 'error');
+    notify(failedAs + failure, 'error', fwPageLink(failure));
     return null;
   }
   state.reply = reply && reply.data;
@@ -235,8 +245,8 @@ async function fwRemoveCloudflare(id) {
 
 function setProtocols(input) {
   return toggleFlag(input, '/api/protocols', 'Could not switch the protocols: ',
-    'Rules on CloudPanel\'s Firewall page have a Protocol again.',
-    'Every rule on CloudPanel\'s Firewall page is TCP again. The choices are kept.');
+    'Rules on CloudPanel\'s Firewall page can open UDP again.',
+    'Every rule on CloudPanel\'s Firewall page is TCP only again. The choices are kept.');
 }
 
 function replyNotice(state) {
@@ -313,6 +323,8 @@ async function startNetcupConnect() {
   const problem = byId('nc-connect-error');
   const sign = sent.reply.data;
   byId('nc-connect-code').textContent = sign.userCode;
+  const codeLine = byId('nc-connect-code-line');
+  if (codeLine) codeLine.hidden = !sign.enterCode;
   byId('nc-connect-link').href = sign.verificationUri;
   status.textContent = 'Waiting for netcup…';
   status.hidden = false;
@@ -427,7 +439,7 @@ async function reviewedSwitch(input, path, body, accept) {
   const enabled = input.checked;
   input.checked = !enabled;
   const sent = await busyPost(path, Object.assign({ enabled: enabled }, body));
-  if (sent.error) return notify(sent.error, 'error');
+  if (sent.error) return notify(sent.error, 'error', fwPageLink(sent.error));
   const review = sent.reply.data && sent.reply.data.review;
   if (!review) {
     replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));

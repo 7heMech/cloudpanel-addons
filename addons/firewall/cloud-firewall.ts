@@ -849,7 +849,7 @@ function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, 
     .filter((item) => item.kind === "ssh")
     .some((item) => allows(after, afterOpen, "tcp", item.from, item.to, false) || allows(after, afterOpen, "tcp", item.from, item.to, true));
   const shell = !closes.ssh ? "" : existsSync(paths.terminalConfig)
-    ? `${words.console} still gives a root shell, and so does Terminal from this panel, for an administrator root allows one.`
+    ? `${words.console} still gives a root shell, and so does Terminal from this panel, for administrators root has allowed.`
     : `${words.console} still gives a root shell.`;
   const lead = !closes.lines.length ? []
     : ctx.fallsOpenNow ? [words.nothingClosedYet] : ["Nothing on this server lets anyone reach these any more:"];
@@ -871,15 +871,15 @@ export async function enableReview<F>(
   const warnings = stillOpen.length ? [`No effect yet: ${stillOpen.join(" ")}`] : [];
   const closing = closingFields(ctx, plan, paths, options, words);
   if (closing.unread) {
-    failAction(`Refused: CloudPanel's Firewall rules could not be read, so neither which ports this closes nor what keeps them open can be told. Check Admin → Security → Firewall in CloudPanel, then try again.`);
+    failAction(`Refused: CloudPanel's Firewall rules could not be read, so what this would close is unknown. Check Admin → Security → Firewall, then try again.`);
   }
   if (role === "panel") {
     if (!domain) {
-      failAction("Refused: CloudPanel has no custom domain. Add one under Admin → Settings in CloudPanel, proxied through Cloudflare (the orange cloud), so the panel still answers once port 8443 is closed to everyone else.");
+      failAction("Refused: CloudPanel needs a custom domain proxied through Cloudflare first. Add it in Admin → Settings.");
     }
     const problem = await notThroughCloudflare(domain, ranges, resolve);
     if (problem) {
-      failAction(`Refused: CloudPanel's custom domain ${domain} ${problem}, which is not Cloudflare. Proxy it through Cloudflare (the orange cloud) first, or the panel would answer nowhere.`);
+      failAction(`Refused: ${domain} ${problem}, which is not Cloudflare. Turn on Cloudflare's proxy (the orange cloud) for it first.`);
     }
     // CloudPanel serves its custom domain from the sites' Nginx on 443, so Cloudflare must reach 443.
     if (!reachable(plan.after.map(ctx.guard), 443, ranges)) {
@@ -928,7 +928,7 @@ export function disableReview<F>(
   if (role === "web" && plan.cloudflare.has("panel")) {
     const cut = ranges ? !reachable(after, 443, ranges) : !anyTcpAllowed(after, 443);
     if (cut) {
-      failAction(`Refused: with Panel through Cloudflare only on, CloudPanel's custom domain needs Cloudflare to reach 443, and no other ${words.noun} on this server allows it. Turn off Panel through Cloudflare only first, or allow 443 in another ${words.noun}; otherwise only an SSH tunnel to 127.0.0.1:8443 reaches the panel.`);
+      failAction(`Refused: Panel through Cloudflare only needs Cloudflare to reach port 443, and no other ${words.noun} on this server allows it. Turn off Panel through Cloudflare only first, or allow 443 in another ${words.noun}.`);
     }
   }
   const ports = portsOf(role);
