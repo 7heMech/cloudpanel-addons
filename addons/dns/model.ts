@@ -6,14 +6,14 @@
  */
 import { isIP } from "node:net";
 import { ActionFailure, failAction } from "../../lib/action";
-import { cloudflareId, connectionId, dnsName, secretText } from "../../lib/dns-name";
+import { booleanFlag as flag, cloudflareId, connectionId, dnsName, hostname, secretText } from "../../lib/dns-name";
 import { oneLine } from "../../lib/validate";
 import {
   parsePowerDnsDefaultTtl, parsePowerDnsNameservers, parsePowerDnsServerId, parsePowerDnsUrl,
 } from "./powerdns";
 import { isSpf } from "./spf";
 
-export { cloudflareId, connectionId, dnsName, secretText };
+export { cloudflareId, connectionId, dnsName, hostname, secretText };
 
 /** A zone or account identifier for any DNS provider (Cloudflare 32-hex, PowerDNS zone/server id, etc.). */
 export function providerId(value: unknown, what: string): string {
@@ -174,13 +174,6 @@ export function composeProfiles(http: Profile | null, mail: Profile | null): Pro
 // Small parsers
 // ---------------------------------------------------------------------------
 
-export function hostname(value: unknown, what: string): string {
-  if (typeof value !== "string") failAction(`${what} must be a hostname`);
-  const name = value.trim().toLowerCase().replace(/\.$/, "");
-  if (!dnsName(name) || name.startsWith("*.")) failAction(`${what} must be a hostname`);
-  return name;
-}
-
 function optionalHostname(value: unknown, what: string): string {
   return value === "" || value == null ? "" : hostname(value, what);
 }
@@ -197,11 +190,6 @@ function safeHostname(value: unknown): string | null {
     if (error instanceof ActionFailure) return null;
     throw error;
   }
-}
-
-function flag(value: unknown, what: string): boolean {
-  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
-  return value;
 }
 
 function integer(value: unknown, what: string, min: number, max: number): number {

@@ -5,9 +5,9 @@
  * from the saved policy.
  */
 import { ActionFailure, failAction } from "../../lib/action";
-import { cloudflareId, connectionId, dnsName } from "../../lib/dns-name";
+import { booleanFlag as flag, cloudflareId, connectionId, dnsName, hostname } from "../../lib/dns-name";
 
-export { cloudflareId, connectionId, dnsName };
+export { cloudflareId, connectionId, dnsName, hostname };
 
 export const REDIRECT_STATUSES = [301, 302, 307, 308] as const;
 export type RedirectStatus = (typeof REDIRECT_STATUSES)[number];
@@ -49,18 +49,6 @@ export interface Policy {
 
 export function emptyPolicy(): Policy {
   return { version: 1, automatic: false, redirects: [], held: [], zoneChoices: {} };
-}
-
-export function hostname(value: unknown, what: string): string {
-  if (typeof value !== "string") failAction(`${what} must be a hostname`);
-  const name = value.trim().toLowerCase().replace(/\.$/, "");
-  if (!dnsName(name) || name.startsWith("*.")) failAction(`${what} must be a hostname`);
-  return name;
-}
-
-function flag(value: unknown, what: string): boolean {
-  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
-  return value;
 }
 
 /** An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash. */

@@ -297,6 +297,28 @@ export async function callGatewayAction<A extends GatewayAddon>(
   return callGatewaySocket<never>(request, socketPath, clientTimeoutMs);
 }
 
+export function createAddonAction<A extends GatewayAddon>(
+  addon: A,
+  defaults: { timeouts?: Partial<Record<WebVerb<A>, number>>; defaultTimeout?: number; maxBuffer?: number } = {},
+) {
+  return <T = unknown>(
+    verb: WebVerb<A>,
+    args: string[] = [],
+    input?: string,
+    options: GatewayClientOptions = {},
+  ): Promise<ActionResult<T>> =>
+    callGatewayAction(addon, verb, args, input, {
+      ...options,
+      timeout: options.timeout ?? defaults.timeouts?.[verb] ?? defaults.defaultTimeout,
+      maxBuffer: options.maxBuffer ?? defaults.maxBuffer,
+    });
+}
+
+export function unwrapAction<T>(result: ActionResult<T>, fallbackError: string): T {
+  if (!result.ok || result.data === undefined) throw new Error(result.error ?? fallbackError);
+  return result.data;
+}
+
 const MAX_GATEWAY_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_GATEWAY_OUTBOX_BYTES = 1024 * 1024;
 

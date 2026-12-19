@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, valueFilters, renderLayout,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, valueFilters,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { SmtpProfileView, SmtpSiteView, SmtpState } from "../action";
@@ -15,9 +15,7 @@ const DONT_SEND_LABEL = "Discard (never delivered)";
 /** Not a valid profile id, so no profile can be mistaken for it. */
 const BULK_NONE = "-";
 
-export function layout(title: string, content: string, notice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, { base: BASE, css: STYLE, script: CLIENT, updateNotice: notice });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
 const TEMPLATE_HINT = "<code>{site}</code> is the site's domain. A leading www. is removed only when the bare domain contains a dot and is not another CloudPanel site. <code>{from.local}</code> and <code>{from.domain}</code> are the name and domain of the From the app asked for, used only when that domain is the site's own or one of its extra sending domains. <code>{from.local}@{site}</code> keeps <code>wordpress@</code> or <code>orders@</code> on the site's domain.";
 

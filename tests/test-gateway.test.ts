@@ -433,7 +433,7 @@ describe("one request may not kill the manager", () => {
       for (const password of ["x".repeat(257), "pass\nword", "pass\u0000word"]) {
         const res = await stagerHandle(appRequest("/api/clones", "POST", {
           source: "a.example.com", target: "stg.a.example.com", instaticEmail: "a@example.com", instaticPassword: password,
-        }), "/api/clones");
+        }), "/api/clones", undefined, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
         expect(res.status, JSON.stringify(password)).toBe(400);
       }
       expect(start).not.toHaveBeenCalled();

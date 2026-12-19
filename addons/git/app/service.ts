@@ -4,11 +4,10 @@
 // mirrors the action's own so a form can say what is wrong without a round
 // trip. The action remains the boundary and re-checks everything.
 
-import { callGatewayAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
-import type { WebVerb } from "../../../lib/gateway-protocol";
+import { createAddonAction, unwrapAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 import { fetchPanelInfo } from "../../../lib/snapshot-reader";
-import type { SiteContext } from "../../../lib/site-context";
+import { siteContextFromPanel, type SiteContext } from "../../../lib/site-context";
 import type { GitHookPayload, GitHookResult, GitJobView, GitSiteStatus, GitWebhook } from "../action";
 import { validateDomain } from "../../../lib/app-http";
 
@@ -18,15 +17,11 @@ export type {
 
 // keygen shells out to ssh-keygen and deploy only writes a record and hands the
 // work to systemd; neither is slow, and the deployment itself is the job.
-const TIMEOUTS: Partial<Record<WebVerb<"git">, number>> = { sites: 60_000, keygen: 30_000 };
-const DEFAULT_TIMEOUT = 20_000;
-
-function action<T>(verb: WebVerb<"git">, args: string[] = [], input?: string): Promise<ActionResult<T>> {
-  return callGatewayAction("git", verb, args, input, {
-    timeout: TIMEOUTS[verb] ?? DEFAULT_TIMEOUT,
-    maxBuffer: 1024 * 1024,
-  });
-}
+const action = createAddonAction("git", {
+  timeouts: { sites: 60_000, keygen: 30_000 },
+  defaultTimeout: 20_000,
+  maxBuffer: 1024 * 1024,
+});
 
 interface GitSitePage {
   site: GitSiteStatus;
@@ -42,16 +37,13 @@ export interface GitSettings {
 
 export const gitService = {
   async listSites(): Promise<GitSiteStatus[]> {
-    const res = await action<{ sites: GitSiteStatus[] }>("sites");
-    if (!res.ok || !res.data) throw new Error(res.error ?? "the configured sites could not be read");
-    return res.data.sites;
+    return unwrapAction(await action<{ sites: GitSiteStatus[] }>("sites"), "the configured sites could not be read").sites;
   },
 
   /** Just the names, for the link CloudPanel's own site list draws per row. */
   async configuredDomains(): Promise<string[]> {
-    const res = await action<{ domains: string[] }>("domains");
-    if (!res.ok || !res.data) throw new Error(res.error ?? "the configured sites could not be read");
-    return res.data.domains.filter((domain): domain is string => validateDomain(domain) !== null);
+    const { domains } = unwrapAction(await action<{ domains: string[] }>("domains"), "the configured sites could not be read");
+    return domains.filter((domain): domain is string => validateDomain(domain) !== null);
   },
 
   async site(domain: string, previewUser?: string): Promise<GitSitePage> {
@@ -60,18 +52,9 @@ export const gitService = {
       fetchPanelInfo(),
       action<{ site: GitSiteStatus }>("status", args),
     ]);
-    if (!res.ok || !res.data) throw new Error(res.error ?? `${domain} could not be read`);
-    const panelSite = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain);
-    if (!panelSite) throw new Error(`CloudPanel site not found: ${domain}`);
     return {
-      site: res.data.site,
-      context: {
-        domain: panelSite.domain,
-        user: panelSite.user,
-        type: panelSite.type,
-        varnishCache: panelSite.varnishCache,
-        ...(panel.publicIp ? { publicIp: panel.publicIp } : {}),
-      },
+      site: unwrapAction(res, `${domain} could not be read`).site,
+      context: siteContextFromPanel(panel, domain),
     };
   },
 

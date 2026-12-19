@@ -4,6 +4,21 @@ function gitField(id) {
   return el ? el.value.trim() : '';
 }
 
+function gitSitePath(domain, suffix) {
+  return '/api/sites/' + encodeURIComponent(domain) + suffix;
+}
+
+async function gitAction(request, done, failedAs, onError) {
+  busy(true);
+  try {
+    await showGitChange(await request(), done);
+  } catch (e) {
+    busy(false);
+    if (onError) onError(e);
+    notify(failedAs + e.message, 'error');
+  }
+}
+
 async function saveGitConfig(domain) {
   const payload = {
     remote: gitField('git-remote'),
@@ -15,18 +30,7 @@ async function saveGitConfig(domain) {
     notify('Enter the repository URL and the branch to deploy.', 'error');
     return false;
   }
-  busy(true);
-  try {
-    const reply = await call('/api/sites/' + encodeURIComponent(domain) + '/config', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    await showGitChange(reply, 'Repository settings saved.');
-  } catch (e) {
-    busy(false);
-    notify('Could not save: ' + e.message, 'error');
-  }
+  await gitAction(() => sendJson(gitSitePath(domain, '/config'), payload, 'PUT'), 'Repository settings saved.', 'Could not save: ');
   return false;
 }
 
@@ -38,96 +42,54 @@ async function forgetGitSite(domain) {
     confirmLabel: 'Stop deploying',
     danger: true,
   });
-  if (!accepted) return;
-  busy(true);
-  try {
-    const reply = await call('/api/sites/' + encodeURIComponent(domain) + '/config', { method: 'DELETE' });
-    await showGitChange(reply, 'Repository disconnected.');
-  } catch (e) {
-    busy(false);
-    notify('Could not remove the settings: ' + e.message, 'error');
-  }
+  if (accepted) await gitAction(() => call(gitSitePath(domain, '/config'), { method: 'DELETE' }), 'Repository disconnected.', 'Could not remove the settings: ');
 }
 
 async function generateGitKey(domain, replace) {
-  if (replace) {
-    const accepted = await confirmAction({
-      title: 'Replace the deploy key?',
-      text: 'A new key is generated for ' + domain + '.',
-      details: ['Deployments fail until the new public key is added to the repository.'],
-      confirmLabel: 'Replace key',
-      danger: true,
-    });
-    if (!accepted) return;
-  }
-  busy(true);
-  try {
-    const reply = await call('/api/sites/' + encodeURIComponent(domain) + '/key', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ replace: replace === true }),
-    });
-    await showGitChange(reply, 'Deploy key generated. Add it to your repository before deploying.');
-  } catch (e) {
-    busy(false);
-    notify('Could not generate the key: ' + e.message, 'error');
-  }
+  if (replace && !await confirmAction({
+    title: 'Replace the deploy key?',
+    text: 'A new key is generated for ' + domain + '.',
+    details: ['Deployments fail until the new public key is added to the repository.'],
+    confirmLabel: 'Replace key',
+    danger: true,
+  })) return;
+  await gitAction(() => sendJson(gitSitePath(domain, '/key'), { replace: replace === true }),
+    'Deploy key generated. Add it to your repository before deploying.', 'Could not generate the key: ');
 }
 
 // A mode, not an action: no confirmation either way, and the switch goes back
 // where it was if the change did not take.
-async function setGitWebhook(domain, on) {
-  busy(true);
-  try {
-    const reply = await call('/api/sites/' + encodeURIComponent(domain) + '/webhook',
-      on ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' } : { method: 'DELETE' });
-    await showGitChange(reply, 'Push to deploy updated.');
-  } catch (e) {
-    busy(false);
-    const box = CLP_ROOT.getElementById('git-webhook-toggle');
-    if (box) box.checked = !on;
-    notify('Could not change push to deploy: ' + e.message, 'error');
-  }
+function setGitWebhook(domain, on) {
+  return gitAction(
+    () => on ? sendJson(gitSitePath(domain, '/webhook'), {}) : call(gitSitePath(domain, '/webhook'), { method: 'DELETE' }),
+    'Push to deploy updated.',
+    'Could not change push to deploy: ',
+    () => {
+      const box = CLP_ROOT.getElementById('git-webhook-toggle');
+      if (box) box.checked = !on;
+    },
+  );
 }
 
 async function rotateGitWebhook(domain) {
-  const accepted = await confirmAction({
+  if (!await confirmAction({
     title: 'Rotate the webhook URL?',
     text: 'A new URL is generated for ' + domain + '.',
     details: ['Deliveries fail until the new URL is pasted back into the repository.'],
     confirmLabel: 'Rotate URL',
     danger: true,
-  });
-  if (!accepted) return;
-  busy(true);
-  try {
-    const reply = await call('/api/sites/' + encodeURIComponent(domain) + '/webhook', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ replace: true }),
-    });
-    await showGitChange(reply, 'Webhook URL rotated. Update it in your repository.');
-  } catch (e) {
-    busy(false);
-    notify('Could not rotate the URL: ' + e.message, 'error');
-  }
+  })) return;
+  await gitAction(() => sendJson(gitSitePath(domain, '/webhook'), { replace: true }),
+    'Webhook URL rotated. Update it in your repository.', 'Could not rotate the URL: ');
 }
 
 async function deployGitSite(domain) {
-  busy(true);
   clearNotice();
-  try {
-    const body = await call('/api/deployments', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: domain }),
-    });
+  await gitAction(async () => {
+    const body = await sendJson('/api/deployments', { domain: domain });
     watchJob(body.data.job, null, gitJobFinished);
-    await showGitChange({}, 'Deployment started for ' + domain + '.');
-  } catch (e) {
-    busy(false);
-    notify('Could not start the deployment: ' + e.message, 'error');
-  }
+    return {};
+  }, 'Deployment started for ' + domain + '.', 'Could not start the deployment: ');
 }
 
 // The fleet answer to "deploy these": one request per site, reported together,
@@ -136,7 +98,7 @@ async function deployGitSelected() {
   const domains = selectedRows().map(function (row) { return row.dataset.domain; });
   if (domains.length === 0) return;
   const accepted = await confirmAction({
-    title: 'Deploy ' + domains.length + ' site' + (domains.length === 1 ? '' : 's') + '?',
+    title: 'Deploy ' + plural(domains.length, 'site') + '?',
     text: 'Each site fetches its configured branch and runs its post-deploy command.',
     details: domains,
     confirmLabel: 'Deploy',
@@ -147,12 +109,7 @@ async function deployGitSelected() {
   const jobs = [];
   for (const domain of domains) {
     try {
-      const reply = await call('/api/deployments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ domain: domain }),
-      });
-      jobs.push(reply.data.job);
+      jobs.push((await sendJson('/api/deployments', { domain: domain })).data.job);
     } catch (e) {
       failed.push(domain + ': ' + e.message);
     }
@@ -165,7 +122,7 @@ async function deployGitSelected() {
   busy(false);
   jobs.forEach(function (id) { watchJob(id, null, gitJobFinished); });
   if (failed.length) notify('Some deployments did not start. ' + failed.join(' '), 'error');
-  else notify('Started ' + domains.length + ' deployment' + (domains.length === 1 ? '' : 's') + '.', 'ok');
+  else notify('Started ' + plural(domains.length, 'deployment') + '.', 'ok');
 }
 
 // The path is completed to a URL by the browser, which knows exactly which

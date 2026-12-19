@@ -84,7 +84,7 @@ describe("the two addons allocate against each other", () => {
         Cookie: "clp_addons_csrf=csrf_token", "x-clp-addons-csrf": "csrf_token",
       },
       body: JSON.stringify({ source: "app.example.com", target: "stg", instaticEmail: "admin@example.com", instaticPassword: "secret" }),
-    }), "/api/clones");
+    }), "/api/clones", undefined, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
   }
 
   test("the stager counts live Instatic instances, not only its own jobs", async () => {

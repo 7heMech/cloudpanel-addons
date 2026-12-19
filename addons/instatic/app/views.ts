@@ -4,8 +4,8 @@
 
 import { esc, escJs } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
-  renderLayout, whenText,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 
@@ -20,20 +20,7 @@ import STYLE from "./views.css" with { type: "text" };
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: JOB_WATCH_JS + FLEET_ROW_SELECTION_JS + CLIENT_JS,
-    updateNotice,
-    admin,
-  });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: JOB_WATCH_JS + FLEET_ROW_SELECTION_JS + CLIENT_JS });
 
 /** A running container is healthy, unlike a running job, which is busy. */
 function stateClass(state: string): string {

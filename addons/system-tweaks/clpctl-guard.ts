@@ -23,7 +23,7 @@
  * with one that might break clpctl. The saved original restores it byte for byte.
  */
 import { addonStateDir, ROOT_UID } from "../../lib/paths";
-import { createHash } from "node:crypto";
+import { sha256 } from "../../lib/baseline";
 import { readFileSync, rmSync } from "node:fs";
 import { errorMessage } from "../../lib/errors";
 import { runCommand, type CommandResult } from "../../lib/command";
@@ -109,10 +109,6 @@ function detectVersion(options: ClpctlGuardOptions): string | null {
   // Drop the distribution suffix, e.g. "2.5.4-3+clp-bookworm" -> "2.5.4-3".
   const version = result.stdout.trim().split("+")[0];
   return version || null;
-}
-
-function sha256(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
 }
 
 const OUR_SHA256 = sha256(WRAPPER_SCRIPT);

@@ -1,7 +1,7 @@
 import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
 import {
-  FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
   secondFactorFormHtml, THEME_SWITCH_ICONS,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -25,18 +25,11 @@ export const XTERM_ASSETS = {
   "addon-webgl-0.19.0/addon-webgl.js": "text/javascript; charset=utf-8",
 } as const;
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: FLEET_STYLE,
-    script: `${OPEN_JS}${FLEET_ROW_SELECTION_JS}\n${FLEET_JS}`,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({
+  base: BASE,
+  css: FLEET_STYLE,
+  script: `${OPEN_JS}${FLEET_ROW_SELECTION_JS}\n${FLEET_JS}`,
+});
 
 function siteRow(site: SanitizedSite): string {
   return `

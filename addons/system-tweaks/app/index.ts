@@ -1,7 +1,5 @@
 import { isIP } from "node:net";
-import {
-  errorBlock, guardMutation, htmlResponse, jsonResponse, newCsrfToken, readBody,
-} from "../../../lib/app-http";
+import { addonPageResponse, guardMutation, jsonResponse, readBody } from "../../../lib/app-http";
 import type { ActionResult } from "../../../lib/gateway-client";
 import { REBOOT_TIME_ERROR, SCHEDULE_ERROR, validRebootTime, validUpdateSchedule } from "../updates";
 import type { SystemTweaksState } from "../registry";
@@ -24,17 +22,11 @@ export async function handle(
   updateNotice?: { current: string; latest: string } | null,
 ): Promise<Response> {
   if (req.method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("System Tweaks", layout, updateNotice, async () => {
       const result = await systemTweaksService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the system state is unavailable");
-      return htmlResponse(layout("System Tweaks", dashboardView(result.data, Date.now(), lockState("system-tweaks")), updateNotice), { csrf });
-    } catch (error) {
-      return htmlResponse(
-        layout("System Tweaks", errorBlock(error), updateNotice),
-        { status: 500, csrf },
-      );
-    }
+      return dashboardView(result.data, Date.now(), lockState("system-tweaks"));
+    }, { admin: true });
   }
 
   if (req.method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);

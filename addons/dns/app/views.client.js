@@ -10,10 +10,6 @@ const DNS_TTLS = [[1, 'Auto'], [60, '1 min'], [120, '2 min'], [300, '5 min'], [6
 const DNS_EXAMPLES = { A: '{ipv4}', AAAA: '{ipv6}', CNAME: 'target.example.com', MX: '{mailcow.host}', TXT: 'v=spf1 mx ~all',
   SRV: '0 443 {mailcow.host}', CAA: '0 issue "letsencrypt.org"' };
 
-function dnsEsc(value) {
-  return String(value).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; });
-}
-
 function dnsHasCloudflare() {
   return (dnsState.connections || []).some(function (connection) { return (connection.provider || 'cloudflare') === 'cloudflare'; });
 }
@@ -34,46 +30,18 @@ function dnsProfile(id) {
   return dnsState.profiles.find(function (profile) { return profile.id === id; });
 }
 
-function dnsDialogError(dialog, message) {
-  let box = dialog.querySelector('.dns-dialog-error');
-  if (!box) {
-    box = document.createElement('div');
-    box.className = 'alert dns-dialog-error';
-    box.setAttribute('role', 'alert');
-    dialog.querySelector('.dialog-header').after(box);
-  }
-  box.textContent = message;
-  box.scrollIntoView({ block: 'nearest' });
-}
-
-function dnsOpen(id) {
-  const dialog = CLP_ROOT.getElementById(id);
-  dialog.querySelectorAll('.dns-dialog-error').forEach(function (box) { box.remove(); });
-  if (!dialog.open) dialog.showModal();
-  return dialog;
-}
+function dnsDialogError(dialog, message) { showDialogError(dialog, message, 'dns-dialog-error'); }
+function dnsOpen(id) { return openDialog(id, 'dns-dialog-error'); }
 
 /** Sends a change and repaints from the reply. A review in the reply opens; anything else closes the dialog it came from. */
-async function dnsPost(path, body, from) {
-  busy(true);
-  try {
-    const reply = await call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (reply.html) {
-      repaintView(CLP_ROOT.getElementById('dns-root'), reply.html);
-      dnsState = reply.data;
-    }
-    if (from) from.close();
-    if (reply.data && reply.data.review) dnsShowReview(reply.data.review, reply.data.notice);
-    else if (reply.data && reply.data.notice) notify(reply.data.notice, 'ok');
-    return reply;
-  } catch (error) {
-    const open = CLP_ROOT.querySelector('dialog[open]');
-    if (open) dnsDialogError(open, error.message);
-    else notify(error.message, 'error');
-    return null;
-  } finally {
-    busy(false);
-  }
+function dnsPost(path, body, from) {
+  return postWithReview(path, body, {
+    rootId: 'dns-root',
+    errorClass: 'dns-dialog-error',
+    from: from,
+    onState: function (data) { dnsState = data; },
+    onReview: dnsShowReview,
+  });
 }
 
 // --- profiles ---------------------------------------------------------------
@@ -92,10 +60,10 @@ function dnsRowCells(row, index, advanced) {
   return '<td data-label="Type" class="dns-type"><select data-field="type" aria-label="Type of record ' + n + '">' +
       DNS_TYPES.map(function (type) { return '<option' + (type === row.type ? ' selected' : '') + '>' + type + '</option>'; }).join('') + '</select></td>' +
     '<td data-label="Name" class="dns-name' + (tags.length ? ' dns-tagged' : '') + '"><input data-field="name" aria-label="Name of record ' + n + '" spellcheck="false" autocomplete="off" placeholder="{domain}">' +
-      (tags.length ? '<span class="dns-row-tags">' + tags.map(function (tag) { return '<span class="badge">' + dnsEsc(tag) + '</span>'; }).join('') + '</span>' : '') + '</td>' +
+      (tags.length ? '<span class="dns-row-tags">' + tags.map(function (tag) { return '<span class="badge">' + escHtml(tag) + '</span>'; }).join('') + '</span>' : '') + '</td>' +
     '<td data-label="Content" class="dns-content"><div class="dns-content-fields">' +
       (prioritised ? '<input data-field="priority" class="dns-priority" type="number" min="0" max="65535" inputmode="numeric" title="Priority" aria-label="Priority of record ' + n + '">' : '') +
-      '<input data-field="content" aria-label="Content of record ' + n + '" spellcheck="false" autocomplete="off" placeholder="' + dnsEsc(DNS_EXAMPLES[row.type]) + '"></div></td>' +
+      '<input data-field="content" aria-label="Content of record ' + n + '" spellcheck="false" autocomplete="off" placeholder="' + escHtml(DNS_EXAMPLES[row.type]) + '"></div></td>' +
     '<td data-label="TTL" class="dns-ttl dns-adv"><select data-field="ttl" aria-label="TTL of record ' + n + '"' + (row.proxied && dnsHasCloudflare() ? ' disabled' : '') + '>' +
       DNS_TTLS.map(function (ttl) { return '<option value="' + ttl[0] + '"' + (ttl[0] === row.ttl ? ' selected' : '') + '>' + ttl[1] + '</option>'; }).join('') + '</select></td>' +
     '<td data-label="Apex only" class="dns-flag dns-adv"><label class="switch"><input data-field="apexOnly" type="checkbox" aria-label="Record ' + n + ' only at the zone apex"' +
@@ -207,7 +175,7 @@ function dnsEditProfile(id, role) {
   const matchingPresets = (dnsState.presets || []).filter(function (preset) { return preset.role === profileRole; });
   const presetSelect = CLP_ROOT.getElementById('dns-preset');
   presetSelect.innerHTML = '<option value="">Add a preset…</option>' + matchingPresets.map(function (preset) {
-    return '<option value="' + dnsEsc(preset.id) + '">' + dnsEsc(preset.label) + '</option>';
+    return '<option value="' + escHtml(preset.id) + '">' + escHtml(preset.label) + '</option>';
   }).join('');
   presetSelect.hidden = matchingPresets.length === 0;
   dnsRowsState = profile ? profile.records.map(function (record) { return Object.assign({}, record); }) : [];
@@ -343,22 +311,6 @@ async function dnsCheck(button) {
 
 // --- plans and reviews ------------------------------------------------------
 
-const DNS_ACTION_LABELS = { create: 'Create', update: 'Update', delete: 'Delete', note: 'Note' };
-
-function dnsChanges(changes) {
-  if (!changes.length) return '<p class="hint">Nothing to change.</p>';
-  return '<ul class="dns-changes">' + changes.map(function (change) {
-    return '<li><span class="badge dns-' + change.action + '">' + DNS_ACTION_LABELS[change.action] + '</span><div>' +
-      '<strong>' + dnsEsc(change.subject) + '</strong><span class="dns-change-detail">' + dnsEsc(change.detail) + '</span>' +
-      (change.before ? '<span class="hint">Now: ' + dnsEsc(change.before) + '</span>' : '') +
-      (change.waits ? '<span class="hint tone-warn">Waits for your review</span>' : '') + '</div></li>';
-  }).join('') + '</ul>';
-}
-
-function dnsProblems(problems) {
-  return problems.length ? '<div class="alert">' + problems.map(dnsEsc).join('<br>') + '</div>' : '';
-}
-
 function dnsShowReview(review, notice) {
   dnsReviewToken = review.token;
   CLP_ROOT.getElementById('dns-review-heading').textContent = review.title;
@@ -370,9 +322,9 @@ function dnsShowReview(review, notice) {
   const quietSuffix = quietWildcards.length === 1 && quietSites.every(function (plan) { return plan.wildcard === quietWildcards[0]; })
     ? ' (covered by ' + quietWildcards[0] + ')' : '';
   CLP_ROOT.getElementById('dns-review-sites').innerHTML = busySites.map(function (plan) {
-    const blockedNote = !plan.problems.length && plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + dnsEsc(plan.wildcardBlocked) + '.</p>' : '';
-    return '<section class="dns-review-site"><h3>' + dnsEsc(plan.domain) + '</h3>' + dnsProblems(plan.problems) + blockedNote + (plan.problems.length ? '' : dnsChanges(plan.changes)) + '</section>';
-  }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busySites.length ? 'other site' : 'site') + ' already ' + (quiet === 1 ? 'matches' : 'match') + dnsEsc(quietSuffix) + '.</p>' : '');
+    const blockedNote = !plan.problems.length && plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '';
+    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
+  }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busySites.length ? 'other site' : 'site') + ' already ' + (quiet === 1 ? 'matches' : 'match') + escHtml(quietSuffix) + '.</p>' : '');
   const confirm = CLP_ROOT.getElementById('dns-review-confirm');
   confirm.textContent = review.confirmLabel;
   confirm.className = review.danger ? 'btn btn-danger' : 'btn btn-primary';
@@ -409,51 +361,38 @@ function dnsShowSite(domain) {
       : '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
-    html += dnsProblems(plan.problems);
-    if (plan.zone && plan.zone.status !== 'active' && plan.zone.nameServers.length) {
-      html += '<div class="notice dns-nameservers"><span>Set ' + dnsEsc(plan.zone.name) + "'s nameservers at its registrar:</span>" +
-        plan.zone.nameServers.map(function (server) {
-          // One button each: a registrar usually has a field per nameserver.
-          return '<span class="dns-copy"><code>' + dnsEsc(server) + '</code><button class="dns-clip" type="button" title="Copy" aria-label="Copy ' + dnsEsc(server) +
-            '" onclick="dnsCopyText(this.previousElementSibling.textContent)">' + DNS_CLIPBOARD + '</button></span>';
-        }).join('') + '</div>';
-    }
-    if (plan.zoneChoices.length) {
-      html += '<div class="dns-choice"><label for="dns-zone-choice">Manage ' + dnsEsc(plan.zoneChoices[0].zone) + ' through</label><div class="dns-inline">' +
-        '<select id="dns-zone-choice">' + plan.zoneChoices.map(function (choice) {
-          return '<option value="' + dnsEsc(choice.connectionId + '/' + choice.zoneId) + '">' + dnsEsc(choice.label) + '</option>';
-        }).join('') + '</select><button class="btn" type="button" onclick="dnsChooseZone()">Use this</button></div></div>';
-    }
+    html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
+      zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
     if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
     }
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="dns-section">' + (dnsState.automatic ? 'To change' : 'Differences, not changed until DNS is Automatic') + '</h3>'
-        + (plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + dnsEsc(plan.wildcardBlocked) + '.</p>' : '')
-        + dnsChanges(plan.changes);
+        + (plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '')
+        + planChangesHtml(plan.changes, 'dns');
     }
   }
 
   if (site.redirectedBy) {
-    html += '<div class="notice">' + dnsEsc(site.redirectedBy.source) + ' redirects to ' + dnsEsc(site.redirectedBy.target) +
+    html += '<div class="notice">' + escHtml(site.redirectedBy.source) + ' redirects to ' + escHtml(site.redirectedBy.target) +
       ' in <a href="' + DNS_REDIRECTS + '">Redirects</a>. DNS still keeps this domain\'s records to its roles below.</div>';
   }
   html += '<h3 class="dns-section">' + (site.type === 'domain' ? 'Domain' : 'Site') + '</h3><dl class="dns-facts">';
-  const httpDesc = httpProfile ? 'Site · ' + dnsEsc(httpProfile.name) : 'DNS-only (no web records)';
-  const mailDesc = mailProfile ? dnsEsc(mailProfile.name) + (site.mailcowMissing ? ' <span class="badge tone-warn">Mailcow unlinked</span>' : '') : 'None';
+  const httpDesc = httpProfile ? 'Site · ' + escHtml(httpProfile.name) : 'DNS-only (no web records)';
+  const mailDesc = mailProfile ? escHtml(mailProfile.name) + (site.mailcowMissing ? ' <span class="badge tone-warn">Mailcow unlinked</span>' : '') : 'None';
   html += '<dt>HTTP role</dt><dd>' + httpDesc + '</dd>' +
     '<dt>Mail role</dt><dd>' + mailDesc + '</dd>' +
     '<dt>Sync mode</dt><dd>' + (dnsState.automatic ? 'Automatic' : 'Ask first') + '</dd>';
   if (plan && plan.zone) {
     const providerLabel = plan.zone.provider === 'powerdns' ? 'PowerDNS' : 'Cloudflare';
-    html += '<dt>Zone</dt><dd>' + dnsEsc(plan.zone.name) + ' · ' + dnsEsc(plan.zone.status) + '</dd>' +
-      '<dt>Through</dt><dd>' + dnsEsc(plan.zone.connection) + ' (' + providerLabel + ') · ' + dnsEsc(plan.zone.account) + '</dd>';
+    html += '<dt>Zone</dt><dd>' + escHtml(plan.zone.name) + ' · ' + escHtml(plan.zone.status) + '</dd>' +
+      '<dt>Through</dt><dd>' + escHtml(plan.zone.connection) + ' (' + providerLabel + ') · ' + escHtml(plan.zone.account) + '</dd>';
   }
-  if (plan && plan.wildcard) html += '<dt>Covered by</dt><dd class="mono">' + dnsEsc(plan.wildcard) + '</dd>';
+  if (plan && plan.wildcard) html += '<dt>Covered by</dt><dd class="mono">' + escHtml(plan.wildcard) + '</dd>';
   else if (plan && !plan.problems.length && !plan.changes.length && plan.wildcardBlocked) {
-    html += '<dt>Wildcard</dt><dd>' + dnsEsc(plan.wildcardBlocked) + '.</dd>';
+    html += '<dt>Wildcard</dt><dd>' + escHtml(plan.wildcardBlocked) + '.</dd>';
   }
-  if (site.ssl) html += '<dt>Certificate</dt><dd>' + dnsEsc(site.ssl) + '</dd>';
+  if (site.ssl) html += '<dt>Certificate</dt><dd>' + escHtml(site.ssl) + '</dd>';
   html += '</dl>';
   CLP_ROOT.getElementById('dns-site-body').innerHTML = html;
   CLP_ROOT.getElementById('dns-site-remove').hidden = site.type !== 'domain';
@@ -487,7 +426,7 @@ function dnsAddDomain() {
   form.reset();
   const options = function (role, none) {
     return '<option value="">' + none + '</option>' + dnsState.profiles.filter(function (profile) { return profile.role === role; }).map(function (profile) {
-      return '<option value="' + dnsEsc(profile.id) + '">' + dnsEsc(profile.name) + '</option>';
+      return '<option value="' + escHtml(profile.id) + '">' + escHtml(profile.name) + '</option>';
     }).join('');
   };
   form.elements.namedItem('httpProfileId').innerHTML = options('http', 'DNS-only');
@@ -558,54 +497,29 @@ function dnsSelectProvider(provider) {
 function dnsEditConnection(id, preferredProvider) {
   const connection = id ? dnsState.connections.find(function (candidate) { return candidate.id === id; }) : null;
   const provider = connection ? (connection.provider || 'cloudflare') : (preferredProvider || 'cloudflare');
-  const form = CLP_ROOT.getElementById('dns-connection-form');
-  form.reset();
-  form.elements.namedItem('id').value = id;
-  form.elements.namedItem('label').value = connection && provider === 'cloudflare' ? connection.label : '';
-  const token = form.elements.namedItem('token');
-  token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
-
+  const filled = cfFillConnectionDialog('dns', {
+    id: id,
+    connection: connection,
+    fillLabel: provider === 'cloudflare',
+    templates: dnsState.tokens || { dns: dnsState.token },
+    serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
+    scopes: { dns: true, redirects: dnsState.redirectsEnabled, edge: dnsState.firewallEnabled, panelGate: false },
+  });
+  if (!filled) return;
+  const form = filled.form;
   form.elements.namedItem('url').value = connection && connection.url ? connection.url : '';
   form.elements.namedItem('pdnsLabel').value = connection && provider === 'powerdns' ? connection.label : '';
   form.elements.namedItem('serverId').value = connection && connection.serverId ? connection.serverId : 'localhost';
   form.elements.namedItem('defaultTtl').value = String(connection && connection.defaultTtl ? connection.defaultTtl : 300);
   form.elements.namedItem('createZones').checked = Boolean(connection && connection.createZones);
   form.elements.namedItem('nameservers').value = connection && connection.nameservers ? connection.nameservers.join('\n') : '';
-  const apiKey = form.elements.namedItem('apiKey');
-  apiKey.placeholder = connection ? 'Leave empty to keep the saved key' : 'Paste the PowerDNS API key';
-
+  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep the saved key' : 'Paste the PowerDNS API key';
   const tabs = CLP_ROOT.getElementById('dns-provider-tabs');
   if (tabs) tabs.hidden = Boolean(connection);
-
-  const dialog = CLP_ROOT.getElementById('dns-connection-dialog');
-  const templates = dnsState.tokens || { dns: dnsState.token };
-  dialog.dataset.cfTemplates = JSON.stringify(templates);
-  const dnsScope = CLP_ROOT.getElementById('dns-scope-dns');
-  const redirectsScope = CLP_ROOT.getElementById('dns-scope-redirects');
-  const edgeScope = CLP_ROOT.getElementById('dns-scope-edge');
-  const gateScope = CLP_ROOT.getElementById('dns-scope-gate');
-  if (dnsScope) dnsScope.checked = true;
-  if (redirectsScope) redirectsScope.checked = Boolean(dnsState.redirectsEnabled);
-  if (edgeScope) edgeScope.checked = Boolean(dnsState.firewallEnabled);
-  if (gateScope) gateScope.checked = false;
-  cfSyncScope('dns');
-  const ips = [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean);
-  // Space-separated, as Cloudflare's IP filter takes several addresses at once.
-  CLP_ROOT.getElementById('dns-token-ips').textContent = ips.join(' ');
-  CLP_ROOT.getElementById('dns-token-ips-hint').hidden = !ips.length;
   dnsSelectProvider(provider);
   if (connection) CLP_ROOT.getElementById('dns-connection-heading').textContent = 'Edit ' + connection.label;
-  form.querySelector('[type="submit"]').textContent = connection ? 'Save' : 'Connect';
   dnsOpen('dns-connection-dialog');
   form.elements.namedItem(provider === 'powerdns' ? 'url' : 'token').focus();
-}
-
-function dnsCopyText(text) {
-  if (!navigator.clipboard || !navigator.clipboard.writeText) return notify('Select ' + text + ' and copy it.', 'warn');
-  navigator.clipboard.writeText(text).then(
-    function () { notify(text + ' copied.', 'ok'); },
-    function () { notify('Select ' + text + ' and copy it.', 'warn'); }
-  );
 }
 
 function dnsSaveConnection(event) {
@@ -668,7 +582,7 @@ function dnsEditMailcow() {
   const relays = dnsState.smtpRelays;
   const relay = CLP_ROOT.getElementById('dns-mailcow-relay');
   relay.innerHTML = '<option value="">Choose a profile</option>' + relays.map(function (account, index) {
-    return '<option value="' + index + '">' + dnsEsc(account.profile + ': ' + account.username + ' at ' + account.host) + '</option>';
+    return '<option value="' + index + '">' + escHtml(account.profile + ': ' + account.username + ' at ' + account.host) + '</option>';
   }).join('');
   CLP_ROOT.getElementById('dns-mailcow-relay-field').hidden = !relays.length;
   // Not set up yet and only one account to share: that is almost certainly the one.
@@ -807,15 +721,5 @@ async function dnsRemovePanelHost() {
   });
   if (accepted) dnsPost('/api/panel-host', { name: null });
 }
-
-/** A press on the backdrop closes a dialog; a drag that started in a field and ended outside does not. */
-CLP_ROOT.querySelectorAll('dialog').forEach(function (dialog) {
-  dialog.addEventListener('mousedown', function (event) {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const inside = event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
-    if (!inside) dialog.close();
-  });
-});
 
 paintFleetSelection();

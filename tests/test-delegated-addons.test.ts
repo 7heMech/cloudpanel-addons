@@ -461,7 +461,7 @@ describe("delegated review regressions", () => {
       return JSON.parse(child.stdout.toString().trim().split("\n").at(-1)!) as { ok: boolean; error?: string };
     };
     const args = ["clone", "--source", "cms.example.com", "--target", "stg.cms.example.com", "--tls", "no",
-      "--port", "39010", "--email", "admin@cms.example.com", "--as-user", "claire", "--access-level", "write"];
+      "--port", "39010", "--email", "admin@cms.example.com", "--as-user=claire", "--access-level=write"];
     grant("read");
     const refused = clone(args);
     expect(refused.ok).toBe(false);

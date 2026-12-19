@@ -13,6 +13,18 @@ export function dnsName(value: string): boolean {
   return value.length <= 253 && HOSTNAME_RE.test(name);
 }
 
+export function hostname(value: unknown, what: string): string {
+  if (typeof value !== "string") failAction(`${what} must be a hostname`);
+  const name = value.trim().toLowerCase().replace(/\.$/, "");
+  if (!dnsName(name) || name.startsWith("*.")) failAction(`${what} must be a hostname`);
+  return name;
+}
+
+export function booleanFlag(value: unknown, what: string): boolean {
+  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
+  return value;
+}
+
 export function connectionId(value: unknown): string {
   if (typeof value !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) failAction("that is not a connection identifier");
   return value;

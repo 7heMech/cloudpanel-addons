@@ -1,5 +1,5 @@
 import { esc } from "../../../lib/app-http";
-import { TWEAK_ROW_JS, renderLayout, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, TWEAK_ROW_JS, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
@@ -12,18 +12,7 @@ import { badge, lockableRow, settingRow, stateRow, warning } from "./rows";
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: mountPath("system-tweaks"),
-    css: STYLE,
-    script: TWEAK_ROW_JS + SCRIPT,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: TWEAK_ROW_JS + SCRIPT });
 
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;

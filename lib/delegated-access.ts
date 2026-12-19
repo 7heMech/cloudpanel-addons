@@ -5,15 +5,15 @@
 // lib/root-locks.ts. Only a missing file means the backwards-compatible
 // defaults; any symlink, untrusted owner/mode, or invalid schema fails closed
 // to Off for every non-administrator.
-import {
-  chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
-} from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { failAction } from "./action";
 import { addonStateDir, LOCK_DIR, ROOT_UID, SERVICE_GROUP } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
-import { PANEL_USER_NAME_RE } from "./panel-users";
-import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
+import { withPanelDb } from "./panel-db";
+import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
+import { isTrustedDirectory, readTrustedJsonFile } from "./trusted-file";
 
 /**
  * The only addons that may ever be delegated to non-administrators.
@@ -300,49 +300,21 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * owner/mode, read error, or invalid schema fails closed to all Off.
  */
 export function readAccessPolicy(file = ACCESS_FILE, rootUid = ROOT_UID): AccessPolicyState {
-  const dir = dirname(file);
-  let dirInfo: Stats;
+  const result = readTrustedJsonFile(file, rootUid);
+  if (result.kind === "missing") return { policy: defaultAccessPolicy(), damaged: false };
+  if (result.kind === "untrusted") return { policy: allOffAccessPolicy(), damaged: true, error: result.message };
+  if (result.kind === "error") {
+    const error = result.stage === "dir" ? `${dirname(file)} could not be checked` : `${file} could not be read`;
+    return { policy: allOffAccessPolicy(), damaged: true, error };
+  }
   try {
-    dirInfo = lstatSync(dir);
+    return { policy: parseAccessPolicy(result.value), damaged: false };
   } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} could not be checked` };
-  }
-  if (!isTrustedDirectory(dirInfo, rootUid)) {
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} is not a directory only root can write` };
-  }
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    if (errno(error) === "ELOOP") {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${file} could not be read` };
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(fd, "utf8"));
-    } catch {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not valid JSON` };
-    }
-    try {
-      return { policy: parseAccessPolicy(parsed), damaged: false };
-    } catch (error) {
-      return {
-        policy: allOffAccessPolicy(),
-        damaged: true,
-        error: error instanceof Error ? error.message : `${file} is invalid`,
-      };
-    }
-  } finally {
-    closeSync(fd);
+    return {
+      policy: allOffAccessPolicy(),
+      damaged: true,
+      error: error instanceof Error ? error.message : `${file} is invalid`,
+    };
   }
 }
 
@@ -511,4 +483,106 @@ export function writeAccessPolicy(
     const owner = rootUid === 0 ? { uid: rootUid, gid: gid ?? 0 } : undefined;
     writeFileAtomic(file, `${JSON.stringify(policy, null, 2)}\n`, { mode, owner });
   });
+}
+
+export type DelegatedAuthResult =
+  | {
+      delegated: false;
+      preview: false;
+      targetUser: "";
+      role: null;
+      level: "write";
+      readOnly: false;
+      owned: "all";
+      policyState: null;
+    }
+  | {
+      delegated: true;
+      preview: boolean;
+      targetUser: string;
+      role: string;
+      level: AccessLevel;
+      readOnly: boolean;
+      owned: "all" | Set<string>;
+      policyState: AccessPolicyState;
+    };
+
+export interface AuthorizeDelegatedOptions {
+  /** Delegatable addon whose `access.json` grant is checked. */
+  addon: DelegatableAddon;
+  /** Authenticated non-admin panel user injected by the root gateway (`--as-user`). */
+  asUser: string;
+  /** Admin-requested preview target (`--preview-user`), always evaluated read-only. */
+  previewUser?: string;
+  /** Effective access level passed by the gateway (`--access-level`); narrows to read-only if `"read"`. */
+  accessLevel?: "" | "read" | "write";
+  /** True for mutating verbs that require Site Write rather than Read. */
+  writeRequired: boolean;
+  /** Path to CloudPanel's SQLite database for active-status, role, and site-ownership checks. */
+  panelDb: string;
+  /** Override path to root-owned `access.json` (defaults to `ACCESS_FILE`). */
+  accessFile?: string;
+  /** Test-only owner UID override for `access.json` verification (defaults to `ROOT_UID`). */
+  accessRootUid?: number;
+  /** Site domain to check against the user's owned sites, when the verb targets one site. */
+  domain?: string;
+  /** Lazy lookup returning the site domain owned by a referenced job (runs only for delegated callers). */
+  jobDomain?: () => string;
+  /** Preview-specific error message when `jobDomain()` is outside the previewed user's owned sites. */
+  previewJobDenied?: string;
+  /** Extra minimum role gate beyond `access.json` (e.g. Site Manager for addons that create CloudPanel sites). */
+  requireRole?: { role: "ROLE_SITE_MANAGER"; message: string };
+}
+
+/**
+ * Root-side fail-closed authorization for delegated addon actions.
+ * Re-reads CloudPanel's DB for active status, role, and site ownership,
+ * and `access.json` for effective addon grants.
+ */
+export function authorizeDelegatedAction(options: AuthorizeDelegatedOptions): DelegatedAuthResult {
+  const targetUser = options.asUser || options.previewUser || "";
+  if (!targetUser) {
+    return {
+      delegated: false, preview: false, targetUser: "", role: null,
+      level: "write", readOnly: false, owned: "all", policyState: null,
+    };
+  }
+  const preview = !options.asUser && Boolean(options.previewUser);
+  let account: { role: string | null; owned: "all" | Set<string> | null };
+  try {
+    account = withPanelDb(options.panelDb, (db) => ({
+      role: panelUserRole(db, targetUser),
+      owned: panelUserSites(db, targetUser),
+    }));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!account.role || account.owned === null) {
+    failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+  }
+  if (options.requireRole && account.role !== "ROLE_ADMIN" && account.role !== options.requireRole.role) {
+    failAction(options.requireRole.message);
+  }
+  const state = readAccessPolicy(options.accessFile ?? ACCESS_FILE, options.accessRootUid ?? ROOT_UID);
+  const eff = effectiveAddonAccess(state, account.role, targetUser, options.addon);
+  const required = preview ? "read" : (options.writeRequired ? "write" : "read");
+  if (!levelSatisfies(eff.level, required)) {
+    failAction(preview ? `${targetUser} does not have ${DELEGATED_ADDON_META[options.addon].title} access` : "access denied");
+  }
+  const owns = (domain: string): boolean =>
+    account.owned === "all" || account.owned!.has(domain) || account.owned!.has(domain.toLowerCase());
+  if (options.domain && !owns(options.domain)) {
+    failAction(preview ? `${targetUser} does not have access to ${options.domain}` : "That site is not one of yours");
+  }
+  if (options.jobDomain) {
+    const jobDomain = options.jobDomain();
+    if (!jobDomain || !owns(jobDomain)) {
+      failAction(preview && options.previewJobDenied ? options.previewJobDenied : "That site is not one of yours");
+    }
+  }
+  const readOnly = preview || eff.level === "read" || options.accessLevel === "read";
+  return {
+    delegated: true, preview, targetUser, role: account.role,
+    level: eff.level, readOnly, owned: account.owned, policyState: state,
+  };
 }

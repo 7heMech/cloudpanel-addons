@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { failAction } from "../action";
+import { booleanFlag } from "../dns-name";
 import type { CfRuleset, RuleWrite } from "./api";
 
 export const SSL_MODES = ["off", "flexible", "full", "strict"] as const;
@@ -96,11 +97,6 @@ const ACME_EXPRESSION = `starts_with(http.request.uri.path, "${ACME_PATH}")`;
 const WEBMAIL_EXPRESSION = 'starts_with(http.host, "webmail.")';
 const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as const;
 
-function flag(value: unknown, what: string): boolean {
-  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
-  return value;
-}
-
 function anyIp(value: unknown): string {
   if (typeof value !== "string" || !isIP(value.trim())) failAction(`${String(value)} is not an IP address`);
   return value.trim().toLowerCase();
@@ -110,15 +106,15 @@ export function parseEdgeDefaults(value: unknown): EdgeDefaults {
   const raw = (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const ssl = raw.ssl == null || raw.ssl === "" ? null : SSL_MODES.find((mode) => mode === raw.ssl);
   if (ssl === undefined) failAction("the SSL/TLS mode must be Off, Flexible, Full or Full (strict)");
-  const alwaysHttps = raw.alwaysHttps == null || raw.alwaysHttps === "" ? null : flag(raw.alwaysHttps, "Always Use HTTPS");
+  const alwaysHttps = raw.alwaysHttps == null || raw.alwaysHttps === "" ? null : booleanFlag(raw.alwaysHttps, "Always Use HTTPS");
   if (raw.skipFirewallIps != null && !Array.isArray(raw.skipFirewallIps)) failAction("the firewall skip list must be a list");
   const ips = [...new Set(((raw.skipFirewallIps ?? []) as unknown[]).map(anyIp))].sort();
   if (ips.length > MAX_SKIP_IPS) failAction(`at most ${MAX_SKIP_IPS} addresses can skip the firewall`);
   return {
     ssl,
     alwaysHttps,
-    acmeFullSsl: flag(raw.acmeFullSsl ?? false, "the Let's Encrypt rule"),
-    webmailFullSsl: flag(raw.webmailFullSsl ?? false, "the webmail rule"),
+    acmeFullSsl: booleanFlag(raw.acmeFullSsl ?? false, "the Let's Encrypt rule"),
+    webmailFullSsl: booleanFlag(raw.webmailFullSsl ?? false, "the webmail rule"),
     skipFirewallIps: ips,
   };
 }

@@ -12,19 +12,18 @@ import { ActionFailure, failAction } from "../../lib/action";
 import type { CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
-import { PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
-import { addonConfigFile, addonStateDir, CLOUDFLARE_IPS_PATH, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, UFW_DIR } from "../../lib/paths";
+import { addonStateDir, LOCK_DIR } from "../../lib/paths";
 import type { ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import {
-  ANYONE, canonicalList, CLOUD_ROLES, disableReview, enableReview, firmwareVendor, mayRewriteAt, OPEN_DESCRIPTION, planFor, portsOf,
-  readCloudflareRangesFrom, readPanelRules, readSync as readSyncFile, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules,
-  sshMissing, sshPorts, writeSync as writeSyncFile, describeOpenings, openToOthers, roleView,
+  ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, formatSyncSummary,
+  mayRewriteAt, OPEN_DESCRIPTION, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
+  readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules,
+  sshMissing, sshPorts, switchNotice, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
 import { HetznerApi, HetznerError, hetznerHostname, hetznerServerId, validToken, type HetznerFirewall, type HetznerRule, type HetznerServer } from "./hetzner-api";
-import { DEFAULT_FIREWALL_PATHS } from "./protocols";
 
 export { parseCidr, parseCloudflareRanges, sshPorts } from "./cloud-firewall";
 export type HetznerRole = CloudRole;
@@ -60,21 +59,10 @@ interface HetznerPaths extends HostPaths {
 }
 
 export const DEFAULT_HETZNER_PATHS: HetznerPaths = {
+  ...DEFAULT_HOST_PATHS,
   tokenFile: `${addonStateDir("firewall")}/hetzner-token.json`,
   syncFile: `${addonStateDir("firewall")}/hetzner.json`,
   lockFile: `${LOCK_DIR}/firewall-hetzner.lock`,
-  ranges: CLOUDFLARE_IPS_PATH,
-  panelDb: PANEL_DB,
-  nginxSitesDir: DISTRO_NGINX_SITES_DIR,
-  customDomain: PANEL_CUSTOM_DOMAIN_FILE,
-  customDomainVhost: PANEL_CUSTOM_DOMAIN_VHOST,
-  protocolsFile: DEFAULT_FIREWALL_PATHS.stateFile,
-  proftpdDir: "/etc/proftpd",
-  ufwDir: UFW_DIR,
-  terminalConfig: addonConfigFile("terminal"),
-  vendor: "/sys/class/dmi/id/sys_vendor",
-  rootUid: ROOT_UID,
-  panelUid: null,
 };
 
 export interface HetznerOptions {
@@ -258,11 +246,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     const attached = firewalls.filter((firewall) => attachedIds.has(firewall.id));
     const others = attached.filter((firewall) => !isOwned(firewall));
     const mirror = attached.find((firewall) => isRulesOf(firewall, serverId));
-    let panel: PanelRules | null = null;
-    try { panel = readPanelRules(paths); } catch { /* the card says the rules are current until they can be read */ }
-    let ranges: CloudflareRanges | null = null;
-    let rangesProblem: string | null = null;
-    try { ranges = readCloudflareRanges(options); } catch (error) { rangesProblem = errorMessage(error); }
+    const { list: ranges, rangesProblem, panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, false);
     const roles = {} as CloudConnectedView["roles"];
     for (const role of ROLES) {
       const mine = owned(firewalls, role);
@@ -637,36 +621,18 @@ export async function setHetznerRole(
     }
     if (enabled && on) return { notice: `${title} is already on.` };
     if (!enabled && !on) return { notice: `${title} is already off.` };
-    let list: CloudflareRanges | null = null;
-    if (enabled) {
-      try { list = readCloudflareRanges(options); } catch (error) { failAction(errorMessage(error)); }
-    } else {
-      try { list = readCloudflareRanges(options); } catch { /* turning off needs no list */ }
-    }
-    let panel: PanelRules | null = null;
-    try { panel = readPanelRules(paths); } catch { /* the review refuses turning on, and turning off leaves the firewall for them as it is */ }
+    const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, enabled);
     const planning = planContext(ctx, list?.ranges ?? [], panel);
     const plan = planFor(planning, role, enabled);
     if (plan.after.length > MAX_FIREWALLS) {
       failAction(`Refused: Hetzner allows at most ${MAX_FIREWALLS} firewalls on a server, and this change would leave ${plan.after.length}: ${plan.after.map((firewall) => firewall.name).join(", ")}. Detach one of your own in Hetzner Console first.`);
     }
-    const review = enabled
-      ? await enableReview(role, planning, plan, list!.ranges, paths, options, WORDS)
-      : disableReview(role, planning, plan, list?.ranges ?? null, paths, options, WORDS);
-    if (confirm !== review.digest) return { review };
-    if (review.typed && (typeof typed !== "string" || typed.trim() !== review.typed)) {
-      failAction(`Type the server's name, ${review.typed}, to confirm`);
-    }
+    const review = await checkSwitchConfirmation(role, enabled, confirm, typed, planning, plan, list, paths, options, WORDS);
+    if (review) return { review };
     await apply(ctx, role, enabled, plan, list);
     if (enabled) writeSync(paths, { rangesHash: list!.hash });
     remember(paths, { web: plan.cloudflare.has("web"), panel: plan.cloudflare.has("panel") }, (options.now ?? Date.now)());
-    if (!enabled) return { notice: `${title} is off.` };
-    const stillOpen = describeOpenings(openToOthers(role, ctx.others.map(guardOf), list!.ranges));
-    return {
-      notice: stillOpen.length
-        ? `${HETZNER_ROLES[role].name} is attached, but has no effect yet: ${stillOpen.join(" ")}`
-        : `Hetzner now lets only Cloudflare reach ${portsOf(role)}.`,
-    };
+    return { notice: switchNotice(role, enabled, ctx.others.map(guardOf), list?.ranges ?? null, WORDS, "is attached") };
   });
 }
 
@@ -769,15 +735,7 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
       throw new Error(`Hetzner firewalls: ${api.clean(errorMessage(error))}`);
     }
     if (stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
-    const count = (n: number, what: string) => `${n} ${what.replace("{s}", n === 1 ? "" : "s")}`;
-    const lines = [
-      rewritten ? `${count(rewritten, "Hetzner firewall{s}")} set to Cloudflare's list` : "",
-      reopened ? `${count(reopened, "Hetzner firewall{s}")} open to anyone put back` : "",
-      deleted ? `${count(deleted, "unused Hetzner firewall{s}")} deleted` : "",
-      stale ? `${count(stale, "Hetzner firewall{s}")} open to anyone taken off beside a Cloudflare one` : "",
-      newer ? `${newer} Hetzner firewall${newer === 1 ? " follows" : "s follow"} a newer Cloudflare list from another server` : "",
-      rulesLine ?? "",
-    ].filter(Boolean);
+    const lines = formatSyncSummary("Hetzner firewall", "Hetzner firewalls", { rewritten, reopened, deleted, stale, newer }, [rulesLine]);
     if (rulesProblem) throw new Error([`Hetzner firewalls: ${rulesProblem}`, ...lines].join("; "));
     return lines.join("; ") || null;
   });

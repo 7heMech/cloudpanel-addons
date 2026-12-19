@@ -1,10 +1,8 @@
 // Site-scoped DNS view mounted inside CloudPanel's /site/<domain>/ tab strip
 // and rendered standalone for ?embed=0 and /addons/access/preview.
 import { esc, escJs } from "../../../lib/app-http";
-import { badgeHtml, renderFragment, renderLayout, type AddonChrome, type BadgeTone } from "../../../lib/app-ui";
+import { badgeHtml, createAddonChrome, type AddonChrome, type BadgeTone } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
-import type { SiteContext } from "../../../lib/site-context";
 import type { SiteDnsDetail, SiteDnsRecordRow, VerificationTxtRecord } from "../action";
 import SITE_CSS from "./site.css" with { type: "text" };
 import SITE_JS from "./site.client.js" with { type: "text" };
@@ -19,24 +17,7 @@ export interface SiteViewOptions {
   preview?: boolean;
 }
 
-export function siteLayout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...SITE_CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "dns" } } : {}),
-  });
-}
-
-export function siteFragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, SITE_CHROME);
-}
+export const { layout: siteLayout, fragment: siteFragment } = createAddonChrome(SITE_CHROME, "dns");
 
 function recordBadge(status: SiteDnsRecordRow["status"]): string {
   if (status === "ok") return badgeHtml("In sync", "ok");

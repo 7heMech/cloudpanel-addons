@@ -17,20 +17,6 @@ function exclusive(task) {
   return next;
 }
 
-// busy() covers buttons and switches; this page also has selects and a time.
-function hold(on) {
-  busy(on);
-  CLP_ROOT.querySelectorAll('#clp-content select, #clp-content input:not([type="checkbox"])').forEach(function (el) {
-    if (on) {
-      if (el.dataset.stHeld === undefined) el.dataset.stHeld = el.disabled ? '1' : '0';
-      el.disabled = true;
-    } else if (el.dataset.stHeld !== undefined) {
-      el.disabled = el.dataset.stHeld === '1';
-      delete el.dataset.stHeld;
-    }
-  });
-}
-
 function change(control, path, body, progress, done) {
   if (control !== stRebootPending.control) flushRebootTime();
   return exclusive(async function () {
@@ -56,12 +42,6 @@ function change(control, path, body, progress, done) {
       notify(error.message, 'error');
     }
   });
-}
-
-function switchText(input) {
-  const label = input.id && CLP_ROOT.querySelector('label[for="' + input.id + '"]');
-  const name = label ? label.textContent : input.getAttribute('aria-label');
-  return (input.checked ? 'Switching on ' : 'Switching off ') + name + '…';
 }
 
 function setUpdates(input) {

@@ -12,6 +12,7 @@ import { writeFileAtomic } from "./atomic-write";
 import { join } from "node:path";
 import { emitActionOk, failAction } from "./action";
 import { runCommand } from "./command";
+import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
 
 export { isActiveJobState, JOB_ID_RE, validateJobId } from "./job-id";
@@ -25,14 +26,6 @@ const MAX_FIELD_BYTES = 4096;
 const JOB_LOG_TAIL_LINES = 400;
 const JOB_LOG_CHUNK_BYTES = 64 * 1024;
 const MAX_JOB_LOG_READ_BYTES = 1024 * 1024;
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 function pad(value: number): string {
   return String(value).padStart(2, "0");

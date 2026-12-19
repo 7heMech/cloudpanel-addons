@@ -1,5 +1,5 @@
 import {
-  contentSecurityPolicy, errorBlock, guardMutation, htmlResponse, jsonResponse, newCsrfToken, readBody,
+  addonPageResponse, contentSecurityPolicy, guardMutation, htmlResponse, jsonResponse, readBody,
 } from "../../../lib/app-http";
 import { callGatewayAction } from "../../../lib/gateway-client";
 import { jobApiRoute } from "../../../lib/job-stream";
@@ -47,19 +47,12 @@ export async function handle(
   const method = req.method;
 
   if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("Panel Tweaks", layout, updateNotice, async () => {
       const [result, branding] = await Promise.all([panelTweaksService.state(), panelTweaksService.branding()]);
       if (!result.ok || !result.data) throw new Error(result.error ?? "the panel tweaks state is unavailable");
       if (!branding.ok || !branding.data) throw new Error(branding.error ?? "the branding settings are unavailable");
-      const view = dashboardView(result.data, branding.data);
-      return htmlResponse(layout("Panel Tweaks", view, updateNotice), {
-        csrf,
-        headers: { "Content-Security-Policy": pageCsp() },
-      });
-    } catch (error) {
-      return htmlResponse(layout("Panel Tweaks", errorBlock(error), updateNotice), { status: 500, csrf });
-    }
+      return dashboardView(result.data, branding.data);
+    }, { admin: true, headers: { "Content-Security-Policy": pageCsp() } });
   }
 
   // What the switches above it will do to CloudPanel's own Sites page. The same
@@ -105,26 +98,14 @@ export async function handle(
   const denied = guardMutation(req);
   if (denied) return denied;
 
-  if (path === "/api/tweaks") {
-    const body = await readBody(req, 8 * 1024);
+  if (path === "/api/tweaks" || path === "/api/branding") {
+    const body = await readBody(req, path === "/api/branding" ? MAX_BRANDING_INPUT_BYTES : 8 * 1024);
     if (body instanceof Response) return body;
-    const result = await panelTweaksService.setTweaks(body);
+    const result = path === "/api/branding" ? await panelTweaksService.setBranding(body) : await panelTweaksService.setTweaks(body);
     if (!result.ok || !result.data) return jsonResponse(result, 400);
     if (result.data.reinject) {
-      const failure = await reinjectTemplates();
       // The switch is saved either way; what failed is the panel's copy of it,
       // and saying so is more use than pretending nothing moved.
-      if (failure) return jsonResponse({ ok: false, error: failure, data: result.data }, 500);
-    }
-    return jsonResponse(result);
-  }
-
-  if (path === "/api/branding") {
-    const body = await readBody(req, MAX_BRANDING_INPUT_BYTES);
-    if (body instanceof Response) return body;
-    const result = await panelTweaksService.setBranding(body);
-    if (!result.ok || !result.data) return jsonResponse(result, 400);
-    if (result.data.reinject) {
       const failure = await reinjectTemplates();
       if (failure) return jsonResponse({ ok: false, error: failure, data: result.data }, 500);
     }

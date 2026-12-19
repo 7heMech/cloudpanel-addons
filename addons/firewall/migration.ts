@@ -1,7 +1,7 @@
 /** Moves System Tweaks' firewall protocols to Firewall, after `cloudflare-ips` was renamed `firewall`. */
 import { errorMessage } from "../../lib/errors";
 import { addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
-import { existsSync, lstatSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -10,7 +10,7 @@ import {
 } from "../../lib/cloudflare/edge";
 import { readCloudflareConnections } from "../../lib/cloudflare/store";
 import { withFileLockSync } from "../../lib/file-lock";
-import { isTrustedFile } from "../../lib/trusted-file";
+import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../../lib/migration";
 import { log } from "../../lib/log";
 import { ROOT_LOCKS_FILE, ROOT_LOCKS_LOCK, UntrustedLockFile, lockedAddons, writeLockedAddons } from "../../lib/root-locks";
 import { DEFAULT_CLOUDFLARE_ACTION_PATHS } from "./action";
@@ -22,15 +22,25 @@ import { DEFAULT_VISITOR_IP_PATHS, MAPS_MARKER } from "./visitor-ip";
 export const LEGACY_PROTOCOLS_FILE = `${addonStateDir("system-tweaks")}/firewall.json`;
 export const LEGACY_SYSTEM_TWEAKS_SETTINGS = `${addonStateDir("system-tweaks")}/settings.json`;
 
-interface SavedFile { path: string; text: string; mode: number; uid: number; gid: number }
-function snapshot(path: string): SavedFile | null {
-  if (!existsSync(path)) return null;
-  const info = lstatSync(path);
-  if (!isTrustedFile(info, process.getuid?.() ?? 0)) throw new Error(`refusing untrusted migration file ${path}`);
-  return { path, text: readFileSync(path, "utf8"), mode: info.mode & 0o777, uid: info.uid, gid: info.gid };
-}
-function restore(file: SavedFile): void {
-  writeFileAtomic(file.path, file.text, { mode: file.mode, owner: { uid: file.uid, gid: file.gid }, createParent: true });
+/** Disables a stale `autoEnableNewSites: true` left while Firewall was off before enabling Firewall. */
+function enableFirewallWithoutAutoSites(
+  policyPath: string,
+  configPath: string,
+  keep: (path: string) => void,
+  enable: () => void,
+  expectedUid: number,
+  warning: string,
+): void {
+  const policy = snapshotFile(policyPath, expectedUid);
+  // A policy that does not parse is the Firewall page's to report; the move goes ahead.
+  const parsed = parseJsonObject(policy?.text);
+  if (parsed?.autoEnableNewSites === true) {
+    keep(policyPath);
+    restoreFile({ ...policy!, text: `${JSON.stringify({ ...parsed, autoEnableNewSites: false }, null, 2)}\n` });
+    log.warn(warning);
+  }
+  keep(configPath);
+  enable();
 }
 
 /**
@@ -44,34 +54,22 @@ function restore(file: SavedFile): void {
 export function migrateFirewallProtocols(enable: () => void): (() => void) | null {
   let source: SavedFile | null;
   try {
-    source = snapshot(LEGACY_PROTOCOLS_FILE);
+    source = snapshotFile(LEGACY_PROTOCOLS_FILE);
   } catch (error) {
     log.warn(`System Tweaks' firewall protocols were not moved to Firewall: ${errorMessage(error)}`);
     return null;
   }
   if (!source) return null;
-  let stored: Record<string, unknown> | null = null;
-  try { stored = JSON.parse(source.text) as Record<string, unknown>; } catch { stored = null; }
-  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) stored = null;
+  const stored = parseJsonObject(source.text);
   const held = (value: unknown) => value !== null && typeof value === "object" && Object.keys(value).length > 0;
   const chosen = stored?.version === 2 && (held(stored.protocols) || held(stored.managed));
   const applied = chosen && existsSync(addonConfigFile("system-tweaks")) && stored?.withdrawn !== true;
 
   const target = DEFAULT_FIREWALL_PATHS.stateFile;
-  const targetDir = addonStateDir("firewall");
-  const directoryExisted = existsSync(targetDir);
   const configPath = addonConfigFile("firewall");
-  const policyPath = DEFAULT_CLOUDFLARE_ACTION_PATHS.policyFile;
-  const originals = new Map<string, SavedFile | null>();
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshot(path)); };
-  const undo = () => {
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restore(before); else rmSync(path, { force: true });
-    }
-    if (!directoryExisted && existsSync(targetDir)) rmdirSync(targetDir);
-  };
+  const { keep, undo } = createFileRollback(process.getuid?.() ?? 0, addonStateDir("firewall"));
   try {
-    const existing = snapshot(target);
+    const existing = snapshotFile(target);
     if (existing) {
       if (existing.text !== source.text) {
         log.warn(`System Tweaks' firewall protocols were dropped, not moved: Firewall keeps its own in ${target}`);
@@ -81,22 +79,19 @@ export function migrateFirewallProtocols(enable: () => void): (() => void) | nul
     } else if (chosen) {
       keep(target);
       const text = applied ? source.text : `${JSON.stringify({ ...stored, withdrawn: true, off: true }, null, 2)}\n`;
-      restore({ ...source, path: target, text });
+      restoreFile({ ...source, path: target, text });
     }
     keep(source.path);
     rmSync(source.path);
     if (!existing && applied && !existsSync(configPath)) {
-      const policy = snapshot(policyPath);
-      // A policy that does not parse is the Firewall page's to report; the move goes ahead.
-      let parsed: Record<string, unknown> | null = null;
-      try { parsed = policy ? JSON.parse(policy.text) as Record<string, unknown> : null; } catch { parsed = null; }
-      if (parsed?.autoEnableNewSites === true) {
-        keep(policyPath);
-        restore({ ...policy!, text: `${JSON.stringify({ ...parsed, autoEnableNewSites: false }, null, 2)}\n` });
-        log.warn("Firewall's Enable on new sites was switched off: it was saved while Cloudflare IP Access was disabled");
-      }
-      keep(configPath);
-      enable();
+      enableFirewallWithoutAutoSites(
+        DEFAULT_CLOUDFLARE_ACTION_PATHS.policyFile,
+        configPath,
+        keep,
+        enable,
+        process.getuid?.() ?? 0,
+        "Firewall's Enable on new sites was switched off: it was saved while Cloudflare IP Access was disabled",
+      );
     }
     return undo;
   } catch (error) {
@@ -136,16 +131,6 @@ const DEFAULT_VISITOR_IP_MIGRATION_PATHS: VisitorIpMigrationPaths = {
   rootUid: process.getuid?.() ?? 0,
 };
 
-/** System Tweaks' settings, when they parse as an object. */
-function legacySettings(text: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(text) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * System Tweaks applied visitor IPs by default and saved the setting only once
  * an operator changed one. Its map still on disk while Firewall has no choice
@@ -166,7 +151,7 @@ function appliedByDefault(p: VisitorIpMigrationPaths): boolean {
 export function visitorIpMigrationPending(paths: Partial<VisitorIpMigrationPaths> = {}): boolean {
   const p = { ...DEFAULT_VISITOR_IP_MIGRATION_PATHS, ...paths };
   try {
-    const stored = legacySettings(readFileSync(p.systemTweaksSettings, "utf8"));
+    const stored = parseJsonObject(readFileSync(p.systemTweaksSettings, "utf8"));
     if (stored && Object.hasOwn(stored, "cloudflareVisitorIp")) return true;
   } catch { /* no saved settings */ }
   return appliedByDefault(p);
@@ -187,20 +172,18 @@ export function migrateVisitorIp(
   const p = { ...DEFAULT_VISITOR_IP_MIGRATION_PATHS, ...paths };
   let source: SavedFile | null;
   try {
-    source = snapshot(p.systemTweaksSettings);
+    source = snapshotFile(p.systemTweaksSettings, p.rootUid);
   } catch (error) {
     log.warn(`System Tweaks' Cloudflare visitor IPs setting was not moved to Firewall: ${errorMessage(error)}`);
     return null;
   }
-  const stored = source ? legacySettings(source.text) : null;
+  const stored = parseJsonObject(source?.text);
   const saved = stored !== null && Object.hasOwn(stored, "cloudflareVisitorIp");
   if (!saved && !appliedByDefault(p)) return null;
   const enabled = !saved || stored.cloudflareVisitorIp !== false;
   const systemTweaksOn = existsSync(p.systemTweaksConfig);
-  const directoryExisted = existsSync(p.firewallStateDir);
-  const originals = new Map<string, SavedFile | null>();
+  const rollback = createFileRollback(p.rootUid, p.firewallStateDir);
   let carriedLock = false;
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshot(path)); };
   const undo = () => {
     if (carriedLock) {
       try {
@@ -215,36 +198,29 @@ export function migrateVisitorIp(
       }
       carriedLock = false;
     }
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restore(before); else rmSync(path, { force: true });
-    }
-    if (!directoryExisted && existsSync(p.firewallStateDir)) {
-      try { rmdirSync(p.firewallStateDir); } catch { /* non-empty */ }
-    }
+    rollback.undo();
   };
   try {
-    const existing = snapshot(p.visitorIpState);
+    const existing = snapshotFile(p.visitorIpState, p.rootUid);
     if (!existing) {
-      keep(p.visitorIpState);
+      rollback.keep(p.visitorIpState);
       writeFileAtomic(p.visitorIpState, `${JSON.stringify({ version: 1, enabled }, null, 2)}\n`, { mode: 0o600, createParent: true });
     }
     if (saved && source) {
       const { cloudflareVisitorIp: _dropped, ...rest } = stored;
-      keep(source.path);
-      restore({ ...source, text: `${JSON.stringify(rest, null, 2)}\n` });
+      rollback.keep(source.path);
+      restoreFile({ ...source, text: `${JSON.stringify(rest, null, 2)}\n` });
     }
 
     if (!existing && enabled && systemTweaksOn && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
-      const policy = snapshot(p.firewallPolicy);
-      let parsed: Record<string, unknown> | null = null;
-      try { parsed = policy ? JSON.parse(policy.text) as Record<string, unknown> : null; } catch { parsed = null; }
-      if (parsed?.autoEnableNewSites === true) {
-        keep(p.firewallPolicy);
-        restore({ ...policy!, text: `${JSON.stringify({ ...parsed, autoEnableNewSites: false }, null, 2)}\n` });
-        log.warn("Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled");
-      }
-      keep(p.firewallConfig);
-      enable();
+      enableFirewallWithoutAutoSites(
+        p.firewallPolicy,
+        p.firewallConfig,
+        rollback.keep,
+        enable,
+        p.rootUid,
+        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
+      );
     }
     // Root's System Tweaks lock used to protect set-visitor-ip. Firewall's only
     // lockable verb is set-visitor-ip, so carrying the lock to Firewall keeps
@@ -298,13 +274,6 @@ const DEFAULT_EDGE_MIGRATION_PATHS: CloudflareEdgeMigrationPaths = {
   rootUid: process.getuid?.() ?? 0,
 };
 
-function snapshotTrusted(path: string, expectedUid: number): SavedFile | null {
-  if (!existsSync(path)) return null;
-  const info = lstatSync(path);
-  if (!isTrustedFile(info, expectedUid)) throw new Error(`refusing untrusted migration file ${path}`);
-  return { path, text: readFileSync(path, "utf8"), mode: info.mode & 0o777, uid: info.uid, gid: info.gid };
-}
-
 function legacyProfilesWithZone(policy: Record<string, unknown> | null): Record<string, unknown>[] {
   if (!policy || !Array.isArray(policy.profiles)) return [];
   return policy.profiles.filter((entry): entry is Record<string, unknown> =>
@@ -315,7 +284,7 @@ function legacyProfilesWithZone(policy: Record<string, unknown> | null): Record<
 export function cloudflareEdgeMigrationPending(paths: Partial<CloudflareEdgeMigrationPaths> = {}): boolean {
   const p = { ...DEFAULT_EDGE_MIGRATION_PATHS, ...paths };
   try {
-    const raw = legacySettings(readFileSync(p.dnsPolicy, "utf8"));
+    const raw = parseJsonObject(readFileSync(p.dnsPolicy, "utf8"));
     return legacyProfilesWithZone(raw).length > 0;
   } catch {
     return false;
@@ -347,12 +316,12 @@ export function migrateCloudflareEdgeFromDns(
   const p = { ...DEFAULT_EDGE_MIGRATION_PATHS, ...paths };
   let source: SavedFile | null;
   try {
-    source = snapshotTrusted(p.dnsPolicy, p.rootUid);
+    source = snapshotFile(p.dnsPolicy, p.rootUid);
   } catch (error) {
     throw new Error(`DNS's Cloudflare edge options were not moved to Firewall: ${errorMessage(error)}`);
   }
   if (!source) return null;
-  const parsed = legacySettings(source.text);
+  const parsed = parseJsonObject(source.text);
   const profilesWithZone = legacyProfilesWithZone(parsed);
   if (!parsed || !profilesWithZone.length) return null;
 
@@ -447,20 +416,10 @@ export function migrateCloudflareEdgeFromDns(
   const approved = parsed.automatic === true && existsSync(p.dnsConfig) && hasCloudflare && hasActiveEdgeDefaults(defaults) && migrationNote === null;
   const nowIso = new Date((p.now ?? Date.now)()).toISOString();
 
-  const directoryExisted = existsSync(p.firewallStateDir);
-  const originals = new Map<string, SavedFile | null>();
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshotTrusted(path, p.rootUid)); };
-  const undo = () => {
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restore(before); else rmSync(path, { force: true });
-    }
-    if (!directoryExisted && existsSync(p.firewallStateDir)) {
-      try { rmdirSync(p.firewallStateDir); } catch { /* non-empty */ }
-    }
-  };
+  const { keep, undo } = createFileRollback(p.rootUid, p.firewallStateDir);
 
   try {
-    const existingEdge = snapshotTrusted(p.edgeConfig, p.rootUid);
+    const existingEdge = snapshotFile(p.edgeConfig, p.rootUid);
     if (!existingEdge) {
       keep(p.edgeConfig);
       writeFileAtomic(p.edgeConfig, `${JSON.stringify({
@@ -481,18 +440,10 @@ export function migrateCloudflareEdgeFromDns(
       return rest;
     });
     keep(source.path);
-    restore({ ...source, text: `${JSON.stringify({ ...parsed, profiles: cleanedProfiles }, null, 2)}\n` });
+    restoreFile({ ...source, text: `${JSON.stringify({ ...parsed, profiles: cleanedProfiles }, null, 2)}\n` });
 
     if (!existingEdge && approved && existsSync(p.dnsConfig) && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
-      const policy = snapshotTrusted(p.firewallPolicy, p.rootUid);
-      let fwPolicy: Record<string, unknown> | null = null;
-      try { fwPolicy = policy ? legacySettings(policy.text) : null; } catch { fwPolicy = null; }
-      if (fwPolicy?.autoEnableNewSites === true) {
-        keep(p.firewallPolicy);
-        restore({ ...policy!, text: `${JSON.stringify({ ...fwPolicy, autoEnableNewSites: false }, null, 2)}\n` });
-        log.warn("Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled");
-      }
-      if (!snapshotTrusted(p.visitorIpState, p.rootUid)) {
+      if (!snapshotFile(p.visitorIpState, p.rootUid)) {
         keep(p.visitorIpState);
         writeFileAtomic(p.visitorIpState, `${JSON.stringify({ version: 1, enabled: false }, null, 2)}\n`, {
           mode: 0o600,
@@ -500,8 +451,14 @@ export function migrateCloudflareEdgeFromDns(
           createParent: true,
         });
       }
-      keep(p.firewallConfig);
-      enable();
+      enableFirewallWithoutAutoSites(
+        p.firewallPolicy,
+        p.firewallConfig,
+        keep,
+        enable,
+        p.rootUid,
+        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
+      );
     }
 
     return undo;

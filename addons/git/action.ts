@@ -17,17 +17,20 @@ import {
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
+import { isDirectory } from "../../lib/files";
 import { secretEquals } from "../../lib/secret-equals";
 import {
   diagnostic, emitJob, failJob as failStoredJob, JobFailure, jobCommonFields, jobDir, jobGet,
   jobViews, listJobIds, markJobDone, markJobRunning, pruneJobs, queueJob, readJobResult,
   jobTimestamp, recordJobFailure, requireJobDir, setJobStep, startJobTranscript, watchJob, writeJobResult,
 } from "../../lib/job-store";
-import { ActionFailure, emitActionOk, failAction, reportActionFailure } from "../../lib/action";
+import {
+  ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags,
+  reportActionFailure, requireRoot,
+} from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
 import { deletedSites, withPanelDb } from "../../lib/panel-db";
-import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "../../lib/panel-users";
-import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
+import { authorizeDelegatedAction } from "../../lib/delegated-access";
 import { readable } from "../../lib/files";
 import { runCommand } from "../../lib/command";
 import { validateDomain } from "../../lib/panel-identity";
@@ -231,53 +234,19 @@ function emitOk(paths: GitActionPaths, data: unknown): void {
   if (paths.emitReply !== false) emitActionOk(data);
 }
 
-function requireRoot(options: GitActionOptions): void {
-  if ((options.rootUid ?? process.getuid?.()) !== 0) failAction("git actions must run as root");
-}
-
 function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOptions): ParsedGitAction {
-  const flat = argv.flatMap((arg) => {
-    const separator = arg.indexOf("=");
-    return arg.startsWith("--") && separator !== -1
-      ? [arg.slice(0, separator), arg.slice(separator + 1)]
-      : [arg];
-  });
-  const verb = flat[0] as GitVerb | undefined;
+  const verb = argv[0] as GitVerb | undefined;
   if (!verb) {
     failAction("usage: clp-addons action git {sites|domains|status|configure|forget|keygen|webhook-enable|webhook-disable|hook|deploy|run|job|jobs|watch-job|prune} [options]");
   }
-
-  let domain = "";
-  let job = "";
-  let replace = false;
-  let asUser = "";
-  let accessLevel: "" | "read" | "write" = "";
-  let previewUser = "";
-  for (let i = 1; i < flat.length; i++) {
-    const flag = flat[i]!;
-    if (flag === "--replace") {
-      replace = true;
-      continue;
-    }
-    if (flag !== "--domain" && flag !== "--job" && flag !== "--as-user" && flag !== "--access-level" && flag !== "--preview-user") {
-      failAction(`unknown argument: '${flag}'`);
-    }
-    const value = flat[i + 1];
-    if (value === undefined) failAction(`${flag} needs a value`);
-    i++;
-    if (flag === "--domain") domain = value;
-    else if (flag === "--job") job = value;
-    else if (flag === "--as-user") asUser = value;
-    else if (flag === "--preview-user") previewUser = value;
-    else {
-      if (value !== "read" && value !== "write") failAction("invalid access level");
-      accessLevel = value;
-    }
-  }
-  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
-  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
-  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
+  const { values, booleans } = parseActionFlags(argv.slice(1), {
+    values: ["--domain", "--job", ...DELEGATED_FLAG_NAMES],
+    booleans: ["--replace"],
+  });
+  let domain = values["--domain"] ?? "";
+  let job = values["--job"] ?? "";
+  const replace = Boolean(booleans["--replace"]);
+  const delegated = parseDelegatedFlags(values);
 
   const needsDomain: GitVerb[] = [
     "status", "configure", "forget", "keygen", "webhook-enable", "webhook-disable", "hook", "deploy",
@@ -303,10 +272,10 @@ function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOp
     failAction(`unknown verb: '${verb}'`);
   }
 
-  if (asUser && adminOnly.includes(verb)) failAction(`${verb} does not accept --as-user`);
-  if (previewUser && verb !== "status" && verb !== "job") failAction(`${verb} does not accept --preview-user`);
+  if (delegated.asUser && adminOnly.includes(verb)) failAction(`${verb} does not accept --as-user`);
+  if (delegated.previewUser && verb !== "status" && verb !== "job") failAction(`${verb} does not accept --preview-user`);
 
-  return { verb, domain, job, replace, asUser, accessLevel, previewUser };
+  return { verb, domain, job, replace, ...delegated };
 }
 
 /* ------------------------------------------------------------------ values */
@@ -393,14 +362,6 @@ export function validatePostDeploy(value: unknown): string {
 }
 
 /* ------------------------------------------------------------------- state */
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 function ensureState(paths: GitActionPaths): void {
   for (const directory of [paths.dataDir, paths.sitesDir, paths.jobsDir]) {
@@ -1170,39 +1131,22 @@ function authorizeGitAction(
   paths: GitActionPaths,
   options: GitActionOptions,
 ): GitAccessContext {
-  const targetUser = action.asUser || action.previewUser;
-  if (!targetUser) return { readOnly: false, owned: "all" };
-  const preview = !action.asUser && Boolean(action.previewUser);
-  let account: { role: string | null; owned: "all" | Set<string> | null };
-  try {
-    account = withPanelDb(paths.panelDb, (db) => ({
-      role: panelUserRole(db, targetUser),
-      owned: panelUserSites(db, targetUser),
-    }));
-  } catch {
-    failAction("CloudPanel's site database could not be read");
-  }
-  if (!account.role || account.owned === null) {
-    failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
-  }
-  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options.accessRootUid ?? 0);
-  const eff = effectiveAddonAccess(state, account.role, targetUser, "git");
-  const required = preview ? "read" : (GIT_WRITE_VERBS.has(action.verb) ? "write" : "read");
-  if (!levelSatisfies(eff.level, required)) {
-    failAction(preview ? `${targetUser} does not have Git Deploy access` : "access denied");
-  }
-  const owns = (domain: string): boolean => account.owned === "all" || account.owned!.has(domain.toLowerCase());
-  if (action.domain && !owns(action.domain)) {
-    failAction(preview ? `${targetUser} does not have access to ${action.domain}` : "That site is not one of yours");
-  }
-  if (action.verb === "job" || action.verb === "watch-job") {
-    const jobDomain = jobGet(requireJobDir(paths.jobsDir, action.job), "domain");
-    if (!jobDomain || !owns(jobDomain)) {
-      failAction(preview ? `${targetUser} does not have access to that deployment` : "That site is not one of yours");
-    }
-  }
-  const readOnly = preview || eff.level === "read" || action.accessLevel === "read";
-  return { readOnly, owned: account.owned };
+  const { readOnly, owned } = authorizeDelegatedAction({
+    addon: "git",
+    asUser: action.asUser,
+    previewUser: action.previewUser,
+    accessLevel: action.accessLevel,
+    writeRequired: GIT_WRITE_VERBS.has(action.verb),
+    panelDb: paths.panelDb,
+    accessFile: paths.accessFile,
+    accessRootUid: options.accessRootUid,
+    domain: action.domain || undefined,
+    jobDomain: action.verb === "job" || action.verb === "watch-job"
+      ? () => jobGet(requireJobDir(paths.jobsDir, action.job), "domain")
+      : undefined,
+    previewJobDenied: `${action.previewUser} does not have access to that deployment`,
+  });
+  return { readOnly, owned };
 }
 
 async function dispatch(
@@ -1233,7 +1177,7 @@ export async function runGitAction(argv: string[], options?: GitActionOptions): 
   const emitReply = options?.emitReply !== false;
   const opts = options ?? {};
   try {
-    requireRoot(opts);
+    requireRoot("git", opts.rootUid);
     const paths = pathsFor(opts);
     const action = parseAction(argv, paths, opts);
     ensureState(paths);

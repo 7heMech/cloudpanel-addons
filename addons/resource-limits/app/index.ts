@@ -1,11 +1,9 @@
 import { MEMORY_ERROR, memoryChange } from "../memory";
-import {
-  errorBlock, guardMutation, validateDomain, htmlResponse, jsonResponse, newCsrfToken, readBody,
-} from "../../../lib/app-http";
+import { addonPageResponse, guardMutation, htmlResponse, jsonResponse, readBody, validateDomain } from "../../../lib/app-http";
 import { resourceLimitsService } from "./service";
 import { dashboardView, layout, siteCardHtml } from "./views";
 
-async function change(result: Awaited<ReturnType<typeof resourceLimitsService.assign>>): Promise<Response> {
+async function change(result: Awaited<ReturnType<typeof resourceLimitsService.state>>): Promise<Response> {
   if (!result.ok || !result.data) return jsonResponse(result, 400);
   return jsonResponse({ ...result, html: dashboardView(result.data) });
 }
@@ -19,14 +17,11 @@ export async function handle(
   const url = new URL(req.url);
 
   if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("Resource Limits", layout, updateNotice, async () => {
       const result = await resourceLimitsService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "PHP pool settings are unavailable");
-      return htmlResponse(layout("Resource Limits", dashboardView(result.data), updateNotice), { csrf });
-    } catch (error) {
-      return htmlResponse(layout("Resource Limits", errorBlock(error), updateNotice), { status: 500, csrf });
-    }
+      return dashboardView(result.data);
+    }, { admin: true });
   }
 
   // What CloudPanel's own site Settings tab shows: the limits one site ended up
@@ -52,20 +47,16 @@ export async function handle(
     if (!wanted) return jsonResponse({ ok: false, error: MEMORY_ERROR }, 400);
     const saved = await resourceLimitsService.setMemory(wanted);
     if (!saved.ok) return jsonResponse(saved, 400);
-    const result = await resourceLimitsService.state();
-    if (!result.ok || !result.data) return jsonResponse(result, 400);
-    return jsonResponse({ ...result, html: dashboardView(result.data) });
+    return change(await resourceLimitsService.state());
   }
   if (path === "/api/mysql-restart") {
     const restarted = await resourceLimitsService.restartMysql();
+    const result = await resourceLimitsService.state();
     // Refused or failed, the card is drawn again too, so it shows what MySQL is doing now.
     if (!restarted.ok) {
-      const now = await resourceLimitsService.state();
-      return jsonResponse({ ...restarted, data: now.ok && now.data ? { html: dashboardView(now.data) } : undefined }, 400);
+      return jsonResponse({ ...restarted, data: result.ok && result.data ? { html: dashboardView(result.data) } : undefined }, 400);
     }
-    const result = await resourceLimitsService.state();
-    if (!result.ok || !result.data) return jsonResponse(result, 400);
-    return jsonResponse({ ...result, html: dashboardView(result.data) });
+    return change(result);
   }
   if (path === "/api/categories") return change(await resourceLimitsService.saveCategory(body));
   if (path === "/api/categories/delete") return change(await resourceLimitsService.deleteCategory(body.id));

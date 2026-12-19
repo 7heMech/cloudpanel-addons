@@ -4,7 +4,8 @@ import { instaticService, validateTag } from "./service";
 import { validateJobId } from "../../../lib/job-id";
 import { layout, dashboardView, newInstanceView, jobView, type InstaticDashboardOptions } from "./views";
 import {
-  errorBlock, guardMutation, validateExactDomain, htmlResponse, jsonResponse, newCsrfToken, safeDecodePathSegment, readBody,
+  actionReply, authContext, decodedExactDomain, errorBlock, guardMutation, htmlResponse, jsonResponse,
+  newCsrfToken, readBody, readMutation, safeDecodePathSegment, validateExactDomain, type RequestAuth,
 } from "../../../lib/app-http";
 import { listAvailableTags } from "./tags";
 import { jobApiRoute } from "../../../lib/job-stream";
@@ -21,11 +22,8 @@ async function dashboard(options: InstaticDashboardOptions): Promise<string> {
 /** A change that landed is reported as landed, even when redrawing the list afterwards fails. */
 async function change(result: { ok: boolean }, options: InstaticDashboardOptions): Promise<Response> {
   if (!result.ok) return jsonResponse(result, 400);
-  try {
-    return jsonResponse({ ...result, html: await dashboard(options) });
-  } catch {
-    return jsonResponse(result);
-  }
+  const html = await dashboard(options).catch(() => undefined);
+  return jsonResponse(html === undefined ? result : { ...result, html });
 }
 
 const MUTATING_VERBS = new Set(["start", "stop", "restart", "recreate", "delete", "snapshot", "update"]);
@@ -36,30 +34,23 @@ export async function handle(
   path: string,
   updateNotice?: { current: string; latest: string } | null,
   _server?: unknown,
-  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
+  auth?: RequestAuth | null,
 ): Promise<Response> {
   const method = req.method;
-  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
-  const canWrite = admin || auth?.accessLevel === "write";
+  const { admin, canWrite } = authContext(auth ?? null);
   // Creating or deleting an Instatic site creates or removes a CloudPanel site.
   const canCreate = canWrite && (admin || Boolean(auth?.roles.includes("ROLE_SITE_MANAGER")));
-  const canDelete = canCreate;
-  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete, admin };
-  const page = (title: string, content: string) =>
-    layout(title, content, updateNotice, admin);
+  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate, admin };
+  const page = (title: string, content: string) => layout(title, content, { notice: updateNotice, admin });
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS). It
   // reports nothing about instances.
-  if (path === "/health") {
-    return jsonResponse({ ok: true, service: "instatic-manager" });
-  }
+  if (path === "/health") return jsonResponse({ ok: true, service: "instatic-manager" });
 
   if (method === "GET" && (path === "/" || path === "/new")) {
     const csrf = newCsrfToken();
     try {
-      if (path === "/") {
-        return htmlResponse(page("Instatic instances", await dashboard(viewOpts)), { csrf });
-      }
+      if (path === "/") return htmlResponse(page("Instatic instances", await dashboard(viewOpts)), { csrf });
       if (!canCreate) {
         return htmlResponse(
           page("Access denied", errorBlock("Creating new Instatic sites requires Site Manager or Administrator access with Site Write.")),
@@ -81,32 +72,23 @@ export async function handle(
     if (!id) return new Response("Not found", { status: 404 });
     const res = await instaticService.getJob(id);
     if (!res.ok || !res.data) return new Response("Job not found", { status: 404 });
-    const csrf = newCsrfToken();
     const job = res.data.job;
-    return htmlResponse(page(`${job.kind === "update" ? "Updating" : "Creating"} ${job.domain}`, jobView(job, res.data.log)), { csrf });
+    return htmlResponse(page(`${job.kind === "update" ? "Updating" : "Creating"} ${job.domain}`, jobView(job, res.data.log)), { csrf: newCsrfToken() });
   }
 
-  if (path === "/api/instances" && method === "GET") {
-    return jsonResponse({ ok: true, instances: await instaticService.listInstances() });
-  }
+  if (path === "/api/instances" && method === "GET") return jsonResponse({ ok: true, instances: await instaticService.listInstances() });
 
   if (path === "/api/instances" && method === "POST") {
     if (!canCreate) {
       return jsonResponse({ ok: false, error: "creating new Instatic sites requires Site Manager or Administrator with Site Write" }, 403);
     }
-    const blocked = guardMutation(req);
-    if (blocked) return blocked;
-
-    const body = await readBody(req);
+    const body = await readMutation(req);
     if (body instanceof Response) return body;
-    const { domain: rawDomain, tag: rawTag, tls } = body;
-    const domain = validateExactDomain(rawDomain);
-    const tag = validateTag(rawTag);
+    const domain = validateExactDomain(body.domain);
+    const tag = validateTag(body.tag);
     if (!domain) return jsonResponse({ ok: false, error: "domain is not a valid hostname" }, 400);
     if (!tag) return jsonResponse({ ok: false, error: "tag must be an exact version such as 0.0.18" }, 400);
-
-    const res = await instaticService.createInstance(domain, tag, tls === true, true);
-    return jsonResponse(res, res.ok ? 202 : 400);
+    return actionReply(await instaticService.createInstance(domain, tag, body.tls === true, true), 202);
   }
 
   if (path === "/api/dashboard" && method === "GET") {
@@ -120,9 +102,7 @@ export async function handle(
   // A site that fails is named rather than stopping the rest.
   if (path === "/api/bulk" && method === "POST") {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
-    const blocked = guardMutation(req);
-    if (blocked) return blocked;
-    const body = await readBody(req);
+    const body = await readMutation(req);
     if (body instanceof Response) return body;
     const verb = body.verb;
     if (verb !== "update" && verb !== "restart") return jsonResponse({ ok: false, error: "verb must be update or restart" }, 400);
@@ -143,15 +123,10 @@ export async function handle(
     return change({ ok: true, data: { done, failed } } as { ok: boolean }, viewOpts);
   }
 
-  if (path === "/api/jobs" && method === "GET") {
-    return jsonResponse({ ok: true, jobs: await instaticService.listJobs() });
-  }
+  if (path === "/api/jobs" && method === "GET") return jsonResponse({ ok: true, jobs: await instaticService.listJobs() });
 
   const jobApi = await jobApiRoute({
-    req,
-    path,
-    method,
-    addon: "instatic",
+    req, path, method, addon: "instatic",
     getJob: (jobId) => instaticService.getJob(jobId),
     watchJob: (jobId, handlers) => instaticService.watchJob(jobId, handlers),
   });
@@ -159,14 +134,11 @@ export async function handle(
 
   const m = path.match(/^\/api\/instances\/([^/]+)\/([a-z-]+)$/);
   if (m) {
-    const domain = validateExactDomain(safeDecodePathSegment(m[1]!));
+    const domain = decodedExactDomain(m[1]!);
     const verb = m[2]!;
     if (!domain) return jsonResponse({ ok: false, error: "domain is not a valid hostname" }, 400);
 
-    if (verb === "logs" && method === "GET") {
-      const res = await instaticService.getLogs(domain);
-      return jsonResponse(res, res.ok ? 200 : 400);
-    }
+    if (verb === "logs" && method === "GET") return actionReply(await instaticService.getLogs(domain));
 
     if (MUTATING_VERBS.has(verb) && method === "POST") {
       if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
@@ -177,26 +149,19 @@ export async function handle(
         case "start":
         case "stop":
         case "restart":
-        case "recreate": {
-          const res = await instaticService.lifecycle(domain, verb);
-          return change(res, viewOpts);
-        }
-        case "snapshot": {
-          const res = await instaticService.snapshotInstance(domain);
-          return jsonResponse(res, res.ok ? 200 : 400);
-        }
-        case "delete": {
-          if (!canDelete) return jsonResponse({ ok: false, error: "deleting Instatic sites requires Site Manager or Administrator" }, 403);
-          const res = await instaticService.deleteInstance(domain);
-          return change(res, viewOpts);
-        }
+        case "recreate":
+          return change(await instaticService.lifecycle(domain, verb), viewOpts);
+        case "snapshot":
+          return actionReply(await instaticService.snapshotInstance(domain));
+        case "delete":
+          if (!canCreate) return jsonResponse({ ok: false, error: "deleting Instatic sites requires Site Manager or Administrator" }, 403);
+          return change(await instaticService.deleteInstance(domain), viewOpts);
         case "update": {
           const body = await readBody(req);
           if (body instanceof Response) return body;
           const tag = validateTag(body.tag);
           if (!tag) return jsonResponse({ ok: false, error: "tag must be an exact version such as 0.0.18" }, 400);
-          const res = await instaticService.updateInstance(domain, tag);
-          return change(res, viewOpts);
+          return change(await instaticService.updateInstance(domain, tag), viewOpts);
         }
       }
     }

@@ -8,6 +8,63 @@ import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { secretEquals } from "./secret-equals";
 import { normalizeMappedIpv4 } from "./ip-address";
+import { visibleAddonTabSlugs } from "./delegated-access";
+
+export interface RequestAuth {
+  user: string;
+  roles: string[];
+  accessLevel?: "read" | "write";
+}
+
+export interface AuthContext {
+  admin: boolean;
+  canWrite: boolean;
+  canRead: boolean;
+  tabs: { addonSlugs?: string[] };
+}
+
+/**
+ * Derives an addon handler's view and mutation capabilities from the
+ * authenticated panel user supplied by `manager/server.ts`.
+ *
+ * - An administrator (`ROLE_ADMIN`) receives `admin: true`, `canWrite: true`,
+ *   `canRead: true`, and an empty `tabs` override (every applicable site tab).
+ * - A delegated site user (`ROLE_SITE_MANAGER` or `ROLE_USER`) receives
+ *   `admin: false`, `canWrite`/`canRead` from their verified `accessLevel`,
+ *   and `tabs.addonSlugs` narrowed to the site tabs their grants allow.
+ * - `null` (absent or unauthenticated session) fails closed with all access
+ *   flags false and no site tabs.
+ *
+ * The `auth` parameter is required so callers cannot omit it and silently
+ * default to administrator privileges.
+ */
+export function authContext(auth: RequestAuth | null): AuthContext {
+  const admin = Boolean(auth?.roles.includes("ROLE_ADMIN"));
+  const canWrite = admin || auth?.accessLevel === "write";
+  const canRead = canWrite || auth?.accessLevel === "read";
+  const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
+  return { admin, canWrite, canRead, tabs: slugs ? { addonSlugs: slugs } : {} };
+}
+
+export function actionReply(result: { ok: boolean }, okStatus = 200, errStatus = 400): Response {
+  return jsonResponse(result, result.ok ? okStatus : errStatus);
+}
+
+export function decodedDomain(raw: string): string | null {
+  const decoded = safeDecodePathSegment(raw);
+  return decoded === null ? null : validateDomain(decoded);
+}
+
+export function decodedExactDomain(raw: string): string | null {
+  const decoded = safeDecodePathSegment(raw);
+  return decoded === null ? null : validateExactDomain(decoded);
+}
+
+export function siteErrorStatus(message: string, extra403?: RegExp, extra404?: RegExp): 403 | 404 | 500 {
+  if (/not one of yours|access denied/i.test(message) || extra403?.test(message)) return 403;
+  if (/not found/i.test(message) || extra404?.test(message)) return 404;
+  return 500;
+}
 
 const CSRF_COOKIE = "clp_addons_csrf";
 const CSRF_HEADER = "x-clp-addons-csrf";
@@ -320,4 +377,21 @@ const SECURITY_HEADER_ENTRIES = Object.entries(SECURITY_HEADERS);
 
 export function errorBlock(error: unknown): string {
   return `<div class="alert" role="alert">${esc(errorMessage(error))}</div>`;
+}
+
+/** Renders an addon's landing page with a fresh CSRF cookie and 500 error fallback. */
+export async function addonPageResponse(
+  title: string,
+  layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
+  updateNotice: { current: string; latest: string; urgent?: boolean } | null | undefined,
+  render: () => Promise<string>,
+  options: { admin: boolean; headers?: Record<string, string> },
+): Promise<Response> {
+  const csrf = newCsrfToken();
+  const layoutOptions = { notice: updateNotice, admin: options.admin };
+  try {
+    return htmlResponse(layout(title, await render(), layoutOptions), { csrf, headers: options.headers });
+  } catch (error) {
+    return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options.headers });
+  }
 }

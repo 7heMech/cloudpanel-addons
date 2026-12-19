@@ -14,12 +14,13 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, rea
 import { failAction } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
-import { panelCustomDomain } from "../../lib/panel-custom-domain";
+import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
 import { withPanelDb } from "../../lib/panel-db";
+import { addonConfigFile, CLOUDFLARE_IPS_PATH, DISTRO_NGINX_SITES_DIR, PANEL_DB, ROOT_UID, UFW_DIR } from "../../lib/paths";
 import { readState, writeState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { trustedText } from "../../lib/trusted-file";
-import { ipv4, ipv6, panelRulePorts, type PanelRulePorts } from "./protocols";
+import { DEFAULT_FIREWALL_PATHS, ipv4, ipv6, panelRulePorts, type PanelRulePorts } from "./protocols";
 
 export type CloudRole = "web" | "panel";
 /** `name` lets only Cloudflare reach the ports; `open` lets anyone, for while the switch is off. */
@@ -531,6 +532,21 @@ export interface HostPaths {
   panelUid: number | null;
 }
 
+export const DEFAULT_HOST_PATHS: HostPaths & { ranges: string; vendor: string } = {
+  ranges: CLOUDFLARE_IPS_PATH,
+  panelDb: PANEL_DB,
+  nginxSitesDir: DISTRO_NGINX_SITES_DIR,
+  customDomain: PANEL_CUSTOM_DOMAIN_FILE,
+  customDomainVhost: PANEL_CUSTOM_DOMAIN_VHOST,
+  protocolsFile: DEFAULT_FIREWALL_PATHS.stateFile,
+  proftpdDir: "/etc/proftpd",
+  ufwDir: UFW_DIR,
+  terminalConfig: addonConfigFile("terminal"),
+  vendor: "/sys/class/dmi/id/sys_vendor",
+  rootUid: ROOT_UID,
+  panelUid: null,
+};
+
 export interface HostOptions {
   /** A hostname's A and AAAA addresses; none when it does not resolve. */
   resolve?: (host: string) => Promise<string[]>;
@@ -1003,4 +1019,80 @@ export interface CloudSetupState { cloud: boolean; token: boolean; seen: Partial
 /** The firmware's vendor, which names the provider on its virtual servers; "" when it does not say. */
 export function firmwareVendor(file: string): string {
   try { return readFileSync(file, "utf8").trim(); } catch { return ""; }
+}
+
+/** Reads Cloudflare ranges (required or optional) and CloudPanel's rules (optional, never throws). */
+export function readRangesAndPanel(
+  readRanges: () => CloudflareRanges,
+  paths: HostPaths,
+  requireRanges: boolean,
+): { list: CloudflareRanges | null; rangesProblem: string | null; panel: PanelRules | null } {
+  let list: CloudflareRanges | null = null;
+  let rangesProblem: string | null = null;
+  try { list = readRanges(); } catch (error) {
+    if (requireRanges) failAction(errorMessage(error));
+    rangesProblem = errorMessage(error);
+  }
+  let panel: PanelRules | null = null;
+  try { panel = readPanelRules(paths); } catch { /* left null so callers handle unread rules */ }
+  return { list, rangesProblem, panel };
+}
+
+/** Builds a switch review and verifies `confirm` (and `typed` when ports close); returns the review when unconfirmed, null when confirmed. */
+export async function checkSwitchConfirmation<F>(
+  role: CloudRole,
+  enabled: boolean,
+  confirm: unknown,
+  typed: unknown,
+  planning: PlanContext<F>,
+  plan: Plan<F>,
+  list: CloudflareRanges | null,
+  paths: HostPaths,
+  options: HostOptions,
+  words: ProviderWords,
+): Promise<CloudReview | null> {
+  const review = enabled
+    ? await enableReview(role, planning, plan, list!.ranges, paths, options, words)
+    : disableReview(role, planning, plan, list?.ranges ?? null, paths, options, words);
+  if (confirm !== review.digest) return review;
+  if (review.typed && (typeof typed !== "string" || typed.trim() !== review.typed)) {
+    failAction(`Type the server's name, ${review.typed}, to confirm`);
+  }
+  return null;
+}
+
+/** Formats the outcome notice after a role switch has been applied. */
+export function switchNotice(
+  role: CloudRole,
+  enabled: boolean,
+  others: Guard[],
+  ranges: string[] | null,
+  words: ProviderWords,
+  attachedPhrase: string,
+  suffix = "",
+): string {
+  if (!enabled) return `${CLOUD_ROLES[role].title} is off.${suffix}`;
+  const stillOpen = describeOpenings(openToOthers(role, others, ranges!), words.noun);
+  const lead = stillOpen.length
+    ? `${CLOUD_ROLES[role].name} ${attachedPhrase}, but has no effect yet: ${stillOpen.join(" ")}`
+    : `${words.provider} now lets only Cloudflare reach ${portsOf(role)}.`;
+  return `${lead}${suffix}`;
+}
+
+/** Formats the pluralized sync summary lines shared by Hetzner and netcup. */
+export function formatSyncSummary(
+  singular: string,
+  plural: string,
+  counts: { rewritten?: number; reopened?: number; deleted?: number; stale?: number; newer?: number },
+  extra: (string | null | undefined)[],
+): string[] {
+  const count = (n: number, prefix = "") => `${n} ${prefix}${n === 1 ? singular : plural}`;
+  return [
+    counts.rewritten ? `${count(counts.rewritten)} set to Cloudflare's list` : "",
+    counts.reopened ? `${count(counts.reopened)} open to anyone put back` : "",
+    counts.deleted ? `${count(counts.deleted, "unused ")} deleted` : "",
+    counts.stale ? `${count(counts.stale)} open to anyone taken off beside a Cloudflare one` : "",
+    counts.newer ? `${counts.newer} ${counts.newer === 1 ? `${singular} follows` : `${plural} follow`} a newer Cloudflare list from another server` : "",
+    ...extra.filter((line): line is string => Boolean(line)),
+  ].filter(Boolean);
 }

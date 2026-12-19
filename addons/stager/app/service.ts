@@ -1,33 +1,14 @@
-import type { SiteContext } from "../../../lib/site-context";
-import { fetchPanelInfo, readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
-import { callGatewayAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
-import type { WebVerb } from "../../../lib/gateway-protocol";
+import { fetchSiteContext, type SiteContext } from "../../../lib/site-context";
+import { readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
+import { createAddonAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 export { type ActionResult };
 
-const TIMEOUTS: Partial<Record<WebVerb<"stager">, number>> = {
-  clone: 60_000,
-  promote: 60_000,
-};
-const DEFAULT_TIMEOUT = 30_000;
-
-interface ActionCallOptions {
-  timeout?: number;
-  maxBuffer?: number;
-}
-
-export async function callAction<T = unknown>(
-  verb: WebVerb<"stager">,
-  args: string[],
-  // Passwords go on stdin: argv is world-readable through /proc.
-  input?: string,
-  options: ActionCallOptions = {},
-): Promise<ActionResult<T>> {
-  return callGatewayAction("stager", verb, args, input, {
-    timeout: options.timeout ?? TIMEOUTS[verb] ?? DEFAULT_TIMEOUT,
-    maxBuffer: options.maxBuffer,
-  });
-}
+// Passwords go on stdin: argv is world-readable through /proc.
+export const callAction = createAddonAction("stager", {
+  timeouts: { clone: 60_000, promote: 60_000 },
+  defaultTimeout: 30_000,
+});
 
 /**
  * A bare label becomes a subdomain of the site being cloned, of `example.com`
@@ -215,21 +196,13 @@ export const stagerService = {
     // Root answers first: a refusal such as "access denied" must reach the
     // page rather than read as no jobs, and whether or not the site exists.
     const jobs = await this.listJobsOrThrow(previewUser);
-    const panel = await fetchPanelInfo();
-    const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain.toLowerCase());
-    if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
+    const context = await fetchSiteContext(domain);
     return {
-      context: {
-        domain: site.domain,
-        user: site.user,
-        type: site.type,
-        varnishCache: site.varnishCache,
-        ...(panel.publicIp ? { publicIp: panel.publicIp } : {}),
-      },
+      context,
       jobs,
       // Mirrors CLONABLE in the injected Twig and CLONABLE_TYPES in the action,
       // which refuses a reverse proxy not backed by an Instatic instance.
-      clonable: ["php", "static", "reverse-proxy"].includes(site.type),
+      clonable: ["php", "static", "reverse-proxy"].includes(context.type),
     };
   },
 };

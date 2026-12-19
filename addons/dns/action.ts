@@ -7,19 +7,21 @@
  * create, update and delete they would make, and only a confirmation of that
  * same plan saves and applies them.
  */
-import { LOCK_DIR, NGINX_CERTIFICATES_DIR, addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, PANEL_DB } from "../../lib/paths";
-import { panelTime, withPanelDb } from "../../lib/panel-db";
+import { LOCK_DIR, addonConfigFile, addonStateDir, PANEL_DB, PANEL_IDENTITY_PATH } from "../../lib/paths";
+import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
-import { Database } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { getDomain } from "tldts";
-import { ActionFailure, replyToAction, failAction, readJsonRequest } from "../../lib/action";
+import {
+  ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
+  replyToAction, requireRoot,
+} from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { nameSlug } from "../../lib/validate";
 import { tryAcquireFileLockSync, withFileLock } from "../../lib/file-lock";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
-import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
+import { panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
 import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
@@ -42,19 +44,17 @@ import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./rec
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
 import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, retryCertificates, type Issue, type SslRequest } from "./ssl";
-import { readState, writeState } from "../../lib/root-state";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
-  cloudflareTokenHolds, hasSharedCloudflareStore, readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus,
-  readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection, saveCloudflareConnection,
-  type CloudflareStorePaths,
+  cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
+  readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
+  recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
+  withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
 import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
-import { issuedForAll, panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
-import { trustedText } from "../../lib/trusted-file";
+import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
-import { PANEL_IDENTITY_PATH } from "../../lib/paths";
 import { panelIdentityGuardForIdentity, readPanelIdentity } from "../../lib/panel-identity";
 
 type DnsVerb = keyof typeof DNS_VERBS;
@@ -69,8 +69,16 @@ const REVIEW_LIFETIME = 15 * 60_000;
 /** How many writes the change log keeps, newest first; the page is sent the first PAGE_LOG of them. */
 const MAX_LOG = 1000;
 const PAGE_LOG = 200;
-/** CloudPanel's Certificate::TYPE_SELF_SIGNED. */
-const SELF_SIGNED = "1";
+
+const isPowerDnsReport = (entry: { id: string; provider?: ProviderKind }): boolean =>
+  entry.provider === "powerdns" || entry.id.startsWith("pdns-");
+
+function clearConnectionRefs(policy: Policy, connectionId: string): void {
+  for (const [zone, choice] of Object.entries(policy.zoneChoices)) {
+    if (choice.connectionId === connectionId) delete policy.zoneChoices[zone];
+  }
+  if (policy.createIn?.connectionId === connectionId) policy.createIn = null;
+}
 
 interface DnsPaths {
   configFile: string;
@@ -155,16 +163,7 @@ export interface SiteView {
   redirectedBy?: { source: string; target: string };
 }
 
-export interface Review {
-  token: string;
-  title: string;
-  text: string;
-  sites: SitePlan[];
-  /** Planning found problems, so there is nothing that can be confirmed yet. */
-  blocked: boolean;
-  confirmLabel: string;
-  danger: boolean;
-}
+export type Review = PlanReview<SitePlan>;
 
 /** A write DNS made, and what made it. */
 type LogLine = LogEntry & { cause: string };
@@ -350,15 +349,9 @@ interface Pending {
 }
 
 const emptyStatus = (): Status => ({ checkedAt: null, connections: [], plans: {}, backoff: { cloudflare: 0, mailcow: 0, powerdns: 0 } });
-const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
 
 function cloudflarePathsOf(paths: DnsPaths): CloudflareStorePaths {
-  const customState = paths.stateDir !== DEFAULT_DNS_PATHS.stateDir;
-  return {
-    stateDir: paths.cloudflareDir ?? (customState ? `${paths.stateDir}/cloudflare` : CLOUDFLARE_STATE_DIR),
-    lockFile: paths.cloudflareLockFile ?? (customState ? `${paths.lockFile}.cloudflare` : `${LOCK_DIR}/cloudflare.lock`),
-    rootUid: paths.rootUid,
-  };
+  return cloudflarePathsFor(paths, DEFAULT_DNS_PATHS.stateDir);
 }
 
 /** Whether Panel Tweaks is enabled and its automatic SSL switch is on; untrusted or missing files read as off. */
@@ -374,19 +367,13 @@ function panelTweaksAutoSsl(paths: DnsPaths): boolean {
   }
 }
 
-class Files {
-  readonly cfPaths: CloudflareStorePaths;
-
-  constructor(private readonly paths: DnsPaths) {
-    this.cfPaths = cloudflarePathsOf(paths);
-  }
-
-  private path(name: string): string {
-    return `${this.paths.stateDir}/${name}.json`;
+class Files extends JsonStateDir<Pending, LogLine> {
+  constructor(paths: DnsPaths, readonly cfPaths: CloudflareStorePaths) {
+    super(paths.stateDir, paths.rootUid, MAX_LOG);
   }
 
   policy(): Policy {
-    const raw = readState<unknown>(this.path("policy"), this.paths.rootUid, () => null);
+    const raw = this.read<unknown>("policy", () => null);
     const parsed = raw === null ? seededPolicy() : parsePolicy(raw);
     const connections = hasSharedCloudflareStore(this.cfPaths) ? readCloudflareConnections(this.cfPaths) : parsed.connections;
     const powerdns = parsed.powerdns ?? [];
@@ -400,7 +387,7 @@ class Files {
     // live in Firewall; keep dns/policy.json's legacy connections and per-profile
     // `zone` blocks intact until their migrations finish and strip them.
     const clean = parsePolicy(policy);
-    const onDisk = readState<unknown>(this.path("policy"), this.paths.rootUid, () => null);
+    const onDisk = this.read<unknown>("policy", () => null);
     let legacy: Policy["connections"] = [];
     if (!hasSharedCloudflareStore(this.cfPaths) && onDisk !== null) {
       legacy = parsePolicy(onDisk).connections;
@@ -412,11 +399,11 @@ class Files {
     // Redirects not yet moved to the Redirects addon stay for its migration, which reads them from here.
     const raw = onDisk && typeof onDisk === "object" ? (onDisk as { redirects?: unknown }).redirects : undefined;
     const redirects = Array.isArray(raw) && raw.length ? { redirects: raw } : {};
-    writeState(this.path("policy"), { ...clean, profiles, connections: legacy, ...redirects }, this.paths.rootUid);
+    this.write("policy", { ...clean, profiles, connections: legacy, ...redirects });
   }
 
   secrets(): Secrets {
-    const parsed = parseSecrets(readState(this.path("secrets"), this.paths.rootUid, () => ({})));
+    const parsed = parseSecrets(this.read("secrets", () => ({})));
     const cloudflare = hasSharedCloudflareStore(this.cfPaths) ? readCloudflareSecrets(this.cfPaths) : parsed.cloudflare;
     return { cloudflare, powerdns: parsed.powerdns ?? {}, mailcowKey: parsed.mailcowKey };
   }
@@ -426,26 +413,22 @@ class Files {
     // without wiping unmigrated legacy Cloudflare tokens while the shared store does not exist yet.
     let legacy: Record<string, string> = {};
     if (!hasSharedCloudflareStore(this.cfPaths)) {
-      legacy = parseSecrets(readState(this.path("secrets"), this.paths.rootUid, () => ({}))).cloudflare;
+      legacy = parseSecrets(this.read("secrets", () => ({}))).cloudflare;
     }
     const powerdns = secrets.powerdns ?? {};
-    writeState(this.path("secrets"), {
+    this.write("secrets", {
       cloudflare: legacy,
       ...(Object.keys(powerdns).length ? { powerdns } : {}),
       mailcowKey: secrets.mailcowKey,
-    }, this.paths.rootUid);
+    });
   }
 
   status(): Status {
-    const stored = { ...emptyStatus(), ...readState<Partial<Status>>(this.path("status"), this.paths.rootUid, emptyStatus) };
+    const stored = { ...emptyStatus(), ...this.read<Partial<Status>>("status", emptyStatus) };
     const shared = hasSharedCloudflareStore(this.cfPaths);
     const { reports, backoffUntil } = readCloudflareStatus(this.cfPaths);
-    const storedPdns = stored.connections
-      .filter((entry) => entry.provider === "powerdns" || entry.id.startsWith("pdns-"))
-      .map((entry) => ({ ...entry, provider: "powerdns" as const }));
-    const storedCf = stored.connections
-      .filter((entry) => entry.provider !== "powerdns" && !entry.id.startsWith("pdns-"))
-      .map((entry) => ({ ...entry, provider: "cloudflare" as const }));
+    const storedPdns = stored.connections.filter(isPowerDnsReport).map((entry) => ({ ...entry, provider: "powerdns" as const }));
+    const storedCf = stored.connections.filter((entry) => !isPowerDnsReport(entry)).map((entry) => ({ ...entry, provider: "cloudflare" as const }));
     const cfReports = shared ? reports.map((entry) => ({ ...entry, provider: "cloudflare" as const })) : storedCf;
     return {
       ...stored,
@@ -459,90 +442,23 @@ class Files {
   }
 
   saveStatus(status: Status): void {
-    const connections = hasSharedCloudflareStore(this.cfPaths)
-      ? status.connections.filter((entry) => entry.provider === "powerdns" || entry.id.startsWith("pdns-"))
-      : status.connections;
-    writeState(this.path("status"), { ...status, connections }, this.paths.rootUid);
+    const connections = hasSharedCloudflareStore(this.cfPaths) ? status.connections.filter(isPowerDnsReport) : status.connections;
+    this.write("status", { ...status, connections });
   }
 
-  managed(): Record<string, ManagedRecords> {
-    return readState(this.path("managed"), this.paths.rootUid, () => ({}));
-  }
-
-  saveManaged(managed: Record<string, ManagedRecords>): void {
-    writeState(this.path("managed"), managed, this.paths.rootUid);
-  }
-
-  pending(): Pending | null {
-    return readState<Pending | null>(this.path("pending"), this.paths.rootUid, () => null);
-  }
-
-  savePending(pending: Pending | null): void {
-    writeState(this.path("pending"), pending, this.paths.rootUid);
-  }
-
-  log(): LogLine[] {
-    return readState<LogLine[]>(this.path("log"), this.paths.rootUid, () => []);
-  }
-
-  appendLog(lines: LogLine[]): void {
-    if (!lines.length) return;
-    writeState(this.path("log"), [...lines.reverse(), ...this.log()].slice(0, MAX_LOG), this.paths.rootUid);
-  }
-
-  ssl(): Record<string, SslRequest> {
-    return readState(this.path("ssl"), this.paths.rootUid, () => ({}));
-  }
-
-  saveSsl(requests: Record<string, SslRequest>): void {
-    writeState(this.path("ssl"), requests, this.paths.rootUid);
-  }
+  managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
+  saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
+  ssl(): Record<string, SslRequest> { return this.read("ssl", () => ({})); }
+  saveSsl(requests: Record<string, SslRequest>): void { this.write("ssl", requests); }
 }
 
 // ---------------------------------------------------------------------------
 // CloudPanel's sites
 // ---------------------------------------------------------------------------
 
-function columns(db: Database, table: string): Set<string> {
-  return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table});`).all().map((row) => row.name));
-}
-
 /** CloudPanel stores UTC without saying so. */
 export function panelSites(panelDb: string): PanelSite[] {
-  return withPanelDb(panelDb, (db) => {
-    const site = columns(db, "site");
-    const certCols = site.has("certificate_id") ? columns(db, "certificate") : new Set<string>();
-    const certificate = certCols.has("type");
-    const certPem = certificate && certCols.has("certificate");
-    const rows = db.query<{
-      id: number; domain_name: string; type: string; created_at: string | null; cf: number | null;
-      cert: string | null; cert_pem: string | null; user: string | null;
-    }, []>(
-      `SELECT s.id, s.domain_name, s.type, ${site.has("user") ? "s.user" : "NULL"} AS user,
-              ${site.has("created_at") ? "s.created_at" : "NULL"} AS created_at,
-              ${site.has("allow_traffic_from_cloudflare_only") ? "s.allow_traffic_from_cloudflare_only" : "0"} AS cf,
-              ${certificate ? "c.type" : "NULL"} AS cert,
-              ${certPem ? "c.certificate" : "NULL"} AS cert_pem
-         FROM site s ${certificate ? "LEFT JOIN certificate c ON c.id = s.certificate_id" : ""}
-        ORDER BY s.domain_name`,
-    ).all();
-    const sites: PanelSite[] = [];
-    for (const row of rows) {
-      let domain: string;
-      try {
-        domain = hostname(row.domain_name, "a site");
-      } catch {
-        continue;
-      }
-      sites.push({
-        id: Number(row.id), domain, type: String(row.type), ...(row.user ? { user: row.user } : {}), createdAt: panelTime(row.created_at),
-        selfSigned: String(row.cert) === SELF_SIGNED,
-        ...(row.cert_pem ? { certificatePem: row.cert_pem } : {}),
-        cloudflareOnly: Boolean(row.cf),
-      });
-    }
-    return sites;
-  });
+  return readPanelSites(panelDb, (raw) => hostname(raw, "a site"));
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +467,7 @@ export function panelSites(panelDb: string): PanelSite[] {
 
 class Action {
   readonly files: Files;
+  readonly cfPaths: CloudflareStorePaths;
   readonly now: number;
   private cachedSites: PanelSite[] | null = null;
   private cachedRedirects: RedirectDomain[] | null = null;
@@ -562,7 +479,8 @@ class Action {
   cause = "Scheduled check";
 
   constructor(readonly paths: DnsPaths, readonly options: DnsActionOptions) {
-    this.files = new Files(paths);
+    this.cfPaths = cloudflarePathsOf(paths);
+    this.files = new Files(paths, this.cfPaths);
     this.now = options.now?.() ?? Date.now();
   }
 
@@ -678,7 +596,7 @@ class Action {
     if (JSON.stringify(backoff) !== JSON.stringify(status.backoff)) {
       this.files.saveStatus({ ...status, backoff });
       if (backoff.cloudflare > status.backoff.cloudflare) {
-        await recordCloudflareReports([], backoff.cloudflare, false, {}, this.files.cfPaths);
+        await recordCloudflareReports([], backoff.cloudflare, false, {}, this.cfPaths);
       }
     }
   }
@@ -765,11 +683,9 @@ class Action {
     // Only once Cloudflare holds it: a write that failed or waits for a review leaves the next certificate write to try again.
     const panelPlan = panelHost && (domains === "all" || domains.includes(panelHost)) ? plans.find((plan) => plan.domain === panelHost) : undefined;
     const panelSettled = panelPlan && !panelPlan.problems.length && !panelPlan.changes.some((change) => change.action !== "note");
-    const shared = hasSharedCloudflareStore(this.files.cfPaths);
+    const shared = hasSharedCloudflareStore(this.cfPaths);
     const nextConnections = run.connections.length || domains === "all" ? this.withEarlier(run, status.connections, domains) : status.connections;
-    const storedConnections = shared
-      ? nextConnections.filter((entry) => entry.provider === "powerdns" || entry.id.startsWith("pdns-"))
-      : nextConnections;
+    const storedConnections = shared ? nextConnections.filter(isPowerDnsReport) : nextConnections;
     const createdZones: Record<string, CreatedZoneRecord> = {};
     for (const [key, entry] of Object.entries(status.createdZones ?? {})) {
       if (entry && typeof entry.at === "number" && Array.isArray(entry.nameServers)
@@ -816,7 +732,7 @@ class Action {
     this.files.saveManaged(managed);
     if (shared && (run.connections.length || domains === "all")) {
       const cfReports = run.reports().filter((report) => (report.provider ?? "cloudflare") === "cloudflare");
-      await recordCloudflareReports(cfReports, run.backoff().cloudflare, domains === "all", run.tokens, this.files.cfPaths);
+      await recordCloudflareReports(cfReports, run.backoff().cloudflare, domains === "all", run.tokens, this.cfPaths);
     }
   }
 
@@ -860,14 +776,21 @@ class Action {
         ...(redirect ? { redirectedBy: redirect } : {}),
       };
     };
+    const edgeNeeds = readFirewallEdgeNeeds({ rootUid: this.paths.rootUid });
+    const baseConnectionView = (id: string, provider: ProviderKind, label: string) => {
+      const stored = status.connections.find((entry) => entry.id === id);
+      const { token: _token, refused: _refused, zoneNames: _zoneNames, ...report } = stored ?? {
+        id, provider, active: false, status: "unchecked", accounts: [], zones: 0, error: null,
+      };
+      return { stored, base: { ...report, provider, label } };
+    };
     return {
       automatic: policy.automatic,
       createIn: policy.createIn,
       profiles: policy.profiles.map((profile) => ({
         ...profile,
-        sites: profile.role === "http"
-          ? Object.entries(policy.assignments).filter(([domain, assigned]) => domains.has(domain) && assigned.http === profile.id).length
-          : Object.entries(policy.assignments).filter(([domain, assigned]) => domains.has(domain) && assigned.mail === profile.id).length,
+        sites: Object.entries(policy.assignments).filter(([domain, assigned]) =>
+          domains.has(domain) && (profile.role === "http" ? assigned.http : assigned.mail) === profile.id).length,
       })),
       defaultHttpProfileId: policy.defaultHttpProfileId,
       defaultMailProfileId: policy.defaultMailProfileId,
@@ -877,32 +800,19 @@ class Action {
       ].sort((a, b) => a.domain.localeCompare(b.domain)),
       connections: [
         ...policy.connections.map((connection): DnsConnectionView => {
-          const stored = status.connections.find((entry) => entry.id === connection.id);
-          const { token: _token, refused: _refused, zoneNames: _zoneNames, ...report } = stored ?? {
-            id: connection.id, provider: "cloudflare" as const, active: false, status: "unchecked", accounts: [], zones: 0, error: null,
-          };
+          const { stored, base } = baseConnectionView(connection.id, "cloudflare", connection.label);
           return {
-            ...report,
-            provider: "cloudflare",
-            label: connection.label,
+            ...base,
             hasToken: Boolean(secrets.cloudflare[connection.id]),
-            access: stored?.active ? accessView(stored, readFirewallEdgeNeeds({ rootUid: this.paths.rootUid }), { includeDns: true, includeEdge: false, requirePanelGate: false }) : null,
+            access: stored?.active ? accessView(stored, edgeNeeds, { includeDns: true, includeEdge: false, requirePanelGate: false }) : null,
           };
         }),
         ...(policy.powerdns ?? []).map((connection): DnsConnectionView => {
-          const stored = status.connections.find((entry) => entry.id === connection.id);
-          const { token: _token, refused: _refused, zoneNames: _zoneNames, ...report } = stored ?? {
-            id: connection.id, provider: "powerdns" as const, active: false, status: "unchecked", accounts: [], zones: 0, error: null,
-          };
+          const { base } = baseConnectionView(connection.id, "powerdns", connection.label);
           return {
-            ...report,
-            provider: "powerdns",
-            label: connection.label,
-            url: connection.url,
-            serverId: connection.serverId,
-            defaultTtl: connection.defaultTtl,
-            createZones: connection.createZones,
-            nameservers: connection.nameservers,
+            ...base,
+            url: connection.url, serverId: connection.serverId, defaultTtl: connection.defaultTtl,
+            createZones: connection.createZones, nameservers: connection.nameservers,
             hasToken: Boolean(secrets.powerdns?.[connection.id]),
             access: null,
           };
@@ -918,8 +828,8 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      token: tokenTemplate(readFirewallEdgeNeeds({ rootUid: this.paths.rootUid }), { dns: true }),
-      tokens: tokenTemplates(readFirewallEdgeNeeds({ rootUid: this.paths.rootUid })),
+      token: tokenTemplate(edgeNeeds, { dns: true }),
+      tokens: tokenTemplates(edgeNeeds),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
       redirectsEnabled: existsSync(addonConfigFile("redirects")),
       presets: presetsFor(mailcowLinked),
@@ -1361,45 +1271,33 @@ class Action {
     const records: SiteDnsRecordRow[] = [];
     const diff = run?.diffFor(domain);
     const supportsProxy = zoneState?.provider.capabilities.proxy ?? false;
+    const toRow = (
+      record: { type: string; name: string; content: string; proxied?: boolean; ttl: number; priority?: number | null },
+      status: SiteDnsRecordRow["status"],
+      current?: string,
+    ): SiteDnsRecordRow => ({
+      type: record.type, name: record.name, content: record.content,
+      ...(supportsProxy ? { proxied: record.proxied } : {}),
+      ttl: record.ttl, priority: record.priority ?? null, status,
+      ...(current !== undefined ? { current } : {}),
+    });
     if (diff) {
       for (const matched of diff.matched) {
-        if (!ownRecordName(matched.name)) continue;
-        records.push({
-          type: matched.type,
-          name: matched.name,
-          content: matched.content,
-          ...(supportsProxy ? { proxied: matched.proxied } : {}),
-          ttl: matched.ttl,
-          priority: matched.priority ?? null,
-          status: "ok",
-        });
+        if (ownRecordName(matched.name)) records.push(toRow(matched, "ok"));
       }
       for (const op of diff.ops) {
         if (!ownRecordName(op.record.name)) continue;
-        records.push({
-          type: op.record.type,
-          name: op.record.name,
-          content: op.record.content,
-          ...(supportsProxy ? { proxied: op.record.proxied } : {}),
-          ttl: op.record.ttl,
-          priority: op.record.priority ?? null,
-          status: op.action === "create" ? "missing" : op.action === "update" ? "differs" : "extra",
-          ...(op.current && op.action === "update" ? { current: describeRecord(op.current, { proxy: supportsProxy }) } : {}),
-        });
+        records.push(toRow(
+          op.record,
+          op.action === "create" ? "missing" : op.action === "update" ? "differs" : "extra",
+          op.current && op.action === "update" ? describeRecord(op.current, { proxy: supportsProxy }) : undefined,
+        ));
       }
     } else if (zoneState?.state.records) {
       for (const published of zoneState.state.records) {
         if (delegated ? !exactSiteName(published.name) : !ownRecordName(published.name)) continue;
         if (published.type === "TXT" && isSafeVerificationTxtRecord(published, domain)) continue;
-        records.push({
-          type: published.type,
-          name: published.name,
-          content: published.content,
-          ...(supportsProxy ? { proxied: published.proxied } : {}),
-          ttl: published.ttl,
-          priority: published.priority ?? null,
-          status: "ok",
-        });
+        records.push(toRow(published, "ok"));
       }
     }
 
@@ -1810,7 +1708,7 @@ class Action {
   }
 
   private digest(plans: SitePlan[], run?: DnsRun): string {
-    return hash(plans.map((plan) => [
+    return jsonHash(plans.map((plan) => [
       plan.domain,
       plan.zone ? [plan.zone.provider ?? "cloudflare", plan.zone.connectionId ?? "", plan.zone.id] : null,
       plan.zone ? null : (run?.creationTarget(plan.domain) ?? null),
@@ -1849,7 +1747,7 @@ class Action {
     const blocked = plans.some((plan) => plan.problems.length > 0);
     const token = blocked ? "" : randomBytes(24).toString("hex");
     this.files.savePending(blocked ? null : {
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: hash(before), digest: this.digest(plans, run), domains, policy: next, mailcowKey,
+      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run), domains, policy: next, mailcowKey,
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
@@ -1903,7 +1801,7 @@ class Action {
     const blocked = !plan || plans.some((candidate) => candidate.problems.length > 0);
     const token = blocked ? "" : randomBytes(24).toString("hex");
     this.files.savePending(blocked ? null : {
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: hash(before), digest: this.digest(plans, run),
+      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run),
       domains: [name], policy: next, panelOnly: true,
     });
     const changes = plans.reduce((count, candidate) => count + candidate.changes.filter((change) => change.action !== "note").length, 0);
@@ -1934,12 +1832,8 @@ class Action {
   }
 
   async confirm(token: unknown): Promise<DnsReply> {
-    const pending = this.files.pending();
     const current = this.files.policy();
-    if (!pending || typeof token !== "string" || !token || pending.token !== token || pending.expiresAt < this.now) {
-      failAction("This review has expired; make the change again to see a fresh plan");
-    }
-    if (pending.base !== hash(current)) failAction("The settings changed after this review; make the change again to see a fresh plan");
+    const pending = requirePendingReview(this.files.pending(), token, current, this.now);
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
     const panelOnly = pending.panelOnly === true;
@@ -2030,7 +1924,7 @@ class Action {
     const skipped = entry.records.length - ids.length;
     const token = randomBytes(24).toString("hex");
     this.files.savePending({
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: hash(this.files.policy()), digest: this.digest(plans), domains: [], removal: { domain, ids },
+      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(this.files.policy()), digest: this.digest(plans), domains: [], removal: { domain, ids },
     });
     const provider = entry.connectionId.startsWith("pdns-") ? PROVIDER_LABELS.powerdns : PROVIDER_LABELS.cloudflare;
     return this.reply({
@@ -2083,13 +1977,10 @@ class Action {
    * removed it, and remembers the connections DNS last saw.
    */
   noticeConnections(): void {
-    const currentIds = readCloudflareConnections(this.files.cfPaths).map((connection) => connection.id);
+    const currentIds = readCloudflareConnections(this.cfPaths).map((connection) => connection.id);
     const status = this.files.status();
-    const prevIds = status.connectionIds;
-    if (prevIds !== undefined && prevIds.length === currentIds.length && prevIds.every((id, index) => id === currentIds[index])) {
-      return;
-    }
-    const shared = hasSharedCloudflareStore(this.files.cfPaths);
+    if (sameIdList(status.connectionIds, currentIds)) return;
+    const shared = hasSharedCloudflareStore(this.cfPaths);
     const activeIds = new Set(currentIds);
     const policy = this.files.policy();
     const nextChoices = { ...policy.zoneChoices };
@@ -2106,9 +1997,7 @@ class Action {
     const latest = this.files.status();
     this.files.saveStatus({
       ...latest,
-      connections: shared
-        ? latest.connections.filter((entry) => entry.provider === "powerdns" || entry.id.startsWith("pdns-"))
-        : latest.connections,
+      connections: shared ? latest.connections.filter(isPowerDnsReport) : latest.connections,
       connectionIds: currentIds,
     });
   }
@@ -2116,7 +2005,7 @@ class Action {
   async saveConnection(body: Record<string, unknown>): Promise<DnsReply> {
     const isPowerDns = body.provider === "powerdns" || (typeof body.id === "string" && body.id.startsWith("pdns-"));
     if (isPowerDns) return this.savePowerDnsConnection(body);
-    const saved = await saveCloudflareConnection(body, { paths: this.files.cfPaths, fetch: this.options.fetch });
+    const saved = await saveCloudflareConnection(body, { paths: this.cfPaths, fetch: this.options.fetch });
     this.noticeConnections();
     await this.tryRefresh("all");
     return this.reply({ notice: saved.notice });
@@ -2161,12 +2050,7 @@ class Action {
     next.powerdns = existing
       ? (next.powerdns ?? []).map((entry) => entry.id === existing.id ? connection : entry)
       : [...(next.powerdns ?? []), connection];
-    if (serverChanged && existing) {
-      for (const [zone, choice] of Object.entries(next.zoneChoices)) {
-        if (choice.connectionId === existing.id) delete next.zoneChoices[zone];
-      }
-      if (next.createIn?.connectionId === existing.id) next.createIn = null;
-    }
+    if (serverChanged && existing) clearConnectionRefs(next, existing.id);
     const previousSecrets = secrets;
     const savedSecrets: Secrets = { ...secrets, powerdns: { ...(secrets.powerdns ?? {}), [id]: apiKey } };
     this.files.saveSecrets(savedSecrets);
@@ -2212,33 +2096,27 @@ class Action {
       if (!pdnsExisting) failAction("That connection no longer exists");
       const next = structuredClone(policy);
       next.powerdns = (next.powerdns ?? []).filter((connection) => connection.id !== id);
+      clearConnectionRefs(next, id);
       const secrets = this.files.secrets();
       const nextPowerDnsSecrets = { ...(secrets.powerdns ?? {}) };
       delete nextPowerDnsSecrets[id];
       const status = this.files.status();
-      for (const [zone, choice] of Object.entries(next.zoneChoices)) {
-        if (choice.connectionId === id) delete next.zoneChoices[zone];
-      }
-      if (next.createIn?.connectionId === id) next.createIn = null;
       this.savePolicy(next);
       this.files.saveSecrets({ ...secrets, powerdns: nextPowerDnsSecrets });
       this.files.saveStatus({ ...status, connections: status.connections.filter((connection) => connection.id !== id) });
       await this.tryRefresh("all");
       return this.reply({ notice: "Connection removed. Its API key stays valid in PowerDNS until you change it there." });
     }
-    const removed = await removeCloudflareConnection(id, { paths: this.files.cfPaths });
+    const removed = await removeCloudflareConnection(id, { paths: this.cfPaths });
     const next = structuredClone(policy);
     next.connections = next.connections.filter((connection) => connection.id !== id);
-    for (const [zone, choice] of Object.entries(next.zoneChoices)) {
-      if (choice.connectionId === id) delete next.zoneChoices[zone];
-    }
-    if (next.createIn?.connectionId === id) next.createIn = null;
+    clearConnectionRefs(next, id);
     this.savePolicy(next);
     const status = this.files.status();
     this.files.saveStatus({
       ...status,
-      connections: hasSharedCloudflareStore(this.files.cfPaths)
-        ? status.connections.filter((connection) => connection.provider === "powerdns" || connection.id.startsWith("pdns-"))
+      connections: hasSharedCloudflareStore(this.cfPaths)
+        ? status.connections.filter(isPowerDnsReport)
         : status.connections.filter((connection) => connection.id !== id),
     });
     this.noticeConnections();
@@ -2352,6 +2230,29 @@ function domainsUsing(policy: Policy, profile: Profile): string[] {
     .map(([domain]) => domain);
 }
 
+function resolveRoleSelection(policy: Policy, body: Record<string, unknown>): {
+  hasHttp: boolean;
+  hasMail: boolean;
+  httpId: string | null;
+  mailId: string | null;
+} {
+  let hasHttp = Object.prototype.hasOwnProperty.call(body, "httpProfileId");
+  let hasMail = Object.prototype.hasOwnProperty.call(body, "mailProfileId");
+  let httpId = hasHttp && body.httpProfileId != null && body.httpProfileId !== "" ? profileById(policy, body.httpProfileId, "http").id : null;
+  let mailId = hasMail && body.mailProfileId != null && body.mailProfileId !== "" ? profileById(policy, body.mailProfileId, "mail").id : null;
+  if (!hasHttp && !hasMail && Object.prototype.hasOwnProperty.call(body, "profileId")) {
+    if (body.profileId == null || body.profileId === "") {
+      hasHttp = true;
+      hasMail = true;
+    } else {
+      const chosen = profileById(policy, body.profileId);
+      if (chosen.role === "http") { hasHttp = true; httpId = chosen.id; }
+      else { hasMail = true; mailId = chosen.id; }
+    }
+  }
+  return { hasHttp, hasMail, httpId, mailId };
+}
+
 async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, unknown>): Promise<DnsReply> {
   const policy = action.files.policy();
   const next = structuredClone(policy);
@@ -2402,28 +2303,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
   }
   if (verb === "assign") {
     if (!Array.isArray(body.domains) || !body.domains.length) failAction("Select at least one site");
-    let hasHttp = Object.prototype.hasOwnProperty.call(body, "httpProfileId");
-    let hasMail = Object.prototype.hasOwnProperty.call(body, "mailProfileId");
-    let httpId: string | null = null;
-    let mailId: string | null = null;
-    if (hasHttp) {
-      httpId = body.httpProfileId == null || body.httpProfileId === "" ? null : profileById(policy, body.httpProfileId, "http").id;
-    }
-    if (hasMail) {
-      mailId = body.mailProfileId == null || body.mailProfileId === "" ? null : profileById(policy, body.mailProfileId, "mail").id;
-    }
-    if (!hasHttp && !hasMail && Object.prototype.hasOwnProperty.call(body, "profileId")) {
-      if (body.profileId == null || body.profileId === "") {
-        hasHttp = true;
-        hasMail = true;
-        httpId = null;
-        mailId = null;
-      } else {
-        const chosen = profileById(policy, body.profileId);
-        if (chosen.role === "http") { hasHttp = true; httpId = chosen.id; }
-        else { hasMail = true; mailId = chosen.id; }
-      }
-    }
+    const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);
     if (!hasHttp && !hasMail) failAction("Choose an HTTP or Mail role to assign");
     const domains = body.domains.map((domain) => hostname(domain, "a site"));
     const sites: string[] = [];
@@ -2450,24 +2330,9 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains);
   }
   if (verb === "set-default") {
-    let hasHttp = Object.prototype.hasOwnProperty.call(body, "httpProfileId");
-    let hasMail = Object.prototype.hasOwnProperty.call(body, "mailProfileId");
-    if (hasHttp) {
-      next.defaultHttpProfileId = body.httpProfileId == null || body.httpProfileId === "" ? null : profileById(policy, body.httpProfileId, "http").id;
-    }
-    if (hasMail) {
-      next.defaultMailProfileId = body.mailProfileId == null || body.mailProfileId === "" ? null : profileById(policy, body.mailProfileId, "mail").id;
-    }
-    if (!hasHttp && !hasMail && Object.prototype.hasOwnProperty.call(body, "profileId")) {
-      if (body.profileId == null || body.profileId === "") {
-        next.defaultHttpProfileId = null;
-        next.defaultMailProfileId = null;
-      } else {
-        const chosen = profileById(policy, body.profileId);
-        if (chosen.role === "http") next.defaultHttpProfileId = chosen.id;
-        else next.defaultMailProfileId = chosen.id;
-      }
-    }
+    const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);
+    if (hasHttp) next.defaultHttpProfileId = httpId;
+    if (hasMail) next.defaultMailProfileId = mailId;
     // The sites that exist now are not new sites, so a default never reaches back over them.
     next.knownSiteIds = action.sites().map((site) => site.id);
     const hasDefault = Boolean(next.defaultHttpProfileId || next.defaultMailProfileId);
@@ -2539,35 +2404,21 @@ interface SiteVerbArguments {
 }
 
 function provisionArguments(args: string[]): SiteVerbArguments {
-  let domain = "";
-  let asUser = "";
-  let accessLevel = "";
-  let previewUser = "";
-  let ssl = false;
-  let cached = false;
-  for (const arg of args) {
-    if (arg.startsWith("--domain=")) domain = hostname(arg.slice("--domain=".length), "the site");
-    else if (arg.startsWith("--as-user=")) asUser = arg.slice("--as-user=".length);
-    else if (arg.startsWith("--access-level=")) accessLevel = arg.slice("--access-level=".length);
-    else if (arg.startsWith("--preview-user=")) previewUser = arg.slice("--preview-user=".length);
-    else if (arg === "--ssl") ssl = true;
-    else if (arg === "--cached") cached = true;
-    else failAction(`unexpected argument '${arg}'`);
-  }
-  if (!domain) failAction("this needs --domain");
-  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
-  if (accessLevel && accessLevel !== "read" && accessLevel !== "write") failAction("invalid access level");
-  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
-  if (accessLevel && !asUser) failAction("--access-level needs --as-user");
-  return { domain, asUser, accessLevel, previewUser, ssl, cached };
+  const { values, booleans } = parseActionFlags(args, {
+    values: ["--domain", ...DELEGATED_FLAG_NAMES],
+    booleans: ["--ssl", "--cached"],
+  });
+  if (!values["--domain"]) failAction("this needs --domain");
+  const domain = hostname(values["--domain"], "the site");
+  const { asUser, accessLevel, previewUser } = parseDelegatedFlags(values);
+  return { domain, asUser, accessLevel, previewUser, ssl: Boolean(booleans["--ssl"]), cached: Boolean(booleans["--cached"]) };
 }
 
 const DELEGATED_SITE_VERBS = new Set<DnsVerb>(["site-detail", "site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
 const DELEGATED_WRITE_VERBS = new Set<DnsVerb>(["site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
 
 export async function executeDnsAction(argv: string[], options: DnsActionOptions = {}): Promise<unknown> {
-  if ((options.processUid ?? process.getuid?.()) !== 0) failAction("DNS actions must run as root");
+  requireRoot("DNS", options.processUid);
   const [rawVerb, ...args] = argv;
   const verb = VERBS.find((candidate) => candidate === rawVerb);
   if (!verb) failAction(`usage: clp-addons action dns {${VERBS.join("|")}}`);
@@ -2584,27 +2435,23 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
   if (provision?.cached && verb !== "site-detail") failAction("--cached is only for site-detail");
   if (provision && DELEGATED_SITE_VERBS.has(verb)) refusePanelHost(action, paths, provision.domain);
   const delegatedUser = provision?.asUser || provision?.previewUser || "";
-  if (provision?.asUser) {
+  if (delegatedUser && provision) {
+    const isPreview = Boolean(provision.previewUser);
     const check = withPanelDb(paths.panelDb, (db) => ({
-      role: panelUserRole(db, provision.asUser),
-      owns: panelUserOwnsSite(db, provision.asUser, provision.domain),
+      role: panelUserRole(db, delegatedUser),
+      owns: panelUserOwnsSite(db, delegatedUser, provision.domain),
     }));
-    if (!check.owns) failAction("That site is not one of yours");
-    if (DELEGATED_SITE_VERBS.has(verb)) {
-      const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, paths.rootUid);
-      const eff = effectiveAddonAccess(state, check.role, provision.asUser, "dns");
-      const required = DELEGATED_WRITE_VERBS.has(verb) ? "write" : "read";
-      if (!levelSatisfies(eff.level, required)) failAction("access denied");
+    if (!check.owns) {
+      failAction(isPreview ? `${delegatedUser} does not have access to ${provision.domain}` : "That site is not one of yours");
     }
-  } else if (provision?.previewUser) {
-    const check = withPanelDb(paths.panelDb, (db) => ({
-      role: panelUserRole(db, provision.previewUser),
-      owns: panelUserOwnsSite(db, provision.previewUser, provision.domain),
-    }));
-    if (!check.owns) failAction(`${provision.previewUser} does not have access to ${provision.domain}`);
-    const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, paths.rootUid);
-    const eff = effectiveAddonAccess(state, check.role, provision.previewUser, "dns");
-    if (!levelSatisfies(eff.level, "read")) failAction(`${provision.previewUser} does not have DNS access`);
+    if (isPreview || DELEGATED_SITE_VERBS.has(verb)) {
+      const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, paths.rootUid);
+      const eff = effectiveAddonAccess(state, check.role, delegatedUser, "dns");
+      const required = !isPreview && DELEGATED_WRITE_VERBS.has(verb) ? "write" : "read";
+      if (!levelSatisfies(eff.level, required)) {
+        failAction(isPreview ? `${delegatedUser} does not have DNS access` : "access denied");
+      }
+    }
   }
   if (verb === "site-status") return action.siteStatus(provision!.domain);
   if (verb === "site-detail") {
@@ -2632,29 +2479,19 @@ function refusePanelHost(action: Action, paths: DnsPaths, domain: string): void 
 
 /** Runs `work` under the DNS lock, redacting saved secrets from its errors and keeping its log and any provider backoff. */
 function underDnsLock<T>(action: Action, paths: DnsPaths, wait: number, work: () => Promise<T>): Promise<T> {
-  return withFileLock(paths.lockFile, wait, "DNS is busy checking your DNS provider; try again in a moment", async () => {
-    let failed = false;
-    try {
-      return await work();
-    } catch (error) {
-      failed = true;
-      if (!(error instanceof Error)) throw error;
-      // Redaction is best effort: state that cannot be read now must not
-      // replace the failure the operator needs to see.
-      let secrets;
-      try { secrets = action.files.secrets(); } catch { throw error; }
-      const message = redact(error.message, [...Object.values(secrets.cloudflare), ...Object.values(secrets.powerdns ?? {}), secrets.mailcowKey]);
-      if (message === error.message) throw error;
-      failAction(message);
-    } finally {
-      try {
-        action.writeLog();
-        await action.rememberBackoff();
-      } catch (afterError) {
-        if (!failed) throw afterError;
-      }
-    }
-  });
+  return withRedactedActionLock({
+    lockFile: paths.lockFile,
+    wait,
+    busyMessage: "DNS is busy checking your DNS provider; try again in a moment",
+    secrets: () => {
+      const secrets = action.files.secrets();
+      return [...Object.values(secrets.cloudflare), ...Object.values(secrets.powerdns ?? {}), secrets.mailcowKey];
+    },
+    after: async () => {
+      action.writeLog();
+      await action.rememberBackoff();
+    },
+  }, work);
 }
 
 /** Per-site SSL lock path shared between manual and automatic Let's Encrypt retries. */
