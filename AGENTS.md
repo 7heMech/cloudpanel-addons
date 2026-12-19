@@ -21,9 +21,9 @@
   with its options and no explanation. Leave out `action` and the commands only
   systemd, Postfix or the gateway run. Update it in the same change as an
   operator command.
-- Type-check with `bun run typecheck` (`bun check`), not `tsc`: it is what CI
-  runs, and it covers `tools/` and `tests/`, which `tsc` on `tsconfig.json`
-  leaves out.
+- Type-check with `bun run typecheck` (`bun check --project tsconfig.tools.json`),
+  not bare `bun check` or `tsc`: it is what CI runs, and it covers `tools/`,
+  `worker/`, and `tests/`, which `tsconfig.json` leaves out.
 - Follow the layout patterns in `docs/decisions/platform.md` under Shared
   interface and Setup checklist: replace unconfigured multi-card pages with a
   focused first-run card, omit absent vendor cards, and split multi-concern

@@ -71,14 +71,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.
 
-Under **Settings**, each Cloudflare connection says which permissions its token
-is missing for what your profiles use; **Permissions** lists them with what uses
-each. If you later need another permission, such as **Single Redirect: Edit** or
-**Zone: Edit**, **Edit in Cloudflare** opens your API tokens there; add it to
-this token. A token made before 2.0.0-rc.10 needs **API Tokens: Read**,
-or Account API Tokens: Read for an account-owned token, before DNS can show
-this; until then the row lists only what Cloudflare has refused it. While a
-token lacks a permission DNS needs, **Setup** shows it under **Action needed**.
+Under **Settings**, each Cloudflare connection says which required DNS
+permissions its token is missing; **Permissions** lists required and optional
+permissions with what uses each. If you later need another permission, such as
+**Single Redirect: Edit** or **Zone Settings: Edit**, **Edit in Cloudflare**
+opens your API tokens there; add it to this token. A token created without
+**API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
+token, cannot inspect its own permissions; until you add it, the row lists only
+what Cloudflare has refused it. While a token lacks a permission DNS needs,
+**Setup** shows it under **Action needed**.
 
 ## Everyday use
 
