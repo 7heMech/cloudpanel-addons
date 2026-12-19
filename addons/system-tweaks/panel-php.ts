@@ -567,12 +567,18 @@ function phpOption(choice: PanelPhpChoice, stock: string | null, selected: boole
   return `<option value="${choice.version === stock ? "" : esc(choice.version)}"${selected ? " selected" : ""}>${esc(label)}</option>`;
 }
 
+/** Left on CloudPanel's own 8.1, which no longer gets security fixes. */
+function onEolPhp(status: PanelPhpStatus): boolean {
+  return status.stock === "8.1" && !status.wanted && !status.overriddenBy;
+}
+
 export function panelPhpLine(status: PanelPhpStatus): string {
   const lines: string[] = [];
+  const selected = status.wanted || status.stock;
   if (status.overriddenBy) lines.push(`${status.overriddenBy} sets this already. Remove it to choose here.`);
-  if (status.running) lines.push(`Running on PHP ${status.running}.`);
-  const chosen = status.choices.find((choice) => choice.version === (status.wanted || status.stock));
-  if (chosen?.available) lines.push(`${chosen.available} is available; run apt upgrade to install it.`);
+  if (status.running && status.running !== selected) lines.push(`Running on PHP ${status.running}.`);
+  const chosen = status.choices.find((choice) => choice.version === selected);
+  if (chosen?.available && !onEolPhp(status)) lines.push(`PHP ${chosen.version} has an update waiting; run apt upgrade.`);
   if (status.failure && status.failure.php === status.wanted) {
     lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}: ${status.failure.error}`);
   }
@@ -593,7 +599,7 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const description = "Runs CloudPanel's pages, phpMyAdmin and the File Manager. CloudPanel has not tested newer versions, so a change is undone if the login page or File Manager stops answering.";
+  const description = "Runs CloudPanel, phpMyAdmin and the File Manager. CloudPanel has not tested newer versions, so a change is undone if the panel stops answering.";
   if ("error" in status) {
     return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
       extra: `<div class="alert st-alert" role="alert">${esc(status.error)}</div>` });
@@ -609,10 +615,10 @@ export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked =
     status.wanted && !status.choices.some((choice) => choice.version === status.wanted)
       ? `<option value="${esc(status.wanted)}" selected disabled>PHP ${esc(status.wanted)} (unavailable)</option>` : ""}</select>`;
   const newer = status.choices.some((choice) => choice.version !== status.stock);
-  const eol = status.stock === "8.1" && !status.wanted && !status.overriddenBy
+  const eol = onEolPhp(status)
     ? warning(newer
-      ? "The panel runs on PHP 8.1, which no longer gets security fixes. Choose a newer PHP above."
-      : "The panel runs on PHP 8.1, which no longer gets security fixes. Install a newer PHP-FPM to choose it here.")
+      ? "PHP 8.1 no longer gets security fixes. Choose a newer version above."
+      : "PHP 8.1 no longer gets security fixes. Install a newer PHP-FPM to choose it here.")
     : "";
   return settingRow({
     key: "panelPhp", title: "Panel PHP", description, control: select,

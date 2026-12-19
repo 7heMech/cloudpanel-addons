@@ -286,7 +286,7 @@ describe("turning it on", () => {
     expect(problems).toContain("lacks API Tokens: Read");
     expect(problems).toContain("SSL mode Flexible");
     rmSync(join(b.dir, "custom-domain"));
-    expect((await panelGateView(b.options)).problems).toEqual(["CloudPanel has no custom domain. Add one under Admin → Settings, in a zone on Cloudflare."]);
+    expect((await panelGateView(b.options)).problems).toEqual(["CloudPanel needs a custom domain in a Cloudflare zone. Add it in Admin → Settings."]);
   });
 
   test("a review that changed since it was shown is shown again", async () => {

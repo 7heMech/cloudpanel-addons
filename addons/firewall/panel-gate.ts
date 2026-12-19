@@ -327,7 +327,7 @@ async function check(options: GateOptions): Promise<GateCheck> {
   const hostname = customDomain(paths) ?? null;
   const result: GateCheck = { hostname, problems, notes, emails: [], found: null, editUrl: null };
   if (!hostname) {
-    problems.push("CloudPanel has no custom domain. Add one under Admin → Settings, in a zone on Cloudflare.");
+    problems.push("CloudPanel needs a custom domain in a Cloudflare zone. Add it in Admin → Settings.");
     return result;
   }
   try {

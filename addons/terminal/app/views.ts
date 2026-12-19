@@ -66,7 +66,7 @@ function rootButton(root: RootAccess, user: string): string {
           <pre id="root-allow-command">clp-addons terminal root allow ${esc(user)}</pre>
           <button class="btn copy-button" type="button" onclick="copyText('root-allow-command', 'Command')" title="Copy command" aria-label="Copy command">${CLIPBOARD}</button>
         </div>
-        <p class="hint">Your account needs 2FA on first.</p>
+        <p class="hint">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
         <form method="dialog" class="actions dialog-actions">
           <button class="btn" type="submit">Close</button>
         </form>
@@ -94,6 +94,7 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
     <div class="page-heading">
       <div>
         <h1>Terminal</h1>
+        <p>A shell as a site's user, in a window of its own.</p>
       </div>${rootButton(root, user)}
     </div>
     <div class="card card-table">
