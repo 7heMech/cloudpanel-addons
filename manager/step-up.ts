@@ -425,7 +425,11 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     ledger = updateLedger(paths, now);
   } catch (error) {
     if (!ledgerError(error)) throw error;
-    return [{ title: "Step-up needs root", reason: ledgerProblem(error, null), href: "/addons/" }];
+    const fix = error instanceof UntrustedLedger && error.parent
+      ? "In a root shell, chown it root:root and chmod go-w it"
+      : "In a root shell, run clp-addons step-up reset, then clp-addons step-up trust <user> for each administrator you know";
+    const problem = error instanceof MissingLedger ? "This server has no record of administrators' 2FA" : error.message;
+    return [{ title: "Turning protections off is blocked", reason: `${problem}, so the panel cannot switch a protection off. ${fix}.` }];
   }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
   return Object.entries(ledger).flatMap(([user, seen]): ActionNeeded[] => {

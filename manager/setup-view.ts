@@ -298,7 +298,7 @@ function stepRowHtml(
 function actionBandHtml(actions: ActionItem[]): string {
   if (!actions.length) return "";
   const rows = actions.map((item) => {
-    const external = /^https?:/.test(item.href) ? ' target="_blank" rel="noopener noreferrer"' : "";
+    const external = item.href && /^https?:/.test(item.href) ? ' target="_blank" rel="noopener noreferrer"' : "";
     const owner = item.addon?.title ?? "CloudPanel";
     return `<li class="setup-action-row" data-setup-action="${esc(item.id)}">
       <span class="setup-mark" role="img" aria-label="Action needed">${WARN_ICON}</span>
@@ -309,9 +309,9 @@ function actionBandHtml(actions: ActionItem[]): string {
         </div>
         <p class="setup-action-reason">${esc(item.reason)}</p>
       </div>
-      <div class="setup-action-cta">
+      ${item.href ? `<div class="setup-action-cta">
         <a class="btn btn-primary" href="${esc(item.href)}"${external} aria-label="Fix: ${esc(item.title)}">Fix</a>
-      </div>
+      </div>` : ""}
     </li>`;
   }).join("");
   return `<section class="setup-actions-band" aria-label="Action needed">

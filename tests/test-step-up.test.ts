@@ -429,7 +429,7 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   expect(refused?.data).toBeUndefined();
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("Step-up has no record");
   expect(() => trustStepUp(USER, paths, now)).toThrow("run clp-addons step-up reset first");
-  expect(stepUpNotices(paths, now)).toEqual([expect.objectContaining({ title: "Step-up needs root" })]);
+  expect(stepUpNotices(paths, now)).toEqual([{ title: "Turning protections off is blocked", reason: expect.stringContaining("clp-addons step-up reset") }]);
   observeFactors(() => {}, paths, now);
   expect(existsSync(paths.ledger)).toBe(false);
   // A ledger was written here before, so even install or update leaves it to root.
