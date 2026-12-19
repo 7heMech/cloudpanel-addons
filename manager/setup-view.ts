@@ -390,7 +390,7 @@ function usageShareAskHtml(sharing: UsageSharing | undefined): string {
   if (!sharing || sharing.answered) return "";
   return `<section class="card setup-share" aria-labelledby="setup-share-heading">
     <h2 id="setup-share-heading">Help decide which addons get maintained</h2>
-    <p>Once a day this server asks clp.7he.dev for updates with its version, release channel and architecture. If you opt in, that check also carries <code>usage</code>: a random ID, the enabled addons, the CloudPanel version and how many times each addon action ran since the last check. ${esc(USAGE_WHY)}</p>
+    <p>Once a day this server asks clp.7he.dev for updates. If you opt in, that check also carries <code>usage</code>: a random ID, the enabled addons, the CloudPanel version and how many times each addon action ran since the last check. ${esc(USAGE_WHY)}</p>
     ${usagePayloadHtml(sharing)}
     <form class="setup-share-form" onsubmit="setupSaveUsageSharing(event)">
       <label class="setup-share-check"><input type="checkbox" name="enabled"> Share addon usage</label>
