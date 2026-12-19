@@ -35,7 +35,7 @@ export async function handle(
       const result = await firewallService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the firewall state is unavailable");
       return dashboardView(result.data, lockState("firewall"));
-    });
+    }, { admin: true });
   }
 
   // CloudPanel's Firewall pages: the protocols, and a CSRF cookie for the page that sets one.

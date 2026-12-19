@@ -32,7 +32,7 @@ export async function handle(
       const result = await redirectsService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "Redirects state is unavailable");
       return dashboardView(result.data);
-    });
+    }, { admin: true });
   }
   if (req.method === "POST" && CHANGES[path]) {
     const body = await readMutation(req, 256 * 1024);

@@ -98,11 +98,10 @@ export async function handle(
       const result = await wpToolsService.sites();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the WordPress site list is unavailable");
       return dashboardView(result.data);
-    });
+    }, { admin: true });
   }
 
-  // Administrator-only even though other WP Tools routes pass the manager's
-  // gate by name; keep that boundary explicit here as well.
+  // Administrator-only; other WP Tools routes bypass the manager gate by name.
   if (method === "GET" && path === "/api/dashboard") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     const result = await wpToolsService.sites();
@@ -110,8 +109,7 @@ export async function handle(
     return jsonResponse({ ok: true, data: { html: dashboardBody(result.data), jobs: result.data.jobs } });
   }
 
-  // Administrator-only even though other WP Tools routes pass the manager's
-  // gate by name; keep that boundary explicit here as well.
+  // Administrator-only; same explicit gate as /api/dashboard.
   if (method === "GET" && path.startsWith("/api/jobs/")) {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     const routed = await jobApiRoute({
@@ -227,8 +225,8 @@ export async function handle(
     }));
   }
 
-  // Administrator-only even though other WP Tools routes pass the manager's
-  // gate by name; keep that boundary explicit here as well.
+  // The remaining mutation routes are administrators' whatever other WP Tools
+  // routes the manager's gate lets through by name; keep that boundary explicit.
   if (path === "/api/remove") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     return actionReply(await wpToolsService.remove());
@@ -236,8 +234,6 @@ export async function handle(
 
   if (path.startsWith("/api/mainwp-") || path.startsWith("/api/varnish-") || path === "/api/domain-link" || path === "/api/new-site-settings"
     || path === "/api/new-site-defaults" || path === "/api/wp-cron-settings") {
-    // These are administrators' whatever other WP Tools routes the manager's
-    // gate lets through by name. Keep that boundary explicit here as well.
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     // A batch connection names every site it is for; a default, up to twenty plugins.
     const body = await readBody(req, path === "/api/mainwp-connect" ? 128 * 1024 : path === "/api/new-site-defaults" ? 16 * 1024 : 4 * 1024);

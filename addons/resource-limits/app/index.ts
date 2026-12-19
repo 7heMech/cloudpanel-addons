@@ -21,7 +21,7 @@ export async function handle(
       const result = await resourceLimitsService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "PHP pool settings are unavailable");
       return dashboardView(result.data);
-    });
+    }, { admin: true });
   }
 
   // What CloudPanel's own site Settings tab shows: the limits one site ended up

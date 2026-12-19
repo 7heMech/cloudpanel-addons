@@ -96,7 +96,7 @@ export interface ParsedFlags<V extends string = string, B extends string = strin
  * form so a preceding value flag can never swallow them as its space-separated
  * argument and accidentally drop delegated scoping.
  */
-const EQUALS_ONLY_FLAGS: ReadonlySet<string> = new Set(["--as-user", "--access-level", "--panel-user"]);
+const EQUALS_ONLY_FLAGS: ReadonlySet<string> = new Set(["--as-user", "--access-level", "--preview-user", "--panel-user"]);
 
 /**
  * Parses declared value and boolean `--` flags, refusing unknown arguments,

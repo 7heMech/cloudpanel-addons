@@ -52,7 +52,7 @@ export async function handle(
       if (!result.ok || !result.data) throw new Error(result.error ?? "the panel tweaks state is unavailable");
       if (!branding.ok || !branding.data) throw new Error(branding.error ?? "the branding settings are unavailable");
       return dashboardView(result.data, branding.data);
-    }, { headers: { "Content-Security-Policy": pageCsp() } });
+    }, { admin: true, headers: { "Content-Security-Policy": pageCsp() } });
   }
 
   // What the switches above it will do to CloudPanel's own Sites page. The same

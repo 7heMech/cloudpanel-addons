@@ -392,12 +392,14 @@ describe("authContext and addonPageResponse", () => {
     const csp = contentSecurityPolicy({ "frame-src": "'self'" });
     const fakeLayout = (title: string, content: string, opts: { admin: boolean }) => `<title>${title}:${opts.admin}</title>${content}`;
     const okRes = await addonPageResponse("Test", fakeLayout, null, async () => "<p>ok</p>", {
+      admin: true,
       headers: { "Content-Security-Policy": csp },
     });
     expect(okRes.status).toBe(200);
     expect(okRes.headers.get("Content-Security-Policy")).toBe(csp);
 
     const errRes = await addonPageResponse("Test", fakeLayout, null, async () => { throw new Error("boom"); }, {
+      admin: true,
       headers: { "Content-Security-Policy": csp },
     });
     expect(errRes.status).toBe(500);

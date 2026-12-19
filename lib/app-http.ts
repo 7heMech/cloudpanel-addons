@@ -385,13 +385,13 @@ export async function addonPageResponse(
   layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
   updateNotice: { current: string; latest: string; urgent?: boolean } | null | undefined,
   render: () => Promise<string>,
-  options?: { headers?: Record<string, string>; admin?: boolean },
+  options: { admin: boolean; headers?: Record<string, string> },
 ): Promise<Response> {
   const csrf = newCsrfToken();
-  const layoutOptions = { notice: updateNotice, admin: options?.admin ?? true };
+  const layoutOptions = { notice: updateNotice, admin: options.admin };
   try {
-    return htmlResponse(layout(title, await render(), layoutOptions), { csrf, headers: options?.headers });
+    return htmlResponse(layout(title, await render(), layoutOptions), { csrf, headers: options.headers });
   } catch (error) {
-    return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options?.headers });
+    return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options.headers });
   }
 }

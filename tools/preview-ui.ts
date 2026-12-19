@@ -2910,7 +2910,7 @@ const server = Bun.serve({
       const addon = (["git", "maintenance", "stager"].includes(rawAddon) ? rawAddon : "dns") as "dns" | "git" | "maintenance" | "stager";
       const eff = account.effective[addon];
       const meta: AccessPreviewMeta = { userName: account.userName, role: account.role, active: account.active, addon, domain, effective: eff, addonEnabled: true };
-      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.includes(domain));
+      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.some((s) => s === domain));
       const denied = url.searchParams.has("denied") || !account.active || eff.level === "off" || !owns;
       let page: Response;
       if (denied) {

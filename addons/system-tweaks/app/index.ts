@@ -26,7 +26,7 @@ export async function handle(
       const result = await systemTweaksService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the system state is unavailable");
       return dashboardView(result.data, Date.now(), lockState("system-tweaks"));
-    });
+    }, { admin: true });
   }
 
   if (req.method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);
