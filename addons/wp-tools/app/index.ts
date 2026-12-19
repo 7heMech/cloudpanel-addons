@@ -1,7 +1,8 @@
 import { errorMessage } from "../../../lib/errors";
 import { signInWindow } from "./sign-in-window";
 import {
-  errorBlock, BodyError, bodyErrorResponse, clientIp, guardMutation, validateDomain, htmlResponse, jsonResponse, readBoundedBytes, readJsonObject, newCsrfToken, safeDecodePathSegment, readBody,
+  actionReply, BodyError, bodyErrorResponse, clientIp, decodedDomain, errorBlock, guardMutation, htmlResponse,
+  jsonResponse, newCsrfToken, readBody, readBoundedBytes, validateDomain,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
 import { MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE } from "../new-site-plugins";
@@ -76,21 +77,17 @@ export async function handle(
 
   const windowPage = /^\/sign-in\/([^/]+)$/.exec(path);
   if (method === "GET" && windowPage) {
-    const domain = validateDomain(safeDecodePathSegment(windowPage[1]!));
+    const domain = decodedDomain(windowPage[1]!);
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     return signInWindow(domain);
   }
 
-  // The site pages' Domain box asks this, for every role that can open a site:
-  // CloudPanel gives those pages no application to decide by. Held, as the
-  // sign-in is, to the sites the caller's account has.
   if (method === "GET" && path === "/api/site-kind") {
     const domain = validateDomain(new URL(req.url).searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     const admin = auth?.roles.includes("ROLE_ADMIN") ?? false;
     if (!admin && !auth?.user) return jsonResponse({ ok: false, error: "not found" }, 404);
-    const result = await wpToolsService.siteKind(domain, admin ? undefined : auth!.user);
-    return jsonResponse(result, result.ok ? 200 : 400);
+    return actionReply(await wpToolsService.siteKind(domain, admin ? undefined : auth!.user));
   }
 
   if (method === "GET" && path === "/") {
@@ -155,47 +152,34 @@ export async function handle(
   if (path === "/api/my-new-site-defaults") {
     const sessionId = newSiteChooser(auth) ? panelSessionId(req) : null;
     if (!sessionId || (method !== "GET" && method !== "POST")) return jsonResponse({ ok: false, error: "not found" }, 404);
-    if (method === "GET") {
-      const result = await wpToolsService.myNewSiteDefaults(sessionId);
-      return jsonResponse(result, result.ok ? 200 : 403);
-    }
+    if (method === "GET") return actionReply(await wpToolsService.myNewSiteDefaults(sessionId), 200, 403);
     const denied = guardMutation(req);
     if (denied) return denied;
-    let body: Record<string, unknown>;
-    try { body = await readJsonObject(req, 16 * 1024); }
-    catch (error) { return bodyErrorResponse(error); }
+    const body = await readBody(req, 16 * 1024);
+    if (body instanceof Response) return body;
     let plugins: DefaultPlugin[] | null = null;
     if (body.reset !== true) {
       try { plugins = defaultPluginList(body.plugins); }
       catch (error) { return jsonResponse({ ok: false, error: errorMessage(error) }, 400); }
     }
-    const result = await wpToolsService.saveMyNewSiteDefaults(sessionId, plugins);
-    return jsonResponse(result, result.ok ? 200 : 400);
+    return actionReply(await wpToolsService.saveMyNewSiteDefaults(sessionId, plugins));
   }
 
   if (method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);
   const denied = guardMutation(req);
   if (denied) return denied;
 
-  // Choosing plugins for a new site: an administrator, or a site manager for
-  // whom root re-checks the switch and the role, and allows directory plugins
-  // only. Nothing here is narrowed by site, since the site does not exist yet;
-  // root refuses a domain CloudPanel already has.
   if (path === "/api/new-site") {
     const chooser = newSiteChooser(auth);
     if (!chooser) return jsonResponse({ ok: false, error: "not found" }, 404);
-    let body: Record<string, unknown>;
-    try { body = await readJsonObject(req, 16 * 1024); }
-    catch (error) { return bodyErrorResponse(error); }
+    const body = await readBody(req, 16 * 1024);
+    if (body instanceof Response) return body;
     const choice = newSiteChoice(body);
     if (typeof choice === "string") return jsonResponse({ ok: false, error: choice }, 400);
     if (chooser.asUser && choice.uploads.length) return jsonResponse({ ok: false, error: "only an administrator can upload plugins" }, 403);
-    const result = await wpToolsService.newSite({ ...choice, ...(chooser.asUser ? { asUser: chooser.asUser } : {}) });
-    return jsonResponse(result, result.ok ? 200 : 400);
+    return actionReply(await wpToolsService.newSite({ ...choice, ...(chooser.asUser ? { asUser: chooser.asUser } : {}) }));
   }
 
-  // A plugin zip is code that will run as the new site's user, so uploading
-  // one stays an administrator's whoever else may pick plugins.
   if (path === "/api/plugin-upload" || path === "/api/plugin-discard") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     if (path === "/api/plugin-upload") {
@@ -208,20 +192,14 @@ export async function handle(
         return bodyErrorResponse(error);
       }
       if (zip.byteLength === 0) return jsonResponse({ ok: false, error: "choose a plugin zip" }, 400);
-      const result = await wpToolsService.uploadPlugin(zip);
-      return jsonResponse(result, result.ok ? 200 : 400);
+      return actionReply(await wpToolsService.uploadPlugin(zip));
     }
-    let body: Record<string, unknown>;
-    try { body = await readJsonObject(req, 4 * 1024); }
-    catch (error) { return bodyErrorResponse(error); }
+    const body = await readBody(req, 4 * 1024);
+    if (body instanceof Response) return body;
     if (typeof body.id !== "string" || !UPLOAD_ID_RE.test(body.id)) return jsonResponse({ ok: false, error: "that is not an upload" }, 400);
-    const result = await wpToolsService.discardUpload(body.id);
-    return jsonResponse(result, result.ok ? 200 : 400);
+    return actionReply(await wpToolsService.discardUpload(body.id));
   }
 
-  // Reached both from this addon's own page and from the link injected into
-  // CloudPanel's site pages, where a non-administrator reaches it too; the only
-  // thing this side decides is whose request it is.
   if (path === "/api/sign-in") {
     const body = await readBody(req, 4 * 1024);
     if (body instanceof Response) return body;
@@ -229,31 +207,34 @@ export async function handle(
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     const admin = auth?.roles.includes("ROLE_ADMIN") ?? false;
     if (!admin && !auth?.user) return jsonResponse({ ok: false, error: "not found" }, 404);
-    // The address comes from the request, never the body: the page can only
-    // agree to add the one it is being answered from.
-    const result = await wpToolsService.signIn(domain, {
+    return actionReply(await wpToolsService.signIn(domain, {
       asUser: admin ? undefined : auth!.user,
       clientIp: clientIp(req),
       addBypass: body.addBypass === true,
       allowBasicAuth: body.allowBasicAuth === true,
-    });
-    return jsonResponse(result, result.ok ? 200 : 400);
+    }));
   }
 
-  if (path === "/api/remove") {
-    const result = await wpToolsService.remove();
-    return jsonResponse(result, result.ok ? 200 : 400);
-  }
+  if (path === "/api/remove") return actionReply(await wpToolsService.remove());
 
   if (path.startsWith("/api/mainwp-") || path.startsWith("/api/varnish-") || path === "/api/domain-link" || path === "/api/new-site-settings"
     || path === "/api/new-site-defaults" || path === "/api/wp-cron-settings") {
     // These are administrators' whatever other WP Tools routes the manager's
     // gate lets through by name. Keep that boundary explicit here as well.
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
-    let body: Record<string, unknown>;
-    // A batch connection names every site it is for; a default, up to twenty plugins.
-    try { body = await readJsonObject(req, path === "/api/mainwp-connect" ? 128 * 1024 : path === "/api/new-site-defaults" ? 16 * 1024 : 4 * 1024); }
-    catch (error) { return bodyErrorResponse(error); }
+    const body = await readBody(req, path === "/api/mainwp-connect" ? 128 * 1024 : path === "/api/new-site-defaults" ? 16 * 1024 : 4 * 1024);
+    if (body instanceof Response) return body;
+    const saveAndRender = async (
+      saved: { ok: boolean; error?: string; data?: unknown },
+      staleMessage: string,
+    ): Promise<Response> => {
+      if (!saved.ok) return jsonResponse(saved, 400);
+      const rendered = await wpToolsService.renderPanelTemplates();
+      if (!rendered.ok) {
+        return jsonResponse({ ok: false, error: `${staleMessage}: ${rendered.error ?? "the CloudPanel templates could not be updated"}`, data: saved.data }, 500);
+      }
+      return jsonResponse(saved);
+    };
     let result;
     if (path === "/api/mainwp-settings") {
       if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "enabled must be true or false" }, 400);
@@ -269,15 +250,7 @@ export async function handle(
       result = await wpToolsService.wpCronSettings(body.enabled);
     } else if (path === "/api/domain-link") {
       if (typeof body.signIn !== "boolean") return jsonResponse({ ok: false, error: "signIn must be true or false" }, 400);
-      result = await wpToolsService.domainLinkSettings(body.signIn);
-      if (!result.ok) return jsonResponse(result, 400);
-      // The setting is saved either way, and the page repaints with it; the
-      // error says the panel's pages still show the old link.
-      const rendered = await wpToolsService.renderPanelTemplates();
-      if (!rendered.ok) {
-        const why = rendered.error ?? "the CloudPanel templates could not be updated";
-        return jsonResponse({ ok: false, error: `Saved, but CloudPanel's site pages still show the old link: ${why}`, data: result.data }, 500);
-      }
+      return saveAndRender(await wpToolsService.domainLinkSettings(body.signIn), "Saved, but CloudPanel's site pages still show the old link");
     } else if (path === "/api/new-site-settings") {
       const change: Partial<WpNewSiteAccess> = {};
       for (const key of ["siteManagers", "twoFactor"] as const) {
@@ -290,16 +263,10 @@ export async function handle(
         change.passwordManager = body.passwordManager;
       }
       if (!Object.keys(change).length) return jsonResponse({ ok: false, error: "nothing to change" }, 400);
-      result = await wpToolsService.newSiteSettings(change);
-      if (!result.ok) return jsonResponse(result, 400);
       // What the form and the page a site lands on offer is decided in the
       // templates, as the domain link is: saved either way, and the page says
       // if they are stale.
-      const rendered = await wpToolsService.renderPanelTemplates();
-      if (!rendered.ok) {
-        const why = rendered.error ?? "the CloudPanel templates could not be updated";
-        return jsonResponse({ ok: false, error: `Saved, but CloudPanel's new-site form still shows the old choice: ${why}`, data: result.data }, 500);
-      }
+      return saveAndRender(await wpToolsService.newSiteSettings(change), "Saved, but CloudPanel's new-site form still shows the old choice");
     } else if (path === "/api/new-site-defaults") {
       let plugins: DefaultPlugin[];
       try { plugins = defaultPluginList(body.plugins); }
@@ -320,7 +287,7 @@ export async function handle(
       if (body.confirm !== true) return jsonResponse({ ok: false, error: "confirm the MainWP connection" }, 400);
       result = await wpToolsService.startJob("mainwp-connect", domains as string[], "connect");
     }
-    return result ? jsonResponse(result, result.ok ? 200 : 400) : jsonResponse({ ok: false, error: "not found" }, 404);
+    return result ? actionReply(result) : jsonResponse({ ok: false, error: "not found" }, 404);
   }
 
   return jsonResponse({ ok: false, error: "not found" }, 404);

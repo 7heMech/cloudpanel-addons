@@ -105,24 +105,10 @@ export async function handle(
   const denied = guardMutation(req);
   if (denied) return denied;
 
-  if (path === "/api/tweaks") {
-    const body = await readBody(req, 8 * 1024);
+  if (path === "/api/tweaks" || path === "/api/branding") {
+    const body = await readBody(req, path === "/api/branding" ? MAX_BRANDING_INPUT_BYTES : 8 * 1024);
     if (body instanceof Response) return body;
-    const result = await panelTweaksService.setTweaks(body);
-    if (!result.ok || !result.data) return jsonResponse(result, 400);
-    if (result.data.reinject) {
-      const failure = await reinjectTemplates();
-      // The switch is saved either way; what failed is the panel's copy of it,
-      // and saying so is more use than pretending nothing moved.
-      if (failure) return jsonResponse({ ok: false, error: failure, data: result.data }, 500);
-    }
-    return jsonResponse(result);
-  }
-
-  if (path === "/api/branding") {
-    const body = await readBody(req, MAX_BRANDING_INPUT_BYTES);
-    if (body instanceof Response) return body;
-    const result = await panelTweaksService.setBranding(body);
+    const result = path === "/api/branding" ? await panelTweaksService.setBranding(body) : await panelTweaksService.setTweaks(body);
     if (!result.ok || !result.data) return jsonResponse(result, 400);
     if (result.data.reinject) {
       const failure = await reinjectTemplates();

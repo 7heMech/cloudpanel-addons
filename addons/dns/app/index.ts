@@ -1,11 +1,15 @@
 import { errorMessage } from "../../../lib/errors";
-import { errorBlock, htmlResponse, jsonResponse, newCsrfToken, redirectResponse, validateDomain, readMutation } from "../../../lib/app-http";
-import { embedLandingUrl } from "../../../lib/shadow-embed";
-import { visibleAddonTabSlugs } from "../../../lib/delegated-access";
+import {
+  actionReply, authContext, errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation, siteErrorStatus,
+  validateDomain, type RequestAuth,
+} from "../../../lib/app-http";
+import { embedRedirect } from "../../../lib/shadow-embed";
 import { dnsService } from "./service";
 import { dashboardContent, dashboardView, layout } from "./views";
 import { siteFragment, siteLayout, siteView } from "./site-view";
 import type { WebVerb } from "../../../lib/gateway-protocol";
+import type { ActionResult } from "../../../lib/gateway-client";
+import type { SiteDnsDetail } from "../action";
 
 const CHANGES: Record<string, WebVerb<"dns">> = {
   "/api/check": "check",
@@ -29,13 +33,23 @@ const CHANGES: Record<string, WebVerb<"dns">> = {
   "/api/domains/remove": "remove-domain",
 };
 
+function siteMutationReply(result: ActionResult<{ detail: SiteDnsDetail; notice: string }>, canWrite: boolean): Response {
+  if (!result.ok || !result.data) return jsonResponse(result, { status: 400 });
+  return jsonResponse({
+    ok: true,
+    data: result.data.detail,
+    notice: result.data.notice,
+    html: siteView(result.data.detail, { canWrite }),
+  });
+}
+
 /**
  * `/api/session` and `/api/provision` are routes a non-administrator reaches,
  * from CloudPanel's own page for a site they just created; `/api/site` is the
  * third, from the site's SSL/TLS page. The action checks that the site is
  * theirs and answers with readiness, or the zone and its nameservers, only.
  */
-async function provision(req: Request, auth: { user: string; roles: string[] } | null | undefined): Promise<Response> {
+async function provision(req: Request, auth: RequestAuth | null | undefined): Promise<Response> {
   const body = await readMutation(req, 4 * 1024);
   if (body instanceof Response) return body;
   const domain = validateDomain(body.domain);
@@ -43,7 +57,7 @@ async function provision(req: Request, auth: { user: string; roles: string[] } |
   if (!auth?.user) return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
   const admin = auth.roles.includes("ROLE_ADMIN");
   const result = await dnsService.provision(domain, { asUser: admin ? undefined : auth.user, ssl: body.ssl === true });
-  if (!result.ok || !admin || body.ssl === true) return jsonResponse(result, { status: result.ok ? 200 : 400 });
+  if (!result.ok || !admin || body.ssl === true) return actionReply(result);
   const state = await dnsService.state();
   return jsonResponse({ ...state, provision: result.data, ...(state.ok && state.data ? { html: dashboardContent(state.data) } : {}) });
 }
@@ -53,12 +67,10 @@ export async function handle(
   path: string,
   notice?: { current: string; latest: string } | null,
   _server?: unknown,
-  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
+  auth?: RequestAuth | null,
 ): Promise<Response> {
   const url = new URL(req.url);
-  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
-  const canWrite = admin || auth?.accessLevel === "write";
-  const canReadSite = admin || auth?.accessLevel === "read" || auth?.accessLevel === "write";
+  const { admin, canWrite, canRead: canReadSite, tabs } = authContext(auth);
   // Cached site reads are kept per viewer and access level, so one person's answer never reaches another.
   const viewer = admin ? "admin" : `user:${auth?.user ?? ""}:${auth?.accessLevel ?? ""}`;
 
@@ -68,8 +80,7 @@ export async function handle(
     const domain = validateDomain(url.searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });
     if (!auth?.user) return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
-    const result = await dnsService.siteStatus(domain, admin ? undefined : auth.user);
-    return jsonResponse(result, { status: result.ok ? 200 : 400 });
+    return actionReply(await dnsService.siteStatus(domain, admin ? undefined : auth.user));
   }
 
   // Delegated site-scoped DNS tab and SSL/TLS card routes.
@@ -77,8 +88,7 @@ export async function handle(
     if (!canReadSite) return jsonResponse({ ok: false, error: "access denied" }, { status: 403 });
     const domain = validateDomain(url.searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });
-    const result = await dnsService.siteDetail(domain, { viewer, cached: url.searchParams.get("cached") === "1" });
-    return jsonResponse(result, { status: result.ok ? 200 : 400 });
+    return actionReply(await dnsService.siteDetail(domain, { viewer, cached: url.searchParams.get("cached") === "1" }));
   }
   if (req.method === "POST" && (path === "/api/site/sync" || path === "/api/site/retry-ssl")) {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, { status: 403 });
@@ -86,16 +96,8 @@ export async function handle(
     if (body instanceof Response) return body;
     const domain = validateDomain(body.domain);
     if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });
-    const result = path === "/api/site/sync"
-      ? await dnsService.siteSync(domain)
-      : await dnsService.siteRetrySsl(domain);
-    if (!result.ok || !result.data) return jsonResponse(result, { status: 400 });
-    return jsonResponse({
-      ok: true,
-      data: result.data.detail,
-      notice: result.data.notice,
-      html: siteView(result.data.detail, { canWrite }),
-    });
+    const result = path === "/api/site/sync" ? await dnsService.siteSync(domain) : await dnsService.siteRetrySsl(domain);
+    return siteMutationReply(result, canWrite);
   }
   if ((req.method === "POST" || req.method === "DELETE") && path === "/api/site/txt") {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, { status: 403 });
@@ -109,13 +111,7 @@ export async function handle(
           content: typeof body.content === "string" ? body.content : "",
         })
       : await dnsService.siteTxtDelete(domain, typeof body.id === "string" ? body.id : "");
-    if (!result.ok || !result.data) return jsonResponse(result, { status: 400 });
-    return jsonResponse({
-      ok: true,
-      data: result.data.detail,
-      notice: result.data.notice,
-      html: siteView(result.data.detail, { canWrite }),
-    });
+    return siteMutationReply(result, canWrite);
   }
   if (req.method === "GET" && path === "/fragment") {
     if (!canReadSite) return jsonResponse({ ok: false, error: "access denied" }, { status: 403 });
@@ -134,25 +130,18 @@ export async function handle(
     if (selected) {
       if (!canReadSite) return jsonResponse({ ok: false, error: "access denied" }, { status: 403 });
       const csrf = newCsrfToken();
+      const redirect = embedRedirect(selected, url, "dns");
+      if (redirect) return redirect;
       const target = validateDomain(selected);
-      if (target && url.searchParams.get("embed") !== "0") {
-        return redirectResponse(embedLandingUrl(target, "dns"));
-      }
       if (!target) {
         return htmlResponse(siteLayout("Invalid site", errorBlock("That is not a valid hostname."), notice, undefined, admin), { status: 400, csrf });
       }
       try {
         const page = await dnsService.sitePage(target, { viewer });
-        const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
-        const context = slugs ? { ...page.context, addonSlugs: slugs } : page.context;
-        return htmlResponse(
-          siteLayout(`DNS — ${target}`, siteView(page.detail, { canWrite }), notice, context, admin),
-          { csrf },
-        );
+        return htmlResponse(siteLayout(`DNS — ${target}`, siteView(page.detail, { canWrite }), notice, { ...page.context, ...tabs }, admin), { csrf });
       } catch (error) {
         const message = errorMessage(error);
-        const status = /not one of yours|access denied/i.test(message) ? 403 : /not found|no site/i.test(message) ? 404 : 500;
-        return htmlResponse(siteLayout("DNS", errorBlock(message), notice, undefined, admin), { status, csrf });
+        return htmlResponse(siteLayout("DNS", errorBlock(message), notice, undefined, admin), { status: siteErrorStatus(message, undefined, /no site/i), csrf });
       }
     }
     if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, { status: 403 });
@@ -167,10 +156,7 @@ export async function handle(
   // Everything below is strictly administrator-only (fleet, profiles, connections, DNS-only domains, Mailcow, panel host).
   if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, { status: 403 });
 
-  if (req.method === "GET" && path === "/api/panel-host-helper") {
-    const result = await dnsService.panelHostHelper();
-    return jsonResponse(result, { status: result.ok ? 200 : 400 });
-  }
+  if (req.method === "GET" && path === "/api/panel-host-helper") return actionReply(await dnsService.panelHostHelper());
   if (req.method === "POST" && CHANGES[path]) {
     const body = await readMutation(req, 256 * 1024);
     if (body instanceof Response) return body;
@@ -178,5 +164,5 @@ export async function handle(
     if (result.ok && result.data) return jsonResponse({ ...result, html: dashboardContent(result.data) });
     return jsonResponse(result, { status: 400 });
   }
-  return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
+  return jsonResponse({ ok: false, error: "not found" }, 404);
 }
