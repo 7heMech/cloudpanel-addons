@@ -1,4 +1,7 @@
 // Every verb `clp-addons action smtp` takes, and who may ask root for it from the web.
+// Keep runtime imports out of this file; type-only imports are erased at build time.
+import type { SmtpState, SmtpTestResult } from "./action";
+
 export const SMTP_VERBS = {
   list: { web: "admin" },
   "save-profile": { web: "admin" },
@@ -11,3 +14,16 @@ export const SMTP_VERBS = {
   "sync-sites": { web: false, why: "run by the new-site watcher" },
   deactivate: { web: false, why: "run locally during disable" },
 } as const;
+
+export interface SmtpVerbResults {
+  list: SmtpState;
+  "save-profile": SmtpState;
+  "delete-profile": SmtpState;
+  assign: SmtpState;
+  "set-default": SmtpState;
+  "save-grants": SmtpState;
+  test: SmtpTestResult;
+  reconcile: { repaired: number; joined: number };
+  "sync-sites": { joined: number };
+  deactivate: { deactivated: true };
+}

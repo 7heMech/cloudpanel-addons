@@ -1,9 +1,8 @@
 import { addonPageResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
-import type { WebVerb } from "../../../lib/gateway-protocol";
-import { redirectsService } from "./service";
+import { redirectsService, type RedirectsChangeVerb } from "./service";
 import { dashboardContent, dashboardView, layout } from "./views";
 
-const CHANGES: Record<string, WebVerb<"redirects">> = {
+const CHANGES: Record<string, RedirectsChangeVerb> = {
   "/api/check": "check",
   "/api/automatic": "set-automatic",
   "/api/redirects": "save-redirect",

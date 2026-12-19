@@ -12,12 +12,12 @@
  * header. Postfix cannot fix a From on another domain without a milter.
  */
 import { LOCK_DIR, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
-import { SMTP_VERBS } from "./verbs";
+import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync,
 } from "node:fs";
 import { join } from "node:path";
-import { ActionFailure, replyToAction, failAction, readJsonRequest } from "../../lib/action";
+import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { nameSlug, oneLine } from "../../lib/validate";
 import { runCommand, type CommandResult } from "../../lib/command";
@@ -36,6 +36,7 @@ import { prepareSubmission, RULE_DIR, rulePathFor, SENDMAIL } from "./submit";
 type SmtpVerb = keyof typeof SMTP_VERBS;
 const VERBS = Object.keys(SMTP_VERBS) as SmtpVerb[];
 const BODY_VERBS: SmtpVerb[] = ["save-profile", "delete-profile", "assign", "set-default", "save-grants", "test"];
+const reply = createVerbEmitter<SmtpVerbResults>();
 
 const POSTFIX_KEYS = [
   "smtp_sasl_auth_enable", "smtp_sender_dependent_authentication", "smtp_sasl_password_maps",
@@ -1025,14 +1026,15 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   return withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
     if (verb === "deactivate") {
       withdrawAll(paths, run);
-      return { deactivated: true };
+      return reply.result("deactivate", { deactivated: true });
     }
     const policy = readPolicy(paths);
     const siteSet = panelSites(paths, options.sites);
     const { sites } = siteSet;
-    if (verb === "list") return stateOf(paths, policy, siteSet);
-    if (verb === "test") return sendTest(paths, policy, sites, body, run, options.deliveryWaitMs ?? DELIVERY_WAIT_MS);
-    if (verb === "reconcile" || verb === "sync-sites") return reconcile(paths, policy, siteSet, run, verb === "reconcile");
+    if (verb === "list") return reply.result("list", stateOf(paths, policy, siteSet));
+    if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, options.deliveryWaitMs ?? DELIVERY_WAIT_MS));
+    if (verb === "reconcile") return reply.result("reconcile", reconcile(paths, policy, siteSet, run, true));
+    if (verb === "sync-sites") return reply.result("sync-sites", reconcile(paths, policy, siteSet, run, false));
     let next = structuredClone(policy);
     if (profile) next = saveProfile(policy, profile);
     if (verb === "delete-profile") {
@@ -1063,7 +1065,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       next.grants[grants.domain] = grants.domains;
     }
     commit(paths, policy, next, sites, run);
-    return stateOf(paths, stablePolicy(next), siteSet);
+    return reply.result(verb, stateOf(paths, stablePolicy(next), siteSet));
   });
 }
 

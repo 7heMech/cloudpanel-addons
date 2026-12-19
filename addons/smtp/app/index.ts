@@ -1,9 +1,8 @@
 import { errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
-import type { WebVerb } from "../../../lib/gateway-protocol";
-import { smtpService } from "./service";
+import { smtpService, type SmtpChangeVerb } from "./service";
 import { dashboardContent, dashboardView, layout } from "./views";
 
-const CHANGES: Record<string, WebVerb<"smtp">> = {
+const CHANGES: Record<string, SmtpChangeVerb> = {
   "/api/profiles": "save-profile",
   "/api/profiles/delete": "delete-profile",
   "/api/assign": "assign",

@@ -66,6 +66,49 @@ export function emitActionOk(data: unknown): void {
   process.stdout.write(`${JSON.stringify(jsonSafe({ ok: true, data }))}\n`);
 }
 
+/**
+ * Writes `{ ok: true, data }` to stdout after checking `data` against
+ * `Results[verb]` from the addon's `verbs.ts` contract interface.
+ *
+ * @example
+ * ```ts
+ * emitVerbOk<SmtpVerbResults, "list">("list", state);
+ * ```
+ */
+export function emitVerbOk<Results extends object, K extends keyof Results & string>(
+  _verb: K,
+  data: Results[K],
+): void {
+  emitActionOk(data);
+}
+
+export interface VerbEmitter<Results extends object> {
+  /** Writes `{ ok: true, data }` to stdout after checking `data` against `Results[verb]`, then returns `REPLIED`. */
+  emit<K extends keyof Results & string>(verb: K, data: Results[K]): typeof REPLIED;
+  /** Returns `data` unchanged after checking it against `Results[verb]`, for use inside `replyToAction()`. */
+  result<K extends keyof Results & string>(verb: K, data: Results[K]): Results[K];
+}
+
+/**
+ * Creates a zero-overhead reply helper bound to an addon's `verbs.ts` result
+ * contract interface so root `action.ts` handlers type-check every verb payload.
+ *
+ * @example
+ * ```ts
+ * const reply = createVerbEmitter<SmtpVerbResults>();
+ * return reply.result("list", state);
+ * ```
+ */
+export function createVerbEmitter<Results extends object>(): VerbEmitter<Results> {
+  return {
+    emit: (_verb, data) => {
+      emitActionOk(data);
+      return REPLIED;
+    },
+    result: (_verb, data) => data,
+  };
+}
+
 export function actionErrorJson(message: string, data?: unknown): string {
   const reply: Record<string, unknown> = { ok: false, error: stripJsonControls(message) };
   if (data !== undefined) reply.data = jsonSafe(data);

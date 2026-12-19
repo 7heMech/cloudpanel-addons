@@ -297,6 +297,29 @@ export async function callGatewayAction<A extends GatewayAddon>(
   return callGatewaySocket<never>(request, socketPath, clientTimeoutMs);
 }
 
+export interface AddonActionDefaults<A extends GatewayAddon> {
+  timeouts?: Partial<Record<WebVerb<A>, number>>;
+  defaultTimeout?: number;
+  maxBuffer?: number;
+}
+
+export type UntypedAddonAction<A extends GatewayAddon> = <T = unknown>(
+  verb: WebVerb<A>,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<T>>;
+
+export type TypedAddonAction<
+  A extends GatewayAddon,
+  Results extends Partial<Record<WebVerb<A>, unknown>>,
+> = <V extends WebVerb<A>>(
+  verb: V,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<V extends keyof Results ? Results[V] : unknown>>;
+
 /**
  * Creates a bound caller for one addon's root gateway verbs.
  * Runs inside the unprivileged manager process and sends requests to
@@ -315,14 +338,25 @@ export async function callGatewayAction<A extends GatewayAddon>(
  */
 export function createAddonAction<A extends GatewayAddon>(
   addon: A,
-  defaults: { timeouts?: Partial<Record<WebVerb<A>, number>>; defaultTimeout?: number; maxBuffer?: number } = {},
+  defaults?: AddonActionDefaults<A>,
+): UntypedAddonAction<A>;
+export function createAddonAction<
+  A extends GatewayAddon,
+  Results extends Partial<Record<WebVerb<A>, unknown>>,
+>(
+  addon: A,
+  defaults?: AddonActionDefaults<A>,
+): TypedAddonAction<A, Results>;
+export function createAddonAction<A extends GatewayAddon>(
+  addon: A,
+  defaults: AddonActionDefaults<A> = {},
 ) {
-  return <T = unknown>(
+  return (
     verb: WebVerb<A>,
     args: string[] = [],
     input?: string,
     options: GatewayClientOptions = {},
-  ): Promise<ActionResult<T>> =>
+  ): Promise<GatewayReply> =>
     callGatewayAction(addon, verb, args, input, {
       ...options,
       timeout: options.timeout ?? defaults.timeouts?.[verb] ?? defaults.defaultTimeout,
