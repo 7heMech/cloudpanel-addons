@@ -49,11 +49,13 @@ export interface PlanChange {
   subject: string;
   detail: string;
   before?: string;
+  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
   waits?: true;
 }
 
 export interface PlanLogEntry {
   at: string;
+  /** The sites the write was for; empty for a zone-wide one. */
   sites: string[];
   zone: string;
   action: "create" | "update" | "delete";
@@ -67,6 +69,7 @@ export interface PlanReview<TPlan> {
   title: string;
   text: string;
   sites: TPlan[];
+  /** Planning found problems, so there is nothing that can be confirmed yet. */
   blocked: boolean;
   confirmLabel: string;
   danger: boolean;
@@ -74,16 +77,11 @@ export interface PlanReview<TPlan> {
 
 /** Shared root-owned JSON file accessors for DNS and Redirects state directories. */
 export class JsonStateDir<TPending, TLog> {
-  readonly cfPaths: CloudflareStorePaths;
-
   constructor(
     protected readonly stateDir: string,
     protected readonly rootUid: number,
-    cfPaths: CloudflareStorePaths,
     private readonly maxLog: number,
-  ) {
-    this.cfPaths = cfPaths;
-  }
+  ) {}
 
   protected path(name: string): string {
     return `${this.stateDir}/${name}.json`;
@@ -137,6 +135,8 @@ export function withRedactedActionLock<T>(
     } catch (error) {
       failed = true;
       if (!(error instanceof Error)) throw error;
+      // Redaction is best effort: state that cannot be read now must not
+      // replace the failure the operator needs to see.
       let secretValues: string[];
       try { secretValues = options.secrets(); } catch { throw error; }
       const message = redact(error.message, secretValues);
@@ -567,7 +567,7 @@ export interface CloudflareDiscoverResult {
 export async function discoverCloudflareApi(
   api: CloudflareApi,
   readTokens: boolean,
-  redactSecrets: readonly string[] = [],
+  redactSecrets: readonly string[],
 ): Promise<CloudflareDiscoverResult> {
   try {
     const verified = await api.verify();

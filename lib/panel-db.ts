@@ -50,7 +50,10 @@ export function readPanelSiteDomains(panelDb: string): { readable: boolean; doma
   }
 }
 
+const SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 export function tableColumns(db: Database, table: string): Set<string> {
+  if (!SQL_IDENT_RE.test(table)) throw new Error(`invalid SQLite table name: ${table}`);
   return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table});`).all().map((row) => row.name));
 }
 
@@ -95,6 +98,7 @@ export function readPanelSites(panelDb: string, normalizeDomain: (raw: string) =
         type: String(row.type),
         ...(row.user ? { user: row.user } : {}),
         createdAt: panelTime(row.created_at),
+        // CloudPanel's Certificate::TYPE_SELF_SIGNED.
         selfSigned: String(row.cert) === "1",
         ...(row.cert_pem ? { certificatePem: row.cert_pem } : {}),
         cloudflareOnly: Boolean(row.cf),

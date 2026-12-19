@@ -34,7 +34,12 @@ function portsSinceSnapshot(jobs: JobView[], snapshotTakenAt: string): number[] 
 /**
  * The action validates its arguments before it reads stdin, so an oversized
  * field would be written into an unread pipe; anything past the 64 KiB pipe
- * buffer then fails the write with EPIPE.
+ * buffer then fails the write with EPIPE on a stream tick no request promise
+ * can catch, killing the process that serves every addon.
+ *
+ * 254 is the longest email address (RFC 5321) and what `validateEmail` allows,
+ * 32 is the top of `validateMfa`'s range, and 256 is generous for a password
+ * while staying far clear of the buffer.
  */
 const MAX_EMAIL = 254;
 const MAX_PASSWORD = 256;
@@ -70,6 +75,8 @@ function validateInstaticAccount(
   if (password.length > MAX_PASSWORD) {
     return jsonResponse({ ok: false, error: `the password may be at most ${MAX_PASSWORD} characters` }, 400);
   }
+  // Rejected, not trimmed: a newline would arrive on stdin as a shorter
+  // password, a 401 that spends the production account's lockout budget.
   if (CONTROL_CHARS.test(password)) {
     return jsonResponse({ ok: false, error: "the password may not contain a newline or a control character" }, 400);
   }
@@ -91,19 +98,22 @@ export async function handle(
 ): Promise<Response> {
   const url = new URL(req.url);
   const method = req.method;
-  const { admin, canWrite, tabs } = authContext(auth);
+  const { admin, canWrite, tabs } = authContext(auth ?? null);
   const siteManager = Boolean(auth?.roles.includes("ROLE_SITE_MANAGER"));
 
+  // What a job page polls while the manager restarts (JOB_WATCH_JS). It
+  // reports nothing about any site.
   if (path === "/health") return jsonResponse({ ok: true, service: "stager-manager" });
 
   // Stager creates CloudPanel sites, so CloudPanel Users may never reach it.
   if (!admin && !siteManager) {
     return jsonResponse({ ok: false, error: "Stager is only available to Site Managers and Administrators" }, 403);
   }
+  // An Instatic site's clone or promote is also Instatic work, so it needs that addon's Site Write too.
   const canWriteInstatic = () => admin
     || effectiveAddonAccess(readAccessPolicy(), primaryDelegatedRole(auth?.roles), auth?.user ?? "", "instatic").level === "write";
-  const renderPage = (title: string, content: string, context?: Parameters<typeof layout>[3]) =>
-    layout(title, content, updateNotice, context, admin);
+  const renderPage = (title: string, content: string, site?: Parameters<typeof layout>[2]["site"]) =>
+    layout(title, content, { notice: updateNotice, site, admin });
 
   const renderSiteStaging = async (domain: string) => {
     const [page, snap] = await Promise.all([stagerService.sitePage(domain), snapshotOrEmpty()]);
@@ -151,6 +161,8 @@ export async function handle(
     }
   }
 
+  // The injected button lands here with its site, which is untrusted: the
+  // action looks it up in the panel's own site table.
   if (method === "GET" && path === "/new") {
     const csrf = newCsrfToken();
     if (!canWrite) {
@@ -164,6 +176,8 @@ export async function handle(
       if (!raw) return htmlResponse(renderPage("New staging site", newCloneView(null, allowed, undefined, admin)), { csrf });
       const source = validateExactDomain(raw.toLowerCase());
       if (!source) return htmlResponse(renderPage("New staging site", newCloneView(null, allowed, "That is not a valid hostname.", admin)), { status: 400, csrf });
+      // The listing applies every gate the action does, so a source it leaves
+      // out is one a clone would refuse; describe says which gate.
       const summary = sites.find((site) => site.domain === source);
       if (!summary) {
         const detail = await stagerService.describe(source);
@@ -198,6 +212,8 @@ export async function handle(
     );
   }
 
+  // The pair of sites comes from the clone record, not the request, so a
+  // promote can only put a staging site back onto the site it was cloned from.
   if (method === "GET" && path === "/promote") {
     const csrf = newCsrfToken();
     if (!canWrite) {
@@ -258,6 +274,9 @@ async function postClone(req: Request, canWriteInstatic: boolean): Promise<Respo
   if (!target) return jsonResponse({ ok: false, error: "target is not a valid hostname" }, 400);
   if (target === source) return jsonResponse({ ok: false, error: "the target is the site being cloned" }, 400);
 
+  // Whether the source is an Instatic site is settled by the action, not the
+  // body; the listing applies every gate a clone does, and `describe` says
+  // which one applied. Nothing here is ever logged.
   const summary = (await stagerService.listSites()).find((site) => site.domain === source);
   if (!summary) {
     const detail = await stagerService.describe(source);
@@ -268,6 +287,9 @@ async function postClone(req: Request, canWriteInstatic: boolean): Promise<Respo
     if (!canWriteInstatic) return jsonResponse({ ok: false, error: INSTATIC_WRITE_REQUIRED }, 403);
     const account = validateInstaticAccount("cloning", "source's", instaticEmail, instaticPassword, mfaCode, false);
     if (account instanceof Response) return account;
+    // A proposal, not a reservation: the action re-checks it under its lock.
+    // Neither list may fail quietly, or an empty result would hand out a port
+    // in use.
     const [jobs, instances, { snap: snapshot }] = await Promise.all([
       stagerService.listJobsOrThrow(),
       instaticService.listInstancesOrThrow(),
@@ -284,6 +306,10 @@ async function postClone(req: Request, canWriteInstatic: boolean): Promise<Respo
   return actionReply(await stagerService.startClone(source, target, tls === true, instatic));
 }
 
+/**
+ * The request names a clone job, not two sites: accepting two free hostnames
+ * would make this a general site-to-site overwrite.
+ */
 async function postPromote(req: Request, canWriteInstatic: boolean): Promise<Response> {
   const body = await readMutation(req);
   if (body instanceof Response) return body;

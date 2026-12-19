@@ -62,7 +62,8 @@ export async function handle(
 ): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
-  const { admin, canWrite, tabs } = authContext(auth);
+  // The reproduced strip draws only the site tabs this user can reach.
+  const { admin, canWrite, tabs } = authContext(auth ?? null);
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS).
   if (path === "/health") return jsonResponse({ ok: true, service: "git-manager" });
@@ -74,13 +75,13 @@ export async function handle(
     const redirect = embedRedirect(selected, url, "git");
     if (redirect) return redirect;
     try {
-      if (!selected) return htmlResponse(layout("Git Deploy", fleetView(await gitService.listSites()), updateNotice, undefined, admin), { csrf });
+      if (!selected) return htmlResponse(layout("Git Deploy", fleetView(await gitService.listSites()), { notice: updateNotice, admin }), { csrf });
       const domain = validateDomain(selected);
-      if (!domain) return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), updateNotice, undefined, admin), { status: 400, csrf });
+      if (!domain) return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), { notice: updateNotice, admin }), { status: 400, csrf });
       const page = await sitePage(domain, canWrite);
-      return htmlResponse(layout(page.title, page.content, updateNotice, { ...page.context, ...tabs }, admin), { csrf });
+      return htmlResponse(layout(page.title, page.content, { notice: updateNotice, site: { ...page.context, ...tabs }, admin }), { csrf });
     } catch (error) {
-      return htmlResponse(layout("Git Deploy", errorBlock(error), updateNotice, undefined, admin), { status: siteErrorStatus(errorMessage(error)), csrf });
+      return htmlResponse(layout("Git Deploy", errorBlock(error), { notice: updateNotice, admin }), { status: siteErrorStatus(errorMessage(error)), csrf });
     }
   }
 
@@ -146,6 +147,8 @@ export async function handle(
       return change(domain, await gitService.configure(domain, settings), canWrite);
     }
     if (siteRoute[2] === "config" && method === "DELETE") return change(domain, await gitService.forget(domain), canWrite);
+    // A mode, not an action: POST mints the URL, DELETE invalidates it, and
+    // `replace` is what Rotate sends. The key works the same way.
     if (siteRoute[2] === "webhook" && method === "DELETE") return change(domain, await gitService.setWebhook(domain, false), canWrite);
     if ((siteRoute[2] === "webhook" || siteRoute[2] === "key") && method === "POST") {
       const replace = await readReplaceFlag(req);

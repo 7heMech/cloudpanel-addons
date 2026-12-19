@@ -417,28 +417,27 @@ export function renderFragment(title: string, content: string, chrome: AddonChro
   };
 }
 
+export interface AddonLayoutOptions {
+  notice?: Chrome["updateNotice"];
+  site?: SiteContext;
+  admin: boolean;
+}
+
+export type AddonLayout = (title: string, content: string, options: AddonLayoutOptions) => string;
+
 /** Binds an addon's static chrome to `layout` and `fragment` renderers. */
 export function createAddonChrome(chrome: AddonChrome, activeSlug?: string): {
-  layout: (
-    title: string,
-    content: string,
-    updateNotice?: Chrome["updateNotice"],
-    siteOrAdmin?: SiteContext | boolean,
-    admin?: boolean,
-  ) => string;
+  layout: AddonLayout;
   fragment: (title: string, content: string) => EmbedFragment;
 } {
   return {
-    layout: (title, content, updateNotice, siteOrAdmin, admin = true) => {
-      const site = typeof siteOrAdmin === "boolean" ? undefined : siteOrAdmin;
-      const isAdmin = typeof siteOrAdmin === "boolean" ? siteOrAdmin : admin;
-      return renderLayout(title, content, {
+    layout: (title, content, { notice, site, admin }) =>
+      renderLayout(title, content, {
         ...chrome,
-        updateNotice,
-        admin: isAdmin,
+        updateNotice: notice,
+        admin,
         ...(site && activeSlug ? { site: { ...site, activeSlug } } : {}),
-      });
-    },
+      }),
     fragment: (title, content) => renderFragment(title, content, chrome),
   };
 }

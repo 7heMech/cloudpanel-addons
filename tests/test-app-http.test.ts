@@ -1,9 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
-  BodyError, MAX_BODY_BYTES, SECURITY_HEADERS, bodyErrorResponse, clientIp, contentSecurityPolicy, esc, escJs, guardMutation,
-  htmlResponse, jsonResponse, newCsrfToken, policyHeaders, policyResponse, readJsonObject, redirectResponse,
-  safeDecodePathSegment, validateDomain, validateExactDomain,
+  BodyError, MAX_BODY_BYTES, SECURITY_HEADERS, addonPageResponse, authContext, bodyErrorResponse, clientIp,
+  contentSecurityPolicy, esc, escJs, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyHeaders,
+  policyResponse, readJsonObject, redirectResponse, safeDecodePathSegment, validateDomain, validateExactDomain,
 } from "../lib/app-http";
+import { CLOUDFLARE_PLAN_JS } from "../lib/cloudflare/connect-dialog";
 import { appRequest } from "./app-request";
 import { handle as instaticHandle } from "../addons/instatic/app/index";
 import { instaticService } from "../addons/instatic/app/service";
@@ -253,10 +256,11 @@ describe("HTML and JavaScript escaping", () => {
       spyOn(stagerService, "getJob").mockResolvedValue({ ok: false, error: markup } as never),
     ];
     try {
+      const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
       const pages = [
-        await instaticHandle(appRequest("/"), "/"),
-        await stagerHandle(appRequest("/"), "/"),
-        await stagerHandle(appRequest("/jobs/20260910T120000Z-abcdef"), "/jobs/20260910T120000Z-abcdef"),
+        await instaticHandle(appRequest("/"), "/", undefined, undefined, admin),
+        await stagerHandle(appRequest("/"), "/", undefined, undefined, admin),
+        await stagerHandle(appRequest("/jobs/20260910T120000Z-abcdef"), "/jobs/20260910T120000Z-abcdef", undefined, undefined, admin),
       ];
       for (const res of pages) {
         const html = await res.text();
@@ -365,5 +369,108 @@ describe("request IP addresses", () => {
     ]) {
       expect(clientIp(new Request("https://panel.example.com/", { headers: { "X-Real-IP": value! } }))).toBe(expected!);
     }
+  });
+});
+
+describe("authContext and addonPageResponse", () => {
+  test("authContext fails closed on null and distinguishes admin vs delegated users", () => {
+    expect(authContext(null)).toEqual({ admin: false, canWrite: false, canRead: false, tabs: {} });
+    expect(authContext({ user: "root", roles: ["ROLE_ADMIN"] })).toEqual({
+      admin: true, canWrite: true, canRead: true, tabs: {},
+    });
+    const readOnly = authContext({ user: "alice", roles: ["ROLE_USER"], accessLevel: "read" });
+    expect(readOnly.admin).toBe(false);
+    expect(readOnly.canRead).toBe(true);
+    expect(readOnly.canWrite).toBe(false);
+    const writer = authContext({ user: "bob", roles: ["ROLE_SITE_MANAGER"], accessLevel: "write" });
+    expect(writer.admin).toBe(false);
+    expect(writer.canRead).toBe(true);
+    expect(writer.canWrite).toBe(true);
+  });
+
+  test("addonPageResponse preserves custom headers on both 200 and 500 responses", async () => {
+    const csp = contentSecurityPolicy({ "frame-src": "'self'" });
+    const fakeLayout = (title: string, content: string, opts: { admin: boolean }) => `<title>${title}:${opts.admin}</title>${content}`;
+    const okRes = await addonPageResponse("Test", fakeLayout, null, async () => "<p>ok</p>", {
+      headers: { "Content-Security-Policy": csp },
+    });
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get("Content-Security-Policy")).toBe(csp);
+
+    const errRes = await addonPageResponse("Test", fakeLayout, null, async () => { throw new Error("boom"); }, {
+      headers: { "Content-Security-Policy": csp },
+    });
+    expect(errRes.status).toBe(500);
+    expect(errRes.headers.get("Content-Security-Policy")).toBe(csp);
+  });
+});
+
+describe("shared client DOM guards", () => {
+  test("dialog drag-to-close ignores clicks whose mousedown started inside the dialog", () => {
+    const appUiClient = readFileSync(join(import.meta.dir, "../lib/assets/app-ui.client.js"), "utf8");
+    expect(appUiClient).not.toContain("nameserverNoticeHtml");
+    expect(appUiClient).not.toContain("zoneChoiceHtml");
+
+    const listeners: Record<string, Array<(event: unknown) => void>> = {};
+    class FakeDialog {
+      open = true;
+      closed = 0;
+      getBoundingClientRect() { return { left: 100, right: 300, top: 100, bottom: 300 }; }
+      close() { this.closed++; this.open = false; }
+    }
+    const stubDoc = {
+      cookie: "",
+      documentElement: { classList: { toggle() {}, contains: () => false } },
+      body: { style: {} },
+      activeElement: null,
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener(type: string, cb: (event: unknown) => void) {
+        (listeners[type] ??= []).push(cb);
+      },
+    };
+    const stubWin = {
+      addEventListener() {},
+      matchMedia: () => ({ matches: false }),
+      scrollX: 0,
+      scrollY: 0,
+      scrollTo() {},
+    };
+    new Function(
+      "document", "window", "location", "history", "HTMLDialogElement", "clpHoldSelectWidths",
+      appUiClient,
+    )(stubDoc, stubWin, { hash: "" }, {}, FakeDialog, () => {});
+
+    const dialog = new FakeDialog();
+    const fire = (type: string, target: unknown, clientX: number, clientY: number) => {
+      for (const cb of listeners[type] ?? []) cb({ target, clientX, clientY });
+    };
+
+    // Drag started inside a field (target is not dialog) and released on backdrop: must NOT close.
+    fire("mousedown", { tagName: "INPUT" }, 150, 150);
+    fire("click", dialog, 10, 10);
+    expect(dialog.closed).toBe(0);
+
+    // Drag started inside dialog box and released on backdrop: must NOT close.
+    fire("mousedown", dialog, 150, 150);
+    fire("click", dialog, 10, 10);
+    expect(dialog.closed).toBe(0);
+
+    // Direct press and click on backdrop: closes dialog.
+    fire("mousedown", dialog, 10, 10);
+    fire("click", dialog, 10, 10);
+    expect(dialog.closed).toBe(1);
+  });
+
+  test("planChangesHtml escapes change.action in class attribute", () => {
+    const appUiClient = readFileSync(join(import.meta.dir, "../lib/assets/app-ui.client.js"), "utf8");
+    const escMatch = appUiClient.match(/function escHtml[\s\S]*?\n\}/);
+    const { planChangesHtml } = new Function(`${escMatch![0]}\n${CLOUDFLARE_PLAN_JS}\nreturn { planChangesHtml };`)() as {
+      planChangesHtml: (changes: Array<{ action: string; subject: string; detail: string }>, prefix: string) => string;
+    };
+    const html = planChangesHtml([{ action: 'x" onclick="alert(1)', subject: "A", detail: "1.2.3.4" }], "dns");
+    expect(html).not.toContain('onclick="alert(1)"');
+    expect(html).toContain("dns-x&#34; onclick=&#34;alert(1)");
   });
 });

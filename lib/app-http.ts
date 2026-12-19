@@ -23,8 +23,23 @@ export interface AuthContext {
   tabs: { addonSlugs?: string[] };
 }
 
-export function authContext(auth?: RequestAuth | null): AuthContext {
-  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
+/**
+ * Derives an addon handler's view and mutation capabilities from the
+ * authenticated panel user supplied by `manager/server.ts`.
+ *
+ * - An administrator (`ROLE_ADMIN`) receives `admin: true`, `canWrite: true`,
+ *   `canRead: true`, and an empty `tabs` override (every applicable site tab).
+ * - A delegated site user (`ROLE_SITE_MANAGER` or `ROLE_USER`) receives
+ *   `admin: false`, `canWrite`/`canRead` from their verified `accessLevel`,
+ *   and `tabs.addonSlugs` narrowed to the site tabs their grants allow.
+ * - `null` (absent or unauthenticated session) fails closed with all access
+ *   flags false and no site tabs.
+ *
+ * The `auth` parameter is required so callers cannot omit it and silently
+ * default to administrator privileges.
+ */
+export function authContext(auth: RequestAuth | null): AuthContext {
+  const admin = Boolean(auth?.roles.includes("ROLE_ADMIN"));
   const canWrite = admin || auth?.accessLevel === "write";
   const canRead = canWrite || auth?.accessLevel === "read";
   const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
@@ -367,15 +382,16 @@ export function errorBlock(error: unknown): string {
 /** Renders an addon's landing page with a fresh CSRF cookie and 500 error fallback. */
 export async function addonPageResponse(
   title: string,
-  layout: (title: string, content: string, notice?: { current: string; latest: string } | null) => string,
-  updateNotice: { current: string; latest: string } | null | undefined,
+  layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
+  updateNotice: { current: string; latest: string; urgent?: boolean } | null | undefined,
   render: () => Promise<string>,
-  options?: { headers?: Record<string, string> },
+  options?: { headers?: Record<string, string>; admin?: boolean },
 ): Promise<Response> {
   const csrf = newCsrfToken();
+  const layoutOptions = { notice: updateNotice, admin: options?.admin ?? true };
   try {
-    return htmlResponse(layout(title, await render(), updateNotice), { csrf, headers: options?.headers });
+    return htmlResponse(layout(title, await render(), layoutOptions), { csrf, headers: options?.headers });
   } catch (error) {
-    return htmlResponse(layout(title, errorBlock(error), updateNotice), { status: 500, csrf });
+    return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options?.headers });
   }
 }

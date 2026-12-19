@@ -28,34 +28,16 @@ export function isRegularFile(path: string): boolean {
   }
 }
 
-/** Reads a top-level scalar field from a JSON file, falling back to line scan for partial files. */
+/** Reads a top-level primitive field from a JSON file as text, returning "" for missing or non-scalar values. */
 export function readFlatJsonField(file: string, field: string): string {
-  let content: string;
   try {
-    content = readFileSync(file, "utf8");
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Object.hasOwn(parsed, field)) return "";
+    const value = (parsed as Record<string, unknown>)[field];
+    return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "";
   } catch {
     return "";
   }
-  try {
-    const parsed = JSON.parse(content) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.hasOwn(parsed, field)) {
-      const value = parsed[field];
-      return value === null || value === undefined ? "" : String(value);
-    }
-  } catch { /* fall back to line scan */ }
-  const token = `"${field}"`;
-  for (const line of content.split("\n")) {
-    const at = line.indexOf(token);
-    if (at === -1) continue;
-    const colon = line.indexOf(":", at + token.length);
-    if (colon === -1) continue;
-    const rest = line.slice(colon + 1).trimStart();
-    const quoted = rest.startsWith("\"");
-    const body = quoted ? rest.slice(1) : rest;
-    const end = body.search(quoted ? /"/ : /[,}\n]/);
-    return end === -1 ? body : body.slice(0, end);
-  }
-  return "";
 }
 
 /** Generates a strong site/admin password satisfying CloudPanel and Instatic complexity rules. */

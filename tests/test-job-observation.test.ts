@@ -100,9 +100,11 @@ describe("both addons answer through the shared route", () => {
     { name: "instatic", handle: instaticHandle, service: instaticService },
   ] as const;
 
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
+
   for (const { name, handle, service } of cases) {
     test(`${name}: an invalid job id is a 400 JSON body`, async () => {
-      const res = await handle(new Request("http://x/api/jobs/../events"), "/api/jobs/../events");
+      const res = await handle(new Request("http://x/api/jobs/../events"), "/api/jobs/../events", undefined, undefined, admin);
       expect(res.status).toBe(400);
       expect(res.headers.get("Content-Type")).toBe("application/json");
       expect((await res.json() as { error: string }).error).toContain("not a valid job id");
@@ -115,11 +117,14 @@ describe("both addons answer through the shared route", () => {
         ok: true, data: { job: { id, state: "done", step: "" }, log: "done" },
       });
       try {
-        const poll = await handle(new Request(`http://x/api/jobs/${ID}`), `/api/jobs/${ID}`);
+        const poll = await handle(new Request(`http://x/api/jobs/${ID}`), `/api/jobs/${ID}`, undefined, undefined, admin);
         expect(poll.headers.get("Content-Type")).toBe("application/json");
         const stream = await handle(
           new Request(`http://x/api/jobs/${ID}`, { headers: { Accept: "text/event-stream" } }),
           `/api/jobs/${ID}`,
+          undefined,
+          undefined,
+          admin,
         );
         expect(stream.headers.get("Content-Type")).toBe("text/event-stream");
         await stream.body?.cancel();

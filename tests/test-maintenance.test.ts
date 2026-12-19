@@ -389,13 +389,14 @@ test("template API accepts JSON escaping overhead and enforces the decoded UTF-8
     },
   });
   try {
+    const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
     const escaped = "\n".repeat(MAX_TEMPLATE_BYTES);
-    const accepted = await handleMaintenance(request(escaped), "/api/sites/example.com/template");
+    const accepted = await handleMaintenance(request(escaped), "/api/sites/example.com/template", undefined, undefined, admin);
     expect(accepted.status).toBe(200);
     expect(received).toBe(escaped);
 
     received = "";
-    const rejected = await handleMaintenance(request("x".repeat(MAX_TEMPLATE_BYTES + 1)), "/api/sites/example.com/template");
+    const rejected = await handleMaintenance(request("x".repeat(MAX_TEMPLATE_BYTES + 1)), "/api/sites/example.com/template", undefined, undefined, admin);
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toMatchObject({ ok: false, error: `html may be at most ${MAX_TEMPLATE_BYTES} bytes` });
     expect(received).toBe("");
@@ -422,13 +423,14 @@ test("the default page route saves and resets through the admin verbs, with the 
   maintenanceService.setDefaultTemplate = async (html) => { calls.push(`set ${html}`); return { ok: true, data: { custom: true, html } }; };
   maintenanceService.resetDefaultTemplate = async () => { calls.push("reset"); return { ok: true, data: { custom: false, html: "built-in" } }; };
   try {
+    const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
     expect((await handleMaintenance(new Request("https://panel.example.test:8443/addons/maintenance/api/default-template", {
       method: "DELETE",
-    }), "/api/default-template")).status).toBe(403);
-    expect((await handleMaintenance(request("PUT", { html: "<p>new</p>" }), "/api/default-template")).status).toBe(200);
-    const tooLarge = await handleMaintenance(request("PUT", { html: "x".repeat(MAX_TEMPLATE_BYTES + 1) }), "/api/default-template");
+    }), "/api/default-template", undefined, undefined, admin)).status).toBe(403);
+    expect((await handleMaintenance(request("PUT", { html: "<p>new</p>" }), "/api/default-template", undefined, undefined, admin)).status).toBe(200);
+    const tooLarge = await handleMaintenance(request("PUT", { html: "x".repeat(MAX_TEMPLATE_BYTES + 1) }), "/api/default-template", undefined, undefined, admin);
     expect(tooLarge.status).toBe(400);
-    const reset = await handleMaintenance(request("DELETE"), "/api/default-template");
+    const reset = await handleMaintenance(request("DELETE"), "/api/default-template", undefined, undefined, admin);
     expect(await reset.json()).toMatchObject({ ok: true, data: { custom: false } });
     expect(calls).toEqual(["set <p>new</p>", "reset"]);
   } finally {
@@ -568,7 +570,7 @@ test("the site page puts the switch beside its status and folds bypasses and the
   expect(html).toContain('<textarea id="template-editor" aria-label="Maintenance page HTML" spellcheck="false" hidden>');
   expect(html).toContain('<iframe id="template-preview" title="Maintenance page preview" sandbox></iframe>');
   expect(html).toContain('<div class="editor-tabs" role="tablist" hidden>');
-  expect(layout("Maintenance", html)).not.toContain("display: contents");
+  expect(layout("Maintenance", html, { admin: true })).not.toContain("display: contents");
 });
 
 test("the global card edits the default page with the site page's editor", () => {
@@ -630,8 +632,10 @@ test("a fleet repaint keeps the default page's editor only while it has unsaved 
 test("a site-scoped page keeps CloudPanel's site navigation rather than a back link", () => {
   const content = siteView(site(), { domain: "one.example.com", custom: false, html: "" }, "", false);
 
-  const withContext = layout("Maintenance", content, null, {
-    domain: "one.example.com", user: "one", type: "php", varnishCache: true, publicIp: "203.0.113.10",
+  const withContext = layout("Maintenance", content, {
+    notice: null,
+    site: { domain: "one.example.com", user: "one", type: "php", varnishCache: true, publicIp: "203.0.113.10" },
+    admin: true,
   });
   expect(withContext).toContain('href="/site/one.example.com/settings"');
   expect(withContext).toContain('href="/site/one.example.com/varnish-cache"');
@@ -642,7 +646,7 @@ test("a site-scoped page keeps CloudPanel's site navigation rather than a back l
   // The addon has one page of its own, so it carries no tab strip anywhere:
   // the only tab it could hold is the page already being read.
   expect(withContext).not.toContain('aria-label="Maintenance Mode navigation"');
-  const fleet = layout("Maintenance", fleetView(fleetOf([])), null);
+  const fleet = layout("Maintenance", fleetView(fleetOf([])), { notice: null, admin: true });
   expect(fleet).not.toContain('aria-label="Maintenance Mode navigation"');
   expect(fleet).not.toContain('aria-label="Site navigation"');
 });
@@ -662,21 +666,23 @@ test("global toggle API guards mutations and toggles fleet-wide maintenance mode
     },
   });
 
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
+
   // Rejects mutations without CSRF
   const noCsrf = await handleMaintenance(new Request("https://panel.example.test:8443/addons/maintenance/api/global-toggle", {
     method: "POST",
     body: JSON.stringify({ enabled: true }),
     headers: { "content-type": "application/json" },
-  }), "/api/global-toggle");
+  }), "/api/global-toggle", undefined, undefined, admin);
   expect(noCsrf.status).toBe(403);
 
   // Rejects non-boolean enabled
-  const badBody = await handleMaintenance(request({ enabled: "yes" }), "/api/global-toggle");
+  const badBody = await handleMaintenance(request({ enabled: "yes" }), "/api/global-toggle", undefined, undefined, admin);
   expect(badBody.status).toBe(400);
   expect(await badBody.json()).toMatchObject({ ok: false, error: "enabled must be a boolean" });
 
   // Rejects invalid JSON
-  const badJson = await handleMaintenance(request("{invalid"), "/api/global-toggle");
+  const badJson = await handleMaintenance(request("{invalid"), "/api/global-toggle", undefined, undefined, admin);
   expect(badJson.status).toBe(400);
 
   // Mock setGlobalEnabled
@@ -690,7 +696,7 @@ test("global toggle API guards mutations and toggles fleet-wide maintenance mode
       return { ok: true, data: { global: enabled } };
     };
 
-    const res = await handleMaintenance(request({ enabled: true }), "/api/global-toggle");
+    const res = await handleMaintenance(request({ enabled: true }), "/api/global-toggle", undefined, undefined, admin);
     expect(res.status).toBe(200);
     const data = await res.json() as { ok: boolean; data: { global: boolean }; html: string };
     expect(lastEnabled).toBe(true);
@@ -716,8 +722,9 @@ test("global bypass API validates and saves addresses", async () => {
       ...(csrf ? { cookie: `clp_addons_csrf=${token}`, "x-clp-addons-csrf": token } : {}),
     },
   });
-  expect((await handleMaintenance(request({ ips: [] }, false), "/api/global-bypasses")).status).toBe(403);
-  expect((await handleMaintenance(request({ ips: [42] }), "/api/global-bypasses")).status).toBe(400);
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
+  expect((await handleMaintenance(request({ ips: [] }, false), "/api/global-bypasses", undefined, undefined, admin)).status).toBe(403);
+  expect((await handleMaintenance(request({ ips: [42] }), "/api/global-bypasses", undefined, undefined, admin)).status).toBe(400);
   const original = maintenanceService.setGlobalBypasses;
   try {
     let received: string[] = [];
@@ -725,7 +732,7 @@ test("global bypass API validates and saves addresses", async () => {
       received = ips;
       return { ok: true, data: { global: true, bypasses: ips } };
     };
-    const response = await handleMaintenance(request({ ips: ["203.0.113.8"] }), "/api/global-bypasses");
+    const response = await handleMaintenance(request({ ips: ["203.0.113.8"] }), "/api/global-bypasses", undefined, undefined, admin);
     expect(response.status).toBe(200);
     expect(received).toEqual(["203.0.113.8"]);
   } finally {
@@ -748,24 +755,25 @@ test("the bulk route switches the listed sites and answers with the repainted fl
     },
   });
 
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
   const noCsrf = await handleMaintenance(new Request("https://panel.example.test:8443/addons/maintenance/api/bulk-toggle", {
     method: "POST",
     body: JSON.stringify({ enabled: true, domains: ["a.example.com"] }),
     headers: { "content-type": "application/json" },
-  }), "/api/bulk-toggle");
+  }), "/api/bulk-toggle", undefined, undefined, admin);
   expect(noCsrf.status).toBe(403);
 
-  const badBody = await handleMaintenance(request("/api/bulk-toggle", { enabled: "yes" }), "/api/bulk-toggle");
+  const badBody = await handleMaintenance(request("/api/bulk-toggle", { enabled: "yes" }), "/api/bulk-toggle", undefined, undefined, admin);
   expect(await badBody.json()).toMatchObject({ ok: false, error: "enabled must be a boolean" });
-  expect((await handleMaintenance(request("/api/bulk-toggle", "{invalid"), "/api/bulk-toggle")).status).toBe(400);
+  expect((await handleMaintenance(request("/api/bulk-toggle", "{invalid"), "/api/bulk-toggle", undefined, undefined, admin)).status).toBe(400);
   // Every site at once is what the global switch is for; this takes a list.
-  const noDomains = await handleMaintenance(request("/api/bulk-toggle", { enabled: true }), "/api/bulk-toggle");
+  const noDomains = await handleMaintenance(request("/api/bulk-toggle", { enabled: true }), "/api/bulk-toggle", undefined, undefined, admin);
   expect(await noDomains.json()).toMatchObject({ ok: false, error: "domains must list at least one site" });
-  const invalidDomain = await handleMaintenance(request("/api/bulk-toggle", { enabled: true, domains: ["good.example.com", "bad..domain/"] }), "/api/bulk-toggle");
+  const invalidDomain = await handleMaintenance(request("/api/bulk-toggle", { enabled: true, domains: ["good.example.com", "bad..domain/"] }), "/api/bulk-toggle", undefined, undefined, admin);
   expect(await invalidDomain.json()).toMatchObject({ ok: false, error: "invalid domain in domains list: bad..domain/" });
   // The aliases that used to answer are gone.
   for (const alias of ["/api/sites/toggle", "/api/toggle-all"]) {
-    expect((await handleMaintenance(request(alias, { enabled: true, domains: ["a.example.com"] }), alias)).status).toBe(404);
+    expect((await handleMaintenance(request(alias, { enabled: true, domains: ["a.example.com"] }), alias, undefined, undefined, admin)).status).toBe(404);
   }
 
   const original = {
@@ -778,7 +786,7 @@ test("the bulk route switches the listed sites and answers with the repainted fl
       return { enabled, updated: switched, failed: [{ domain: "bad.example.com", error: "root action failed" }] };
     };
     maintenanceService.fleet = async () => fleetOf([], false, [], { custom: true, html: "<p>edited</p>" });
-    const res = await handleMaintenance(request("/api/bulk-toggle", { enabled: true, domains: ["good.example.com", "bad.example.com"] }), "/api/bulk-toggle");
+    const res = await handleMaintenance(request("/api/bulk-toggle", { enabled: true, domains: ["good.example.com", "bad.example.com"] }), "/api/bulk-toggle", undefined, undefined, admin);
     expect(res.status).toBe(200);
     const reply = await res.json() as { ok: boolean; html: string; data: { updated: string[]; failed: unknown[] } };
     expect(switched).toEqual(["good.example.com"]);
@@ -982,7 +990,7 @@ test("the template editor borrows CloudPanel's own Ace and works without it", as
   // The bundled theme is the only one there is; dark mode recolours it here.
   const dark = layout("t", siteView(
     { domain: "a.test", type: "php", user: "a", enabled: false, customTemplate: true, bypasses: [], uncovered: null },
-    { domain: "a.test", custom: true, html: "<p>x</p>" }, "203.0.113.8", false));
+    { domain: "a.test", custom: true, html: "<p>x</p>" }, "203.0.113.8", false), { admin: true });
   expect(dark).toContain("html.dark #template-ace .ace_tag");
   expect(dark).toContain("html.dark #template-ace .ace_string");
 });

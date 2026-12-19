@@ -4,10 +4,10 @@
 // landing page and install.sh are static assets from dist/site. See
 // docs/decisions/releases.md.
 //
-// Self-contained on purpose: wrangler bundles this file, so it imports nothing
-// from the addons, and the Workers runtime types are declared below instead of
-// pulled in as a dependency. worker/main.ts hands it the allowlist `bun run
-// site` writes.
+// Wrangler bundles this file: it imports only `lib/semver` (which has zero
+// imports of its own), staying isolated from addon code, and declares the
+// Workers runtime types below instead of pulling them in as a dependency.
+// worker/main.ts hands it the allowlist `bun run site` writes.
 
 import { compareSemver } from "../lib/semver";
 export { compareSemver };

@@ -23,8 +23,10 @@ export class CloudflareDnsProvider implements DnsProvider {
   readonly defaultTtl = 1;
   readonly api: CloudflareApi;
   readonly edge: CloudflareEdgeClient;
+  private readonly token: string;
 
   constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
+    this.token = token;
     this.api = new CloudflareApi(token, fetcher, backoff);
     this.edge = {
       entrypoint: (zoneId, phase) => this.api.entrypoint(zoneId, phase),
@@ -36,7 +38,7 @@ export class CloudflareDnsProvider implements DnsProvider {
   }
 
   async discover(readTokens = false): Promise<ProviderCheckResult> {
-    const { active, status, accounts, zones, error, token } = await discoverCloudflareApi(this.api, readTokens);
+    const { active, status, accounts, zones, error, token } = await discoverCloudflareApi(this.api, readTokens, [this.token]);
     return { active, status, accounts, zones, error, ...(token ? { token } : {}) };
   }
 

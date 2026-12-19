@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { appRequest as request } from "./app-request";
+import { ADMIN_AUTH, appRequest as request } from "./app-request";
 import { handle as gitHandle } from "../addons/git/app/index";
 import { gitService, type GitSiteStatus } from "../addons/git/app/service";
 import { siteView, fleetView } from "../addons/git/app/views";
@@ -37,7 +37,7 @@ describe("Git view replies", () => {
       const read = gitReader();
       const change = spyOn(gitService, service).mockResolvedValue({ ok: true, data: {} } as never);
       const path = `/api/sites/${site.domain}/${action}`;
-      const response = await gitHandle(request(path, method, body), path);
+      const response = await gitHandle(request(path, method, body), path, undefined, undefined, ADMIN_AUTH);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, data: {}, html: siteView(site, "") });
       expect(read).toHaveBeenCalledTimes(1);
@@ -49,18 +49,18 @@ describe("Git view replies", () => {
     gitReader();
     spyOn(gitService, "listSites").mockResolvedValue([site]);
     for (const [query, html] of [["", fleetView([site])], [`?domain=${site.domain}`, siteView(site, "")]]) {
-      const response = await gitHandle(request("/api/view" + query), "/api/view");
+      const response = await gitHandle(request("/api/view" + query), "/api/view", undefined, undefined, ADMIN_AUTH);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ok: true, html });
     }
-    expect((await gitHandle(request("/api/view?domain=bad"), "/api/view")).status).toBe(400);
+    expect((await gitHandle(request("/api/view?domain=bad"), "/api/view", undefined, undefined, ADMIN_AUTH)).status).toBe(400);
   });
 
   test("a change that landed still succeeds when its view cannot be read", async () => {
     spyOn(gitService, "site").mockRejectedValue(new Error("panel info unavailable"));
     spyOn(gitService, "forget").mockResolvedValue({ ok: true, data: {} } as never);
     const path = `/api/sites/${site.domain}/config`;
-    const response = await gitHandle(request(path, "DELETE"), path);
+    const response = await gitHandle(request(path, "DELETE"), path, undefined, undefined, ADMIN_AUTH);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true, data: {} });
   });
@@ -74,10 +74,10 @@ describe("Git view replies", () => {
     const read = gitReader();
     const change = spyOn(gitService, "forget").mockResolvedValue({ ok: false, error: "refused" });
     const path = `/api/sites/${site.domain}/config`;
-    const rejected = await gitHandle(request(path, "DELETE"), path);
+    const rejected = await gitHandle(request(path, "DELETE"), path, undefined, undefined, ADMIN_AUTH);
     expect(rejected.status).toBe(400);
     expect(await rejected.json()).toEqual({ ok: false, error: "refused" });
-    const denied = await gitHandle(request(path, "DELETE", undefined, false), path);
+    const denied = await gitHandle(request(path, "DELETE", undefined, false), path, undefined, undefined, ADMIN_AUTH);
     expect(denied.status).toBe(403);
     expect(read).not.toHaveBeenCalled();
     expect(change).toHaveBeenCalledTimes(1);

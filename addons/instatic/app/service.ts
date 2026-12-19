@@ -3,7 +3,8 @@ import { createAddonAction, type ActionResult, type GatewayStream } from "../../
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 export { type ActionResult };
 
-// create pulls an image and waits on a health check.
+// create pulls an image and waits on a health check; recreate may snapshot and
+// migrate a legacy instance into its site home.
 const callAction = createAddonAction("instatic", {
   timeouts: { create: 300_000, update: 300_000, recreate: 300_000, delete: 180_000, snapshot: 120_000 },
   defaultTimeout: 60_000,

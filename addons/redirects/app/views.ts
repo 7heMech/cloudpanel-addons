@@ -2,17 +2,17 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  changeLogCardHtml, checkedAgo, formFieldHtml, PHONE_CUT, phoneMoreHtml, plural, renderLayout, sectionShellHtml, type SectionTab,
+  changeLogCardHtml, checkedAgo, createAddonChrome, formFieldHtml, PHONE_CUT, phoneMoreHtml, plural, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
+  CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { mountPath } from "../../../lib/mount";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
-const CLIENT = `${CLOUDFLARE_SCOPE_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${CLIENT_BODY}`;
+const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${CLIENT_BODY}`;
 
 const REDIRECT_STATUS_LABELS: Record<number, string> = {
   301: "301 Moved permanently",
@@ -21,9 +21,7 @@ const REDIRECT_STATUS_LABELS: Record<number, string> = {
   308: "308 Permanent, same method",
 };
 
-export function layout(title: string, content: string, notice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, { base: BASE, css: STYLE, script: CLIENT, updateNotice: notice });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
 /** What one redirect's status amounts to, in a badge label, tone, and short hint. */
 export function redirectStatus(redirect: RedirectView, automatic: boolean, singleConnection = false): { label: string; tone: string; hint: string } {

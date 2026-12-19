@@ -70,7 +70,7 @@ export async function handle(
   auth?: RequestAuth | null,
 ): Promise<Response> {
   const url = new URL(req.url);
-  const { admin, canWrite, canRead: canReadSite, tabs } = authContext(auth);
+  const { admin, canWrite, canRead: canReadSite, tabs } = authContext(auth ?? null);
   // Cached site reads are kept per viewer and access level, so one person's answer never reaches another.
   const viewer = admin ? "admin" : `user:${auth?.user ?? ""}:${auth?.accessLevel ?? ""}`;
 
@@ -134,23 +134,23 @@ export async function handle(
       if (redirect) return redirect;
       const target = validateDomain(selected);
       if (!target) {
-        return htmlResponse(siteLayout("Invalid site", errorBlock("That is not a valid hostname."), notice, undefined, admin), { status: 400, csrf });
+        return htmlResponse(siteLayout("Invalid site", errorBlock("That is not a valid hostname."), { notice, admin }), { status: 400, csrf });
       }
       try {
         const page = await dnsService.sitePage(target, { viewer });
-        return htmlResponse(siteLayout(`DNS — ${target}`, siteView(page.detail, { canWrite }), notice, { ...page.context, ...tabs }, admin), { csrf });
+        return htmlResponse(siteLayout(`DNS — ${target}`, siteView(page.detail, { canWrite }), { notice, site: { ...page.context, ...tabs }, admin }), { csrf });
       } catch (error) {
         const message = errorMessage(error);
-        return htmlResponse(siteLayout("DNS", errorBlock(message), notice, undefined, admin), { status: siteErrorStatus(message, undefined, /no site/i), csrf });
+        return htmlResponse(siteLayout("DNS", errorBlock(message), { notice, admin }), { status: siteErrorStatus(message, undefined, /no site/i), csrf });
       }
     }
     if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, { status: 403 });
     const csrf = newCsrfToken();
     const result = await dnsService.state();
     if (!result.ok || !result.data) {
-      return htmlResponse(layout("DNS", errorBlock(result.error ?? "DNS state is unavailable"), notice), { status: 500, csrf });
+      return htmlResponse(layout("DNS", errorBlock(result.error ?? "DNS state is unavailable"), { notice, admin: true }), { status: 500, csrf });
     }
-    return htmlResponse(layout("DNS", dashboardView(result.data), notice), { csrf });
+    return htmlResponse(layout("DNS", dashboardView(result.data), { notice, admin: true }), { csrf });
   }
 
   // Everything below is strictly administrator-only (fleet, profiles, connections, DNS-only domains, Mailcow, panel host).

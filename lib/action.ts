@@ -86,37 +86,45 @@ export function requireRoot(addon: string, uid?: number): void {
   if ((uid ?? process.getuid?.()) !== 0) failAction(`${addon} actions must run as root`);
 }
 
-export interface ParsedFlags {
-  values: Record<string, string>;
-  booleans: Record<string, boolean>;
+export interface ParsedFlags<V extends string = string, B extends string = string> {
+  values: Partial<Record<V, string>>;
+  booleans: Partial<Record<B, boolean>>;
 }
 
 /**
- * Splits `--flag=value` for declared value flags, checks missing values and
- * unknown arguments, and returns collected string/boolean flag maps.
+ * Gateway-injected identity and authorization flags must arrive in `--flag=value`
+ * form so a preceding value flag can never swallow them as its space-separated
+ * argument and accidentally drop delegated scoping.
  */
-export function parseActionFlags(
+const EQUALS_ONLY_FLAGS: ReadonlySet<string> = new Set(["--as-user", "--access-level", "--panel-user"]);
+
+/**
+ * Parses declared value and boolean `--` flags, refusing unknown arguments,
+ * space-separated values starting with `--`, and space-form delegated flags.
+ */
+export function parseActionFlags<const V extends string = never, const B extends string = never>(
   args: string[],
-  spec: { values?: readonly string[]; booleans?: readonly string[] },
-): ParsedFlags {
-  const valueSet = new Set(spec.values ?? []);
-  const boolSet = new Set(spec.booleans ?? []);
-  const values: Record<string, string> = {};
-  const booleans: Record<string, boolean> = {};
+  spec: { values?: readonly V[]; booleans?: readonly B[] },
+): ParsedFlags<V, B> {
+  const valueSet = new Set<string>(spec.values ?? []);
+  const boolSet = new Set<string>(spec.booleans ?? []);
+  const values: Partial<Record<V, string>> = {};
+  const booleans: Partial<Record<B, boolean>> = {};
   for (let i = 0; i < args.length; i++) {
     const raw = args[i]!;
     const eq = raw.indexOf("=");
     if (eq > 0 && valueSet.has(raw.slice(0, eq))) {
-      values[raw.slice(0, eq)] = raw.slice(eq + 1);
+      values[raw.slice(0, eq) as V] = raw.slice(eq + 1);
       continue;
     }
     if (boolSet.has(raw)) {
-      booleans[raw] = true;
+      booleans[raw as B] = true;
       continue;
     }
     if (valueSet.has(raw)) {
-      if (i + 1 >= args.length) failAction(`${raw} needs a value`);
-      values[raw] = args[++i]!;
+      if (EQUALS_ONLY_FLAGS.has(raw)) failAction(`${raw} must use ${raw}=<value> form`);
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) failAction(`${raw} needs a value`);
+      values[raw as V] = args[++i]!;
       continue;
     }
     failAction(`unknown argument: '${raw}'`);
@@ -131,9 +139,10 @@ export interface DelegatedFlags {
 }
 
 export const DELEGATED_FLAG_NAMES = ["--as-user", "--access-level", "--preview-user"] as const;
+export type DelegatedFlagName = (typeof DELEGATED_FLAG_NAMES)[number];
 
 export function parseDelegatedFlags(
-  values: Record<string, string>,
+  values: Partial<Record<DelegatedFlagName, string>>,
   options: { allowAsUser?: boolean; allowPreview?: boolean; verb?: string } = {},
 ): DelegatedFlags {
   const asUser = values["--as-user"] ?? "";

@@ -2969,7 +2969,7 @@ const server = Bun.serve({
         site
           ? maintenanceSiteView(site, { domain: site.domain, custom: site.customTemplate, html: site.customTemplate ? PREVIEW_CUSTOM_PAGE : maintenancePreviewDefault(url).html }, "203.0.113.8", fleet.global.global, { canWrite, admin: isAdmin })
           : maintenanceFleetView(fleet, "203.0.113.8"),
-        notice, site ? previewSiteContext(site.domain, site.user, site.type, url, isAdmin, ["dns", "maintenance"]) : undefined, isAdmin,
+        { notice, site: site ? previewSiteContext(site.domain, site.user, site.type, url, isAdmin, ["dns", "maintenance"]) : undefined, admin: isAdmin },
       );
     } else if (path === "/addons/panel-tweaks/preview") {
       return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(url)));
@@ -2979,17 +2979,17 @@ const server = Bun.serve({
         customLogo: url.searchParams.has("custom-logos"),
         logos: url.searchParams.has("custom-logos") ? { ...DEFAULT_BRANDING.logos, headerLight: "preview-header-light.svg", headerDark: "preview-header-dark.svg" } : DEFAULT_BRANDING.logos,
         footerHtml: '<li><a href="https://example.com/support">Support</a></li>\n<li>© Example Hosting</li>',
-      }), notice);
+      }), { notice, admin: true });
     } else if (path === "/addons/system-tweaks/" || path === "/addons/system-tweaks") {
       systemTweaksPreview = null;
-      html = systemTweaksLayout("System Tweaks", systemTweaksDashboardView(systemTweaksPreviewState(url), Date.now(), previewLock(url)), notice);
+      html = systemTweaksLayout("System Tweaks", systemTweaksDashboardView(systemTweaksPreviewState(url), Date.now(), previewLock(url)), { notice, admin: true });
     } else if (path === "/addons/terminal/" || path === "/addons/terminal") {
       const rootGrant = url.searchParams.get("root");
       const root = rootGrant === null ? { granted: false, problem: null }
         : { granted: true, problem: rootGrant === "stale" ? "A root terminal needs 2FA: turn it on in Account → Security." : null };
       html = onDomReady(terminalLayout("Terminal", terminalDashboardView(empty ? [] : url.searchParams.has("many")
         ? [...terminalPreviewSites, ...Array.from({ length: 14 }, (_, i) => ({ domain: `site${i + 1}.example.net`, user: `site${i + 1}`, type: "php" }))]
-        : terminalPreviewSites, root, "admin"), notice),
+        : terminalPreviewSites, root, "admin"), { notice, admin: true }),
         url.searchParams.has("allow") ? "document.getElementById('root-allow-dialog').showModal()" : "");
     } else if (path === "/addons/wp-tools/" || path === "/addons/wp-tools") {
       wpToolsPreview = {
@@ -3011,18 +3011,19 @@ const server = Bun.serve({
       const wpJob = url.searchParams.get("wpjob");
       if (wpJob === "varnish") wpToolsPreviewJob("varnish-check", Array.from({ length: 64 }, (_, i) => `site${i}.example.com`), () => {}, Date.now() - 17_400);
       if (wpJob === "mainwp") wpToolsPreviewJob("mainwp-connect", ["blog.example.com", "new.example.com", "waiting.example.com", "retry.example.com", "staging.newsletter.example-church-of-the-hills.com"], () => {}, Date.now() - 2_400);
-      html = wpToolsLayout("WordPress Tools", wpToolsDashboardView(wpToolsPreviewData()), notice);
+      html = wpToolsLayout("WordPress Tools", wpToolsDashboardView(wpToolsPreviewData()), { notice, admin: true });
     } else if (path === "/addons/resource-limits/" || path === "/addons/resource-limits") {
       const dialog = url.searchParams.get("dialog");
       const opener = dialog === null ? "" : `openCategoryDialog(${dialog === "edit" ? "CLP_ROOT.querySelector('tr[data-category] button')" : "document.body"});`
         + (url.searchParams.has("more") ? "CLP_ROOT.getElementById('category-more').open=true;" : "");
-      html = onDomReady(resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), notice), opener);
+      html = onDomReady(resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), { notice, admin: true }), opener);
     } else if (path === "/addons/dns/" || path === "/addons/dns") {
       const selected = url.searchParams.get("domain");
       if (selected) {
         const site = sites.find((c) => c.domain === selected) ?? { domain: selected, siteType: "php", siteUser: "site", phpVersion: "8.2", application: "WordPress", databases: 1 };
-        html = dnsSiteLayout(`DNS — ${site.domain}`, dnsSiteView(dnsSitePreviewDetail(site.domain, url), { canWrite }), notice,
-          previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git"]), isAdmin);
+        html = dnsSiteLayout(`DNS — ${site.domain}`, dnsSiteView(dnsSitePreviewDetail(site.domain, url), { canWrite }), {
+          notice, site: previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git"]), admin: isAdmin,
+        });
       } else {
         const dnsState = dnsPreviewState(url);
         const dialog = url.searchParams.get("dialog");
@@ -3038,7 +3039,7 @@ const server = Bun.serve({
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
         };
         const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";
-        html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), notice), opener);
+        html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), { notice, admin: true }), opener);
       }
     } else if (path === "/addons/redirects/" || path === "/addons/redirects") {
       const redirState = redirectsPreviewState(url);
@@ -3047,13 +3048,13 @@ const server = Bun.serve({
         held: "redirShowDetail('legacy.example.net')", review: `redirShowReview(${JSON.stringify(redirectsPreviewReview(redirState))})`,
         found: `redirShowFound(${JSON.stringify(REDIRECTS_PREVIEW_FOUND)})`, connect: "redirEditConnection('')",
       };
-      html = onDomReady(redirectsLayout("Redirects", redirectsDashboardView(redirState), notice), openers[url.searchParams.get("dialog") ?? ""] ?? "");
+      html = onDomReady(redirectsLayout("Redirects", redirectsDashboardView(redirState), { notice, admin: true }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/smtp/" || path === "/addons/smtp") {
       const arg = (name: string) => JSON.stringify(url.searchParams.get(name));
       const opener = url.searchParams.has("profile") ? `smtpEditProfile(${arg("profile")})`
         : url.searchParams.has("domains") ? `smtpEditGrants(${arg("domains")})`
         : url.searchParams.has("test") ? `smtpOpenTest(${arg("test")})` : "";
-      html = onDomReady(smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), notice), opener);
+      html = onDomReady(smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), { notice, admin: true }), opener);
     } else if (path === "/addons/security-keys/" || path === "/addons/security-keys") {
       html = securityKeysLayout("Security Keys", securityKeysDashboardView({
         users: securityKeysPreviewUsers(url),
@@ -3061,18 +3062,18 @@ const server = Bun.serve({
           roles: url.searchParams.has("no-roles") ? [] : url.searchParams.has("admins-only") ? ["ROLE_ADMIN"] : ["ROLE_ADMIN", "ROLE_SITE_MANAGER", "ROLE_USER"],
           syncedPasskeys: !url.searchParams.has("hardware-only"),
         },
-      }), notice);
+      }), { notice, admin: true });
     } else if (path === "/addons/firewall/" || path === "/addons/firewall") {
-      html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), notice),
+      html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), { notice, admin: true }),
         url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
       const openers: Record<string, string> = { update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
-      html = onDomReady(instaticLayout("Instatic sites", empty ? dashboardView([], versions) : instaticDashboard(url), notice), openers[url.searchParams.get("dialog") ?? ""] ?? "");
+      html = onDomReady(instaticLayout("Instatic sites", empty ? dashboardView([], versions) : instaticDashboard(url), { notice, admin: isAdmin }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/instatic/new") {
-      html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), notice);
+      html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), { notice, admin: isAdmin });
     } else if (path === "/addons/instatic/jobs/preview-instatic-job") {
       const certificate = url.searchParams.get("cert") === "failed" ? "failed" as const : "issued" as const;
-      html = instaticLayout("Creating blog.example.com", instaticJobView(url.searchParams.has("finish") && !finishedPreviewJobs.has(instaticCreationJob.id) ? { ...instaticCreationJob, state: "running" } : { ...instaticCreationJob, certificate }, instaticLogs), notice);
+      html = instaticLayout("Creating blog.example.com", instaticJobView(url.searchParams.has("finish") && !finishedPreviewJobs.has(instaticCreationJob.id) ? { ...instaticCreationJob, state: "running" } : { ...instaticCreationJob, certificate }, instaticLogs), { notice, admin: isAdmin });
     } else if (path.startsWith("/addons/instatic/api/") && path.endsWith("/logs")) {
       return Response.json({ ok: true, data: { logs: "Instatic listening on 127.0.0.1:39000\nReady to accept requests" } });
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job/events" || (path === "/addons/instatic/api/jobs/preview-instatic-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
@@ -3085,33 +3086,35 @@ const server = Bun.serve({
       const viewSite = site && !canWrite && site.config?.webhook
         ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } } : site;
       html = viewSite
-        ? gitLayout(`Git — ${viewSite.domain}`, gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }), notice,
-            previewSiteContext(viewSite.domain, viewSite.siteUser, viewSite.siteType, url, isAdmin, ["dns", "git"]), isAdmin)
+        ? gitLayout(`Git — ${viewSite.domain}`, gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }), {
+            notice, site: previewSiteContext(viewSite.domain, viewSite.siteUser, viewSite.siteType, url, isAdmin, ["dns", "git"]), admin: isAdmin,
+          })
         : gitLayout("Git Deploy", gitFleetView(empty ? [] : gitSites.filter((s) => s.configured)
-            .map((s) => ({ ...s, publicKey: "", keyMissing: s.domain === "www.example.com" && url.searchParams.has("no-key") }))), notice);
+            .map((s) => ({ ...s, publicKey: "", keyMissing: s.domain === "www.example.com" && url.searchParams.has("no-key") }))), { notice, admin: true });
     } else if (path === "/addons/stager/" || path === "/addons/stager") {
       const site = sites.find((candidate) => candidate.domain === url.searchParams.get("domain"));
       html = site
-        ? stagerLayout(`Staging — ${site.domain}`, previewSiteStaging(site.domain, site.siteType, url, { canWrite }), notice,
-            previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git", "stager"]), isAdmin)
+        ? stagerLayout(`Staging — ${site.domain}`, previewSiteStaging(site.domain, site.siteType, url, { canWrite }), {
+            notice, site: previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git", "stager"]), admin: isAdmin,
+          })
         : stagerLayout("Staging sites", jobsView(empty ? [] : [
             currentJob,
             { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
             { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
             { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
-          ], age), notice);
+          ], age), { notice, admin: true });
     } else if (path === "/addons/stager/new") {
       const source = sites.find((s) => s.domain === url.searchParams.get("source")) ?? null;
       const picker = url.searchParams.has("many")
         ? [...sites, ...["shop", "docs", "agency", "careers"].map((name): SiteSummary => ({
             domain: `${name}.example.org`, siteType: "php", siteUser: name, phpVersion: "8.3", application: "WordPress", databases: 1,
           }))] : sites;
-      html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), notice);
+      html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/promote") {
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
-      html = stagerLayout("Promote to live", promoteView(currentJob), notice);
+      html = stagerLayout("Promote to live", promoteView(currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
-      html = stagerLayout("Staging site details", jobView(currentJob, logs), notice);
+      html = stagerLayout("Staging site details", jobView(currentJob, logs), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/api/jobs/preview-job/events" || (path === "/addons/stager/api/jobs/preview-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
       return previewJobEventStream(req, server, { ...currentJob, state: "running", result: null }, logs, () => finishedPreviewJobs.add(job.id));
     } else if (path === "/addons/stager/api/jobs/preview-job") {

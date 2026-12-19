@@ -2630,7 +2630,7 @@ function authorizeStagerAction(
     panelDb: paths.panelDb,
     accessFile: paths.accessFile,
     accessRootUid: options?.accessRootUid,
-    requireSiteManager: "Stager is only available to Site Managers and Administrators",
+    requireRole: { role: "ROLE_SITE_MANAGER", message: "Stager is only available to Site Managers and Administrators" },
   });
   if (!auth.delegated) return { redactSecrets: () => NO_REDACTION, instaticWrite: true };
   return {
@@ -2642,7 +2642,7 @@ function authorizeStagerAction(
       const database = effectiveAddonAccess(latest, auth.role, auth.targetUser, "stager").level !== "write";
       return { database, instatic: database || effectiveAddonAccess(latest, auth.role, auth.targetUser, "instatic").level !== "write" };
     },
-    instaticWrite: effectiveAddonAccess(auth.policyState!, auth.role, auth.targetUser, "instatic").level === "write",
+    instaticWrite: effectiveAddonAccess(auth.policyState, auth.role, auth.targetUser, "instatic").level === "write",
   };
 }
 

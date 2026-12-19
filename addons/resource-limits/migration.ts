@@ -29,6 +29,7 @@ export function migrateResourceMemory(enable: () => void): (() => void) | null {
   } catch (error) {
     return skipped(errorMessage(error));
   }
+  // System Tweaks itself ignores a settings file it cannot parse.
   const stored = parseJsonObject(source?.text);
   const hasMemory = stored?.version === 1 && Object.hasOwn(stored, "memory");
   // Early dev installs could have applied the default without ever saving settings.

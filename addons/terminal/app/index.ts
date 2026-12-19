@@ -87,10 +87,10 @@ export async function handle(
     try {
       const [info, root] = await Promise.all([fetchPanelInfo(), rootAccessOf(auth?.user, panelSessionId(req), true)]);
       const sites = [...info.sites].sort((a, b) => a.domain.localeCompare(b.domain));
-      return htmlResponse(layout("Terminal", dashboardView(sites, root, auth?.user ?? ""), updateNotice), { csrf: newCsrfToken() });
+      return htmlResponse(layout("Terminal", dashboardView(sites, root, auth?.user ?? ""), { notice: updateNotice, admin: true }), { csrf: newCsrfToken() });
     } catch (error) {
       const message = errorMessage(error);
-      return htmlResponse(layout("Terminal", inventoryUnavailableView(message), updateNotice), { status: 500 });
+      return htmlResponse(layout("Terminal", inventoryUnavailableView(message), { notice: updateNotice, admin: true }), { status: 500 });
     }
   }
 

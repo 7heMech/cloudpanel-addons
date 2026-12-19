@@ -485,15 +485,53 @@ export function writeAccessPolicy(
   });
 }
 
-export interface DelegatedAuthResult {
-  delegated: boolean;
-  preview: boolean;
-  targetUser: string;
-  role: string | null;
-  level: AccessLevel;
-  readOnly: boolean;
-  owned: "all" | Set<string>;
-  policyState: AccessPolicyState | null;
+export type DelegatedAuthResult =
+  | {
+      delegated: false;
+      preview: false;
+      targetUser: "";
+      role: null;
+      level: "write";
+      readOnly: false;
+      owned: "all";
+      policyState: null;
+    }
+  | {
+      delegated: true;
+      preview: boolean;
+      targetUser: string;
+      role: string;
+      level: AccessLevel;
+      readOnly: boolean;
+      owned: "all" | Set<string>;
+      policyState: AccessPolicyState;
+    };
+
+export interface AuthorizeDelegatedOptions {
+  /** Delegatable addon whose `access.json` grant is checked. */
+  addon: DelegatableAddon;
+  /** Authenticated non-admin panel user injected by the root gateway (`--as-user`). */
+  asUser: string;
+  /** Admin-requested preview target (`--preview-user`), always evaluated read-only. */
+  previewUser?: string;
+  /** Effective access level passed by the gateway (`--access-level`); narrows to read-only if `"read"`. */
+  accessLevel?: "" | "read" | "write";
+  /** True for mutating verbs that require Site Write rather than Read. */
+  writeRequired: boolean;
+  /** Path to CloudPanel's SQLite database for active-status, role, and site-ownership checks. */
+  panelDb: string;
+  /** Override path to root-owned `access.json` (defaults to `ACCESS_FILE`). */
+  accessFile?: string;
+  /** Test-only owner UID override for `access.json` verification (defaults to `ROOT_UID`). */
+  accessRootUid?: number;
+  /** Site domain to check against the user's owned sites, when the verb targets one site. */
+  domain?: string;
+  /** Lazy lookup returning the site domain owned by a referenced job (runs only for delegated callers). */
+  jobDomain?: () => string;
+  /** Preview-specific error message when `jobDomain()` is outside the previewed user's owned sites. */
+  previewJobDenied?: string;
+  /** Extra minimum role gate beyond `access.json` (e.g. Site Manager for addons that create CloudPanel sites). */
+  requireRole?: { role: "ROLE_SITE_MANAGER"; message: string };
 }
 
 /**
@@ -501,20 +539,7 @@ export interface DelegatedAuthResult {
  * Re-reads CloudPanel's DB for active status, role, and site ownership,
  * and `access.json` for effective addon grants.
  */
-export function authorizeDelegatedAction(options: {
-  addon: DelegatableAddon;
-  asUser: string;
-  previewUser?: string;
-  accessLevel?: "" | "read" | "write";
-  writeRequired: boolean;
-  panelDb: string;
-  accessFile?: string;
-  accessRootUid?: number;
-  domain?: string;
-  jobDomain?: () => string;
-  previewJobDenied?: string;
-  requireSiteManager?: string;
-}): DelegatedAuthResult {
+export function authorizeDelegatedAction(options: AuthorizeDelegatedOptions): DelegatedAuthResult {
   const targetUser = options.asUser || options.previewUser || "";
   if (!targetUser) {
     return {
@@ -535,8 +560,8 @@ export function authorizeDelegatedAction(options: {
   if (!account.role || account.owned === null) {
     failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
   }
-  if (options.requireSiteManager && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
-    failAction(options.requireSiteManager);
+  if (options.requireRole && account.role !== "ROLE_ADMIN" && account.role !== options.requireRole.role) {
+    failAction(options.requireRole.message);
   }
   const state = readAccessPolicy(options.accessFile ?? ACCESS_FILE, options.accessRootUid ?? ROOT_UID);
   const eff = effectiveAddonAccess(state, account.role, targetUser, options.addon);

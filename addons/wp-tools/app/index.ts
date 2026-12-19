@@ -82,6 +82,9 @@ export async function handle(
     return signInWindow(domain);
   }
 
+  // The site pages' Domain box asks this, for every role that can open a site:
+  // CloudPanel gives those pages no application to decide by. Held, as the
+  // sign-in is, to the sites the caller's account has.
   if (method === "GET" && path === "/api/site-kind") {
     const domain = validateDomain(new URL(req.url).searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
@@ -98,6 +101,8 @@ export async function handle(
     });
   }
 
+  // Administrator-only even though other WP Tools routes pass the manager's
+  // gate by name; keep that boundary explicit here as well.
   if (method === "GET" && path === "/api/dashboard") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     const result = await wpToolsService.sites();
@@ -105,6 +110,8 @@ export async function handle(
     return jsonResponse({ ok: true, data: { html: dashboardBody(result.data), jobs: result.data.jobs } });
   }
 
+  // Administrator-only even though other WP Tools routes pass the manager's
+  // gate by name; keep that boundary explicit here as well.
   if (method === "GET" && path.startsWith("/api/jobs/")) {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     const routed = await jobApiRoute({
@@ -163,6 +170,10 @@ export async function handle(
   const denied = guardMutation(req);
   if (denied) return denied;
 
+  // Choosing plugins for a new site: an administrator, or a site manager for
+  // whom root re-checks the switch and the role, and allows directory plugins
+  // only. Nothing here is narrowed by site, since the site does not exist yet;
+  // root refuses a domain CloudPanel already has.
   if (path === "/api/new-site") {
     const chooser = newSiteChooser(auth);
     if (!chooser) return jsonResponse({ ok: false, error: "not found" }, 404);
@@ -174,6 +185,8 @@ export async function handle(
     return actionReply(await wpToolsService.newSite({ ...choice, ...(chooser.asUser ? { asUser: chooser.asUser } : {}) }));
   }
 
+  // A plugin zip is code that will run as the new site's user, so uploading
+  // one stays an administrator's whoever else may pick plugins.
   if (path === "/api/plugin-upload" || path === "/api/plugin-discard") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
     if (path === "/api/plugin-upload") {
@@ -194,6 +207,9 @@ export async function handle(
     return actionReply(await wpToolsService.discardUpload(body.id));
   }
 
+  // Reached both from this addon's own page and from the link injected into
+  // CloudPanel's site pages, where a non-administrator reaches it too; the only
+  // thing this side decides is whose request it is.
   if (path === "/api/sign-in") {
     const body = await readBody(req, 4 * 1024);
     if (body instanceof Response) return body;
@@ -201,6 +217,8 @@ export async function handle(
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     const admin = auth?.roles.includes("ROLE_ADMIN") ?? false;
     if (!admin && !auth?.user) return jsonResponse({ ok: false, error: "not found" }, 404);
+    // The address comes from the request, never the body: the page can only
+    // agree to add the one it is being answered from.
     return actionReply(await wpToolsService.signIn(domain, {
       asUser: admin ? undefined : auth!.user,
       clientIp: clientIp(req),
@@ -209,13 +227,19 @@ export async function handle(
     }));
   }
 
-  if (path === "/api/remove") return actionReply(await wpToolsService.remove());
+  // Administrator-only even though other WP Tools routes pass the manager's
+  // gate by name; keep that boundary explicit here as well.
+  if (path === "/api/remove") {
+    if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
+    return actionReply(await wpToolsService.remove());
+  }
 
   if (path.startsWith("/api/mainwp-") || path.startsWith("/api/varnish-") || path === "/api/domain-link" || path === "/api/new-site-settings"
     || path === "/api/new-site-defaults" || path === "/api/wp-cron-settings") {
     // These are administrators' whatever other WP Tools routes the manager's
     // gate lets through by name. Keep that boundary explicit here as well.
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
+    // A batch connection names every site it is for; a default, up to twenty plugins.
     const body = await readBody(req, path === "/api/mainwp-connect" ? 128 * 1024 : path === "/api/new-site-defaults" ? 16 * 1024 : 4 * 1024);
     if (body instanceof Response) return body;
     const saveAndRender = async (
@@ -244,6 +268,8 @@ export async function handle(
       result = await wpToolsService.wpCronSettings(body.enabled);
     } else if (path === "/api/domain-link") {
       if (typeof body.signIn !== "boolean") return jsonResponse({ ok: false, error: "signIn must be true or false" }, 400);
+      // The setting is saved either way, and the page repaints with it; the
+      // error says the panel's pages still show the old link.
       return saveAndRender(await wpToolsService.domainLinkSettings(body.signIn), "Saved, but CloudPanel's site pages still show the old link");
     } else if (path === "/api/new-site-settings") {
       const change: Partial<WpNewSiteAccess> = {};

@@ -368,8 +368,8 @@ function panelTweaksAutoSsl(paths: DnsPaths): boolean {
 }
 
 class Files extends JsonStateDir<Pending, LogLine> {
-  constructor(paths: DnsPaths) {
-    super(paths.stateDir, paths.rootUid, cloudflarePathsOf(paths), MAX_LOG);
+  constructor(paths: DnsPaths, readonly cfPaths: CloudflareStorePaths) {
+    super(paths.stateDir, paths.rootUid, MAX_LOG);
   }
 
   policy(): Policy {
@@ -467,6 +467,7 @@ export function panelSites(panelDb: string): PanelSite[] {
 
 class Action {
   readonly files: Files;
+  readonly cfPaths: CloudflareStorePaths;
   readonly now: number;
   private cachedSites: PanelSite[] | null = null;
   private cachedRedirects: RedirectDomain[] | null = null;
@@ -478,7 +479,8 @@ class Action {
   cause = "Scheduled check";
 
   constructor(readonly paths: DnsPaths, readonly options: DnsActionOptions) {
-    this.files = new Files(paths);
+    this.cfPaths = cloudflarePathsOf(paths);
+    this.files = new Files(paths, this.cfPaths);
     this.now = options.now?.() ?? Date.now();
   }
 
@@ -594,7 +596,7 @@ class Action {
     if (JSON.stringify(backoff) !== JSON.stringify(status.backoff)) {
       this.files.saveStatus({ ...status, backoff });
       if (backoff.cloudflare > status.backoff.cloudflare) {
-        await recordCloudflareReports([], backoff.cloudflare, false, {}, this.files.cfPaths);
+        await recordCloudflareReports([], backoff.cloudflare, false, {}, this.cfPaths);
       }
     }
   }
@@ -681,7 +683,7 @@ class Action {
     // Only once Cloudflare holds it: a write that failed or waits for a review leaves the next certificate write to try again.
     const panelPlan = panelHost && (domains === "all" || domains.includes(panelHost)) ? plans.find((plan) => plan.domain === panelHost) : undefined;
     const panelSettled = panelPlan && !panelPlan.problems.length && !panelPlan.changes.some((change) => change.action !== "note");
-    const shared = hasSharedCloudflareStore(this.files.cfPaths);
+    const shared = hasSharedCloudflareStore(this.cfPaths);
     const nextConnections = run.connections.length || domains === "all" ? this.withEarlier(run, status.connections, domains) : status.connections;
     const storedConnections = shared ? nextConnections.filter(isPowerDnsReport) : nextConnections;
     const createdZones: Record<string, CreatedZoneRecord> = {};
@@ -730,7 +732,7 @@ class Action {
     this.files.saveManaged(managed);
     if (shared && (run.connections.length || domains === "all")) {
       const cfReports = run.reports().filter((report) => (report.provider ?? "cloudflare") === "cloudflare");
-      await recordCloudflareReports(cfReports, run.backoff().cloudflare, domains === "all", run.tokens, this.files.cfPaths);
+      await recordCloudflareReports(cfReports, run.backoff().cloudflare, domains === "all", run.tokens, this.cfPaths);
     }
   }
 
@@ -1975,10 +1977,10 @@ class Action {
    * removed it, and remembers the connections DNS last saw.
    */
   noticeConnections(): void {
-    const currentIds = readCloudflareConnections(this.files.cfPaths).map((connection) => connection.id);
+    const currentIds = readCloudflareConnections(this.cfPaths).map((connection) => connection.id);
     const status = this.files.status();
     if (sameIdList(status.connectionIds, currentIds)) return;
-    const shared = hasSharedCloudflareStore(this.files.cfPaths);
+    const shared = hasSharedCloudflareStore(this.cfPaths);
     const activeIds = new Set(currentIds);
     const policy = this.files.policy();
     const nextChoices = { ...policy.zoneChoices };
@@ -2003,7 +2005,7 @@ class Action {
   async saveConnection(body: Record<string, unknown>): Promise<DnsReply> {
     const isPowerDns = body.provider === "powerdns" || (typeof body.id === "string" && body.id.startsWith("pdns-"));
     if (isPowerDns) return this.savePowerDnsConnection(body);
-    const saved = await saveCloudflareConnection(body, { paths: this.files.cfPaths, fetch: this.options.fetch });
+    const saved = await saveCloudflareConnection(body, { paths: this.cfPaths, fetch: this.options.fetch });
     this.noticeConnections();
     await this.tryRefresh("all");
     return this.reply({ notice: saved.notice });
@@ -2105,7 +2107,7 @@ class Action {
       await this.tryRefresh("all");
       return this.reply({ notice: "Connection removed. Its API key stays valid in PowerDNS until you change it there." });
     }
-    const removed = await removeCloudflareConnection(id, { paths: this.files.cfPaths });
+    const removed = await removeCloudflareConnection(id, { paths: this.cfPaths });
     const next = structuredClone(policy);
     next.connections = next.connections.filter((connection) => connection.id !== id);
     clearConnectionRefs(next, id);
@@ -2113,7 +2115,7 @@ class Action {
     const status = this.files.status();
     this.files.saveStatus({
       ...status,
-      connections: hasSharedCloudflareStore(this.files.cfPaths)
+      connections: hasSharedCloudflareStore(this.cfPaths)
         ? status.connections.filter(isPowerDnsReport)
         : status.connections.filter((connection) => connection.id !== id),
     });

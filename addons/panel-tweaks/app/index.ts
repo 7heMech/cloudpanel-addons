@@ -104,6 +104,8 @@ export async function handle(
     const result = path === "/api/branding" ? await panelTweaksService.setBranding(body) : await panelTweaksService.setTweaks(body);
     if (!result.ok || !result.data) return jsonResponse(result, 400);
     if (result.data.reinject) {
+      // The switch is saved either way; what failed is the panel's copy of it,
+      // and saying so is more use than pretending nothing moved.
       const failure = await reinjectTemplates();
       if (failure) return jsonResponse({ ok: false, error: failure, data: result.data }, 500);
     }

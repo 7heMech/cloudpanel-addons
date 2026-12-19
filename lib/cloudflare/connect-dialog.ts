@@ -218,3 +218,43 @@ function cfFillConnectionDialog(prefix, opts) {
   return { dialog: dialog, form: form, token: token };
 }
 `;
+
+/** Plan, nameserver, and zone-choice DOM helpers shared only by DNS and Redirects pages. */
+export const CLOUDFLARE_PLAN_JS = `
+const CLP_PLAN_LABELS = { create: 'Create', update: 'Update', delete: 'Delete', note: 'Note' };
+
+function planChangesHtml(changes, prefix) {
+  if (!changes.length) return '<p class="hint">Nothing to change.</p>';
+  const p = escHtml(prefix);
+  return '<ul class="' + p + '-changes">' + changes.map(function (change) {
+    const action = escHtml(change.action);
+    return '<li><span class="badge ' + p + '-' + action + '">' + (CLP_PLAN_LABELS[change.action] || action) + '</span><div>' +
+      '<strong>' + escHtml(change.subject) + '</strong><span class="' + p + '-change-detail">' + escHtml(change.detail) + '</span>' +
+      (change.before ? '<span class="hint">Now: ' + escHtml(change.before) + '</span>' : '') +
+      (change.waits ? '<span class="hint tone-warn">Waits for your review</span>' : '') + '</div></li>';
+  }).join('') + '</ul>';
+}
+
+function planProblemsHtml(problems) {
+  return problems.length ? '<div class="alert">' + problems.map(escHtml).join('<br>') + '</div>' : '';
+}
+
+// One copy button per nameserver: a registrar usually has a field per nameserver.
+function nameserverNoticeHtml(zone, clipboardSvg) {
+  if (!zone || zone.status === 'active' || !zone.nameServers || !zone.nameServers.length) return '';
+  return '<div class="notice dns-nameservers"><span>Set ' + escHtml(zone.name) + '\\'s nameservers at its registrar:</span>' +
+    zone.nameServers.map(function (server) {
+      return '<span class="dns-copy"><code>' + escHtml(server) + '</code><button class="dns-clip" type="button" title="Copy" aria-label="Copy ' + escHtml(server) +
+        '" onclick="copyLiteral(this.previousElementSibling.textContent)">' + clipboardSvg + '</button></span>';
+    }).join('') + '</div>';
+}
+
+function zoneChoiceHtml(choices, selectId, onChoose, prefix) {
+  if (!choices || !choices.length) return '';
+  const p = escHtml(prefix);
+  return '<div class="' + p + '-choice"><label for="' + escHtml(selectId) + '">Manage ' + escHtml(choices[0].zone) + ' through</label><div class="' + p + '-inline">' +
+    '<select id="' + escHtml(selectId) + '">' + choices.map(function (choice) {
+      return '<option value="' + escHtml(choice.connectionId + '/' + choice.zoneId) + '">' + escHtml(choice.label) + '</option>';
+    }).join('') + '</select><button class="btn" type="button" onclick="' + onChoose + '">Use this</button></div></div>';
+}
+`;

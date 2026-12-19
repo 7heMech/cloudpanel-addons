@@ -32,6 +32,7 @@ function enableFirewallWithoutAutoSites(
   warning: string,
 ): void {
   const policy = snapshotFile(policyPath, expectedUid);
+  // A policy that does not parse is the Firewall page's to report; the move goes ahead.
   const parsed = parseJsonObject(policy?.text);
   if (parsed?.autoEnableNewSites === true) {
     keep(policyPath);

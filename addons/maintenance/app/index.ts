@@ -59,9 +59,10 @@ export async function handle(
 ): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
-  const { admin, canWrite, tabs } = authContext(auth);
+  const { admin, canWrite, tabs } = authContext(auth ?? null);
 
   // The Ace module the panel does not ship, matching the core that it does.
+  // Immutable: it is one pinned file, and the editor asks for it on every open.
   if (method === "GET" && path === "/ace/mode-html.js") {
     return policyResponse(ACE_MODE_HTML, "text/javascript; charset=utf-8", {
       headers: { "Cache-Control": "public, max-age=31536000, immutable" },
@@ -75,17 +76,19 @@ export async function handle(
     const redirect = embedRedirect(selected, url, "maintenance");
     if (redirect) return redirect;
     try {
-      if (!selected) return html(layout("Maintenance Mode", fleetView(await maintenanceService.fleet(), clientIp(req)), updateNotice, undefined, admin), csrf);
+      if (!selected) return html(layout("Maintenance Mode", fleetView(await maintenanceService.fleet(), clientIp(req)), { notice: updateNotice, admin }), csrf);
       const domain = validateDomain(selected);
-      if (!domain) return html(layout("Invalid site", errorBlock("That is not a valid hostname."), updateNotice, undefined, admin), csrf, 400);
+      if (!domain) return html(layout("Invalid site", errorBlock("That is not a valid hostname."), { notice: updateNotice, admin }), csrf, 400);
       const page = await renderSite(domain, req, { canWrite, admin });
-      return html(layout(page.title, page.content, updateNotice, { ...page.context, ...tabs }, admin), csrf);
+      return html(layout(page.title, page.content, { notice: updateNotice, site: { ...page.context, ...tabs }, admin }), csrf);
     } catch (error) {
       const message = errorMessage(error);
-      return html(layout("Maintenance Mode", errorBlock(message), updateNotice, undefined, admin), csrf, siteErrorStatus(message));
+      return html(layout("Maintenance Mode", errorBlock(message), { notice: updateNotice, admin }), csrf, siteErrorStatus(message));
     }
   }
 
+  // The same page as GET /?domain=, without a document around it, for the
+  // loader injected into CloudPanel's site pages.
   if (method === "GET" && path === "/fragment") {
     const csrf = newCsrfToken();
     const domain = validateDomain(url.searchParams.get("domain") ?? "");
@@ -130,6 +133,8 @@ export async function handle(
     return actionReply(await maintenanceService.resetDefaultTemplate());
   }
 
+  // The selected sites, switched by one action call; a site that fails is named
+  // in the reply rather than stopping the rest.
   if (method === "POST" && path === "/api/bulk-toggle") {
     if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
     const body = await readMutation(req, 16 * 1024);
@@ -159,6 +164,7 @@ export async function handle(
       if (body instanceof Response) return body;
       if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "enabled must be a boolean" }, 400);
       const result = await maintenanceService.setEnabled(domain, body.enabled);
+      // The fleet page repaints from the reply; the site page paints the one switch it has.
       if (result.ok && body.view === "fleet" && admin) return jsonResponse({ ...result, html: await fleetHtml(req) });
       return actionReply(result);
     }

@@ -363,12 +363,13 @@ test("a panel page the loader does not recognise says so and hands the page over
 });
 
 test("Staging is a site tab too, and mounts the same way", async () => {
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
   const url = "https://panel.example.test:8443/addons/stager?domain=shop.example.test";
-  const redirect = await handleStager(new Request(url), "/");
+  const redirect = await handleStager(new Request(url), "/", undefined, undefined, admin);
   expect(redirect.status).toBe(302);
   expect(redirect.headers.get("Location")).toBe(embedLandingUrl("shop.example.test", "stager"));
 
-  const standalone = await handleStager(new Request(`${url}&embed=0`), "/");
+  const standalone = await handleStager(new Request(`${url}&embed=0`), "/", undefined, undefined, admin);
   expect(standalone.status).not.toBe(302);
 });
 
@@ -394,6 +395,9 @@ test("the Staging fragment shows this site's clones and its way back to live", a
     const res = await handleStager(
       new Request("https://panel.example.test:8443/addons/stager/fragment?domain=shop.example.test"),
       "/fragment",
+      undefined,
+      undefined,
+      { user: "admin", roles: ["ROLE_ADMIN"] },
     );
     expect(res.status).toBe(200);
     // The fragment is what the operator's next action echoes, so it carries the
@@ -427,6 +431,9 @@ test("a site with nothing staged says so rather than offering a promote", async 
     const res = await handleStager(
       new Request("https://panel.example.test:8443/addons/stager/fragment?domain=shop.example.test"),
       "/fragment",
+      undefined,
+      undefined,
+      { user: "admin", roles: ["ROLE_ADMIN"] },
     );
     const body = await res.json() as { html: string };
     expect(body.html).toContain("No staging copies");

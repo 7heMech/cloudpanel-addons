@@ -16,9 +16,9 @@ export async function handle(req: Request, path: string, notice?: { current: str
     const csrf = newCsrfToken();
     const result = await smtpService.state();
     if (!result.ok || !result.data) {
-      return htmlResponse(layout("SMTP Relay", errorBlock(result.error ?? "SMTP state is unavailable"), notice), { status: 500, csrf });
+      return htmlResponse(layout("SMTP Relay", errorBlock(result.error ?? "SMTP state is unavailable"), { notice, admin: true }), { status: 500, csrf });
     }
-    return htmlResponse(layout("SMTP Relay", dashboardView(result.data), notice), { csrf });
+    return htmlResponse(layout("SMTP Relay", dashboardView(result.data), { notice, admin: true }), { csrf });
   }
   if (req.method === "POST") {
     const body = await readMutation(req, 256 * 1024);
