@@ -25,7 +25,7 @@ export const MAINTENANCE_VERBS = {
   "reset-default-template": { web: "admin" },
 } as const;
 
-export interface MaintenanceVerbResults {
+export interface MaintenanceVerbResults extends Record<keyof typeof MAINTENANCE_VERBS, unknown> {
   sites: MaintenanceFleetResult;
   "enable-many": MaintenanceBulkToggleResult;
   "disable-many": MaintenanceBulkToggleResult;

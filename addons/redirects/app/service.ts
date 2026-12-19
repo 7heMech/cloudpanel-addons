@@ -6,8 +6,9 @@ export type RedirectsChangeVerb =
   | "confirm" | "find-redirects" | "take-over" | "choose-zone" | "save-connection" | "remove-connection";
 
 const run = createAddonAction<"redirects", RedirectsVerbResults>("redirects", {
-  defaultTimeout: 120_000,
   timeouts: {
+    "set-automatic": 120_000,
+    "choose-zone": 120_000,
     check: 300_000,
     confirm: 300_000,
     "save-redirect": 300_000,

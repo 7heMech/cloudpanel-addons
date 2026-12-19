@@ -66,7 +66,7 @@ test("imports point from what changes most to what changes least", () => {
     [...readFileSync(join(REPO, file), "utf8").matchAll(/from "(\.[^"]+)"/g)]
       .map((match) => ({ file, target: join(dirname(file), match[1]!) })));
   const offending = [
-    // lib/ is shared by every side and imports only itself, plus the addons' verb tables, which import nothing.
+    // lib/ is shared by every side and imports only itself, plus the addons' verb tables, which have no runtime imports.
     ...imports("lib").filter(({ target }) => !target.startsWith("lib/") && !/^addons\/[^/]+\/verbs$|^manager\/verbs$/.test(target)),
     // An addon builds on lib/ and on other addons, never on the commands or the manager.
     ...imports("addons").filter(({ target }) => target.startsWith("cli/") || target.startsWith("manager/")),

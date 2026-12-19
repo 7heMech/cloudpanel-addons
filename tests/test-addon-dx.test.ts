@@ -34,24 +34,26 @@ function runtimeImportsOf(source: string): string[] {
 }
 
 describe("defineAddon()", () => {
-  test("returns the exact definition object and preserves literal types", () => {
-    const raw = {
-      name: "demo-addon",
-      title: "Demo Addon",
-      description: "Verifies defineAddon identity and literal inference.",
-      targets: [],
-    } as const;
+  test("returns the exact definition object and rejects misspelled excess fields at compile time", () => {
     const def = defineAddon({
       name: "demo-addon",
       title: "Demo Addon",
-      description: "Verifies defineAddon identity and literal inference.",
+      description: "Verifies defineAddon identity and excess-property checking.",
       targets: [],
     });
-    expect(def.name).toBe(raw.name);
-    const narrowedName: "demo-addon" = def.name;
-    expect(narrowedName).toBe("demo-addon");
+    expect(def.name).toBe("demo-addon");
     const same = defineAddon(def);
     expect(same).toBe(def);
+
+    const rejectMisspelledFields = () => defineAddon({
+      name: "demo-addon",
+      title: "Demo Addon",
+      description: "Misspelled fields must fail type-checking.",
+      targets: [],
+      // @ts-expect-error misspelled delegatable field must fail excess-property check
+      delegateable: true,
+    });
+    expect(typeof rejectMisspelledFields).toBe("function");
   });
 });
 
@@ -193,9 +195,11 @@ describe("createAddonApp()", () => {
     expect(calls).toEqual(["short", "empty"]);
   });
 
-  test("invokes fallback for dynamic routes and returns 404 when fallback returns null or is omitted", async () => {
+  test("enforces guardMutation before fallback on non-GET/HEAD requests and returns 404 when fallback returns null", async () => {
+    const seen: string[] = [];
     const withFallback = createAddonApp({
       fallback: ({ method, path }) => {
+        seen.push(`${method} ${path}`);
         if (method === "DELETE" && path.startsWith("/api/items/")) {
           return jsonResponse({ ok: true, deleted: path.slice("/api/items/".length) });
         }
@@ -203,13 +207,39 @@ describe("createAddonApp()", () => {
       },
     });
 
+    // Mutating request without CSRF/Origin is rejected before reaching fallback.
+    const noCsrf = await withFallback(new Request("https://panel.example.com/addons/test/api/items/42", {
+      method: "DELETE",
+      headers: { Host: "panel.example.com" },
+    }), "/api/items/42");
+    expect(noCsrf.status).toBe(403);
+    expect(seen).toEqual([]);
+
+    // Valid CSRF/Origin passes guardMutation and reaches fallback.
     const del = await withFallback(appRequest("/api/items/42", "DELETE"), "/api/items/42");
     expect(del.status).toBe(200);
     expect(await del.json()).toEqual({ ok: true, deleted: "42" });
 
+    // GET bypasses guardMutation and returns 404 when fallback returns null.
     const miss = await withFallback(appRequest("/api/other", "GET"), "/api/other");
     expect(miss.status).toBe(404);
     expect(await miss.json()).toEqual({ ok: false, error: "not found" });
+  });
+
+  test("renders a fail-closed 500 error page when page.admin or page.headers throws", async () => {
+    const handle = createAddonApp({
+      page: {
+        title: "Sample",
+        layout: fakeLayout,
+        admin: () => { throw new Error("admin lookup failed"); },
+        render: () => "<p>unreachable</p>",
+      },
+    });
+    const res = await handle(appRequest("/", "GET"), "/");
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain('data-admin="false"');
+    expect(html).toContain("admin lookup failed");
   });
 });
 
@@ -234,6 +264,8 @@ describe("typed verb contracts and zero-runtime-import verbs.ts", () => {
       emitVerbOk<SmtpVerbResults, "deactivate">("deactivate", { deactivated: false });
       // @ts-expect-error undeclared verb on emitter
       emitter.result("not-a-real-verb", {});
+      // @ts-expect-error misspelled key in VerbResults contract must fail type-checking
+      void createAddonAction<"smtp", { lisst: SmtpState }>("smtp");
       return [listPromise, testPromise, legacyPromise];
     };
     expect(typeof checkTypes).toBe("function");
@@ -333,7 +365,7 @@ describe("tools/new-addon.ts scaffolder", () => {
       for (const name of ["demo-server", "demo-site"]) {
         const verbsSrc = readFileSync(join(work, `addons/${name}/verbs.ts`), "utf8");
         expect(runtimeImportsOf(verbsSrc)).toEqual([]);
-        expect(verbsSrc).toContain("export const WEB_VERBS =");
+        expect(verbsSrc).not.toContain("WEB_VERBS");
         expect(verbsSrc).toContain("VerbResults");
       }
       expect(readFileSync(join(work, "addons/demo-server/addon.ts"), "utf8")).not.toContain("delegatable: true");
@@ -468,6 +500,10 @@ describe("tools/build.ts and tools/deploy-dev.ts helpers", () => {
 
   test("mapMachineArch, formatCopyHost, buildSshOptions, and deploy scripts behave as expected", () => {
     expect(mapMachineArch("x86_64\n")).toBe("x64");
+    expect(() => parseDeployDevArgs(["--host=-oProxyCommand=id"], {})).toThrow("must not start with '-'");
+    expect(() => parseDeployDevArgs([], { DEV_HOST: "-oProxyCommand=id" })).toThrow("must not start with '-'");
+    expect(() => parseDeployDevArgs(["--host=root@vm", "--key=/tmp/it's.key"], {})).toThrow("single quotes");
+    expect(() => parseDeployDevArgs(["--host=root@vm", "--known-hosts=/tmp/it's"], {})).toThrow("single quotes");
     expect(mapMachineArch("aarch64")).toBe("arm64");
     expect(mapMachineArch("arm64")).toBe("arm64");
     expect(() => mapMachineArch("i686")).toThrow("unsupported target architecture");

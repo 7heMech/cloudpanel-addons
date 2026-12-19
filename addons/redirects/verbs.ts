@@ -20,7 +20,7 @@ export const REDIRECTS_VERBS = {
   "sync-sites": { web: false, why: "run by the new-sites watcher when CloudPanel creates a site" },
 } as const;
 
-export interface RedirectsVerbResults {
+export interface RedirectsVerbResults extends Record<keyof typeof REDIRECTS_VERBS, unknown> {
   list: RedirectsState;
   check: RedirectsReply;
   "set-automatic": RedirectsReply;

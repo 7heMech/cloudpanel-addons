@@ -16,12 +16,12 @@ bun run new:addon my-addon --dry-run           # preview planned files without w
 The scaffolder creates `addons/<name>/` with `addon.ts`, `verbs.ts`, `action.ts`, and `app/{service.ts,views.ts,views.css,index.ts}`.
 It never edits shared registry files on its own. Wire the new addon in four places:
 
-1. `addons/catalog.ts`: import `<NAME>_ADDON` and add it to `DEFINITIONS` in catalog order (server and panel addons first, site tools after).
+1. `addons/catalog.ts`: import `<NAME>_ADDON` and add it to `DEFINITIONS` in catalog order (server and panel addons first, site tools after; enforced by `tests/test-addon-catalog.test.ts`).
 2. `lib/gateway-protocol.ts`: import `<NAME>_VERBS` and add `<name>` to `ADDON_VERBS`.
 3. `cli/addon-dispatch.ts`: add `<name>` to `CLI_ADDON_NAMES` and `CLI_ACTION_LOADERS` (and `CLI_COMMAND_SPECS` if the addon declares top-level CLI commands).
 4. `tools/preview-ui.ts`: add sample fixtures and routes for `/addons/<name>/` so `bun run preview:ui` and `bun run preview:shot` render the addon.
 
-If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`.
+If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`, and update the typed delegated-access fixtures in `tests/test-delegated-*.test.ts`, `tests/test-dns-delegated.test.ts`, and `tools/preview-ui.ts`.
 
 Before opening a pull request:
 
@@ -32,13 +32,13 @@ Before opening a pull request:
 ## Declaring an addon with `defineAddon()`
 
 Every `addons/<name>/addon.ts` exports its definition through `defineAddon()` from `lib/addon-definition.ts`.
-`defineAddon()` returns the object unchanged at runtime while checking every field and preserving literal types.
+`defineAddon()` returns the object unchanged at runtime while checking every field, including excess or misspelled properties.
 Config (`/etc/clp-addons/<name>.conf`) and state (`/var/lib/clp-addons/<name>`) paths come from `name` automatically.
 
 Reference addons:
 
-- Server-wide admin addon: `addons/smtp/`
-- Delegatable per-site addon: `addons/maintenance/`
+- Server-wide admin addon (`defineAddon`, typed verb contracts, `createAddonApp`): `addons/smtp/` and `addons/redirects/`
+- Delegatable per-site addon (`defineAddon`, typed verb contracts, `authorizeDelegatedAction`): `addons/maintenance/`
 
 ### Hook execution contexts
 
@@ -77,7 +77,7 @@ export const SMTP_VERBS = {
   reconcile: { web: false, why: "run by repair and on enable" },
 } as const;
 
-export interface SmtpVerbResults {
+export interface SmtpVerbResults extends Record<keyof typeof SMTP_VERBS, unknown> {
   list: SmtpState;
   test: SmtpTestResult;
   reconcile: { repaired: number; joined: number };
@@ -98,7 +98,7 @@ if (verb === "list") return reply.result("list", stateOf(paths, policy, siteSet)
 if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, waitMs));
 ```
 
-Standalone emitters can also call `emitVerbOk<SmtpVerbResults, "list">("list", state)`.
+Prefer `createVerbEmitter<SmtpVerbResults>()` so verb names are inferred from the first argument. For a one-off call, `emitVerbOk` requires both type parameters explicitly: `emitVerbOk<SmtpVerbResults, "list">("list", state)`.
 
 ### Calling verbs from `app/service.ts`
 
@@ -140,13 +140,14 @@ export const handle = createAddonApp({
       maxBodyBytes: 256 * 1024,
       handle: async (_ctx, body) => actionReply(await smtpService.test(body)),
     },
-    "/api/measure": {
+    "/api/set-default": {
       body: false,
-      handle: async () => actionReply(await panelTweaksService.measure()),
+      handle: async () => actionReply(await smtpService.setDefault({})),
     },
   },
   fallback: async (ctx) => {
     // Handle dynamic paths, SSE streams, binary uploads, or PUT/DELETE here.
+    // createAddonApp() runs guardMutation(req) before fallback on any non-GET/HEAD request.
     return null; // Returns 404 JSON.
   },
 });
@@ -154,10 +155,10 @@ export const handle = createAddonApp({
 
 Key behaviors of `createAddonApp()`:
 
-- `page` handles `GET /` through `addonPageResponse()`, sets security headers and a fresh CSRF cookie, and renders a 500 error card when `render` throws. `page.admin` is required (boolean or `(ctx) => boolean`) and never defaults to `true`.
+- `page` handles `GET /` through `addonPageResponse()`, sets security headers and a fresh CSRF cookie, and renders a 500 error card when `render`, `admin`, or `headers` throws (failing closed with `admin: false` if `admin` throws). `page.admin` is required (boolean or `(ctx) => boolean`) and never defaults to `true`.
 - `get` dispatches exact static `GET` paths with `Object.hasOwn()` lookup.
 - `post` runs `guardMutation(req)` (same-origin `Origin`/`Host` check and double-submit CSRF verification) and bounded `readBody(req, maxBodyBytes)` before calling the handler. Set `{ body: false, handle }` for `POST` routes that take an empty body.
-- `fallback` handles dynamic paths, SSE streams, or non-`GET`/`POST` methods. Returning `null` (or omitting `fallback`) answers with HTTP 404 JSON.
+- `fallback` handles dynamic paths, SSE streams, binary uploads, or non-`GET`/`POST` methods. `createAddonApp()` automatically runs `guardMutation(req)` before invoking `fallback` on any non-`GET`/`HEAD` request; unauthenticated credential-checked webhooks belong in `AddonDefinition.preGate`. Returning `null` (or omitting `fallback`) answers with HTTP 404 JSON.
 - Every route receives an `AddonRequestContext` (`{ req, path, method, url, auth, updateNotice, server }`).
 
 ### `createAddonChrome()`

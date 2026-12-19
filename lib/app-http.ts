@@ -479,7 +479,12 @@ export interface AddonAppConfig {
   get?: Record<string, AddonRouteHandler>;
   /** Static `POST` routes. Each runs `guardMutation(req)` and bounded `readBody()` before invoking the handler. */
   post?: Record<string, PostRoute>;
-  /** Escape hatch for dynamic paths, SSE streams, binary uploads, or other HTTP methods. Return `null` for 404. */
+  /**
+   * Escape hatch for dynamic paths, SSE streams, binary uploads, or other HTTP
+   * methods. Return `null` for 404. `createAddonApp()` automatically runs
+   * `guardMutation(req)` on every non-`GET`/`HEAD` request before calling
+   * `fallback`.
+   */
   fallback?: (ctx: AddonRequestContext) => Promise<Response | null> | Response | null;
 }
 
@@ -487,9 +492,11 @@ export interface AddonAppConfig {
  * Builds an unprivileged `AddonHandler` from declarative page, GET, POST, and
  * fallback routes.
  *
- * Every `post` route runs `guardMutation(req)` (Origin and CSRF check) and
- * bounded `readBody(req)` automatically before calling the handler. `page.admin`
- * is required so non-admin routes never render administrator chrome by mistake.
+ * Every `post` route and every non-`GET`/`HEAD` request routed to `fallback`
+ * runs `guardMutation(req)` (Origin and CSRF check) automatically before
+ * calling the handler. `post` routes also run bounded `readBody(req)` unless
+ * `{ body: false }` is set. `page.admin` is required so non-admin routes never
+ * render administrator chrome by mistake.
  *
  * @example
  * ```ts
@@ -523,15 +530,23 @@ export function createAddonApp(config: AddonAppConfig): AddonHandler {
 
     if (ctx.method === "GET" && path === "/" && config.page) {
       const { title, layout, admin, headers, render } = config.page;
+      let isAdmin = false;
+      let pageHeaders: Record<string, string> | undefined;
+      try {
+        isAdmin = typeof admin === "function" ? admin(ctx) : admin;
+        pageHeaders = typeof headers === "function" ? headers(ctx) : headers;
+      } catch (error) {
+        return htmlResponse(
+          layout(title, errorBlock(error), { notice: ctx.updateNotice, admin: false }),
+          { status: 500, csrf: newCsrfToken() },
+        );
+      }
       return addonPageResponse(
         title,
         layout,
         ctx.updateNotice,
         async () => render(ctx),
-        {
-          admin: typeof admin === "function" ? admin(ctx) : admin,
-          headers: typeof headers === "function" ? headers(ctx) : headers,
-        },
+        { admin: isAdmin, headers: pageHeaders },
       );
     }
 
@@ -557,6 +572,10 @@ export function createAddonApp(config: AddonAppConfig): AddonHandler {
     }
 
     if (config.fallback) {
+      if (ctx.method !== "GET" && ctx.method !== "HEAD") {
+        const denied = guardMutation(req);
+        if (denied) return denied;
+      }
       const response = await config.fallback(ctx);
       if (response) return response;
     }

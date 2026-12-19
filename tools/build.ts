@@ -5,9 +5,10 @@ import { CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET } from "../lib/cloudpanel-vers
 import { CLI_ARTIFACT, cliArtifactForArch } from "../lib/paths";
 
 // AOT compiles only for the host platform, so release builds target the host
-// and releases build each architecture on its own runner. Dev builds (--dev)
-// disable AOT and trim so contributors can iterate quickly and cross-compile
-// Linux x64/arm64 binaries from any workstation.
+// and releases build each architecture on its own runner. recon showed avx2 on
+// the x64 target CPU, so the standard glibc x64 target applies, not the
+// baseline. Dev builds (--dev) disable AOT and trim so contributors can iterate
+// quickly and cross-compile Linux x64/arm64 binaries from any workstation.
 // VERSION, set by the release workflow, is the version the binary reports.
 
 const TARGETS = { x64: "bun-linux-x64", arm64: "bun-linux-arm64" } as const;

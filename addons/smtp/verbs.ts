@@ -15,7 +15,7 @@ export const SMTP_VERBS = {
   deactivate: { web: false, why: "run locally during disable" },
 } as const;
 
-export interface SmtpVerbResults {
+export interface SmtpVerbResults extends Record<keyof typeof SMTP_VERBS, unknown> {
   list: SmtpState;
   "save-profile": SmtpState;
   "delete-profile": SmtpState;

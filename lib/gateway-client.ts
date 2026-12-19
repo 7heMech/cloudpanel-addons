@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import {
   callerMay, isDelegatedAccess, webVerb, DEFAULT_GATEWAY_TIMEOUT_MS, type ActionResult,
-  type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
+  type AddonVerb, type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
 } from "./gateway-protocol";
 
 export type { ActionResult } from "./gateway-protocol";
@@ -310,9 +310,12 @@ export type UntypedAddonAction<A extends GatewayAddon> = <T = unknown>(
   options?: GatewayClientOptions,
 ) => Promise<ActionResult<T>>;
 
+type ValidVerbResults<A extends GatewayAddon, Results> =
+  Partial<Record<AddonVerb<A>, unknown>> & Record<Exclude<keyof Results, AddonVerb<A>>, never>;
+
 export type TypedAddonAction<
   A extends GatewayAddon,
-  Results extends Partial<Record<WebVerb<A>, unknown>>,
+  Results extends ValidVerbResults<A, Results>,
 > = <V extends WebVerb<A>>(
   verb: V,
   args?: string[],
@@ -327,6 +330,7 @@ export type TypedAddonAction<
  *
  * Pass a second type argument mapping each web verb to its reply `data` type
  * so calls infer `Promise<ActionResult<Results[V]>>` without manual `<T>` annotations.
+ * Unknown keys in `Results` fail type-checking against `ADDON_VERBS[addon]`.
  *
  * @example
  * ```ts
@@ -342,7 +346,7 @@ export function createAddonAction<A extends GatewayAddon>(
 ): UntypedAddonAction<A>;
 export function createAddonAction<
   A extends GatewayAddon,
-  Results extends Partial<Record<WebVerb<A>, unknown>>,
+  Results extends ValidVerbResults<A, Results>,
 >(
   addon: A,
   defaults?: AddonActionDefaults<A>,

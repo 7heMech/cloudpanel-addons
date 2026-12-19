@@ -9,13 +9,10 @@ import type { UpdateNotice } from "./update-ui";
  * Every route handler runs in the unprivileged `clp-addons` manager process.
  */
 export interface AddonRequestContext {
-  /** Incoming HTTP request from `manager/server.ts`. */
   req: Request;
   /** Path relative to `/addons/<name>`, normalized with no trailing slash except `/`. */
   path: string;
-  /** HTTP method from `req.method` (for example `"GET"` or `"POST"`). */
   method: string;
-  /** Parsed `new URL(req.url)`. */
   url: URL;
   /** Authenticated panel user, or `null` when absent. Non-admin routes receive `accessLevel`. */
   auth: RequestAuth | null;
@@ -310,7 +307,7 @@ export interface AddonDefinition {
 }
 
 /**
- * Declares an addon definition with full type checking and literal-type inference.
+ * Declares an addon definition with full excess-property checking.
  * Has zero runtime overhead and returns `definition` unchanged.
  *
  * @example
@@ -325,7 +322,7 @@ export interface AddonDefinition {
  * });
  * ```
  */
-export function defineAddon<const T extends AddonDefinition>(definition: T): T {
+export function defineAddon(definition: AddonDefinition): AddonDefinition {
   return definition;
 }
 

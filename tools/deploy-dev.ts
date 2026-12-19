@@ -191,6 +191,21 @@ export function parseDeployDevArgs(
     throw new Error("missing target: pass --host=root@<vm> (or set DEV_HOST), or pass --local on the VM");
   }
 
+  const raw = {
+    ...(host ? { host } : {}),
+    ...(key ? { key } : {}),
+    ...(knownHosts ? { knownHosts } : {}),
+  };
+  if (raw.host?.startsWith("-")) {
+    throw new Error(`invalid --host '${raw.host}': must not start with '-'`);
+  }
+  if (raw.key?.includes("'")) {
+    throw new Error("invalid --key path: single quotes are not supported");
+  }
+  if (raw.knownHosts?.includes("'")) {
+    throw new Error("invalid --known-hosts path: single quotes are not supported");
+  }
+
   return { host, key, knownHosts, local: false, aot, noRepair, addons, help: false };
 }
 
@@ -253,8 +268,8 @@ async function uploadFile(
   remoteDest: string,
 ): Promise<void> {
   const cmd = Bun.which("rsync")
-    ? ["rsync", "--inplace", "-e", shellQuote(["ssh", ...sshOptions]), localFile, `${copyHost}:${remoteDest}`]
-    : ["scp", ...sshOptions, localFile, `${copyHost}:${remoteDest}`];
+    ? ["rsync", "--inplace", "-e", shellQuote(["ssh", ...sshOptions]), "--", localFile, `${copyHost}:${remoteDest}`]
+    : ["scp", ...sshOptions, "--", localFile, `${copyHost}:${remoteDest}`];
   await run(cmd);
 }
 
@@ -306,7 +321,7 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
 
   try {
     const probe = await output([
-      "ssh", ...sshOptions, host,
+      "ssh", ...sshOptions, "--", host,
       `uname -m && (test -f ${MANAGER_SERVICE_PATH} && echo installed || echo fresh)`,
     ]);
     const [rawMachine = "", state = ""] = probe.split("\n").map((line) => line.trim());
@@ -321,16 +336,16 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
       const digest = sha256(readFileSync(binaryPath));
       const localSums = join(controlDir, "SHA256SUMS");
       writeFileSync(localSums, formatSha256Sums(built.artifact, digest), "utf8");
-      const remoteStage = await output(["ssh", ...sshOptions, host, "mktemp -d /tmp/clp-addons-dev-install.XXXXXX"]);
+      const remoteStage = await output(["ssh", ...sshOptions, "--", host, "mktemp -d /tmp/clp-addons-dev-install.XXXXXX"]);
       try {
         await uploadFile(sshOptions, binaryPath, copyHost, `${remoteStage}/${built.artifact}`);
         await uploadFile(sshOptions, localSums, copyHost, `${remoteStage}/SHA256SUMS`);
         await run([
-          "ssh", ...sshOptions, host,
+          "ssh", ...sshOptions, "--", host,
           freshInstallScript({ stageDir: remoteStage, artifact: built.artifact, addons: options.addons }),
         ]);
       } finally {
-        await run(["ssh", ...sshOptions, host, `rm -rf ${shellQuote([remoteStage])}`]).catch(() => {});
+        await run(["ssh", ...sshOptions, "--", host, `rm -rf ${shellQuote([remoteStage])}`]).catch(() => {});
       }
       console.log(FRESH_LOCK_NOTE);
       return;
@@ -338,13 +353,13 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
 
     await uploadFile(sshOptions, binaryPath, copyHost, "/root/clp-addons-new");
     await run([
-      "ssh", ...sshOptions, host,
+      "ssh", ...sshOptions, "--", host,
       swapScript({ stagedSource: "/root/clp-addons-new", repair: !options.noRepair }),
     ]);
     if (options.addons.length) console.log(ADDONS_EXISTING_NOTE);
     if (options.noRepair) console.log(NO_REPAIR_NOTE);
   } finally {
-    Bun.spawnSync(["ssh", ...sshOptions, "-O", "exit", host], { stdout: "ignore", stderr: "ignore" });
+    Bun.spawnSync(["ssh", ...sshOptions, "-O", "exit", "--", host], { stdout: "ignore", stderr: "ignore" });
     rmSync(controlDir, { recursive: true, force: true });
   }
 }
