@@ -44,9 +44,9 @@ test("the stylesheet is rewritten for a shadow root once the build has minified 
 });
 
 test("a fragment is a page with no document around it", () => {
-  const page = fragment("Maintenance — shop.example.test", "<p>content</p>");
+  const page = fragment("Maintenance: shop.example.test", "<p>content</p>");
   expect(page.ok).toBe(true);
-  expect(page.title).toBe("Maintenance — shop.example.test");
+  expect(page.title).toBe("Maintenance: shop.example.test");
   expect(page.html).toContain("<p>content</p>");
   // The panel draws the chrome; the fragment must not draw it again.
   expect(page.html).not.toContain("<html");
@@ -109,7 +109,7 @@ test("the fragment route answers with the page and the CSRF cookie its actions e
     expect(res.headers.get("Set-Cookie")).toContain("clp_addons_csrf=");
     const body = await res.json() as { ok: boolean; title: string; css: string; html: string; script: string };
     expect(body.ok).toBe(true);
-    expect(body.title).toBe("Maintenance — shop.example.test");
+    expect(body.title).toBe("Maintenance: shop.example.test");
     expect(body.css).toContain(":host {");
     expect(body.html).toContain("shop.example.test");
     expect(body.script).toContain("CLP_ROOT");
@@ -405,7 +405,7 @@ test("the Staging fragment shows this site's clones and its way back to live", a
     expect(res.headers.get("Set-Cookie")).toContain("clp_addons_csrf=");
     const body = await res.json() as { ok: boolean; title: string; html: string };
     expect(body.ok).toBe(true);
-    expect(body.title).toBe("Staging — shop.example.test");
+    expect(body.title).toBe("Staging: shop.example.test");
     // What was staged from this site.
     expect(body.html).toContain("stg.shop.example.test");
     // And that this site is itself a clone, so it can go back.
@@ -436,7 +436,7 @@ test("a site with nothing staged says so rather than offering a promote", async 
       { user: "admin", roles: ["ROLE_ADMIN"] },
     );
     const body = await res.json() as { html: string };
-    expect(body.html).toContain("No staging copies");
+    expect(body.html).toContain("No staging sites");
     // Promoting is the return leg of a clone; with no clone record there is no
     // live site to return to, so the section is absent rather than disabled.
     expect(body.html).not.toContain("Promote to live");
