@@ -12,7 +12,6 @@ import { normalizeMappedIpv4 } from "./ip-address";
 const CSRF_COOKIE = "clp_addons_csrf";
 const CSRF_HEADER = "x-clp-addons-csrf";
 const UTF8_DECODER = new TextDecoder();
-const SAFE_JS_ASCII_RE = /^[\x20\x21\x23-\x25\x28-\x3b\x3d\x3f-\x5b\x5d-\x7e]+$/;
 
 export function newCsrfToken(): string {
   return randomBytes(32).toString("base64url");
@@ -284,9 +283,7 @@ export function esc(value: unknown): string {
  * to JavaScript and nothing at all to the HTML parser.
  */
 export function escJs(value: unknown): string {
-  const text = String(value);
-  if (text.length === 0 || SAFE_JS_ASCII_RE.test(text)) return text;
-  return JSON.stringify(text)
+  return JSON.stringify(String(value))
     .slice(1, -1)
     .replaceAll('\\"', "\\u0022")
     .replaceAll("'", "\\'")
