@@ -51,6 +51,60 @@ export function jobStateLabel(state: string): string {
   return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed" } as Record<string, string>)[state] ?? state;
 }
 
+export function plural(count: number, word: string): string {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+export function checkedAgo(iso: string | null, now: number): string {
+  if (!iso) return "Not checked yet";
+  const minutes = Math.round((now - Date.parse(iso)) / 60_000);
+  if (minutes < 1) return "Checked just now";
+  if (minutes < 60) return `Checked ${plural(minutes, "minute")} ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `Checked ${plural(hours, "hour")} ago` : `Checked ${new Date(iso).toISOString().slice(0, 10)}`;
+}
+
+export function formFieldHtml(id: string, label: string, control: string, hint = "", full = false): string {
+  return `<div class="form-field${full ? " form-field-full" : ""}"><label for="${id}">${label}</label>${control}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+}
+
+const CHANGE_LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
+
+export interface ChangeLogLine {
+  at: string;
+  cause: string;
+  sites: string[];
+  zone: string;
+  action: string;
+  subject: string;
+  detail: string;
+  before?: string;
+}
+
+export function changeLogCardHtml(
+  prefix: string,
+  subtitle: string,
+  log: ChangeLogLine[],
+  emptyText: string,
+): string {
+  const row = (line: ChangeLogLine): string => {
+    const when = line.at.slice(0, 16).replace("T", " ");
+    const where = [line.sites.join(", "), line.zone && !line.sites.includes(line.zone) ? line.zone : ""].filter(Boolean).join(" · ");
+    return `<tr><td class="${prefix}-log-when"><span class="mono">${esc(when)}</span> <span class="hint">${esc(line.cause)}</span></td>
+      <td><span class="badge ${prefix}-${esc(line.action)}">${CHANGE_LOG_LABELS[line.action] ?? esc(line.action)}</span></td>
+      <td class="wide-cell"><strong>${esc(line.subject)}</strong>${where ? `<span class="hint">${esc(where)}</span>` : ""}</td>
+      <td class="wide-cell ${prefix}-change-detail">${esc(line.detail)}${line.before ? `<span class="hint">Was: ${esc(line.before)}</span>` : ""}</td></tr>`;
+  };
+  return `<div class="card card-table"><div class="card-header"><div><h2>Change log</h2>
+      <p class="hint">${subtitle}</p></div></div>
+    ${log.length
+      ? `<div class="table-scroll"><table class="fleet-table ${prefix}-log-table"><tbody>${log.slice(0, 10).map(row).join("")}</tbody></table></div>
+        ${log.length > 10 ? `<details class="${prefix}-log-more"><summary>Show ${plural(log.length - 10, "earlier change")}</summary>
+          <div class="table-scroll"><table class="fleet-table ${prefix}-log-table"><tbody>${log.slice(10).map(row).join("")}</tbody></table></div></details>` : ""}`
+      : `<div class="empty">${emptyText}</div>`}
+  </div>`;
+}
+
 export function whenText(iso: string): string {
   const at = Date.parse(iso);
   return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "—";

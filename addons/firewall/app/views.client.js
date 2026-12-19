@@ -166,48 +166,18 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-function fwCopyText(elementId, label) {
-  const node = CLP_ROOT.getElementById(elementId);
-  if (!node) return;
-  const text = node.textContent || '';
-  if (!navigator.clipboard || !navigator.clipboard.writeText) return notify('Select ' + label + ' and copy it.', 'warn');
-  navigator.clipboard.writeText(text).then(
-    function () { notify(label + ' copied.', 'ok'); },
-    function () { notify('Select ' + label + ' and copy it.', 'warn'); }
-  );
-}
-
 function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const dialog = CLP_ROOT.getElementById('fw-cf-connection-dialog');
-  const form = CLP_ROOT.getElementById('fw-cf-connection-form');
-  if (!dialog || !form) return;
-  form.reset();
-  form.elements.namedItem('id').value = id || '';
-  form.elements.namedItem('label').value = connection ? connection.label : '';
-  const token = form.elements.namedItem('token');
-  token.required = !connection;
-  token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
-  const ips = data.serverIps || [];
-  const ipNode = CLP_ROOT.getElementById('fw-cf-token-ips');
-  const ipWrap = CLP_ROOT.getElementById('fw-cf-token-ips-hint');
-  if (ipNode) ipNode.textContent = ips.join(' ');
-  if (ipWrap) ipWrap.hidden = !ips.length;
-  CLP_ROOT.getElementById('fw-cf-connection-heading').textContent = connection ? 'Edit ' + connection.label : 'Connect Cloudflare';
-  form.querySelector('[type="submit"]').textContent = connection ? 'Save' : 'Connect';
-  const err = dialog.querySelector('[data-error]');
-  if (err) { err.hidden = true; err.textContent = ''; }
-  cfSyncScope('fw-cf');
-  dialog.showModal();
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
+  if (filled) filled.dialog.showModal();
 }
 
 async function fwCloudflareCall(path, body) {
-  const csrf = (document.cookie.match(/(?:^|;\s*)clp_addons_csrf=([^;]+)/) || [])[1] || '';
   const response = await fetch(path, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'x-clp-addons-csrf': decodeURIComponent(csrf) },
+    headers: { 'Content-Type': 'application/json', 'x-clp-addons-csrf': decodeURIComponent(csrf()) },
     body: JSON.stringify(body),
   });
   const reply = await response.json().catch(function () { return {}; });

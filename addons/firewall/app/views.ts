@@ -1,11 +1,12 @@
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  badgeHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, sectionShellHtml,
+  badgeHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, renderLayout, sectionShellHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
+import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_SCOPE_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml,
+  CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
 import { mountPath } from "../../../lib/mount";
@@ -16,8 +17,6 @@ import { CLOUD_ROLES, ROLES, type CloudConnectedView, type CloudRole } from "../
 import { NETCUP_HOST } from "../netcup-api";
 
 const BASE = mountPath("firewall");
-const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
-const CLIPBOARD = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8.5" rx="1.5"/><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>';
 
 import STYLE from "./views.css" with { type: "text" };
 
@@ -331,22 +330,11 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
 }
 
 function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string {
-  const rows = cf.connections.map((connection) => {
-    const accounts = connection.accounts.map((account) => account.name || account.id).join(", ");
-    const status = connection.active ? '<span class="tone-ok">Active</span>' : `<span class="tone-bad">${esc(connection.status === "unchecked" ? "Not checked" : "Not working")}</span>`;
-    const reach = connection.access?.reach ? `${connection.access.reach} · ${plural(connection.zones, "zone")} now` : plural(connection.zones, "zone");
-    const line = `${esc(reach)} · ${status}${connection.error ? ` · ${esc(connection.error)}` : ""}`;
-    return `<div class="dns-setting-row dns-connection-row" data-connection="${esc(connection.id)}">
-      <div class="dns-setting-main">
-        <strong>${esc(connection.label)}</strong>${accounts ? `<span class="hint">${esc(accounts)}</span>` : ""}
-        ${connection.access ? cloudflareAccessDetailsHtml(connection.id, connection.access, line, "fw-cf") : `<span class="hint">${line}</span>`}
-      </div>
-      <div class="actions">
-        <button class="btn" type="button" onclick="fwEditCloudflare('${esc(connection.id)}')">Edit</button>
-        <button class="btn btn-danger" type="button" onclick="fwRemoveCloudflare('${esc(connection.id)}')">Remove</button>
-      </div>
-    </div>`;
-  }).join("");
+  const rows = cf.connections.map((connection) => cloudflareConnectionRowHtml(connection, {
+    prefix: "fw-cf",
+    onEdit: "fwEditCloudflare",
+    onRemove: "fwRemoveCloudflare",
+  })).join("");
   const body = cf.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
     : `<div class="hz-connect"><p class="hint">Connect a Cloudflare API token once. DNS and Firewall share the same connections.</p>
@@ -606,7 +594,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "fw-cf",
     onSubmit: "fwSaveCloudflare(event)",
-    copyFn: "fwCopyText",
+    copyFn: "copyText",
     defaultDns: state.cloudflare.dnsEnabled,
     defaultEdge: true,
     defaultPanelGate: true,
