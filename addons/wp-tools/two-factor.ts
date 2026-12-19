@@ -83,7 +83,10 @@ if (!in_array('administrator', (array) $user->roles, true) && !is_super_admin($u
 update_user_meta($user->ID, '_two_factor_totp_key', (string) $in['secret']);
 update_user_meta($user->ID, '_two_factor_enabled_providers', array('Two_Factor_Totp'));
 update_user_meta($user->ID, '_two_factor_provider', 'Two_Factor_Totp');
-$say(array('ok' => get_user_meta($user->ID, '_two_factor_totp_key', true) === $in['secret']));`;
+$ok = get_user_meta($user->ID, '_two_factor_totp_key', true) === $in['secret']
+  && get_user_meta($user->ID, '_two_factor_enabled_providers', true) === array('Two_Factor_Totp')
+  && get_user_meta($user->ID, '_two_factor_provider', true) === 'Two_Factor_Totp';
+$say(array('ok' => $ok));`;
 
 export async function enableTwoFactor(
   run: { runuser: string; deadline: number }, site: WpSite, plan: TwoFactorPlan, options: WpOptions,

@@ -169,6 +169,7 @@ export function startWpJob(options: {
     description: `clp-addons: WordPress Tools ${task}`,
     actionBinary: options.actionBinary,
     runtimeSeconds: JOB_RUNTIME_SECONDS,
+    secrets: ["twoFactor"],
     start: options.start,
   });
   return wpJobView(jobsDir, id)!;

@@ -31,7 +31,7 @@ import { validateDomain } from "../../lib/panel-identity";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { type CommandResult } from "../../lib/command";
 import {
-  jobDir, jobGet, jobIdArgument, jobSet, pruneJobs, readJobLog, validateJobId, watchJobRecord, type startJobUnit,
+  isActiveJobState, jobDir, jobGet, jobIdArgument, jobSet, listJobIds, pruneJobs, readJobLog, validateJobId, watchJobRecord, type startJobUnit,
 } from "../../lib/job-store";
 import { readUnixAccounts, siteAccountProblem, splitSharedUids, type UnixAccount } from "../../lib/site-accounts";
 import {
@@ -1133,7 +1133,6 @@ async function recordNewSite(
   const asUser = asUserArgument(fields["as-user"]);
   // A zip is code nobody has reviewed: only an administrator hands one to a site.
   if (asUser && uploads.length) failAction("only an administrator can upload plugins");
-  if (directory.length + uploads.length > MAX_NEW_SITE_PLUGINS) failAction(`a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`);
   if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled first");
   if (asUser) siteManagerMayChoose(paths, asUser);
   const twoFactorUser = fields["two-factor-user"];
@@ -1148,6 +1147,7 @@ async function recordNewSite(
     else directory.push({ key: TWO_FACTOR_PLUGIN, activate: true });
   }
   const total = directory.length + uploads.length;
+  if (total > MAX_NEW_SITE_PLUGINS) failAction(`a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`);
   return withFileLock(paths.pluginsLockFile, 15, "another plugin choice is being saved", async () => {
     // Only a site that does not exist yet: this is no way into an existing one.
     if (total && panelSites(paths).some((row) => row.domain_name.toLowerCase() === domain)) {
@@ -1465,20 +1465,31 @@ async function runJob(paths: WpToolsActionPaths, id: string, options: WpToolsAct
   return wpJobView(paths.jobsDir, id);
 }
 
+function scrubTwoFactorSecret(dir: string): void {
+  const plan = storedTwoFactor(jobGet(dir, "twoFactor"));
+  if (plan) jobSet(dir, "twoFactor", JSON.stringify({ user: plan.user }));
+}
+
 /** Expired job records and plugin uploads go, and a job whose runner died is marked failed. */
 export function pruneWpJobs(options: WpToolsActionOptions = {}): void {
-  pruneUploads(pathsFor(options).uploadsDir);
+  const paths = pathsFor(options);
+  pruneUploads(paths.uploadsDir);
   try {
-    pruneAccountDefaults(pathsFor(options));
+    pruneAccountDefaults(paths);
   } catch (error) {
     process.stderr.write(`[wp-tools] WARN: default plugins were not pruned: ${errorMessage(error)}\n`);
   }
   pruneJobs({
     addon: "wp-tools",
-    jobsDir: pathsFor(options).jobsDir,
+    jobsDir: paths.jobsDir,
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the job stopped without recording a result",
+    onStuck: (id) => scrubTwoFactorSecret(jobDir(paths.jobsDir, id)),
   });
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    if (!isActiveJobState(jobGet(dir, "state"))) scrubTwoFactorSecret(dir);
+  }
 }
 
 export async function executeWpToolsAction(

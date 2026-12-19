@@ -120,12 +120,21 @@
   }
 
   // The sign-in for a password manager, and the code to scan once two-factor sign-in is on.
+  var shownTwoFactor = false;
+  window.addEventListener('pagehide', function () {
+    if (!shownTwoFactor || !job) return;
+    try {
+      sessionStorage.setItem('clp-addons-new-site-job', JSON.stringify({ domain: job.domain, id: job.id, twoFactor: null }));
+    } catch (e) {}
+  });
+
   function signIn(twoFactor) {
     var bitwarden = manager === 'bitwarden' && box.getAttribute('data-wp-user') && box.getAttribute('data-wp-password');
     if (!twoFactor && !bitwarden) return;
     panel.textContent = '';
     var text = element('div', 'clp-wp-sign-in-text');
     if (twoFactor) {
+      shownTwoFactor = true;
       panel.appendChild(qrCode(twoFactor.qr));
       text.appendChild(element('strong', '', 'Two-factor sign-in is on for ' + twoFactor.user));
       text.appendChild(element('p', '', 'Scan the code with an authenticator app, or enter this key in it:'));
@@ -189,7 +198,8 @@
     }).catch(function () {
       clearTimeout(timer);
       if (++misses < 5) { setTimeout(poll, 3000); return; }
-      show('warning', 'WordPress Tools stopped answering while installing the plugins for ' + domain + '. It carries on in the background.');
+      show('warning', 'WordPress Tools stopped answering while installing the plugins for ' + domain + '. It carries on in the background.'
+        + (job.twoFactor ? ' If two-factor sign-in turns on before this page sees it, use WP Login in CloudPanel to sign in and reset it.' : ''));
       signIn(null);
     });
   }

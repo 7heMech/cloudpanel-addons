@@ -437,10 +437,25 @@
         twoFactor: twoFactor ? { user: admin } : undefined
       })
     }).then(function (data) {
-      try {
-        if (data.job) sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id, twoFactor: data.twoFactor || null }));
-        else sessionStorage.removeItem(JOB);
-      } catch (e) {}
+      if (data.job) {
+        try {
+          sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id, twoFactor: data.twoFactor || null }));
+        } catch (e) {
+          if (twoFactor) {
+            call('/api/new-site', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ domain: domain, plugins: [], uploads: [] })
+            }).catch(function () {}).then(function () {
+              busy(false);
+              showError('This browser cannot store the two-factor setup in session storage. Allow site storage or untick two-factor sign-in before creating the site.');
+            });
+            return;
+          }
+        }
+      } else {
+        try { sessionStorage.removeItem(JOB); } catch (e) {}
+      }
       saved = true;
       busy(false);
       remember();

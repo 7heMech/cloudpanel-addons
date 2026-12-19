@@ -630,6 +630,38 @@ test("two-factor sign-in alone records a job, and fails without a code when Two 
   expect(JSON.parse(jobGet(jobDir(join(root, "jobs"), job.id), "twoFactor"))).toEqual({ user: "admin" });
 });
 
+test("two-factor sign-in counts toward the 20-plugin cap and scrubs secrets on start failure or stuck pruning", async () => {
+  await act(["new-site-settings", "--two-factor=true"]);
+  const twenty = Array.from({ length: 20 }, (_, i) => `plugin-${i}:1`).join(",");
+  await expect(act(["new-site", "--domain=cap.example.com", `--plugins=${twenty}`, "--two-factor-user=admin"]))
+    .rejects.toThrow("at most 20 plugins");
+  const withTwoFactor = [...Array.from({ length: 19 }, (_, i) => `plugin-${i}:1`), "two-factor:0"].join(",");
+  const allowed = await act<{ job: WpJobView }>(["new-site", "--domain=cap.example.com", `--plugins=${withTwoFactor}`, "--two-factor-user=admin"]);
+  expect(allowed.job.plugins).toHaveLength(20);
+
+  // Start failure drops the stored secret immediately via queueJob's secrets list.
+  const jobsDir = join(root, "jobs");
+  const beforeIds = new Set(listJobIds(jobsDir));
+  const failStart = options();
+  failStart.startJob = () => ({ ok: false, stdout: "", stderr: "systemd-run refused", exitCode: 1 });
+  await expect(executeWpToolsAction(["new-site", "--domain=nostart.example.com", "--two-factor-user=admin"], failStart))
+    .rejects.toThrow("systemd-run refused");
+  const failedId = listJobIds(jobsDir).find((id) => !beforeIds.has(id))!;
+  expect(jobGet(jobDir(jobsDir, failedId), "state")).toBe("failed");
+  expect(jobGet(jobDir(jobsDir, failedId), "twoFactor")).toBe("");
+
+  // A stuck runner pruned by upkeep loses the secret while keeping the user name.
+  const stuck = (await act<{ job: WpJobView }>(["new-site", "--domain=stuck.example.com", "--two-factor-user=admin"])).job;
+  const stuckDir = jobDir(jobsDir, stuck.id);
+  expect(JSON.parse(jobGet(stuckDir, "twoFactor")).secret).toMatch(TOTP_SECRET_RE);
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(stuckDir, old, old);
+  const { pruneWpJobs } = await import("../addons/wp-tools/action");
+  pruneWpJobs(options());
+  expect(jobGet(stuckDir, "state")).toBe("failed");
+  expect(JSON.parse(jobGet(stuckDir, "twoFactor"))).toEqual({ user: "admin" });
+});
+
 test("a site manager chooses only while an administrator allows it, and only as one", async () => {
   // Off when never set.
   await expect(act(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1", "--as-user=mgr"])).rejects.toThrow("has not let site managers");
