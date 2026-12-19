@@ -7,7 +7,7 @@ import { loadLocal } from "../cli/release";
 import { reconcile, reconcileNginxProxy, type Injection } from "../cli/inject";
 import { have, tryRun } from "../lib/command";
 import { paint } from "../lib/log";
-import { isNewerThan, listAvailableTags, resetTagCache } from "../addons/instatic/app/tags";
+import { isNewerThan, listAvailableTags, resetTagCache, tagArchRefusal } from "../addons/instatic/app/tags";
 
 test("have finds and rejects commands", () => {
   expect(have("sh")).toBe(true);
@@ -93,6 +93,12 @@ test("inject records a Bun SHA-256 snapshot hash", () => {
 test("tag comparison remains numeric", () => {
   expect(isNewerThan("0.0.18", "0.0.9")).toBe(true);
   expect(isNewerThan("0.0.9", "0.0.18")).toBe(false);
+});
+
+test("Instatic tags before 1.0.0 are refused on arm64, which they have no image for", () => {
+  expect(tagArchRefusal("0.0.24", "arm64")).toBe("Instatic 0.0.24 has no arm64 image; arm64 servers need 1.0.0 or later");
+  expect(tagArchRefusal("1.0.0", "arm64")).toBeNull();
+  expect(tagArchRefusal("0.0.24", "x64")).toBeNull();
 });
 
 test("registry tags are filtered and sorted descending", async () => {

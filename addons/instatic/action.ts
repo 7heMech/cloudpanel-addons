@@ -26,6 +26,7 @@ import {
   runStdoutAsDiagnostic, setJobStep, startJobTranscript, watchJob, type JobTranscript, type PruneJobsResult,
 } from "../../lib/job-store";
 import { INSTATIC_VERBS } from "./verbs";
+import { tagArchRefusal } from "./app/tags";
 import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "../../lib/panel-users";
 import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { ensureMailBridge, ensureMailNetwork, MAIL_HOST, MAIL_NETWORK, seedRelayConnector } from "./mail-bridge";
@@ -166,6 +167,11 @@ function setStep(dir: string, step: string): void {
   setJobStep("instatic", dir, step);
 }
 
+function validateRunnableTag(tag: string): void {
+  const refusal = tagArchRefusal(validateTag(tag));
+  if (refusal) failAction(refusal);
+}
+
 function parseAction(argv: string[], paths: InstaticActionPaths, options?: InstaticActionOptions): ParsedInstaticAction {
   const checkDomain = (value: string) => (options?.domainValidator ? options.domainValidator(value) : validateDomain(value, paths.panelIdentityFile));
   argv = argv.flatMap((arg) => /^--(?:domain|port|tag|confirm|tls|job|as-user|access-level)=/.test(arg)
@@ -234,12 +240,12 @@ function parseAction(argv: string[], paths: InstaticActionPaths, options?: Insta
     case "create":
       normalizedDomain = checkDomain(domain);
       validatePort(port);
-      validateTag(tag);
+      validateRunnableTag(tag);
       validateFlag(tls, "tls");
       break;
     case "update":
       normalizedDomain = checkDomain(domain);
-      validateTag(tag);
+      validateRunnableTag(tag);
       break;
     case "start":
     case "stop":

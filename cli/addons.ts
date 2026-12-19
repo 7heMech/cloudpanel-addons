@@ -9,7 +9,7 @@ import { legacyDnsCloudflarePending, migrateCloudflareFromDns } from "../lib/clo
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
 import { upgradeSavedPolicy } from "../addons/dns/model";
 import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
-import { archRefusal, type AddonSpec } from "../lib/addon-definition";
+import type { AddonSpec } from "../lib/addon-definition";
 import { writeConfig } from "./provision";
 import { fatal, log } from "../lib/log";
 import { chownSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,14 +18,6 @@ export function resolveAddon(name: string | undefined): AddonSpec {
   const key = name ?? "";
   const spec = ADDONS[key];
   if (!spec) fatal(`unknown addon '${key}'. Available: ${ADDON_NAMES.join(", ")}`);
-  return spec;
-}
-
-/** An addon to enable: refused on an architecture it does not support. */
-export function resolveEnableable(name: string | undefined, arch: string = process.arch): AddonSpec {
-  const spec = resolveAddon(name);
-  const refusal = archRefusal(spec, arch);
-  if (refusal) fatal(refusal);
   return spec;
 }
 

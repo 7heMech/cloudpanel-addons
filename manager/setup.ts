@@ -2,7 +2,7 @@
 // now, each enabled addon's steps checked against the server, a disabled
 // addon's steps offered with Enable, and what each administrator skipped or hid.
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { ADDONS, addonEnabled, offeredAddonNames } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
@@ -184,11 +184,9 @@ interface SetupSource {
   coreActions?: ActionNeededCheck[];
 }
 
-/** Leaves out an addon this box's architecture cannot run, unless it is enabled already. */
-function catalogSource(arch: string = process.arch): SetupSource {
-  const offered = offeredAddonNames(arch);
+function catalogSource(): SetupSource {
   return {
-    addons: offered.flatMap((name) => {
+    addons: ADDON_NAMES.flatMap((name) => {
       const spec = ADDONS[name]!;
       if (!spec.setup?.length && !spec.actionNeeded?.length) return [];
       return [{ name, title: spec.title, enabled: addonEnabled(spec), steps: spec.setup ?? [], actions: spec.actionNeeded ?? [] }];

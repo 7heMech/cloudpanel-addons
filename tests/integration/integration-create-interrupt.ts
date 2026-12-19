@@ -110,7 +110,7 @@ async function main(): Promise<void> {
   const outFile = Bun.file(STDOUT_PATH);
   const errFile = Bun.file(STDERR_PATH);
   const action = Bun.spawn({
-    cmd: [ACTION, "action", "instatic", "create", "--domain", DOMAIN, "--port", "39100", "--tag", "0.0.18"],
+    cmd: [ACTION, "action", "instatic", "create", "--domain", DOMAIN, "--port", "39100", "--tag", "1.0.0"],
     stdin: "ignore",
     stdout: outFile,
     stderr: errFile,

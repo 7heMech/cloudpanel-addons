@@ -177,8 +177,8 @@ async function cmdOverview(): Promise<void> {
 
 async function addonArgs(verb: string, argv: string[]) {
   if (argv.length === 0 || argv.some((arg) => arg.startsWith("-"))) fatal(`usage: clp-addons ${verb} <addon>...`);
-  const { resolveAddon, resolveEnableable } = await import("./addons");
-  return [...new Set(argv)].map((name) => verb === "enable" ? resolveEnableable(name) : resolveAddon(name));
+  const { resolveAddon } = await import("./addons");
+  return [...new Set(argv)].map((name) => resolveAddon(name));
 }
 
 async function main(): Promise<number> {
