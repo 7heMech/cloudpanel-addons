@@ -10,7 +10,8 @@
 // session storage as the form goes, and read back once, so a form CloudPanel
 // sends back with an error still has it, and the page the site lands on can
 // follow the job. Any other form starts from the account's own default, or the
-// server's.
+// server's. Two-factor sign-in, while ticked, records a job too: root picks
+// the secret and hands it back here once, for the landing page to show.
 (function () {
   var box = document.getElementById('clp-wp-plugins');
   var form = box && box.closest('form');
@@ -30,6 +31,8 @@
   var saveButton = document.getElementById('clp-wp-plugins-save');
   var resetButton = document.getElementById('clp-wp-plugins-reset');
   var domainInput = form.querySelector('input[id$="_domainName"]');
+  var adminInput = form.querySelector('input[id$="_adminUserName"]');
+  var twoFactorBox = document.getElementById('clp-wp-two-factor');
   // { source: 'wordpress.org' | 'upload', slug, name, activate, id?, pending? }
   var chosen = [];
   var saved = false;
@@ -405,9 +408,11 @@
     var pending = chosen.some(function (item) { return item.pending; });
     // A plugin automation installs is left to it.
     var ready = chosen.filter(function (item) { return !item.pending && !isAutomatic(item); });
+    var admin = adminInput ? adminInput.value.trim() : '';
+    var twoFactor = Boolean(twoFactorBox && twoFactorBox.checked && admin);
     var earlier = null;
     try { earlier = JSON.parse(sessionStorage.getItem(JOB) || 'null'); } catch (e) {}
-    var nothing = !ready.length && !pending;
+    var nothing = !ready.length && !pending && !twoFactor;
     var clearing = nothing && earlier && earlier.domain === domain;
     // A form CloudPanel will send back anyway, or nothing chosen now or before.
     if (!domain || (nothing && !clearing)) {
@@ -428,22 +433,39 @@
       body: JSON.stringify({
         domain: domain,
         plugins: ready.filter(function (item) { return item.source !== 'upload'; }).map(function (item) { return { slug: item.slug, activate: item.activate }; }),
-        uploads: ready.filter(function (item) { return item.source === 'upload'; }).map(function (item) { return { id: item.id, activate: item.activate }; })
+        uploads: ready.filter(function (item) { return item.source === 'upload'; }).map(function (item) { return { id: item.id, activate: item.activate }; }),
+        twoFactor: twoFactor ? { user: admin } : undefined
       })
     }).then(function (data) {
-      try {
-        if (data.job) sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id }));
-        else sessionStorage.removeItem(JOB);
-      } catch (e) {}
+      if (data.job) {
+        try {
+          sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id, twoFactor: data.twoFactor || null }));
+        } catch (e) {
+          if (twoFactor) {
+            call('/api/new-site', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ domain: domain, plugins: [], uploads: [] })
+            }).catch(function () {}).then(function () {
+              busy(false);
+              showError('This browser cannot store the two-factor setup in session storage. Allow site storage or untick two-factor sign-in before creating the site.');
+            });
+            return;
+          }
+        }
+      } else {
+        try { sessionStorage.removeItem(JOB); } catch (e) {}
+      }
       saved = true;
       busy(false);
       remember();
       send();
     }, function (failure) {
       busy(false);
-      showError(clearing
-        ? 'The plugins chosen before could not be cleared: ' + failure.message.replace(/\.?$/, '.') + ' Try again.'
-        : 'The plugins could not be saved: ' + failure.message.replace(/\.?$/, '.') + ' Remove them to create the site without them.');
+      var why = failure.message.replace(/\.?$/, '.');
+      showError(clearing ? 'The plugins chosen before could not be cleared: ' + why + ' Try again.'
+        : twoFactor ? 'Two-factor sign-in and the plugins could not be saved: ' + why + ' Untick two-factor sign-in and remove the plugins to create the site without them.'
+        : 'The plugins could not be saved: ' + why + ' Remove them to create the site without them.');
     });
   }, true);
 
