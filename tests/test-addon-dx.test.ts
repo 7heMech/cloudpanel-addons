@@ -500,6 +500,10 @@ describe("tools/build.ts and tools/deploy-dev.ts helpers", () => {
 
   test("mapMachineArch, formatCopyHost, buildSshOptions, and deploy scripts behave as expected", () => {
     expect(mapMachineArch("x86_64\n")).toBe("x64");
+    expect(() => parseDeployDevArgs(["--host="], { DEV_HOST: "root@fallback" })).toThrow("non-empty value");
+    expect(() => parseDeployDevArgs(["--key="], { DEV_HOST: "root@vm", DEV_KEY: "/tmp/k" })).toThrow("non-empty value");
+    expect(() => parseDeployDevArgs(["--known-hosts="], { DEV_HOST: "root@vm" })).toThrow("non-empty value");
+    expect(() => parseDeployDevArgs(["--local", "--host="], {})).toThrow("non-empty value");
     expect(() => parseDeployDevArgs(["--host=-oProxyCommand=id"], {})).toThrow("must not start with '-'");
     expect(() => parseDeployDevArgs([], { DEV_HOST: "-oProxyCommand=id" })).toThrow("must not start with '-'");
     expect(() => parseDeployDevArgs(["--host=root@vm", "--key=/tmp/it's.key"], {})).toThrow("single quotes");
@@ -531,8 +535,10 @@ describe("tools/build.ts and tools/deploy-dev.ts helpers", () => {
 
     const withRepair = swapScript({ stagedSource: "/root/clp-addons-new", repair: true });
     expect(withRepair).toContain("mv -f /usr/local/bin/.clp-addons.new /usr/local/bin/clp-addons");
+    expect(withRepair).toContain("systemctl is-active --quiet clp-addons.service");
     expect(withRepair).toContain("clp-addons repair");
-    expect(withRepair).toContain("/root/clp-addons-previous");
+    expect(withRepair).toContain("/usr/local/bin/.clp-addons.previous");
+    expect(withRepair).toContain("flock -w 60 9");
 
     const withoutRepair = swapScript({ stagedSource: "/root/clp-addons-new", repair: false });
     expect(withoutRepair).not.toContain("clp-addons repair");

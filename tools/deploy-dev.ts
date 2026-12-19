@@ -12,7 +12,11 @@ import { AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_BIN, MANAGER_UNIT, SYSTEMD_DIR
 import { buildBinary, type BuildArch } from "./build";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const MANAGER_SERVICE_PATH = `${SYSTEMD_DIR}/${MANAGER_UNIT}`;
+const REQUIRED_UNIT_PATHS = [
+  `${SYSTEMD_DIR}/${MANAGER_UNIT}`,
+  `${SYSTEMD_DIR}/${AUTH_SERVICE_UNIT}`,
+  `${SYSTEMD_DIR}/${AUTH_SOCKET_UNIT}`,
+] as const;
 const ADDON_SLUG_RE = /^[a-z][a-z0-9-]*$/;
 
 export interface DeployDevOptions {
@@ -115,8 +119,14 @@ export function parseDeployDevArgs(
   let help = false;
 
   const takeValue = (flag: string, next: string | undefined): string => {
-    if (!next || next.startsWith("-")) throw new Error(`${flag} requires a value`);
-    return next;
+    const trimmed = next?.trim();
+    if (!trimmed || trimmed.startsWith("-")) throw new Error(`${flag} requires a value`);
+    return trimmed;
+  };
+  const takeEqValue = (flag: string, raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) throw new Error(`${flag} requires a non-empty value`);
+    return trimmed;
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -138,27 +148,27 @@ export function parseDeployDevArgs(
       continue;
     }
     if (arg.startsWith("--host=")) {
-      host = arg.slice("--host=".length).trim();
+      host = takeEqValue("--host", arg.slice("--host=".length));
       continue;
     }
     if (arg === "--host") {
-      host = takeValue("--host", argv[++i]).trim();
+      host = takeValue("--host", argv[++i]);
       continue;
     }
     if (arg.startsWith("--key=")) {
-      key = arg.slice("--key=".length).trim();
+      key = takeEqValue("--key", arg.slice("--key=".length));
       continue;
     }
     if (arg === "--key") {
-      key = takeValue("--key", argv[++i]).trim();
+      key = takeValue("--key", argv[++i]);
       continue;
     }
     if (arg.startsWith("--known-hosts=")) {
-      knownHosts = arg.slice("--known-hosts=".length).trim();
+      knownHosts = takeEqValue("--known-hosts", arg.slice("--known-hosts=".length));
       continue;
     }
     if (arg === "--known-hosts") {
-      knownHosts = takeValue("--known-hosts", argv[++i]).trim();
+      knownHosts = takeValue("--known-hosts", argv[++i]);
       continue;
     }
     if (arg.startsWith("--addons=")) {
@@ -211,18 +221,24 @@ export function parseDeployDevArgs(
 
 export function swapScript(options: { stagedSource: string; repair: boolean }): string {
   const units = `${AUTH_SOCKET_UNIT} ${AUTH_SERVICE_UNIT} ${MANAGER_UNIT}`;
+  const previousBin = "/usr/local/bin/.clp-addons.previous";
   const verifySteps = [
     `mv -f /usr/local/bin/.clp-addons.new ${CLI_BIN}`,
     `systemctl restart ${units}`,
+    // Type=simple reports started at fork; confirm the manager stays up after binding its socket.
+    `sleep 1 && systemctl is-active --quiet ${MANAGER_UNIT}`,
     ...(options.repair ? ["clp-addons repair"] : []),
   ];
   return [
     "set -e",
+    "mkdir -p /run/lock",
+    "exec 9>/run/lock/clp-addons-deploy-dev.lock",
+    "if command -v flock >/dev/null 2>&1; then flock -w 60 9; fi",
     `install -m 0755 -o root -g root ${shellQuote([options.stagedSource])} /usr/local/bin/.clp-addons.new`,
-    `if [ -e ${CLI_BIN} ]; then ln -f ${CLI_BIN} /root/clp-addons-previous; else rm -f /root/clp-addons-previous; fi`,
+    `if [ -e ${CLI_BIN} ]; then ln -f ${CLI_BIN} ${previousBin}; else rm -f ${previousBin}; fi`,
     `if ! (${verifySteps.join(" && ")}); then`,
-    "  if [ -e /root/clp-addons-previous ]; then",
-    "    ln -f /root/clp-addons-previous /usr/local/bin/.clp-addons.rollback",
+    `  if [ -e ${previousBin} ]; then`,
+    `    ln -f ${previousBin} /usr/local/bin/.clp-addons.rollback`,
     `    mv -f /usr/local/bin/.clp-addons.rollback ${CLI_BIN}`,
     "  fi",
     `  systemctl restart ${units}`,
@@ -266,8 +282,9 @@ async function uploadFile(
   localFile: string,
   copyHost: string,
   remoteDest: string,
+  remoteHasRsync: boolean,
 ): Promise<void> {
-  const cmd = Bun.which("rsync")
+  const cmd = remoteHasRsync && Bun.which("rsync")
     ? ["rsync", "--inplace", "-e", shellQuote(["ssh", ...sshOptions]), "--", localFile, `${copyHost}:${remoteDest}`]
     : ["scp", ...sshOptions, "--", localFile, `${copyHost}:${remoteDest}`];
   await run(cmd);
@@ -284,7 +301,7 @@ async function deployLocal(options: DeployDevOptions): Promise<void> {
   const arch = mapMachineArch(await output(["uname", "-m"]));
   if (options.aot) assertAotHostMatch(arch);
 
-  const installed = existsSync(MANAGER_SERVICE_PATH);
+  const installed = REQUIRED_UNIT_PATHS.every((unitPath) => existsSync(unitPath));
   const built = await buildBinary({ dev: !options.aot, arch });
   const binaryPath = join(REPO_ROOT, built.outfile);
 
@@ -320,13 +337,15 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
   });
 
   try {
+    const unitCheck = REQUIRED_UNIT_PATHS.map((unitPath) => `test -f ${unitPath}`).join(" && ");
     const probe = await output([
       "ssh", ...sshOptions, "--", host,
-      `uname -m && (test -f ${MANAGER_SERVICE_PATH} && echo installed || echo fresh)`,
+      `uname -m && (${unitCheck} && echo installed || echo fresh) && (command -v rsync >/dev/null 2>&1 && echo rsync || echo scp)`,
     ]);
-    const [rawMachine = "", state = ""] = probe.split("\n").map((line) => line.trim());
+    const [rawMachine = "", state = "", transport = "scp"] = probe.split("\n").map((line) => line.trim());
     const arch = mapMachineArch(rawMachine);
     const installed = state === "installed";
+    const remoteHasRsync = transport === "rsync";
 
     if (options.aot) assertAotHostMatch(arch);
     const built = await buildBinary({ dev: !options.aot, arch });
@@ -338,8 +357,8 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
       writeFileSync(localSums, formatSha256Sums(built.artifact, digest), "utf8");
       const remoteStage = await output(["ssh", ...sshOptions, "--", host, "mktemp -d /tmp/clp-addons-dev-install.XXXXXX"]);
       try {
-        await uploadFile(sshOptions, binaryPath, copyHost, `${remoteStage}/${built.artifact}`);
-        await uploadFile(sshOptions, localSums, copyHost, `${remoteStage}/SHA256SUMS`);
+        await uploadFile(sshOptions, binaryPath, copyHost, `${remoteStage}/${built.artifact}`, remoteHasRsync);
+        await uploadFile(sshOptions, localSums, copyHost, `${remoteStage}/SHA256SUMS`, remoteHasRsync);
         await run([
           "ssh", ...sshOptions, "--", host,
           freshInstallScript({ stageDir: remoteStage, artifact: built.artifact, addons: options.addons }),
@@ -351,7 +370,9 @@ async function deployRemote(options: DeployDevOptions): Promise<void> {
       return;
     }
 
-    await uploadFile(sshOptions, binaryPath, copyHost, "/root/clp-addons-new");
+    // Reuse one staging path on the single-developer VM so `rsync --inplace`
+    // sends only the ~1-2 MiB JS delta instead of the full ~110 MiB dev runtime.
+    await uploadFile(sshOptions, binaryPath, copyHost, "/root/clp-addons-new", remoteHasRsync);
     await run([
       "ssh", ...sshOptions, "--", host,
       swapScript({ stagedSource: "/root/clp-addons-new", repair: !options.noRepair }),

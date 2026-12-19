@@ -661,6 +661,8 @@ export function wiringChecklist(name: string, kind: AddonKind): string {
   if (kind === "site") {
     lines.push(
       `  *  lib/delegated-access.ts  Add "${name}" to DELEGATABLE_ADDONS, DELEGATED_ADDON_META, and the policy maps so authorizeDelegatedAction() accepts it, then update the delegated access fixtures in tests/test-delegated-*.test.ts, tests/test-dns-delegated.test.ts, and tools/preview-ui.ts.`,
+      `  *  lib/site-context.ts      Add { slug: "${name}", label, url: mountPath("${name}") } to ADDON_SITE_TABS so the site-tab strip and embed loader include it.`,
+      `  *  addons/${name}/inject    Add a site-tabs target (following addons/maintenance/inject/ or addons/dns/inject/nameservers.ts) so CloudPanel renders the tab.`,
     );
   }
   lines.push(

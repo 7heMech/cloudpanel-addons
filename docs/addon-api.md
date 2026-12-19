@@ -21,7 +21,7 @@ It never edits shared registry files on its own. Wire the new addon in four plac
 3. `cli/addon-dispatch.ts`: add `<name>` to `CLI_ADDON_NAMES` and `CLI_ACTION_LOADERS` (and `CLI_COMMAND_SPECS` if the addon declares top-level CLI commands).
 4. `tools/preview-ui.ts`: add sample fixtures and routes for `/addons/<name>/` so `bun run preview:ui` and `bun run preview:shot` render the addon.
 
-If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`, and update the typed delegated-access fixtures in `tests/test-delegated-*.test.ts`, `tests/test-dns-delegated.test.ts`, and `tools/preview-ui.ts`.
+If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`, update the typed delegated-access fixtures in `tests/test-delegated-*.test.ts`, `tests/test-dns-delegated.test.ts`, and `tools/preview-ui.ts`, add an entry to `ADDON_SITE_TABS` in `lib/site-context.ts`, and add a site-tabs injection target under `addons/<name>/inject/` if CloudPanel should show the tab.
 
 Before opening a pull request:
 

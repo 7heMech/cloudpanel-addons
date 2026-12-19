@@ -38,8 +38,8 @@ Notes for VM testing:
 - **Skip repair only for binary-only edits.** `--no-repair` restarts the gateway and manager without running `clp-addons repair`. Changes to injected Twig templates, Nginx config, or systemd units require a normal `deploy:dev` run or `clp-addons repair`.
 - **Avoid editing CloudPanel Twig files by hand.** `clp-addons-anchor.path` watches CloudPanel templates and holds future patches if a file changes outside `clp-addons`. If you did edit a watched file, restore the package version or run `clp-addons repair --rebaseline`.
 - **Fresh installs lock System Tweaks.** A first install locks `system-tweaks` so the panel cannot switch protections off. Run `clp-addons unlock system-tweaks` on the VM if you need to test toggling protections off from the UI.
-- **Revert to a released version.** Run `clp-addons update --version=vX.Y.Z` on the VM to replace your dev build with a published release.
-- **Wipe all addon state.** Run `clp-addons self-uninstall --yes` on the VM, then remove `/etc/clp-addons` and `/var/lib/clp-addons`.
+- **Revert to a released version.** Run `clp-addons update --version=vX.Y.Z` on the VM to replace your dev build with a published release. If `resource-limits` is enabled, choose `v2.1.0-rc.1` or newer, or run `clp-addons disable resource-limits` first before downgrading to an older release.
+- **Wipe all addon state.** Disable every enabled addon (`clp-addons disable <addon>`), run `clp-addons self-uninstall --yes`, and remove `/etc/clp-addons` and `/var/lib/clp-addons` only after uninstall succeeds.
 
 ## Layout
 
