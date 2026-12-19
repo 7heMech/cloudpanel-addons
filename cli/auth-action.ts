@@ -9,10 +9,11 @@ import {
   addonConfigFile, addonStateDir, CLI_BIN, PANEL_DB, SERVICE_GROUP, SERVICE_USER, SESSION_DIR,
 } from "../lib/paths";
 import net from "node:net";
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
-import { Database } from "bun:sqlite";
+import { Database, type Statement } from "bun:sqlite";
 import { requireRoot } from "../lib/log";
+import { groupGid, passwdUid } from "../lib/unix-ids";
 import { mfaMark, passkeyFor } from "../addons/security-keys/sign-ins";
 import {
   MAX_SESSION_ID_LENGTH,
@@ -116,15 +117,10 @@ function peerCredLib(): PeerCredLib | null {
   return peerCredCache;
 }
 
-function accountId(path: string, name: string, field: number): number | null {
-  try {
-    const line = readFileSync(path, "utf-8").split("\n").find((entry) => entry.startsWith(`${name}:`));
-    const value = Number.parseInt(line?.split(":")[field] ?? "", 10);
-    return Number.isInteger(value) && value >= 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+const peerCredentialsBuf = new Int32Array(3);
+const peerLengthBuf = new Uint32Array(1);
 
 /**
  * Check the process at the other end of a gateway connection. Socket mode and
@@ -139,14 +135,15 @@ function trustedManagerPeer(socket: net.Socket): boolean {
   if (!libc) return false;
   const fd = Number((socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd);
   if (!Number.isInteger(fd) || fd < 0) return false;
-  const credentials = new Int32Array(3);
-  const length = new Uint32Array([PEER_CREDENTIAL_BYTES]);
+  peerLengthBuf[0] = PEER_CREDENTIAL_BYTES;
   try {
-    if (libc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, credentials, length) !== 0
-      || length[0]! < PEER_CREDENTIAL_BYTES) return false;
-    const [pid, uid, gid] = credentials;
-    const expectedUid = accountId("/etc/passwd", SERVICE_USER, 2);
-    const expectedGid = accountId("/etc/group", SERVICE_GROUP, 2);
+    if (libc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, peerCredentialsBuf, peerLengthBuf) !== 0
+      || peerLengthBuf[0]! < PEER_CREDENTIAL_BYTES) return false;
+    const pid = peerCredentialsBuf[0];
+    const uid = peerCredentialsBuf[1];
+    const gid = peerCredentialsBuf[2];
+    const expectedUid = passwdUid(SERVICE_USER);
+    const expectedGid = groupGid(SERVICE_GROUP);
     if (pid === undefined || uid === undefined || gid === undefined
       || expectedUid === null || expectedGid === null
       || uid !== expectedUid || gid !== expectedGid || pid <= 0) return false;
@@ -169,34 +166,89 @@ function invalidReply(): string {
 
 function decodeInput(input: Uint8Array): string | null {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(input);
+    return UTF8_FATAL.decode(input);
   } catch {
+    return null;
+  }
+}
+
+interface RoleDbHandle {
+  path: string;
+  dev: number;
+  ino: number;
+  db: Database;
+  stmt: Statement<{ role: string | null; status: number | boolean | null }, [string]>;
+}
+
+let cachedRoleDb: RoleDbHandle | null = null;
+
+function closeRoleDb(): void {
+  if (!cachedRoleDb) return;
+  const existing = cachedRoleDb;
+  cachedRoleDb = null;
+  try { existing.db.close(); } catch {}
+}
+
+function openRoleDb(dbPath: string): RoleDbHandle | null {
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(dbPath);
+  } catch {
+    if (cachedRoleDb?.path === dbPath) closeRoleDb();
+    return null;
+  }
+  if (cachedRoleDb && cachedRoleDb.path === dbPath && cachedRoleDb.dev === info.dev && cachedRoleDb.ino === info.ino) {
+    return cachedRoleDb;
+  }
+  closeRoleDb();
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
+    const stmt = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
+      "SELECT role, status FROM user WHERE user_name = ?",
+    );
+    cachedRoleDb = { path: dbPath, dev: info.dev, ino: info.ino, db, stmt };
+    return cachedRoleDb;
+  } catch {
+    if (db) try { db.close(); } catch {}
     return null;
   }
 }
 
 /** CloudPanel's user table marks an active account with status 1. */
 function lookupUserRole(dbPath: string, username: string): string | null {
+  const handle = openRoleDb(dbPath);
+  if (!handle) return null;
   try {
-    if (!existsSync(dbPath)) return null;
-    const db = new Database(dbPath, { readonly: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000;");
-      const row = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
-        "SELECT role, status FROM user WHERE user_name = ?"
-      ).get(username);
-      if (!row) return null;
-      const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
-      if (status !== 1) return null;
-      const role = typeof row.role === "string" ? row.role : null;
-      if (!role || !ROLE_RE.test(role)) return null;
-      return role;
-    } finally {
-      db.close();
-    }
+    const row = handle.stmt.get(username) as { role: string | null; status: number | boolean | null } | null;
+    if (!row) return null;
+    const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
+    if (status !== 1) return null;
+    const role = typeof row.role === "string" ? row.role : null;
+    if (!role || !ROLE_RE.test(role)) return null;
+    return role;
   } catch {
+    closeRoleDb();
     return null;
   }
+}
+
+async function authReplyForSessionId(
+  sessionId: string,
+  options: AuthActionOptions,
+): Promise<string> {
+  if (!sessionId || sessionId.length > MAX_SESSION_ID_LENGTH || !SESSION_ID_RE.test(sessionId)) return invalidReply();
+  const session = await checkSession(sessionId, options);
+  if (!session) return invalidReply();
+
+  const reply = JSON.stringify({
+    valid: true,
+    user: session.user,
+    roles: session.roles,
+    expiresAt: session.expiresAt,
+  }) + "\n";
+  return Buffer.byteLength(reply, "utf8") <= MAX_AUTH_REPLY_BYTES ? reply : invalidReply();
 }
 
 export async function runAuthAction(
@@ -204,7 +256,7 @@ export async function runAuthAction(
   options: AuthActionOptions = {},
 ): Promise<string> {
   try {
-    const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+    const bytes = typeof input === "string" ? UTF8_ENCODER.encode(input) : input;
     if (bytes.byteLength > MAX_AUTH_INPUT_BYTES) return invalidReply();
     const text = decodeInput(bytes);
     let sessionId: string | null = null;
@@ -219,17 +271,8 @@ export async function runAuthAction(
         }
       } catch {}
     }
-    if (!sessionId || !SESSION_ID_RE.test(sessionId)) return invalidReply();
-    const session = await checkSession(sessionId, options);
-    if (!session) return invalidReply();
-
-    const reply = JSON.stringify({
-      valid: true,
-      user: session.user,
-      roles: session.roles,
-      expiresAt: session.expiresAt,
-    }) + "\n";
-    return Buffer.byteLength(reply, "utf8") <= MAX_AUTH_REPLY_BYTES ? reply : invalidReply();
+    if (!sessionId) return invalidReply();
+    return await authReplyForSessionId(sessionId, options);
   } catch {
     return invalidReply();
   }
@@ -558,7 +601,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
       if (chunk.includes(10)) {
         closed = true;
         cleanup();
-        const received = Buffer.concat(chunks, total);
+        const received = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
         const lineEnd = received.indexOf(10) + 1;
         const trailing = received.subarray(lineEnd);
         const request = parseGatewayRequest(received.subarray(0, lineEnd).toString("utf8"));
@@ -680,7 +723,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
         };
 
         if (request.kind === "auth") {
-          const reply = await runAuthAction(request.sessionId + "\n", options);
+          const reply = await authReplyForSessionId(request.sessionId, options).catch(() => invalidReply());
           socket.end(reply);
           return;
         }

@@ -7,7 +7,7 @@ import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
 import { FPM_DIR, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths } from "./pool-guard";
 import GUARD_SCRIPT from "./vhost-guard.php" with { type: "text" };
 import {
-  installVarnishBackends, removeVarnishBackends, sitesWithHomeLogs, sitesWithOwnLogrotate, varnishBackendsActive, type VarnishBackendOptions,
+  installVarnishBackends, removeVarnishBackends, varnishBackendSummary, type VarnishBackendOptions,
 } from "./varnish-backend";
 import { storedVhostValues, type StoredVhostValue, type VhostValuesOptions } from "./vhost-values";
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
@@ -110,15 +110,19 @@ function ownLogrotateWarning(domains: string[]): string {
 /** Refuse panel input CloudPanel would write into a vhost unchecked, and render Varnish backends from a checked include. */
 export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options, { vhostGuard: VhostGuardState }>()({
   defaults: { blockVhostInjection: true },
-  state: async ({ options, settings }) => ({
-    vhostGuard: {
-      enabled: settings.blockVhostInjection,
-      active: (await vhostGuardStatus(options.vhostGuard)).active && varnishBackendsActive(options.varnishBackend),
-      stored: storedOrError(options.vhostValues),
-      homeLogs: settings.blockVhostInjection ? sitesWithHomeLogs(options.varnishBackend) : [],
-      ownLogrotate: settings.blockVhostInjection ? sitesWithOwnLogrotate(options.varnishBackend) : [],
-    },
-  }),
+  state: async ({ options, settings }) => {
+    const guardStatus = await vhostGuardStatus(options.vhostGuard);
+    const varnish = varnishBackendSummary(options.varnishBackend, settings.blockVhostInjection);
+    return {
+      vhostGuard: {
+        enabled: settings.blockVhostInjection,
+        active: guardStatus.active && varnish.active,
+        stored: storedOrError(options.vhostValues),
+        homeLogs: varnish.homeLogs,
+        ownLogrotate: varnish.ownLogrotate,
+      },
+    };
+  },
   switch: {
     verb: "set-vhost-guard",
     key: "blockVhostInjection",

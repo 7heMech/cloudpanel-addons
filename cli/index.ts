@@ -72,14 +72,12 @@ async function cmdAction(argv: string[]): Promise<number> {
 async function cmdLock(argv: string[], lock: boolean): Promise<void> {
   const [addon, ...extra] = argv;
   if (extra.length || (!lock && !addon)) fatal(`usage: clp-addons ${lock ? "lock [<addon>]" : "unlock <addon>"}`);
-  const [{ LOCKABLE_ADDONS, isLockable, lockedAddons }, { changeLock, lockFailure, lockFileProblem }] = await Promise.all([
-    import("../lib/root-locks"),
-    import("../lib/lock-addon"),
-  ]);
+  const { LOCKABLE_ADDONS, isLockable, lockedAddons } = await import("../lib/root-locks");
   let locked: string[];
   try {
     locked = lockedAddons();
   } catch (error) {
+    const { lockFileProblem } = await import("../lib/lock-addon");
     fatal(lockFileProblem(error));
   }
   if (!addon) {
@@ -90,7 +88,10 @@ async function cmdLock(argv: string[], lock: boolean): Promise<void> {
   requireRoot(lock ? "lock" : "unlock");
   // An entry for an addon that no longer declares anything can still be unlocked.
   if (lock && !isLockable(addon)) fatal(`${addon} has nothing to lock; lockable: ${LOCKABLE_ADDONS.join(", ")}`);
-  const { withOperationLockSync } = await import("../lib/operation-lock");
+  const [{ changeLock, lockFailure }, { withOperationLockSync }] = await Promise.all([
+    import("../lib/lock-addon"),
+    import("../lib/operation-lock"),
+  ]);
   let changed: boolean;
   try {
     changed = withOperationLockSync(`${lock ? "lock" : "unlock"} ${addon}`, () => changeLock(addon, lock));

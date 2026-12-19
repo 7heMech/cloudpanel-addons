@@ -8,8 +8,8 @@ import { mountPath } from "../lib/mount";
 import { inspectPhpGuard } from "../lib/php-guard";
 import { managerSocketProblem, unitPid } from "./provision";
 import { unitActive } from "../lib/systemd";
-import { installedInjections, panelHolds } from "./reconcile";
-import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
+import { installedInjections, panelHolds, versionReaderFrom } from "./reconcile";
+import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion, type PanelReading } from "../lib/cloudpanel-version";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 import { CLI_VERSION } from "../lib/version";
 import { log, paint, requireRoot } from "../lib/log";
@@ -49,8 +49,7 @@ function anchorStatus(statuses: TargetStatus[]): string {
   return statusValue("Needs repair", false);
 }
 
-function panelStatus(): string {
-  const reading = readPanelVersion();
+function panelStatus(reading: PanelReading): string {
   const installed = reading.version;
   const fit = rangeFit(installed);
   const range = `this release supports ${describeRange(CLOUDPANEL_RANGE)}`;
@@ -83,10 +82,11 @@ export async function cmdStatus(): Promise<void> {
   log.plain(`   • Manager unit ${statusValue(managerState, active)}`);
   log.plain(`   • Manager PID  ${statusValue(pid ?? "not available", active && pid !== null)}`);
   log.plain(`   • Socket       ${socketStatus()}`);
-  log.plain(`   • CloudPanel  ${panelStatus()}`);
+  const panelReading = readPanelVersion();
+  log.plain(`   • CloudPanel  ${panelStatus(panelReading)}`);
   // Asked once each: the summary lines and the paused list below read the same answers.
-  const templates = inspectTemplates(installedInjections());
-  const proxy = inspectNginxProxy();
+  const templates = inspectTemplates(installedInjections(), { panelVersion: versionReaderFrom(panelReading.version) });
+  const proxy = inspectNginxProxy({ panelVersion: versionReaderFrom(panelReading.version) });
   log.plain(`   • Nginx       ${nginxStatus(proxy)}`);
   for (const spec of Object.values(ADDONS).filter((item) => item.panelBlock)) {
     log.plain(`   • ${spec.panelBlock!.label.padEnd(11)} ${panelBlockStatus(spec)}`);

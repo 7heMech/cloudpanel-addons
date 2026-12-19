@@ -44,6 +44,28 @@ function profileOptions(profiles: Profile[], selected: string | null, none: stri
     .join("");
 }
 
+function cachedProfileOptions(profiles: Profile[], none: string): (selected: string | null) => string {
+  const noneHtml = `<option value="">${esc(none)}</option>`;
+  const items = profiles.map((profile) => {
+    const id = esc(profile.id);
+    const name = esc(profile.name);
+    return { id: profile.id, plain: `<option value="${id}">${name}</option>`, selected: `<option value="${id}" selected>${name}</option>` };
+  });
+  const cache = new Map<string, string>();
+  return (selected: string | null) => {
+    const key = selected ?? "";
+    const hit = cache.get(key);
+    if (hit !== undefined) return hit;
+    let html = noneHtml;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      html += item.id === key ? item.selected : item.plain;
+    }
+    cache.set(key, html);
+    return html;
+  };
+}
+
 function recordSummary(profile: Profile): string {
   const types = [...new Set(profile.records.map((record) => record.type))].join(", ");
   return profile.records.length ? `${plural(profile.records.length, "record")}<span class="hint">${esc(types)}</span>` : '<span class="hint">No records</span>';
@@ -111,39 +133,48 @@ function typeLabel(site: SiteView): string {
 }
 
 /** The status cell both tables share: a chip, then its line and the certificate's, each cut to two lines. */
-function statusCell(site: SiteView, automatic: boolean, singleConnection = false): string {
-  const status = siteStatus(site, automatic, singleConnection);
+function statusCell(site: SiteView, automatic: boolean, singleConnection = false, status = siteStatus(site, automatic, singleConnection)): string {
   return `${status.label === "—" ? '<span class="tone-muted">—</span>' : `<span class="badge tone-${status.tone}">${esc(status.label)}</span>`}${hintLine(status.hint)}${
     site.ssl ? hintLine(site.ssl.startsWith("Waiting for DNS") ? "Certificate requested; waits for DNS" : `Certificate: ${site.ssl}`) : ""}`;
 }
 
-function siteRow(site: SiteView, state: DnsState, httpProfiles: Profile[], mailProfiles: Profile[]): string {
-  const single = state.connections.length <= 1;
-  const status = siteStatus(site, state.automatic, single);
-  const httpProfile = httpProfiles.find((candidate) => candidate.id === site.httpProfileId);
-  const mailProfile = mailProfiles.find((candidate) => candidate.id === site.mailProfileId);
+function siteRow(
+  site: SiteView,
+  state: DnsState,
+  single: boolean,
+  status: ReturnType<typeof siteStatus>,
+  httpNames: ReadonlyMap<string, string>,
+  mailNames: ReadonlyMap<string, string>,
+  httpOptions: (selected: string | null) => string,
+  mailOptions: (selected: string | null) => string,
+): string {
+  const httpName = site.httpProfileId ? (httpNames.get(site.httpProfileId) ?? "") : "";
+  const mailName = site.mailProfileId ? (mailNames.get(site.mailProfileId) ?? "") : "";
   const managed = Boolean(site.httpProfileId || site.mailProfileId);
+  const runType = typeLabel(site);
   const show = [
     status.tone === "bad" || site.mailcowMissing ? "attention" : status.tone === "warn" ? "pending" : "",
-    filterWord("type", typeLabel(site)),
+    filterWord("type", runType),
     managed ? "" : "unmanaged",
     site.redirectedBy ? "redirected" : "",
   ].filter(Boolean).join(" ");
-  const sorts = ` data-sort-attention="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}" data-sort-http="${esc(httpProfile?.name ?? "")}" data-sort-mail="${esc(mailProfile?.name ?? "")}" data-sort-type="${esc(typeLabel(site))}"`;
+  const domainEsc = esc(site.domain);
+  const runTypeEsc = esc(runType);
+  const sorts = ` data-sort-attention="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}" data-sort-http="${esc(httpName)}" data-sort-mail="${esc(mailName)}" data-sort-type="${runTypeEsc}"`;
   const mailWarn = site.mailcowMissing ? '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>' : "";
   const redirected = site.redirectedBy
     ? `<a class="badge tone-warn dns-redirected" href="${mountPath("redirects")}/" title="${esc(`${site.redirectedBy.source} redirects to ${site.redirectedBy.target}`)}">Redirected in Redirects</a>`
     : "";
   // A DNS-only domain is removed from its Details, so it always has them.
   const details = managed || site.type === "domain";
-  return `<tr data-domain="${esc(site.domain)}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held ? " data-held" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell"><strong>${esc(site.domain)}</strong>${redirected}</td>
-    <td class="type-cell">${esc(typeLabel(site))}</td>
-    <td data-label="HTTP" class="dns-role-cell dns-http-cell"><select class="dns-role-select${site.httpProfileId ? "" : " dns-role-default"}" aria-label="HTTP role for ${esc(site.domain)}" onchange="dnsAssignHttp(this)">${profileOptions(httpProfiles, site.httpProfileId, HTTP_NONE)}</select></td>
-    <td data-label="Mail" class="dns-role-cell dns-mail-cell"><select class="dns-role-select${site.mailProfileId ? "" : " dns-role-default"}" aria-label="Mail role for ${esc(site.domain)}" onchange="dnsAssignMail(this)">${profileOptions(mailProfiles, site.mailProfileId, MAIL_NONE)}</select>${mailWarn}</td>
-    <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, single)}</td>
-    <td class="action-cell">${details ? `<button class="btn" type="button" onclick="dnsShowSite('${esc(site.domain)}')">Details</button>` : ""}</td>
+  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held ? " data-held" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domainEsc}"></td>
+    <td class="site-cell"><strong>${domainEsc}</strong>${redirected}</td>
+    <td class="type-cell">${runTypeEsc}</td>
+    <td data-label="HTTP" class="dns-role-cell dns-http-cell"><select class="dns-role-select${site.httpProfileId ? "" : " dns-role-default"}" aria-label="HTTP role for ${domainEsc}" onchange="dnsAssignHttp(this)">${httpOptions(site.httpProfileId)}</select></td>
+    <td data-label="Mail" class="dns-role-cell dns-mail-cell"><select class="dns-role-select${site.mailProfileId ? "" : " dns-role-default"}" aria-label="Mail role for ${domainEsc}" onchange="dnsAssignMail(this)">${mailOptions(site.mailProfileId)}</select>${mailWarn}</td>
+    <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, single, status)}</td>
+    <td class="action-cell">${details ? `<button class="btn" type="button" onclick="dnsShowSite('${domainEsc}')">Details</button>` : ""}</td>
   </tr>`;
 }
 
@@ -525,9 +556,22 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   }
 
   const single = state.connections.length <= 1;
+  const httpNames = new Map(httpProfiles.map((profile) => [profile.id, profile.name]));
+  const mailNames = new Map(mailProfiles.map((profile) => [profile.id, profile.name]));
+  const httpOptions = cachedProfileOptions(httpProfiles, HTTP_NONE);
+  const mailOptions = cachedProfileOptions(mailProfiles, MAIL_NONE);
+  const statuses = new Map<string, ReturnType<typeof siteStatus>>();
+  let sitesHasBad = false;
+  let sitesHasWarn = false;
   const httpRows = httpProfiles.map((profile) => httpProfileRow(profile)).join("");
   const mailRows = mailProfiles.map((profile) => mailProfileRow(profile, state.mailcow.linked)).join("");
-  const sites = plain.map((site) => siteRow(site, state, httpProfiles, mailProfiles)).join("");
+  const sites = plain.map((site) => {
+    const status = siteStatus(site, state.automatic, single);
+    statuses.set(site.domain, status);
+    if (status.tone === "bad") sitesHasBad = true;
+    else if (status.tone === "warn") sitesHasWarn = true;
+    return siteRow(site, state, single, status, httpNames, mailNames, httpOptions, mailOptions);
+  }).join("");
   const checked = `<div class="card-footer"><span class="hint">${esc(ago(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
   const orphanProvider = hasCloudflare && !hasPowerDns ? "Cloudflare" : hasPowerDns && !hasCloudflare ? "PowerDNS" : "your DNS provider";
   const orphans = state.orphans.length ? `<div class="card card-table"><div class="card-header"><div><h2>Records of deleted sites</h2>
@@ -613,10 +657,15 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       : "No changes yet. DNS asks first, so it writes nothing until you turn on Automatic."}</div>`}
     </div>`;
 
-  const siteTones = plain.map((site) => siteStatus(site, state.automatic, single).tone);
-  const sitesAttention: "bad" | "warn" | undefined = siteTones.includes("bad") ? "bad" : siteTones.includes("warn") || state.orphans.length ? "warn" : undefined;
-  const mailcowTones = mailcowDomains.map((site) => siteStatus(site, state.automatic, single).tone);
-  const mailcowAttention: "bad" | "warn" | undefined = mailcowTones.includes("bad") ? "bad" : mailcowTones.includes("warn") ? "warn" : undefined;
+  const sitesAttention: "bad" | "warn" | undefined = sitesHasBad ? "bad" : sitesHasWarn || state.orphans.length ? "warn" : undefined;
+  let mailcowHasBad = false;
+  let mailcowHasWarn = false;
+  for (let i = 0; i < mailcowDomains.length; i++) {
+    const tone = statuses.get(mailcowDomains[i]!.domain)?.tone;
+    if (tone === "bad") { mailcowHasBad = true; break; }
+    if (tone === "warn") mailcowHasWarn = true;
+  }
+  const mailcowAttention: "bad" | "warn" | undefined = mailcowHasBad ? "bad" : mailcowHasWarn ? "warn" : undefined;
   const mailcowTab: SectionTab = {
     id: "mailcow",
     label: "Mailcow",

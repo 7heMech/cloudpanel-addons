@@ -373,4 +373,19 @@ describe("wildcard coverage (RFC 4592)", () => {
       "create A *.example.com", "delete A www.example.com",
     ]);
   });
+
+  test("matching a plain TXT record outside the managed pool still deletes stale managed records", () => {
+    const withVerify = profile([
+      { type: "TXT", name: "{domain}", content: "google-site-verification=abc", proxied: false },
+      { type: "A", name: "{domain}", content: "{ipv4}", proxied: false },
+    ], { mailcow: false });
+    const diff = diffRecords(renderProfile(withVerify, vars("example.com")), [
+      published("TXT", "example.com", "google-site-verification=abc"),
+      published("A", "example.com", "203.0.113.10"),
+      published("A", "example.com", "198.51.100.66"),
+    ]);
+    expect(diff.ops.map((op) => `${op.action} ${op.record.type} ${op.record.content}`)).toEqual([
+      "delete A 198.51.100.66",
+    ]);
+  });
 });

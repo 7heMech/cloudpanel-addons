@@ -1,7 +1,7 @@
 import { detectAddresses, type Addresses } from "../lib/addresses";
 import { panelCustomDomain } from "../lib/panel-custom-domain";
-import { panelUserUid } from "../lib/sso-auth";
-import { masterVhostHost } from "./inject";
+import { masterVhostHost } from "../lib/panel-vhost";
+import { panelUserUid } from "../lib/unix-ids";
 
 export interface DashboardHost {
   /** CloudPanel's custom domain, served on 443 by the sites' Nginx. */

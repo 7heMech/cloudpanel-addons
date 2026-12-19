@@ -22,9 +22,10 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource,
+  describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
+import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
 import {
   isSafeVerificationTxtRecord, MAX_VERIFICATION_TXT_RECORDS, txtRecordKey,
 } from "./verification-txt";
@@ -169,6 +170,7 @@ interface ZoneState {
   ref: ZoneRef;
   records: DnsRecord[] | null;
   error: string | null;
+  recordsIndex?: { source: DnsRecord[]; index: ZoneRecordIndex<DnsRecord> };
 }
 
 export function zoneMapKey(connectionId: string, zoneId: string): string {
@@ -201,11 +203,60 @@ function reason(error: unknown): string {
 
 interface SiblingPlan {
   zoneKey: string;
+  zoneName: string;
   records: RecordWrite[];
   wildcardClaims: Claim[];
 }
 
 type Siblings = Map<string, SiblingPlan>;
+
+interface ZoneSiblingIndex {
+  index: ZoneRecordIndex<RecordWrite>;
+  ownerOf: Map<RecordWrite, string>;
+  wildcardClaims: { owner: string; claim: Claim }[];
+}
+
+interface IndexedSiblings {
+  readonly indexed: true;
+  readonly byZone: Map<string, ZoneSiblingIndex>;
+}
+
+/**
+ * Per-site invariant inputs cached strictly for the three synchronous passes of
+ * one `planAll()` call, then discarded. Nothing read here mutates during `planAll()`.
+ */
+interface SitePlanCache {
+  http: Profile | null;
+  mail: Profile | null;
+  profile: Profile | null;
+  resolved?: Resolution;
+  renderedKey?: string;
+  rendered?: Rendered;
+  httpNames?: Set<string>;
+}
+
+function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefined {
+  if (!siblings || siblings.size === 0) return undefined;
+  const byZone = new Map<string, ZoneSiblingIndex>();
+  for (const [domain, sibling] of siblings) {
+    if (sibling.records.length === 0 && sibling.wildcardClaims.length === 0) continue;
+    let entry = byZone.get(sibling.zoneKey);
+    if (!entry) {
+      entry = { index: new ZoneRecordIndex(sibling.zoneName), ownerOf: new Map(), wildcardClaims: [] };
+      byZone.set(sibling.zoneKey, entry);
+    }
+    for (let i = 0; i < sibling.records.length; i++) {
+      let record = sibling.records[i]!;
+      if (entry.ownerOf.has(record)) record = { ...record };
+      entry.ownerOf.set(record, domain);
+      entry.index.add(record);
+    }
+    for (let i = 0; i < sibling.wildcardClaims.length; i++) {
+      entry.wildcardClaims.push({ owner: domain, claim: sibling.wildcardClaims[i]! });
+    }
+  }
+  return byZone.size ? { indexed: true, byZone } : undefined;
+}
 
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
 
@@ -214,6 +265,8 @@ export class DnsRun {
   /** What this run wrote, in the order it was written. */
   readonly log: LogEntry[] = [];
   private readonly zoneRefs: ZoneRef[] = [];
+  private zoneRefsIndexedLen = -1;
+  private activeZonesByName = new Map<string, ZoneRef[]>();
   private readonly zones = new Map<string, ZoneState>();
   private readonly createdZoneInfo = new Map<string, string[]>();
   private readonly mail = new Map<string, MailState | { error: string }>();
@@ -223,6 +276,9 @@ export class DnsRun {
   private readonly diffs = new Map<string, Diff>();
   private readonly providers = new Map<string, DnsProvider>();
   private readonly connectionMeta: { id: string; label: string; provider: ProviderKind }[];
+  private readonly connectionMetaById: Map<string, { id: string; label: string; provider: ProviderKind }>;
+  private readonly httpProfilesById: Map<string, Profile>;
+  private readonly mailProfilesById: Map<string, Profile>;
   private readonly mailcow: MailcowApi | null;
   private readonly cloudflareBackoff: { until: number };
   private readonly powerdnsBackoff: { until: number };
@@ -252,6 +308,13 @@ export class DnsRun {
       ...context.policy.connections.map((connection) => ({ id: connection.id, label: connection.label, provider: "cloudflare" as const })),
       ...powerdnsConnections.map((connection) => ({ id: connection.id, label: connection.label, provider: "powerdns" as const })),
     ];
+    this.connectionMetaById = new Map(this.connectionMeta.map((meta) => [meta.id, meta]));
+    this.httpProfilesById = new Map();
+    this.mailProfilesById = new Map();
+    for (const profile of context.policy.profiles) {
+      if (profile.role === "http" && !this.httpProfilesById.has(profile.id)) this.httpProfilesById.set(profile.id, profile);
+      else if (profile.role === "mail" && !this.mailProfilesById.has(profile.id)) this.mailProfilesById.set(profile.id, profile);
+    }
     for (const connection of context.policy.connections) {
       const token = context.secrets.cloudflare[connection.id];
       if (token) this.providers.set(connection.id, new CloudflareDnsProvider(token, context.fetch, this.cloudflareBackoff));
@@ -340,18 +403,55 @@ export class DnsRun {
   }
 
   private connectionLabel(id: string): string {
-    return this.connectionMeta.find((connection) => connection.id === id)?.label ?? id;
+    return this.connectionMetaById.get(id)?.label ?? id;
   }
 
   private connectionProvider(id: string): ProviderKind {
-    return this.connectionMeta.find((connection) => connection.id === id)?.provider
+    return this.connectionMetaById.get(id)?.provider
       ?? (id.startsWith("pdns-") ? "powerdns" : "cloudflare");
+  }
+
+  private activeZoneMap(): Map<string, ZoneRef[]> {
+    if (this.zoneRefsIndexedLen === this.zoneRefs.length) return this.activeZonesByName;
+    const byName = new Map<string, ZoneRef[]>();
+    for (let i = 0; i < this.zoneRefs.length; i++) {
+      const ref = this.zoneRefs[i]!;
+      if (INACTIVE_ZONES.has(ref.zone.status)) continue;
+      let list = byName.get(ref.zone.name);
+      if (!list) {
+        list = [];
+        byName.set(ref.zone.name, list);
+      }
+      list.push(ref);
+    }
+    this.activeZonesByName = byName;
+    this.zoneRefsIndexedLen = this.zoneRefs.length;
+    return byName;
+  }
+
+  private publishedIndexFor(state: ZoneState): ZoneRecordIndex<DnsRecord> {
+    const records = state.records!;
+    if (state.recordsIndex && state.recordsIndex.source === records) return state.recordsIndex.index;
+    const index = new ZoneRecordIndex(state.ref.zone.name, records);
+    state.recordsIndex = { source: records, index };
+    return index;
   }
 
   /** The longest zone, across every connection, that the domain is in or under. */
   private resolve(domain: string): Resolution {
-    const matches = this.zoneRefs.filter(({ zone }) => !INACTIVE_ZONES.has(zone.status) && (domain === zone.name || domain.endsWith(`.${zone.name}`)));
-    if (!matches.length) {
+    const byName = this.activeZoneMap();
+    let candidates: ZoneRef[] | undefined;
+    for (let cur = domain;;) {
+      const hit = byName.get(cur);
+      if (hit) {
+        candidates = hit;
+        break;
+      }
+      const dot = cur.indexOf(".");
+      if (dot < 0) break;
+      cur = cur.slice(dot + 1);
+    }
+    if (!candidates || !candidates.length) {
       const failed = this.connections.filter((connection) => !connection.active);
       if (!this.connections.length) return { kind: "unreachable", reason: "Add a DNS connection first" };
       // A zone only a failed connection reaches would look missing, and be created again elsewhere.
@@ -373,8 +473,6 @@ export class DnsRun {
         accounts: unique.size,
       };
     }
-    const longest = Math.max(...matches.map(({ zone }) => zone.name.length));
-    const candidates = matches.filter(({ zone }) => zone.name.length === longest);
     const name = candidates[0]!.zone.name;
     const choice = this.context.policy.zoneChoices[name];
     const chosen = choice && candidates.find((ref) => ref.connectionId === choice.connectionId && ref.zone.id === choice.zoneId);
@@ -407,12 +505,8 @@ export class DnsRun {
   private roleProfiles(domain: string): { http: Profile | null; mail: Profile | null } {
     if (domain === this.panelHost) return { http: panelProfile(this.context.panelProxied === true), mail: null };
     const assigned = this.context.policy.assignments[domain];
-    const http = assigned?.http
-      ? this.context.policy.profiles.find((profile) => profile.role === "http" && profile.id === assigned.http) ?? null
-      : null;
-    const mail = assigned?.mail
-      ? this.context.policy.profiles.find((profile) => profile.role === "mail" && profile.id === assigned.mail) ?? null
-      : null;
+    const http = assigned?.http ? (this.httpProfilesById.get(assigned.http) ?? null) : null;
+    const mail = assigned?.mail ? (this.mailProfilesById.get(assigned.mail) ?? null) : null;
     return { http, mail };
   }
 
@@ -563,12 +657,33 @@ export class DnsRun {
   }
 
   /**
-   * Collects sibling records and wildcard claims for `zoneKey` from `siblings`,
-   * excluding `exclude`, so a subdomain planned beside sibling entries sees
-   * planned wildcards and any sibling record that would block a wildcard.
+   * Collects sibling layer and wildcard claims for `zoneKey` excluding
+   * `exclude`, so a subdomain planned beside sibling entries sees planned
+   * wildcards and any sibling record that would block a wildcard.
    */
-  private siblingContext(siblings: Siblings | undefined, zoneKey: string, exclude: string): { zoneRecords: RecordWrite[]; zoneClaims: Claim[] } | undefined {
+  private siblingContext(
+    siblings: Siblings | IndexedSiblings | undefined,
+    zoneKey: string,
+    exclude: string,
+  ): { siblingLayer?: RecordLayer<RecordWrite>; zoneRecords?: RecordWrite[]; zoneClaims?: Claim[] } | undefined {
     if (!siblings) return undefined;
+    if ("indexed" in siblings) {
+      const entry = siblings.byZone.get(zoneKey);
+      if (!entry) return undefined;
+      const zoneClaims: Claim[] = [];
+      for (let i = 0; i < entry.wildcardClaims.length; i++) {
+        const item = entry.wildcardClaims[i]!;
+        if (item.owner !== exclude) zoneClaims.push(item.claim);
+      }
+      return {
+        siblingLayer: {
+          kind: "index",
+          index: entry.index,
+          exclude: (record) => entry.ownerOf.get(record) === exclude,
+        },
+        zoneClaims,
+      };
+    }
     const zoneRecords: RecordWrite[] = [];
     const zoneClaims: Claim[] = [];
     for (const [domain, sibling] of siblings) {
@@ -604,13 +719,24 @@ export class DnsRun {
       records.push({ type: "TXT", name: dkim, content: "", proxied: false, ttl: 1, priority: null });
     }
     const wildcardClaims = rendered.claims.filter((claim) => claim.name.startsWith("*.") && !waitsAt(claim.name));
-    out.set(site.domain, { zoneKey, records, wildcardClaims });
+    out.set(site.domain, { zoneKey, zoneName: rendered.zone, records, wildcardClaims });
   }
 
   /** The plan for one site or DNS-only domain, from what has been read. */
-  planSite(site: PanelSite, siblings?: Siblings, out?: Siblings, allWanted = false): SitePlan {
-    const { http, mail } = this.roleProfiles(site.domain);
-    const profile = composeProfiles(http, mail);
+  planSite(
+    site: PanelSite,
+    siblings?: Siblings | IndexedSiblings,
+    out?: Siblings,
+    allWanted = false,
+    planCache?: Map<string, SitePlanCache>,
+  ): SitePlan {
+    let cached = planCache?.get(site.domain);
+    if (!cached) {
+      const { http, mail } = this.roleProfiles(site.domain);
+      cached = { http, mail, profile: composeProfiles(http, mail) };
+      planCache?.set(site.domain, cached);
+    }
+    const { http, mail, profile } = cached;
     const plan: SitePlan = {
       domain: site.domain, httpProfileId: http?.id ?? null, mailProfileId: mail?.id ?? null,
       mode: this.context.policy.automatic || (site.panel && this.context.panelOnly) ? "enforce" : "report",
@@ -622,7 +748,7 @@ export class DnsRun {
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
 
-    const resolved = this.resolve(site.domain);
+    const resolved = cached.resolved ?? (cached.resolved = this.resolve(site.domain));
     if (resolved.kind === "unreachable") {
       plan.problems.push(resolved.reason);
       return plan;
@@ -645,8 +771,14 @@ export class DnsRun {
     }
     plan.problems.push(...this.failures.get(site.domain) ?? []);
     if (profile?.mailcow) this.mailChanges(site.domain, profile, plan);
-    const render = (zoneName: string, provider: DnsProvider): Rendered =>
-      normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile)), provider);
+    const render = (zoneName: string, provider: DnsProvider): Rendered => {
+      const renderKey = `${zoneName}:${provider.kind}`;
+      if (cached.rendered && cached.renderedKey === renderKey) return cached.rendered;
+      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile)), provider);
+      cached.renderedKey = renderKey;
+      cached.rendered = rendered;
+      return rendered;
+    };
 
     if (resolved.kind === "missing") {
       const { createIn } = resolved;
@@ -689,7 +821,8 @@ export class DnsRun {
     const zoneKey = `zone:${key}`;
     const rendered = render(resolved.ref.zone.name, provider);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
-    const diff = diffRecords(rendered, state.records, { allowWildcard: true, ...ctx });
+    const publishedIndex = this.publishedIndexFor(state);
+    const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
     this.diffs.set(site.domain, diff);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
@@ -704,18 +837,33 @@ export class DnsRun {
     this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     if (site.panel) return plan;
     // Only the HTTP role's address rows make a name ready for a certificate; the zone as a whole shows they are in place.
-    const httpNames = new Set(http
-      ? renderProfile(http, this.vars(site.domain, resolved.ref.zone.name, http)).claims
-        .filter((claim) => ["A", "AAAA", "CNAME"].includes(claim.type)).map((claim) => claim.name)
-      : []);
-    const addresses = diff.wanted.filter((record) => ["A", "AAAA", "CNAME"].includes(record.type) && httpNames.has(record.name));
+    let httpNames = cached.httpNames;
+    if (!httpNames) {
+      const httpClaims = http
+        ? (mail === null ? rendered.claims : renderProfile(http, this.vars(site.domain, resolved.ref.zone.name, http)).claims)
+        : [];
+      httpNames = new Set<string>();
+      for (let i = 0; i < httpClaims.length; i++) {
+        const claim = httpClaims[i]!;
+        if (claim.type === "A" || claim.type === "AAAA" || claim.type === "CNAME") httpNames.add(claim.name);
+      }
+      cached.httpNames = httpNames;
+    }
+    const addresses = diff.wanted.filter((record) => (record.type === "A" || record.type === "AAAA" || record.type === "CNAME") && httpNames.has(record.name));
     const www = `www.${site.domain}`;
-    const effective = [...state.records, ...diff.wanted, ...(ctx?.zoneRecords ?? [])];
+    const ownWildcard = `*.${site.domain}`;
     const wildcardHeld = Boolean(plan.held)
-      && diff.ops.some((op) => op.record.name === `*.${site.domain}` && !pointsOwnName(site.domain, op, state.records!));
-    const wwwByOwnWildcard = !wildcardHeld
-      && addresses.some((record) => record.name === `*.${site.domain}`)
-      && wildcardSource(www, resolved.ref.zone.name, effective)?.wildcard === `*.${site.domain}`;
+      && diff.ops.some((op) => op.record.name === ownWildcard && !pointsOwnName(site.domain, op, state.records!));
+    let wwwByOwnWildcard = false;
+    if (!wildcardHeld && addresses.some((record) => record.name === ownWildcard)) {
+      const layers: RecordLayer<RecordWrite>[] = [
+        { kind: "index", index: publishedIndex as unknown as ZoneRecordIndex<RecordWrite> },
+        { kind: "list", records: diff.wanted },
+      ];
+      if (ctx?.siblingLayer) layers.push(ctx.siblingLayer);
+      else if (ctx?.zoneRecords?.length) layers.push({ kind: "list", records: ctx.zoneRecords });
+      wwwByOwnWildcard = wildcardSourceLayered(www, resolved.ref.zone.name, layers)?.wildcard === ownWildcard;
+    }
     plan.certificateNames = [
       ...(addresses.some((record) => record.name === site.domain) || (httpNames.has(site.domain) && diff.covered[site.domain]) ? [site.domain] : []),
       ...(addresses.some((record) => record.name === www) || (httpNames.has(www) && diff.covered[www]) || wwwByOwnWildcard ? [www] : []),
@@ -751,20 +899,60 @@ export class DnsRun {
 
   private markClashes(plans: SitePlan[]): void {
     const byZone = new Map<string, SitePlan[]>();
-    for (const plan of plans) {
+    for (let i = 0; i < plans.length; i++) {
+      const plan = plans[i]!;
       if (plan.zone && this.diffs.has(plan.domain)) {
         const key = zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id);
-        byZone.set(key, [...byZone.get(key) ?? [], plan]);
+        let group = byZone.get(key);
+        if (!group) {
+          group = [];
+          byZone.set(key, group);
+        }
+        group.push(plan);
       }
     }
     for (const group of byZone.values()) {
+      if (group.length < 2) continue;
+      // Only pairs sharing at least one wanted record name can clash.
+      const byName = new Map<string, number[]>();
       for (let i = 0; i < group.length; i++) {
-        for (let j = i + 1; j < group.length; j++) {
-          const clash = this.clash(group[i]!.domain, group[j]!.domain);
-          if (!clash) continue;
-          group[i]!.problems.push(`${group[j]!.domain} also manages ${clash} with different records`);
-          group[j]!.problems.push(`${group[i]!.domain} also manages ${clash} with different records`);
+        const wanted = this.diffs.get(group[i]!.domain)!.wanted;
+        for (let k = 0; k < wanted.length; k++) {
+          const name = wanted[k]!.name;
+          let indices = byName.get(name);
+          if (!indices) {
+            indices = [i];
+            byName.set(name, indices);
+          } else if (indices[indices.length - 1] !== i) {
+            indices.push(i);
+          }
         }
+      }
+      const pairKeys = new Set<number>();
+      const pairs: [number, number][] = [];
+      const stride = group.length;
+      for (const indices of byName.values()) {
+        if (indices.length < 2) continue;
+        for (let a = 0; a < indices.length; a++) {
+          const i = indices[a]!;
+          for (let b = a + 1; b < indices.length; b++) {
+            const j = indices[b]!;
+            const key = i * stride + j;
+            if (!pairKeys.has(key)) {
+              pairKeys.add(key);
+              pairs.push([i, j]);
+            }
+          }
+        }
+      }
+      if (!pairs.length) continue;
+      pairs.sort((left, right) => (left[0] - right[0]) || (left[1] - right[1]));
+      for (let p = 0; p < pairs.length; p++) {
+        const [i, j] = pairs[p]!;
+        const clash = this.clash(group[i]!.domain, group[j]!.domain);
+        if (!clash) continue;
+        group[i]!.problems.push(`${group[j]!.domain} also manages ${clash} with different records`);
+        group[j]!.problems.push(`${group[i]!.domain} also manages ${clash} with different records`);
       }
     }
   }
@@ -787,6 +975,7 @@ export class DnsRun {
     const panelZoneKey = zoneMapKey(panelRef.connectionId, panelRef.zone.id);
     const panelSiblings: Siblings = new Map([[name, {
       zoneKey: `zone:${panelZoneKey}`,
+      zoneName: panelRef.zone.name,
       records: panelDiff.wanted,
       wildcardClaims: [],
     }]]);
@@ -831,23 +1020,24 @@ export class DnsRun {
       return plans;
     }
     const allowed = scope ? new Set(scope) : null;
+    const planCache = new Map<string, SitePlanCache>();
     const pass0Out: Siblings = new Map();
-    const pass0 = this.entries.map((site) => this.planSite(site, undefined, pass0Out, false));
+    const pass0 = this.entries.map((site) => this.planSite(site, undefined, pass0Out, false, planCache));
     this.markClashes(pass0);
     const eligible = new Set(pass0
       .filter((plan) => !plan.problems.length && (!allowed || allowed.has(plan.domain)))
       .map((plan) => plan.domain));
-    const pass1Siblings: Siblings = new Map([...pass0Out].filter(([domain]) => eligible.has(domain)));
+    const pass1Siblings = indexSiblings(new Map([...pass0Out].filter(([domain]) => eligible.has(domain))));
 
     const pass1Out: Siblings = new Map();
-    const pass1 = this.entries.map((site) => this.planSite(site, pass1Siblings, pass1Out, true));
+    const pass1 = this.entries.map((site) => this.planSite(site, pass1Siblings, pass1Out, true, planCache));
     this.markClashes(pass1);
     const pass2Eligible = new Set(pass1
       .filter((plan) => eligible.has(plan.domain) && !plan.problems.length)
       .map((plan) => plan.domain));
-    const pass2Siblings: Siblings = new Map([...pass1Out].filter(([domain]) => pass2Eligible.has(domain)));
+    const pass2Siblings = indexSiblings(new Map([...pass1Out].filter(([domain]) => pass2Eligible.has(domain))));
 
-    const plans = this.entries.map((site) => this.planSite(site, pass2Siblings));
+    const plans = this.entries.map((site) => this.planSite(site, pass2Siblings, undefined, false, planCache));
     this.markClashes(plans);
     return plans;
   }

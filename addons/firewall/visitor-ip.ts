@@ -48,28 +48,50 @@ export interface VisitorIpOptions {
 
 export const UNTRUSTED_LOOPBACK = "#clp-addons:hop ";
 
-/** Each edit: what follows `lead` as the file ships, and with the setting on. */
-const EDITS: Record<"nginxConf" | "fastcgiParams", { lead: RegExp; off: string; on: string }[]> = {
-  nginxConf: [
-    { lead: /^([ \t]*log_format[ \t]+main[ \t]+')/, off: "$remote_addr", on: VISITOR_IP },
-    { lead: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')/, off: "$http_cf_connecting_ip", on: VISITOR_IP },
-    { lead: /^([ \t]*)/, off: "set_real_ip_from 127.0.0.1;", on: `${UNTRUSTED_LOOPBACK}set_real_ip_from 127.0.0.1;` },
-  ],
-  fastcgiParams: [{ lead: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)/, off: "$remote_addr", on: VISITOR_IP }],
-};
-
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-type Edit = (typeof EDITS)[keyof typeof EDITS][number];
+interface CompiledEdit {
+  off: string;
+  on: string;
+  offTest: RegExp;
+  onTest: RegExp;
+  offReplace: RegExp;
+  onReplace: RegExp;
+}
 
-const line = (edit: Edit, text: string, flags = "m") => new RegExp(`${edit.lead.source}${literal(text)}(?=[ \\t;']|$)`, flags);
+function compileEdit(edit: { lead: RegExp; off: string; on: string }): CompiledEdit {
+  const make = (text: string, flags: string) => new RegExp(`${edit.lead.source}${literal(text)}(?=[ \\t;']|$)`, flags);
+  return {
+    off: edit.off,
+    on: edit.on,
+    offTest: make(edit.off, "m"),
+    onTest: make(edit.on, "m"),
+    offReplace: make(edit.off, "gm"),
+    onReplace: make(edit.on, "gm"),
+  };
+}
+
+/** Each edit: what follows `lead` as the file ships, and with the setting on. */
+const EDITS: Record<"nginxConf" | "fastcgiParams", CompiledEdit[]> = {
+  nginxConf: [
+    compileEdit({ lead: /^([ \t]*log_format[ \t]+main[ \t]+')/, off: "$remote_addr", on: VISITOR_IP }),
+    compileEdit({ lead: /^([ \t]*log_format[ \t]+cloudflare[ \t]+')/, off: "$http_cf_connecting_ip", on: VISITOR_IP }),
+    compileEdit({ lead: /^([ \t]*)/, off: "set_real_ip_from 127.0.0.1;", on: `${UNTRUSTED_LOOPBACK}set_real_ip_from 127.0.0.1;` }),
+  ],
+  fastcgiParams: [compileEdit({ lead: /^([ \t]*fastcgi_param[ \t]+REMOTE_ADDR[ \t]+)/, off: "$remote_addr", on: VISITOR_IP })],
+};
 
 /** Every matching line, so a directive the file repeats is never left half edited. */
 function swap(content: string, file: keyof typeof EDITS, on: boolean): string {
-  return EDITS[file].reduce((text, edit) => {
-    const [from, to] = on ? [edit.off, edit.on] : [edit.on, edit.off];
-    return text.replace(line(edit, from, "gm"), (_match, start: string) => `${start}${to}`);
-  }, content);
+  let text = content;
+  const edits = EDITS[file];
+  for (let i = 0; i < edits.length; i++) {
+    const edit = edits[i]!;
+    const re = on ? edit.offReplace : edit.onReplace;
+    const to = on ? edit.on : edit.off;
+    text = text.replace(re, (_match, start: string) => `${start}${to}`);
+  }
+  return text;
 }
 
 function mapsContent(paths: Paths): string {
@@ -98,8 +120,8 @@ export function visitorIpStatus(options: VisitorIpOptions = {}): VisitorIpStatus
     for (const file of ["nginxConf", "fastcgiParams"] as const) {
       const { content } = trustedVhost(paths[file], paths.rootUid);
       for (const edit of EDITS[file]) {
-        if (line(edit, edit.off).test(content)) applied = false;
-        else if (!line(edit, edit.on).test(content)) unknown.push(`${paths[file]} has no line with ${edit.off}`);
+        if (edit.offTest.test(content)) applied = false;
+        else if (!edit.onTest.test(content)) unknown.push(`${paths[file]} has no line with ${edit.off}`);
       }
     }
     return { applied: applied && unknown.length === 0, problem: unknown.join("; ") };

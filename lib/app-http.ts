@@ -11,6 +11,7 @@ import { normalizeMappedIpv4 } from "./ip-address";
 
 const CSRF_COOKIE = "clp_addons_csrf";
 const CSRF_HEADER = "x-clp-addons-csrf";
+const UTF8_DECODER = new TextDecoder();
 
 export function newCsrfToken(): string {
   return randomBytes(32).toString("base64url");
@@ -54,17 +55,22 @@ function buildHeaders(contentType: string | null, policy: ResponsePolicy): Heade
   const headers = new Headers();
   if (contentType !== null) headers.set("Content-Type", contentType);
   headers.set("Cache-Control", "no-store");
-  for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
-  // Through `new Headers(...)`, because spreading yields `{}` for a Headers
-  // instance and index keys for an array of pairs. Set-Cookie is the one header
-  // a caller may legitimately send more than once, and iterating a Headers
-  // instance joins its cookies into a single value that `set` would then store
-  // as one.
-  const extra = new Headers(policy.headers);
-  for (const [name, value] of extra) {
-    if (name.toLowerCase() !== "set-cookie") headers.set(name, value);
+  for (let i = 0; i < SECURITY_HEADER_ENTRIES.length; i++) {
+    const entry = SECURITY_HEADER_ENTRIES[i]!;
+    headers.set(entry[0], entry[1]);
   }
-  for (const cookie of extra.getSetCookie()) headers.append("Set-Cookie", cookie);
+  if (policy.headers !== undefined) {
+    // Through `new Headers(...)`, because spreading yields `{}` for a Headers
+    // instance and index keys for an array of pairs. Set-Cookie is the one header
+    // a caller may legitimately send more than once, and iterating a Headers
+    // instance joins its cookies into a single value that `set` would then store
+    // as one.
+    const extra = new Headers(policy.headers);
+    for (const [name, value] of extra) {
+      if (name.toLowerCase() !== "set-cookie") headers.set(name, value);
+    }
+    for (const cookie of extra.getSetCookie()) headers.append("Set-Cookie", cookie);
+  }
   if (policy.csrf !== undefined) {
     headers.append("Set-Cookie", csrfCookieHeader(policy.csrf));
   }
@@ -100,7 +106,7 @@ export class BodyError extends Error {
 export const MAX_BODY_BYTES = 64 * 1024;
 
 export async function readBoundedText(req: Request | Response, maxBytes = MAX_BODY_BYTES): Promise<string> {
-  return new TextDecoder().decode(await readBoundedBytes(req, maxBytes));
+  return UTF8_DECODER.decode(await readBoundedBytes(req, maxBytes));
 }
 
 /**
@@ -309,6 +315,8 @@ export const SECURITY_HEADERS: Record<string, string> = {
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
 };
+
+const SECURITY_HEADER_ENTRIES = Object.entries(SECURITY_HEADERS);
 
 export function errorBlock(error: unknown): string {
   return `<div class="alert" role="alert">${esc(errorMessage(error))}</div>`;

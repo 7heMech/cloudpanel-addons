@@ -37,6 +37,12 @@ import {
   recordBaseline, removeBaseline, sha256, writeBaselineVersion,
 } from "../lib/baseline";
 import { packageBusy, panelVersion } from "../lib/cloudpanel-version";
+import {
+  findMasterVhost, listen8443Blocks, masterVhostHost, masterVhostPath, resolveMasterVhost, stripNginxProxy,
+  type NginxVhostPaths,
+} from "../lib/panel-vhost";
+
+export { findMasterVhost, masterVhostHost };
 
 /** The addon supplies markup only; markers are added here so two addons cannot pick the same ones. */
 export interface Injection {
@@ -117,10 +123,14 @@ function blockOf(content: string, addon: string, slug: string): string | null {
   return to === -1 ? null : content.slice(from, to + e.length);
 }
 
-function wrap(inj: Injection): string {
+function expectedBlock(inj: Injection): string {
   const s = startMarker(inj.addon, inj.target.slug);
   const e = endMarker(inj.addon, inj.target.slug);
-  return `\n        ${s}${inj.target.snippet(inj.url)}\n        ${e}`;
+  return `${s}${inj.target.snippet(inj.url)}\n        ${e}`;
+}
+
+function wrap(inj: Injection): string {
+  return `\n        ${expectedBlock(inj)}`;
 }
 
 /** The path under the templates directory, so an operator can tell which file a snapshot belongs to. */
@@ -233,7 +243,7 @@ export function inspectTemplates(injections: Injection[], paths?: InjectOptions)
         const present = blockOf(found.onDisk, inj.addon, inj.target.slug);
         if (!anchor || !found.upstream.includes(anchor)) statuses.push({ ...id, state: "anchor-not-found-in-markup" });
         else if (present === null) statuses.push({ ...id, state: "missing-anchor" });
-        else if (present !== blockOf(wrap(inj), inj.addon, inj.target.slug)) statuses.push({ ...id, state: "stale-content" });
+        else if (present !== expectedBlock(inj)) statuses.push({ ...id, state: "stale-content" });
         else statuses.push({ ...id, state: "ok" });
       }
     }
@@ -412,11 +422,7 @@ ${PROXY_DIRECTIVES}
     }
     # clp-addons:proxy:end`;
 
-const NGINX_PROXY_BLOCK_RE = /\r?\n?[ \t]*# clp-addons:proxy:start[\s\S]*?[ \t]*# clp-addons:proxy:end\r?\n?/g;
-
-interface NginxPaths {
-  vhostPath?: string;
-  sitesDir?: string;
+interface NginxPaths extends NginxVhostPaths {
   stateDir?: string;
 }
 
@@ -425,10 +431,6 @@ interface NginxBaselineOptions {
   panelVersion?: PanelVersionSource;
   accept?: boolean;
   panelBusy?: () => boolean;
-}
-
-function cloudpanelMasterVhost(): string {
-  return `${nginxLayout().sitesDir}/cloudpanel.conf`;
 }
 
 type NginxProxyState =
@@ -463,77 +465,6 @@ function nginxPaths(options: NginxPaths): Required<NginxPaths> {
   };
 }
 
-function readNginxFile(path: string): string | null {
-  try {
-    return readFileSync(path, "utf-8");
-  } catch {
-    return null;
-  }
-}
-
-type MasterVhostResolution =
-  | { path: string; content: string }
-  | { state: "missing" | "ambiguous"; path?: string; detail: string };
-
-function masterVhostPath(options: NginxPaths): { path: string } | { detail: string; path?: string } {
-  const explicit = options.vhostPath || process.env.CLP_ADDONS_NGINX_VHOST;
-  if (explicit) {
-    if (!explicit.startsWith("/")) {
-      return { path: explicit, detail: "CloudPanel master vhost path must be absolute" };
-    }
-    return { path: explicit };
-  }
-
-  if (options.sitesDir === undefined) return { path: cloudpanelMasterVhost() };
-  const sitesDir = options.sitesDir;
-  if (!sitesDir.startsWith("/")) {
-    return { path: `${sitesDir}/cloudpanel.conf`, detail: "CloudPanel Nginx sites directory must be absolute" };
-  }
-  const normalizedDir = sitesDir.replace(/\/+$/, "");
-  return { path: normalizedDir ? `${normalizedDir}/cloudpanel.conf` : "/cloudpanel.conf" };
-}
-
-function listen8443Blocks(content: string): ServerBlock[] {
-  return serverBlocks(stripNginxProxy(content))
-    .filter((block) => /\blisten\s+[^;]*\b8443\b/.test(block.maskedBody));
-}
-
-function resolveMasterVhost(options: NginxPaths = {}): MasterVhostResolution {
-  const candidate = masterVhostPath(options);
-  if ("detail" in candidate) {
-    return { state: "missing", ...candidate };
-  }
-  if (!existsSync(candidate.path)) {
-    return {
-      state: "missing",
-      path: candidate.path,
-      detail: `CloudPanel master vhost does not exist: ${candidate.path}`,
-    };
-  }
-
-  const content = readNginxFile(candidate.path);
-  if (content === null) {
-    return {
-      state: "missing",
-      path: candidate.path,
-      detail: `CloudPanel master vhost could not be read: ${candidate.path}`,
-    };
-  }
-
-  const blocks = listen8443Blocks(content);
-  if (blocks.length !== 1) {
-    const reason = blocks.length === 0
-      ? "no server block listening on port 8443"
-      : `${blocks.length} server blocks listening on port 8443`;
-    return {
-      state: "ambiguous",
-      path: candidate.path,
-      detail: `CloudPanel master vhost is ambiguous: ${candidate.path} contains ${reason}`,
-    };
-  }
-  return { path: candidate.path, content };
-}
-
 /**
  * The vhost path the watcher follows. Unlike findMasterVhost this does not
  * require the file to be readable or unambiguous: a `.path` unit has to name
@@ -543,70 +474,9 @@ export function panelVhostWatchPath(options: NginxPaths = {}): string | null {
   return masterVhostPath(nginxPaths(options)).path ?? null;
 }
 
-export function findMasterVhost(options: NginxPaths = {}): string | null {
-  const resolved = resolveMasterVhost(options);
-  return "content" in resolved ? resolved.path : null;
-}
-
-export function masterVhostHost(options: NginxPaths = {}): string | null {
-  const resolved = resolveMasterVhost(options);
-  if (!("content" in resolved)) return null;
-  const block = listen8443Blocks(resolved.content)[0];
-  const match = block?.maskedBody.match(/\bserver_name\s+([^;]+);/);
-  if (!match) return null;
-  return match[1]!.split(/\s+/).find((name) => name !== "_" && name !== "localhost") ?? null;
-}
-
-function stripNginxProxy(content: string): string {
-  return content.replace(NGINX_PROXY_BLOCK_RE, "");
-}
-
 /** The vhost as CloudPanel wrote it, without the proxy, System Tweaks' phpMyAdmin rules or Firewall's Panel gate. */
 function panelUpstream(content: string): string {
   return withoutPanelGate(withoutPhpMyAdminRules(stripNginxProxy(content)));
-}
-
-/**
- * `#` comments and `'`/`"` strings can hide braces and even the word "server",
- * as in a commented-out `# server { listen 8443; }`. Every scanner reads the
- * text with each character inside one blanked to a space. Newlines are kept,
- * so offsets found in the masked copy slice the original. Neither construct
- * survives end of line, matching Nginx.
- */
-const NGINX_NOISE_RE = /#[^\n]*|"(?:\\.|[^"\\\n])*(?:"|\\)?|'(?:\\.|[^'\\\n])*(?:'|\\)?/g;
-
-function maskNginxNoise(content: string): string {
-  return content.replace(NGINX_NOISE_RE, (noise) => " ".repeat(noise.length));
-}
-
-function matchingBrace(masked: string, open: number): number | null {
-  let depth = 0;
-  for (let i = open; i < masked.length; i++) {
-    if (masked[i] === "{") depth++;
-    else if (masked[i] === "}" && --depth === 0) return i;
-  }
-  return null;
-}
-
-interface ServerBlock {
-  /** Offset of the block's closing `}`, which is where the proxy block is spliced in. */
-  end: number;
-  /** The block with comments/strings blanked, for matching directives inside it. */
-  maskedBody: string;
-}
-
-function serverBlocks(content: string): ServerBlock[] {
-  const masked = maskNginxNoise(content);
-  const blocks: ServerBlock[] = [];
-  const re = /\bserver\s*\{/g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(masked))) {
-    const end = matchingBrace(masked, re.lastIndex - 1);
-    if (end === null) continue;
-    blocks.push({ end, maskedBody: masked.slice(match.index, end + 1) });
-    re.lastIndex = end + 1;
-  }
-  return blocks;
 }
 
 function renderNginxProxy(content: string, enabled: boolean): { content?: string; state?: "ambiguous" | "conflict"; detail?: string } {
