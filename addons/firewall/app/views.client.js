@@ -15,6 +15,37 @@ async function readState() {
   }
 }
 
+function fwPost(path, body) {
+  return call(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body === undefined ? {} : body),
+  });
+}
+
+function fwEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function notifyState(state, done) {
+  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+}
+
+async function busyPost(path, body) {
+  clearNotice();
+  busy(true);
+  try {
+    return { reply: await fwPost(path, body), error: '' };
+  } catch (error) {
+    return { reply: null, error: error.message };
+  } finally {
+    busy(false);
+  }
+}
+
 // Monotonic sequence so an older readState() reply can never paint over a newer one.
 let repaintSeq = 0;
 
@@ -30,11 +61,7 @@ async function change(path, body, failedAs) {
   let state;
   let reply = null;
   try {
-    reply = await call(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    reply = await fwPost(path, body);
   } catch (error) {
     failure = error.message;
   }
@@ -110,7 +137,7 @@ async function setDomains(domains, enabled) {
   const done = plural(domains.length, 'site') + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
   // The change landed; what is on screen is what could not be refreshed, and
   // saying only that it worked would hide rows that are no longer true.
-  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+  notifyState(state, done);
 }
 
 async function setSelectedSites(enabled) {
@@ -140,24 +167,22 @@ async function setOne(input) {
   if (row) await setDomains([row.dataset.domain], input.checked);
 }
 
-async function setAutomatic(input) {
+async function toggleFlag(input, path, failedAs, onText, offText) {
   const enabled = input.checked;
-  const state = await change('/api/policy', { enabled: enabled }, 'Could not update the automatic policy: ');
-  if (!state) return;
-  const done = enabled
-    ? 'New sites will allow Cloudflare only. Existing sites are unchanged.'
-    : 'New sites are left alone. Existing sites are unchanged.';
-  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+  const state = await change(path, { enabled: enabled }, failedAs);
+  if (state) notifyState(state, enabled ? onText : offText);
 }
 
-async function setVisitorIp(input) {
-  const enabled = input.checked;
-  const state = await change('/api/visitor-ip', { enabled: enabled }, 'Could not update Cloudflare visitor IPs: ');
-  if (!state) return;
-  const done = enabled
-    ? 'Behind Cloudflare, sites now see the visitor\'s IP.'
-    : 'Cloudflare visitor IPs switched off.';
-  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+function setAutomatic(input) {
+  return toggleFlag(input, '/api/policy', 'Could not update the automatic policy: ',
+    'New sites will allow Cloudflare only. Existing sites are unchanged.',
+    'New sites are left alone. Existing sites are unchanged.');
+}
+
+function setVisitorIp(input) {
+  return toggleFlag(input, '/api/visitor-ip', 'Could not update Cloudflare visitor IPs: ',
+    'Behind Cloudflare, sites now see the visitor\'s IP.',
+    'Cloudflare visitor IPs switched off.');
 }
 
 function fwCloudflareData() {
@@ -173,96 +198,49 @@ function fwEditCloudflare(id) {
   if (filled) filled.dialog.showModal();
 }
 
-async function fwCloudflareCall(path, body) {
-  const response = await fetch(path, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', 'x-clp-addons-csrf': decodeURIComponent(csrf()) },
-    body: JSON.stringify(body),
-  });
-  const reply = await response.json().catch(function () { return {}; });
-  if (!response.ok || reply.ok === false) throw new Error(reply.error || ('HTTP ' + response.status));
-  return reply;
-}
-
 async function fwSaveCloudflare(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const dialog = CLP_ROOT.getElementById('fw-cf-connection-dialog');
   const err = dialog && dialog.querySelector('[data-error]');
   if (err) { err.hidden = true; err.textContent = ''; }
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await fwCloudflareCall('/addons/api/cloudflare', {
-      id: form.elements.namedItem('id').value || null,
-      label: form.elements.namedItem('label').value,
-      token: form.elements.namedItem('token').value,
-    });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
-    if (dialog && dialog.open && err) {
-      err.textContent = failure;
-      err.hidden = false;
-      return;
-    }
-    notify('Could not save Cloudflare connection: ' + failure, 'error');
+  const sent = await busyPost('/addons/api/cloudflare', {
+    id: form.elements.namedItem('id').value || null,
+    label: form.elements.namedItem('label').value,
+    token: form.elements.namedItem('token').value,
+  });
+  if (sent.error) {
+    if (dialog && dialog.open && err) { err.textContent = sent.error; err.hidden = false; return; }
+    notify('Could not save Cloudflare connection: ' + sent.error, 'error');
     return;
   }
   if (dialog && dialog.open) dialog.close();
   forgetPanelGate();
-  const state = await repaint();
-  replyNotice(Object.assign(state, { reply: reply.data }));
+  replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
 }
 
 async function fwRemoveCloudflare(id) {
-  const data = fwCloudflareData();
-  const connection = (data.connections || []).find(function (c) { return c.id === id; });
+  const connection = (fwCloudflareData().connections || []).find(function (c) { return c.id === id; });
   const accepted = await confirmAction({
     title: 'Remove ' + (connection ? connection.label : 'Cloudflare connection') + '?',
     text: 'Its token is deleted from this server. DNS and Firewall stop using it; the token stays valid in Cloudflare until you delete it there.',
     confirmLabel: 'Remove', danger: true,
   });
   if (!accepted) return;
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await fwCloudflareCall('/addons/api/cloudflare/remove', { id: id });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
-    notify('Could not remove Cloudflare connection: ' + failure, 'error');
-    return;
-  }
+  const sent = await busyPost('/addons/api/cloudflare/remove', { id: id });
+  if (sent.error) return notify('Could not remove Cloudflare connection: ' + sent.error, 'error');
   forgetPanelGate();
-  const state = await repaint();
-  replyNotice(Object.assign(state, { reply: reply.data }));
+  replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
 }
 
-async function setProtocols(input) {
-  const enabled = input.checked;
-  const state = await change('/api/protocols', { enabled: enabled }, 'Could not switch the protocols: ');
-  if (!state) return;
-  const done = enabled
-    ? 'Rules on CloudPanel\'s Firewall page have a Protocol again.'
-    : 'Every rule on CloudPanel\'s Firewall page is TCP again. The choices are kept.';
-  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+function setProtocols(input) {
+  return toggleFlag(input, '/api/protocols', 'Could not switch the protocols: ',
+    'Rules on CloudPanel\'s Firewall page have a Protocol again.',
+    'Every rule on CloudPanel\'s Firewall page is TCP again. The choices are kept.');
 }
 
 function replyNotice(state) {
-  const done = (state.reply && state.reply.notice) || 'Done.';
-  notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
+  notifyState(state, (state.reply && state.reply.notice) || 'Done.');
 }
 
 // The dialog stays open, with the token, until Hetzner accepts it; closing it clears both.
@@ -272,37 +250,19 @@ async function connectHetzner(event) {
   const problem = CLP_ROOT.getElementById('hz-connect-error');
   const token = input.value.trim();
   if (!token) return;
-  clearNotice();
   problem.hidden = true;
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await call('/api/hetzner/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: token }),
-    });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
+  const sent = await busyPost('/api/hetzner/token', { token: token });
   const dialog = CLP_ROOT.getElementById('hz-connect-dialog');
-  if (failure) {
+  if (sent.error) {
     // Escape or the backdrop may have closed it meanwhile.
-    if (!dialog.open) {
-      notify('Could not connect Hetzner: ' + failure, 'error');
-      return;
-    }
-    problem.textContent = failure;
+    if (!dialog.open) return notify('Could not connect Hetzner: ' + sent.error, 'error');
+    problem.textContent = sent.error;
     problem.hidden = false;
     input.focus();
     return;
   }
   dialog.close();
-  const state = await repaint();
-  replyNotice(Object.assign(state, { reply: reply.data }));
+  replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
 }
 
 function resetHetznerConnect(dialog) {
@@ -340,20 +300,10 @@ async function startNetcupConnect() {
   const run = { stopped: false };
   netcupSignIn = run;
   netcupLatest = run;
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await call('/api/netcup/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
+  const sent = await busyPost('/api/netcup/connect', {});
+  if (sent.error) {
     stopNetcupConnect(run);
-    notify('Could not start netcup\'s sign-in: ' + failure, 'error');
+    notify('Could not start netcup\'s sign-in: ' + sent.error, 'error');
     return;
   }
   if (run.stopped) return;
@@ -361,7 +311,7 @@ async function startNetcupConnect() {
   const dialog = byId('nc-connect-dialog');
   const status = byId('nc-connect-status');
   const problem = byId('nc-connect-error');
-  const sign = reply.data;
+  const sign = sent.reply.data;
   byId('nc-connect-code').textContent = sign.userCode;
   byId('nc-connect-link').href = sign.verificationUri;
   status.textContent = 'Waiting for netcup…';
@@ -380,7 +330,7 @@ async function startNetcupConnect() {
     if (run.stopped) return;
     let polled = null;
     try {
-      polled = await call('/api/netcup/poll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      polled = await fwPost('/api/netcup/poll', {});
     } catch (error) {
       if (!run.stopped) fail(error.message);
       stopNetcupConnect(run);
@@ -433,34 +383,19 @@ function showHetznerReview(review) {
   list.textContent = '';
   review.details.forEach(function (line) {
     const at = line.indexOf(' resolves to ');
-    const item = document.createElement('li');
-    const host = document.createElement('strong');
-    host.textContent = at < 0 ? line : line.slice(0, at);
-    item.appendChild(host);
-    if (at >= 0) {
-      const where = document.createElement('span');
-      where.className = 'hint';
-      where.textContent = line.slice(at + 1);
-      item.appendChild(where);
-    }
+    const item = fwEl('li');
+    item.appendChild(fwEl('strong', '', at < 0 ? line : line.slice(0, at)));
+    if (at >= 0) item.appendChild(fwEl('span', 'hint', line.slice(at + 1)));
     list.appendChild(item);
   });
   byId('hz-review-label').textContent = review.listLabel;
   byId('hz-review-list-wrap').hidden = review.details.length === 0;
   const warn = byId('hz-review-warn');
   warn.textContent = '';
-  review.warnings.forEach(function (line) {
-    const paragraph = document.createElement('p');
-    paragraph.textContent = line;
-    warn.appendChild(paragraph);
-  });
+  review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
   if (review.closes.length) {
-    const closes = document.createElement('ul');
-    review.closes.forEach(function (line) {
-      const item = document.createElement('li');
-      item.textContent = line;
-      closes.appendChild(item);
-    });
+    const closes = fwEl('ul');
+    review.closes.forEach(function (line) { closes.appendChild(fwEl('li', '', line)); });
     warn.appendChild(closes);
   }
   warn.hidden = warn.childElementCount === 0;
@@ -491,29 +426,11 @@ function showHetznerReview(review) {
 async function reviewedSwitch(input, path, body, accept) {
   const enabled = input.checked;
   input.checked = !enabled;
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await call(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({ enabled: enabled }, body)),
-    });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
-    notify(failure, 'error');
-    return;
-  }
-  const review = reply.data && reply.data.review;
+  const sent = await busyPost(path, Object.assign({ enabled: enabled }, body));
+  if (sent.error) return notify(sent.error, 'error');
+  const review = sent.reply.data && sent.reply.data.review;
   if (!review) {
-    const state = await repaint();
-    replyNotice(Object.assign(state, { reply: reply.data }));
+    replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
     return;
   }
   const extra = await accept(review);
@@ -579,68 +496,34 @@ function fwShowEdgeReview(review) {
 
   const warnBox = byId('fw-edge-review-warnings');
   warnBox.textContent = '';
-  (review.warnings || []).forEach(function (line) {
-    const p = document.createElement('p');
-    p.textContent = line;
-    warnBox.appendChild(p);
-  });
+  (review.warnings || []).forEach(function (line) { warnBox.appendChild(fwEl('p', '', line)); });
   warnBox.hidden = !(review.warnings && review.warnings.length);
 
   const zonesEl = byId('fw-edge-review-zones');
   zonesEl.textContent = '';
   (review.zones || []).forEach(function (zone) {
-    const block = document.createElement('div');
-    block.className = 'fw-edge-review-zone';
-    const head = document.createElement('div');
-    head.className = 'fw-edge-review-zone-head';
-    const title = document.createElement('strong');
-    title.textContent = zone.zoneName;
-    head.appendChild(title);
+    const block = fwEl('div', 'fw-edge-review-zone');
+    const head = fwEl('div', 'fw-edge-review-zone-head');
+    head.appendChild(fwEl('strong', '', zone.zoneName));
     if (zone.connectionLabel || zone.accountName) {
-      const meta = document.createElement('span');
-      meta.className = 'hint';
-      meta.textContent = [zone.connectionLabel, zone.accountName].filter(Boolean).join(' · ');
-      head.appendChild(meta);
+      head.appendChild(fwEl('span', 'hint', [zone.connectionLabel, zone.accountName].filter(Boolean).join(' · ')));
     }
     block.appendChild(head);
-
-    if (zone.error) {
-      const err = document.createElement('p');
-      err.className = 'hint tone-bad';
-      err.textContent = zone.error;
-      block.appendChild(err);
-    }
-    (zone.conflicts || []).forEach(function (conflict) {
-      const line = document.createElement('p');
-      line.className = 'hint tone-bad';
-      line.textContent = conflict;
-      block.appendChild(line);
-    });
+    if (zone.error) block.appendChild(fwEl('p', 'hint tone-bad', zone.error));
+    (zone.conflicts || []).forEach(function (conflict) { block.appendChild(fwEl('p', 'hint tone-bad', conflict)); });
     if (zone.changes && zone.changes.length) {
-      const list = document.createElement('ul');
-      list.className = 'fw-edge-review-list';
+      const list = fwEl('ul', 'fw-edge-review-list');
       zone.changes.forEach(function (item) {
-        const li = document.createElement('li');
-        const row = document.createElement('div');
-        row.className = 'fw-edge-review-item';
-        const badge = document.createElement('span');
-        badge.className = 'badge ' + (item.destructive || item.conflict ? 'tone-bad' : item.action === 'create' ? 'tone-ok' : 'tone-warn');
-        badge.textContent = item.destructive ? 'Destructive' : item.conflict ? 'Conflict' : item.action === 'create' ? 'Add' : item.action === 'delete' ? 'Remove' : 'Change';
-        row.appendChild(badge);
-        const text = document.createElement('span');
-        text.className = 'fw-edge-review-detail';
-        const subj = document.createElement('strong');
-        subj.textContent = item.subject + ': ';
-        text.appendChild(subj);
-        text.appendChild(document.createTextNode(item.before ? item.before + ' → ' + item.detail : item.detail));
+        const li = fwEl('li');
+        const row = fwEl('div', 'fw-edge-review-item');
+        const tone = item.destructive || item.conflict ? 'tone-bad' : item.action === 'create' ? 'tone-ok' : 'tone-warn';
+        const label = item.destructive ? 'Destructive' : item.conflict ? 'Conflict' : item.action === 'create' ? 'Add' : item.action === 'delete' ? 'Remove' : 'Change';
+        row.appendChild(fwEl('span', 'badge ' + tone, label));
+        const text = fwEl('span', 'fw-edge-review-detail');
+        text.append(fwEl('strong', '', item.subject + ': '), document.createTextNode(item.before ? item.before + ' → ' + item.detail : item.detail));
         row.appendChild(text);
         li.appendChild(row);
-        if (item.reason) {
-          const note = document.createElement('div');
-          note.className = 'hint tone-warn fw-edge-review-reason';
-          note.textContent = item.reason;
-          li.appendChild(note);
-        }
+        if (item.reason) li.appendChild(fwEl('div', 'hint tone-warn fw-edge-review-reason', item.reason));
         list.appendChild(li);
       });
       block.appendChild(list);
@@ -656,34 +539,13 @@ function fwShowEdgeReview(review) {
 }
 
 async function fwEdgePost(path, body, failedAs) {
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await call(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
-    notify(failedAs + failure, 'error');
-    return;
-  }
-  const data = reply && reply.data;
-  if (data && data.review) {
-    fwShowEdgeReview(data.review);
-    return;
-  }
+  const sent = await busyPost(path, body);
+  if (sent.error) return notify(failedAs + sent.error, 'error');
+  const data = sent.reply && sent.reply.data;
+  if (data && data.review) return fwShowEdgeReview(data.review);
   const dialog = CLP_ROOT.getElementById('fw-edge-review-dialog');
   if (dialog && dialog.open) dialog.close();
-  const state = await repaint();
-  replyNotice(Object.assign(state, { reply: data }));
+  replyNotice(Object.assign(await repaint(), { reply: data }));
 }
 
 function fwCheckEdge() {
@@ -727,38 +589,20 @@ function fwChooseEdgeZone(zone, select) {
 
 async function fwConfirmEdge() {
   if (!fwEdgeReviewToken) return;
-  const token = fwEdgeReviewToken;
   const dialog = CLP_ROOT.getElementById('fw-edge-review-dialog');
-  clearNotice();
-  busy(true);
-  let reply = null;
-  let failure = '';
-  try {
-    reply = await call('/api/edge/confirm', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: token }),
-    });
-  } catch (error) {
-    failure = error.message;
-  } finally {
-    busy(false);
-  }
-  if (failure) {
+  const sent = await busyPost('/api/edge/confirm', { token: fwEdgeReviewToken });
+  if (sent.error) {
     if (dialog && dialog.open) dialog.close();
-    notify('Could not apply Cloudflare edge changes: ' + failure, 'error');
-    return;
+    return notify('Could not apply Cloudflare edge changes: ' + sent.error, 'error');
   }
-  const data = reply && reply.data;
+  const data = sent.reply && sent.reply.data;
   if (data && data.review) {
     fwShowEdgeReview(data.review);
-    notify('Cloudflare changed since this review was prepared; review the updated plan before confirming.', 'warn');
-    return;
+    return notify('Cloudflare changed since this review was prepared; review the updated plan before confirming.', 'warn');
   }
   if (dialog && dialog.open) dialog.close();
   fwEdgeReviewToken = '';
-  const state = await repaint();
-  replyNotice(Object.assign(state, { reply: data }));
+  replyNotice(Object.assign(await repaint(), { reply: data }));
 }
 
 function firewallReady() {

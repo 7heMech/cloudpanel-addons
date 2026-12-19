@@ -10,26 +10,14 @@ function redirFindEntry(source) {
 function redirDialogError(dialog, message) { showDialogError(dialog, message, 'redir-dialog-error'); }
 function redirOpen(id) { return openDialog(id, 'redir-dialog-error'); }
 
-async function redirPost(path, body, from) {
-  busy(true);
-  try {
-    const reply = await call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (reply.html) {
-      repaintView(CLP_ROOT.getElementById('redir-root'), reply.html);
-      redirState = reply.data;
-    }
-    if (from) from.close();
-    if (reply.data && reply.data.review) redirShowReview(reply.data.review, reply.data.notice);
-    else if (reply.data && reply.data.notice) notify(reply.data.notice, 'ok');
-    return reply;
-  } catch (error) {
-    const open = CLP_ROOT.querySelector('dialog[open]');
-    if (open) redirDialogError(open, error.message);
-    else notify(error.message, 'error');
-    return null;
-  } finally {
-    busy(false);
-  }
+function redirPost(path, body, from) {
+  return postWithReview(path, body, {
+    rootId: 'redir-root',
+    errorClass: 'redir-dialog-error',
+    from: from,
+    onState: function (data) { redirState = data; },
+    onReview: redirShowReview,
+  });
 }
 
 function redirShowReview(review, notice) {

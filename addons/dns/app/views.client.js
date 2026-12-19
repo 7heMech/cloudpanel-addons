@@ -34,26 +34,14 @@ function dnsDialogError(dialog, message) { showDialogError(dialog, message, 'dns
 function dnsOpen(id) { return openDialog(id, 'dns-dialog-error'); }
 
 /** Sends a change and repaints from the reply. A review in the reply opens; anything else closes the dialog it came from. */
-async function dnsPost(path, body, from) {
-  busy(true);
-  try {
-    const reply = await call(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (reply.html) {
-      repaintView(CLP_ROOT.getElementById('dns-root'), reply.html);
-      dnsState = reply.data;
-    }
-    if (from) from.close();
-    if (reply.data && reply.data.review) dnsShowReview(reply.data.review, reply.data.notice);
-    else if (reply.data && reply.data.notice) notify(reply.data.notice, 'ok');
-    return reply;
-  } catch (error) {
-    const open = CLP_ROOT.querySelector('dialog[open]');
-    if (open) dnsDialogError(open, error.message);
-    else notify(error.message, 'error');
-    return null;
-  } finally {
-    busy(false);
-  }
+function dnsPost(path, body, from) {
+  return postWithReview(path, body, {
+    rootId: 'dns-root',
+    errorClass: 'dns-dialog-error',
+    from: from,
+    onState: function (data) { dnsState = data; },
+    onReview: dnsShowReview,
+  });
 }
 
 // --- profiles ---------------------------------------------------------------

@@ -317,19 +317,25 @@ function setupInitPage(before) {
   setupApplyPasskeyOrigin();
 }
 
-async function setupApi(body, fresh) {
+async function setupFetch(url, body, fallbackError) {
   const options = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
-  if (body) {
+  if (body !== undefined && body !== null) {
     options.method = 'POST';
     options.headers['Content-Type'] = 'application/json';
     options.headers['X-CLP-Addons-CSRF'] = csrf();
-    options.body = JSON.stringify(body);
+    options.body = typeof body === 'string' ? body : JSON.stringify(body);
   }
-  const response = await fetch('/addons/api/setup' + (fresh ? '?fresh=1' : ''), options);
+  const response = await fetch(url, options);
   let reply = null;
   try { reply = await response.json(); } catch (error) {}
-  if (!response.ok || !reply || !reply.ok) throw new Error((reply && reply.error) || 'request failed with ' + response.status);
-  return reply.data;
+  if (!response.ok || !reply || !reply.ok) {
+    throw new Error((reply && reply.error) || fallbackError || ('request failed with ' + response.status));
+  }
+  return reply;
+}
+
+async function setupApi(body, fresh) {
+  return (await setupFetch('/addons/api/setup' + (fresh ? '?fresh=1' : ''), body)).data;
 }
 
 async function setupRefresh(body, fresh) {
@@ -360,27 +366,23 @@ function setupRandomLabel() {
   return out;
 }
 
-function setupCopyText(value) {
+function setupCopy(value, okMsg, failMsg) {
   if (!value) return;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(value)
-      .then(function () { notify('Copied ' + value + '.', 'ok'); })
-      .catch(function () { notify('Copy ' + value + ' manually.', 'warn'); });
+      .then(function () { notify(okMsg, 'ok'); })
+      .catch(function () { notify(failMsg, 'warn'); });
   } else {
-    notify('Copy ' + value + ' manually.', 'warn');
+    notify(failMsg, 'warn');
   }
 }
 
+function setupCopyText(value) {
+  setupCopy(value, 'Copied ' + value + '.', 'Copy ' + value + ' manually.');
+}
+
 function setupCopyAndOpen(value, url) {
-  if (value) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(value)
-        .then(function () { notify('Copied ' + value + '. Paste it under Custom Domain.', 'ok'); })
-        .catch(function () { notify('Copy ' + value + ' manually for Custom Domain.', 'warn'); });
-    } else {
-      notify('Copy ' + value + ' manually for Custom Domain.', 'warn');
-    }
-  }
+  setupCopy(value, 'Copied ' + value + '. Paste it under Custom Domain.', 'Copy ' + value + ' manually for Custom Domain.');
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
@@ -431,15 +433,7 @@ async function setupSavePanelHostName(name, source) {
   if (!name) return;
   if (source) source.disabled = true;
   try {
-    const response = await fetch('/addons/dns/api/panel-host', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
-      body: JSON.stringify({ name: name }),
-    });
-    let reply = null;
-    try { reply = await response.json(); } catch (error) {}
-    if (!response.ok || !reply || !reply.ok) throw new Error((reply && reply.error) || 'request failed with ' + response.status);
+    const reply = await setupFetch('/addons/dns/api/panel-host', { name: name });
     const review = reply.data && reply.data.review;
     if (review) {
       const details = setupReviewLines(review);
@@ -459,15 +453,7 @@ async function setupSavePanelHostName(name, source) {
         if (source) source.disabled = false;
         return;
       }
-      const confirm = await fetch('/addons/dns/api/confirm', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
-        body: JSON.stringify({ token: review.token }),
-      });
-      let confirmed = null;
-      try { confirmed = await confirm.json(); } catch (error) {}
-      if (!confirm.ok || !confirmed || !confirmed.ok) throw new Error((confirmed && confirmed.error) || 'Could not apply DNS change');
+      const confirmed = await setupFetch('/addons/dns/api/confirm', { token: review.token }, 'Could not apply DNS change');
       if (confirmed.data && confirmed.data.review) {
         throw new Error('The DNS plan changed before confirmation. Open DNS to review it.');
       }
@@ -496,15 +482,7 @@ async function setupRunInline(target) {
   const doneMessage = target.dataset.setupInlineDone || 'Saved.';
   target.disabled = true;
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
-      body: rawBody || '{}',
-    });
-    let reply = null;
-    try { reply = await response.json(); } catch (error) {}
-    if (!response.ok || !reply || !reply.ok) throw new Error((reply && reply.error) || 'request failed with ' + response.status);
+    await setupFetch(url, rawBody || '{}');
     if (url === '/addons/panel-tweaks/api/tweaks') {
       try { localStorage.setItem('clp_tweaks_rev', String(Date.now())); } catch (error) {}
     }
@@ -516,16 +494,8 @@ async function setupRunInline(target) {
   }
 }
 
-async function setupPostUsageSharing(enabled) {
-  const response = await fetch('/addons/api/usage-sharing', {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
-    body: JSON.stringify({ enabled: enabled }),
-  });
-  let reply = null;
-  try { reply = await response.json(); } catch (error) {}
-  if (!response.ok || !reply || !reply.ok) throw new Error((reply && reply.error) || 'request failed with ' + response.status);
+function setupPostUsageSharing(enabled) {
+  return setupFetch('/addons/api/usage-sharing', { enabled: enabled });
 }
 
 async function setupSaveUsageSharing(event) {
@@ -560,15 +530,7 @@ async function setupToggleUsageSharing(input) {
 async function setupEnableAddon(addon, target) {
   target.disabled = true;
   try {
-    const response = await fetch('/addons/api/addons/' + encodeURIComponent(addon) + '/enable', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
-      body: '{}',
-    });
-    let reply = null;
-    try { reply = await response.json(); } catch (error) {}
-    if (!response.ok || !reply || !reply.ok) throw new Error((reply && reply.error) || 'request failed with ' + response.status);
+    const reply = await setupFetch('/addons/api/addons/' + encodeURIComponent(addon) + '/enable', '{}');
     const id = reply.data && reply.data.jobId;
     if (!id) throw new Error('the manager did not start a job');
     const existing = reply.data.existing === true;

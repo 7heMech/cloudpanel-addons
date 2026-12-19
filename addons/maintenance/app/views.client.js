@@ -157,10 +157,7 @@ async function toggleMaintenance(domain, enabled) {
   clearNotice();
   busy(true);
   try {
-    const reply = await call(siteEndpoint(domain, '/toggle'), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(fleet ? { enabled: enabled, view: 'fleet' } : { enabled: enabled })
-    });
+    const reply = await sendJson(siteEndpoint(domain, '/toggle'), fleet ? { enabled: enabled, view: 'fleet' } : { enabled: enabled });
     if (fleet) repaintFleet(reply);
     else paintSiteStatus(domain, reply.data.enabled);
   } catch (error) {
@@ -194,10 +191,7 @@ async function toggleSelected(enabled) {
   clearNotice();
   busy(true);
   try {
-    const reply = await call('/api/bulk-toggle', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: enabled, domains: domains })
-    });
+    const reply = await sendJson('/api/bulk-toggle', { enabled: enabled, domains: domains });
     const failed = reply.data.failed;
     const done = 'Maintenance turned ' + (enabled ? 'on' : 'off') + ' for ' + plural(reply.data.updated.length, 'site') + '.';
     repaintFleet(reply, failed.length ? '' : done);
@@ -248,11 +242,7 @@ async function toggleGlobalMaintenance(targetEnabled) {
   clearNotice();
   busy(true);
   try {
-    const reply = await call('/api/global-toggle', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled: targetEnabled })
-    });
+    const reply = await sendJson('/api/global-toggle', { enabled: targetEnabled });
     repaintFleet(reply, targetEnabled ? 'Global maintenance is on.' : 'Global maintenance is off.');
   } catch (error) {
     if (toggle) toggle.checked = !targetEnabled;
@@ -323,9 +313,7 @@ async function saveTemplate() {
   clearNotice();
   busy(true);
   try {
-    const reply = await call(templateCopy('endpoint'), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ html: templateValue() })
-    });
+    const reply = await sendJson(templateCopy('endpoint'), { html: templateValue() }, 'PUT');
     setTemplateValue(reply.data.html);
     templateSaved = reply.data.html;
     paintTemplateKind(true);
@@ -378,9 +366,7 @@ async function saveBypassList(id, endpoint, saved, failed) {
   clearNotice();
   busy(true);
   try {
-    const reply = await call(endpoint, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ips: bypassList(field.value) })
-    });
+    const reply = await sendJson(endpoint, { ips: bypassList(field.value) }, 'PUT');
     field.value = field.defaultValue = reply.data.bypasses.join('\n');
     const count = CLP_ROOT.getElementById(id + '-count');
     const n = reply.data.bypasses.length;

@@ -2,11 +2,7 @@ async function saveBranding(body) {
   clearNotice();
   busy(true);
   try {
-    const reply = await call('/api/branding', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const reply = await sendJson('/api/branding', body);
     busy(false);
     notify('Saved.', 'ok');
     return reply.data.branding;

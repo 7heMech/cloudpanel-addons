@@ -64,11 +64,7 @@ async function saveAccessPolicy() {
   clearNotice();
   busy(true);
   try {
-    const reply = await call('/api/access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(accessSnapshot()),
-    });
+    const reply = await sendJson('/api/access', accessSnapshot());
     const root = CLP_ROOT.getElementById('access-page-root');
     if (reply.html && root) {
       root.removeAttribute('data-access-damaged');

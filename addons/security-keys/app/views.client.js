@@ -36,26 +36,27 @@ function filterKeys() {
   CLP_ROOT.getElementById('sk-none').hidden = keys > 0;
 }
 
-async function saveSettings(input) {
-  const roles = ['ROLE_ADMIN', 'ROLE_SITE_MANAGER', 'ROLE_USER'].filter(function (role) {
-    return CLP_ROOT.getElementById('role-' + role).checked;
-  });
+async function skPost(path, body, done, onError) {
   busy(true);
   try {
-    const reply = await call('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ roles: roles, syncedPasskeys: CLP_ROOT.getElementById('synced-passkeys').checked }),
-    });
+    const reply = await sendJson(path, body);
     repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
     paintAddresses();
-    notify('Settings saved.', 'ok');
+    notify(done, 'ok');
   } catch (error) {
-    input.checked = !input.checked;
+    if (onError) onError();
     notify(error.message, 'error');
   } finally {
     busy(false);
   }
+}
+
+function saveSettings(input) {
+  const roles = ['ROLE_ADMIN', 'ROLE_SITE_MANAGER', 'ROLE_USER'].filter(function (role) {
+    return CLP_ROOT.getElementById('role-' + role).checked;
+  });
+  return skPost('/api/settings', { roles: roles, syncedPasskeys: CLP_ROOT.getElementById('synced-passkeys').checked },
+    'Settings saved.', function () { input.checked = !input.checked; });
 }
 
 async function revokeKey(button) {
@@ -66,20 +67,5 @@ async function revokeKey(button) {
     confirmLabel: 'Remove key',
     danger: true,
   });
-  if (!agreed) return;
-  busy(true);
-  try {
-    const reply = await call('/api/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: user, id: button.dataset.id }),
-    });
-    repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
-    paintAddresses();
-    notify('Key removed.', 'ok');
-  } catch (error) {
-    notify(error.message, 'error');
-  } finally {
-    busy(false);
-  }
+  if (agreed) return skPost('/api/revoke', { user: user, id: button.dataset.id }, 'Key removed.');
 }
