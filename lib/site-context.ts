@@ -14,6 +14,7 @@
 
 import { esc } from "./app-http";
 import { mountPath } from "./mount";
+import { fetchPanelInfo, type PanelSnapshot } from "./snapshot-reader";
 
 export interface SiteContext {
   domain: string;
@@ -137,4 +138,21 @@ export function siteInfoHtml(site: SiteContext): string {
     boxes.push(`<div class="clp-addon-site-box"><h3>IP Address</h3><div class="clp-addon-site-value">${esc(site.publicIp)}</div></div>`);
   }
   return `<div class="clp-addon-site-info">${boxes.join("")}</div>`;
+}
+
+export function siteContextFromPanel(panel: PanelSnapshot, domain: string): SiteContext {
+  const lower = domain.toLowerCase();
+  const site = panel.sites.find((candidate) => candidate.domain.toLowerCase() === lower);
+  if (!site) throw new Error(`CloudPanel site not found: ${domain}`);
+  return {
+    domain: site.domain,
+    user: site.user,
+    type: site.type,
+    varnishCache: site.varnishCache,
+    ...(panel.publicIp ? { publicIp: panel.publicIp } : {}),
+  };
+}
+
+export async function fetchSiteContext(domain: string): Promise<SiteContext> {
+  return siteContextFromPanel(await fetchPanelInfo(), domain);
 }

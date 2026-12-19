@@ -5,18 +5,17 @@
  * one token can serve all three without duplicate copies on disk.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { failAction } from "../action";
-import { writeFileAtomic } from "../atomic-write";
 import { connectionId, secretText } from "../dns-name";
 import { errorMessage } from "../errors";
 import { withFileLock } from "../file-lock";
 import { log } from "../log";
+import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../migration";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
 import { type ApiFetch, ProviderError, redact } from "../provider-http";
 import { readState, writeState } from "../root-state";
-import { isTrustedFile } from "../trusted-file";
 import { oneLine } from "../validate";
 import {
   accessView, grants, readAccess, selfReadPermission, targetFor, uncertain, type AccessView, type Reached, type TokenAccess,
@@ -521,33 +520,14 @@ export function cloudflareTokenHolds(
 // Migration from legacy addons/dns/ state into /var/lib/clp-addons/cloudflare/
 // ---------------------------------------------------------------------------
 
-interface SavedFile { path: string; text: string; mode: number; uid: number; gid: number }
-
-function snapshotFile(path: string, expectedUid: number): SavedFile | null {
-  if (!existsSync(path)) return null;
-  const info = lstatSync(path);
-  if (!isTrustedFile(info, expectedUid)) throw new Error(`refusing untrusted migration file ${path}`);
-  return { path, text: readFileSync(path, "utf8"), mode: info.mode & 0o777, uid: info.uid, gid: info.gid };
-}
-
-function restoreFile(file: SavedFile): void {
-  writeFileAtomic(file.path, file.text, { mode: file.mode, owner: { uid: file.uid, gid: file.gid }, createParent: true });
-}
-
 export function legacyDnsCloudflarePending(dnsDir = addonStateDir("dns")): boolean {
   try {
-    const policyPath = join(dnsDir, "policy.json");
-    if (existsSync(policyPath)) {
-      const parsed = JSON.parse(readFileSync(policyPath, "utf8")) as { connections?: unknown };
-      if (Array.isArray(parsed?.connections) && parsed.connections.length > 0) return true;
-    }
+    const policy = parseJsonObject(existsSync(join(dnsDir, "policy.json")) ? readFileSync(join(dnsDir, "policy.json"), "utf8") : null);
+    if (Array.isArray(policy?.connections) && policy.connections.length > 0) return true;
   } catch { /* ignore unreadable */ }
   try {
-    const secretsPath = join(dnsDir, "secrets.json");
-    if (existsSync(secretsPath)) {
-      const parsed = JSON.parse(readFileSync(secretsPath, "utf8")) as { cloudflare?: unknown };
-      if (parsed?.cloudflare && typeof parsed.cloudflare === "object" && Object.keys(parsed.cloudflare).length > 0) return true;
-    }
+    const secrets = parseJsonObject(existsSync(join(dnsDir, "secrets.json")) ? readFileSync(join(dnsDir, "secrets.json"), "utf8") : null);
+    if (secrets?.cloudflare && typeof secrets.cloudflare === "object" && Object.keys(secrets.cloudflare).length > 0) return true;
   } catch { /* ignore unreadable */ }
   return false;
 }
@@ -581,29 +561,16 @@ export function migrateCloudflareFromDns(
     throw new Error(`DNS's Cloudflare connections were not moved to shared state: ${errorMessage(error)}`);
   }
 
-  let policyJson: Record<string, unknown> | null = null;
-  let secretsJson: Record<string, unknown> | null = null;
-  let statusJson: Record<string, unknown> | null = null;
-  try { if (policySnap) policyJson = JSON.parse(policySnap.text) as Record<string, unknown>; } catch { policyJson = null; }
-  try { if (secretsSnap) secretsJson = JSON.parse(secretsSnap.text) as Record<string, unknown>; } catch { secretsJson = null; }
-  try { if (statusSnap) statusJson = JSON.parse(statusSnap.text) as Record<string, unknown>; } catch { statusJson = null; }
+  const policyJson = parseJsonObject(policySnap?.text);
+  const secretsJson = parseJsonObject(secretsSnap?.text);
+  const statusJson = parseJsonObject(statusSnap?.text);
 
   const legacyConns = parseConnectionsList(policyJson?.connections);
   const legacyTokens = parseTokensMap(secretsJson?.cloudflare);
   const legacyReports = Array.isArray(statusJson?.connections) ? statusJson.connections as CloudflareConnectionReport[] : [];
   if (!legacyConns.length && !Object.keys(legacyTokens).length) return null;
 
-  const targetDirExisted = existsSync(resolved.stateDir);
-  const originals = new Map<string, SavedFile | null>();
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshotFile(path, uid)); };
-  const undo = () => {
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restoreFile(before); else rmSync(path, { force: true });
-    }
-    if (!targetDirExisted && existsSync(resolved.stateDir)) {
-      try { rmdirSync(resolved.stateDir); } catch { /* non-empty */ }
-    }
-  };
+  const { keep, undo } = createFileRollback(uid, resolved.stateDir);
 
   try {
     const existing = readCloudflareStore(resolved);

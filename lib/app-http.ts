@@ -8,6 +8,48 @@ import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { secretEquals } from "./secret-equals";
 import { normalizeMappedIpv4 } from "./ip-address";
+import { visibleAddonTabSlugs } from "./delegated-access";
+
+export interface RequestAuth {
+  user: string;
+  roles: string[];
+  accessLevel?: "read" | "write";
+}
+
+export interface AuthContext {
+  admin: boolean;
+  canWrite: boolean;
+  canRead: boolean;
+  tabs: { addonSlugs?: string[] };
+}
+
+export function authContext(auth?: RequestAuth | null): AuthContext {
+  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
+  const canWrite = admin || auth?.accessLevel === "write";
+  const canRead = canWrite || auth?.accessLevel === "read";
+  const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
+  return { admin, canWrite, canRead, tabs: slugs ? { addonSlugs: slugs } : {} };
+}
+
+export function actionReply(result: { ok: boolean }, okStatus = 200, errStatus = 400): Response {
+  return jsonResponse(result, result.ok ? okStatus : errStatus);
+}
+
+export function decodedDomain(raw: string): string | null {
+  const decoded = safeDecodePathSegment(raw);
+  return decoded === null ? null : validateDomain(decoded);
+}
+
+export function decodedExactDomain(raw: string): string | null {
+  const decoded = safeDecodePathSegment(raw);
+  return decoded === null ? null : validateExactDomain(decoded);
+}
+
+export function siteErrorStatus(message: string, extra403?: RegExp, extra404?: RegExp): 403 | 404 | 500 {
+  if (/not one of yours|access denied/i.test(message) || extra403?.test(message)) return 403;
+  if (/not found/i.test(message) || extra404?.test(message)) return 404;
+  return 500;
+}
 
 const CSRF_COOKIE = "clp_addons_csrf";
 const CSRF_HEADER = "x-clp-addons-csrf";

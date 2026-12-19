@@ -81,6 +81,48 @@ export async function readJsonRequest(input: string | undefined, maxBytes: numbe
 /** Returned by a verb that wrote its own replies, such as a stream of job snapshots. */
 export const REPLIED = Symbol("replied");
 
+export function requireRoot(addon: string, uid?: number): void {
+  if ((uid ?? process.getuid?.()) !== 0) failAction(`${addon} actions must run as root`);
+}
+
+export interface ParsedFlags {
+  values: Record<string, string>;
+  booleans: Record<string, boolean>;
+}
+
+/**
+ * Splits `--flag=value` for declared value flags, checks missing values and
+ * unknown arguments, and returns collected string/boolean flag maps.
+ */
+export function parseActionFlags(
+  args: string[],
+  spec: { values?: readonly string[]; booleans?: readonly string[] },
+): ParsedFlags {
+  const valueSet = new Set(spec.values ?? []);
+  const boolSet = new Set(spec.booleans ?? []);
+  const values: Record<string, string> = {};
+  const booleans: Record<string, boolean> = {};
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i]!;
+    const eq = raw.indexOf("=");
+    if (eq > 0 && valueSet.has(raw.slice(0, eq))) {
+      values[raw.slice(0, eq)] = raw.slice(eq + 1);
+      continue;
+    }
+    if (boolSet.has(raw)) {
+      booleans[raw] = true;
+      continue;
+    }
+    if (valueSet.has(raw)) {
+      if (i + 1 >= args.length) failAction(`${raw} needs a value`);
+      values[raw] = args[++i]!;
+      continue;
+    }
+    failAction(`unknown argument: '${raw}'`);
+  }
+  return { values, booleans };
+}
+
 export async function replyToAction(addon: string, emit: boolean, run: () => unknown): Promise<number> {
   try {
     const data = await run();
