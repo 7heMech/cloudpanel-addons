@@ -212,7 +212,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
-.btn-lg, .page-heading > .btn { min-height: 50px; padding: 8px 30px; }
+.btn-lg, .page-heading > .btn, .page-heading > .actions > .btn { min-height: 50px; padding: 8px 30px; }
 .page-heading > .btn-primary { text-transform: uppercase; }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
 .btn-danger:hover { background: var(--bad); color: var(--panel); }
