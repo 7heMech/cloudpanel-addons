@@ -10,7 +10,9 @@ import { errorMessage } from "../../lib/errors";
 import { getDomain } from "tldts";
 import type { Addresses } from "./addresses";
 import type { TokenAccess } from "../../lib/cloudflare/access";
-import { INACTIVE_ZONES, indexActiveZones, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey } from "../../lib/cloudflare/store";
+import {
+  INACTIVE_ZONES, indexActiveZones, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey, type PlanChange, type PlanLogEntry,
+} from "../../lib/cloudflare/store";
 export { zoneMapKey };
 import { type ApiFetch, ProviderError } from "../../lib/provider-http";
 import { failAction } from "../../lib/action";
@@ -86,26 +88,10 @@ interface ZoneView {
   provider?: ProviderKind;
 }
 
-export interface Change {
-  action: "create" | "update" | "delete" | "note";
-  subject: string;
-  detail: string;
-  before?: string;
-  /** Waits for an administrator: a new site's change beyond pointing its own names here. */
-  waits?: true;
-}
+export type Change = PlanChange;
 
 /** One write DNS made, for the page's change log. */
-export interface LogEntry {
-  at: string;
-  /** The sites the write was for; empty for a zone-wide one. */
-  sites: string[];
-  zone: string;
-  action: "create" | "update" | "delete";
-  subject: string;
-  detail: string;
-  before?: string;
-}
+export type LogEntry = PlanLogEntry;
 
 export interface SitePlan {
   domain: string;

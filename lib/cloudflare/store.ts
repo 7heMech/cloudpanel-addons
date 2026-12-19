@@ -44,6 +44,114 @@ export function jsonHash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
 }
 
+export interface PlanChange {
+  action: "create" | "update" | "delete" | "note";
+  subject: string;
+  detail: string;
+  before?: string;
+  waits?: true;
+}
+
+export interface PlanLogEntry {
+  at: string;
+  sites: string[];
+  zone: string;
+  action: "create" | "update" | "delete";
+  subject: string;
+  detail: string;
+  before?: string;
+}
+
+export interface PlanReview<TPlan> {
+  token: string;
+  title: string;
+  text: string;
+  sites: TPlan[];
+  blocked: boolean;
+  confirmLabel: string;
+  danger: boolean;
+}
+
+/** Shared root-owned JSON file accessors for DNS and Redirects state directories. */
+export class JsonStateDir<TPending, TLog> {
+  readonly cfPaths: CloudflareStorePaths;
+
+  constructor(
+    protected readonly stateDir: string,
+    protected readonly rootUid: number,
+    cfPaths: CloudflareStorePaths,
+    private readonly maxLog: number,
+  ) {
+    this.cfPaths = cfPaths;
+  }
+
+  protected path(name: string): string {
+    return `${this.stateDir}/${name}.json`;
+  }
+
+  protected read<T>(name: string, fallback: () => T): T {
+    return readState<T>(this.path(name), this.rootUid, fallback);
+  }
+
+  protected write(name: string, value: unknown): void {
+    writeState(this.path(name), value, this.rootUid);
+  }
+
+  pending(): TPending | null {
+    return this.read<TPending | null>("pending", () => null);
+  }
+
+  savePending(pending: TPending | null): void {
+    this.write("pending", pending);
+  }
+
+  log(): TLog[] {
+    return this.read<TLog[]>("log", () => []);
+  }
+
+  appendLog(lines: TLog[]): void {
+    if (!lines.length) return;
+    this.write("log", [...lines.reverse(), ...this.log()].slice(0, this.maxLog));
+  }
+}
+
+export function sameIdList(prev: readonly string[] | undefined, current: readonly string[]): boolean {
+  return prev !== undefined && prev.length === current.length && prev.every((id, index) => id === current[index]);
+}
+
+/** Runs locked provider work, redacting secrets from any thrown error and flushing logs/backoff in finally. */
+export function withRedactedActionLock<T>(
+  options: {
+    lockFile: string;
+    wait: number;
+    busyMessage: string;
+    secrets: () => string[];
+    after: () => Promise<void> | void;
+  },
+  work: () => Promise<T>,
+): Promise<T> {
+  return withFileLock(options.lockFile, options.wait, options.busyMessage, async () => {
+    let failed = false;
+    try {
+      return await work();
+    } catch (error) {
+      failed = true;
+      if (!(error instanceof Error)) throw error;
+      let secretValues: string[];
+      try { secretValues = options.secrets(); } catch { throw error; }
+      const message = redact(error.message, secretValues);
+      if (message === error.message) throw error;
+      failAction(message);
+    } finally {
+      try {
+        await options.after();
+      } catch (afterError) {
+        if (!failed) throw afterError;
+      }
+    }
+  });
+}
+
 export function cloudflarePathsFor(
   paths: { stateDir: string; lockFile: string; rootUid: number; cloudflareDir?: string; cloudflareLockFile?: string },
   defaultStateDir: string,

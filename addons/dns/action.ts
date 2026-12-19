@@ -13,12 +13,15 @@ import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { getDomain } from "tldts";
-import { ActionFailure, replyToAction, failAction, readJsonRequest, requireRoot } from "../../lib/action";
+import {
+  ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
+  replyToAction, requireRoot,
+} from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { nameSlug } from "../../lib/validate";
 import { tryAcquireFileLockSync, withFileLock } from "../../lib/file-lock";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
-import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
+import { panelUserOwnsSite, panelUserRole } from "../../lib/panel-users";
 import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
@@ -41,12 +44,12 @@ import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./rec
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
 import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, retryCertificates, type Issue, type SslRequest } from "./ssl";
-import { readState, writeState } from "../../lib/root-state";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
-  cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, readCloudflareConnections,
-  readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
-  removeCloudflareConnection, requirePendingReview, saveCloudflareConnection, type CloudflareStorePaths,
+  cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
+  readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
+  recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
+  withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
 import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
@@ -160,16 +163,7 @@ export interface SiteView {
   redirectedBy?: { source: string; target: string };
 }
 
-export interface Review {
-  token: string;
-  title: string;
-  text: string;
-  sites: SitePlan[];
-  /** Planning found problems, so there is nothing that can be confirmed yet. */
-  blocked: boolean;
-  confirmLabel: string;
-  danger: boolean;
-}
+export type Review = PlanReview<SitePlan>;
 
 /** A write DNS made, and what made it. */
 type LogLine = LogEntry & { cause: string };
@@ -373,19 +367,13 @@ function panelTweaksAutoSsl(paths: DnsPaths): boolean {
   }
 }
 
-class Files {
-  readonly cfPaths: CloudflareStorePaths;
-
-  constructor(private readonly paths: DnsPaths) {
-    this.cfPaths = cloudflarePathsOf(paths);
-  }
-
-  private path(name: string): string {
-    return `${this.paths.stateDir}/${name}.json`;
+class Files extends JsonStateDir<Pending, LogLine> {
+  constructor(paths: DnsPaths) {
+    super(paths.stateDir, paths.rootUid, cloudflarePathsOf(paths), MAX_LOG);
   }
 
   policy(): Policy {
-    const raw = readState<unknown>(this.path("policy"), this.paths.rootUid, () => null);
+    const raw = this.read<unknown>("policy", () => null);
     const parsed = raw === null ? seededPolicy() : parsePolicy(raw);
     const connections = hasSharedCloudflareStore(this.cfPaths) ? readCloudflareConnections(this.cfPaths) : parsed.connections;
     const powerdns = parsed.powerdns ?? [];
@@ -399,7 +387,7 @@ class Files {
     // live in Firewall; keep dns/policy.json's legacy connections and per-profile
     // `zone` blocks intact until their migrations finish and strip them.
     const clean = parsePolicy(policy);
-    const onDisk = readState<unknown>(this.path("policy"), this.paths.rootUid, () => null);
+    const onDisk = this.read<unknown>("policy", () => null);
     let legacy: Policy["connections"] = [];
     if (!hasSharedCloudflareStore(this.cfPaths) && onDisk !== null) {
       legacy = parsePolicy(onDisk).connections;
@@ -411,11 +399,11 @@ class Files {
     // Redirects not yet moved to the Redirects addon stay for its migration, which reads them from here.
     const raw = onDisk && typeof onDisk === "object" ? (onDisk as { redirects?: unknown }).redirects : undefined;
     const redirects = Array.isArray(raw) && raw.length ? { redirects: raw } : {};
-    writeState(this.path("policy"), { ...clean, profiles, connections: legacy, ...redirects }, this.paths.rootUid);
+    this.write("policy", { ...clean, profiles, connections: legacy, ...redirects });
   }
 
   secrets(): Secrets {
-    const parsed = parseSecrets(readState(this.path("secrets"), this.paths.rootUid, () => ({})));
+    const parsed = parseSecrets(this.read("secrets", () => ({})));
     const cloudflare = hasSharedCloudflareStore(this.cfPaths) ? readCloudflareSecrets(this.cfPaths) : parsed.cloudflare;
     return { cloudflare, powerdns: parsed.powerdns ?? {}, mailcowKey: parsed.mailcowKey };
   }
@@ -425,18 +413,18 @@ class Files {
     // without wiping unmigrated legacy Cloudflare tokens while the shared store does not exist yet.
     let legacy: Record<string, string> = {};
     if (!hasSharedCloudflareStore(this.cfPaths)) {
-      legacy = parseSecrets(readState(this.path("secrets"), this.paths.rootUid, () => ({}))).cloudflare;
+      legacy = parseSecrets(this.read("secrets", () => ({}))).cloudflare;
     }
     const powerdns = secrets.powerdns ?? {};
-    writeState(this.path("secrets"), {
+    this.write("secrets", {
       cloudflare: legacy,
       ...(Object.keys(powerdns).length ? { powerdns } : {}),
       mailcowKey: secrets.mailcowKey,
-    }, this.paths.rootUid);
+    });
   }
 
   status(): Status {
-    const stored = { ...emptyStatus(), ...readState<Partial<Status>>(this.path("status"), this.paths.rootUid, emptyStatus) };
+    const stored = { ...emptyStatus(), ...this.read<Partial<Status>>("status", emptyStatus) };
     const shared = hasSharedCloudflareStore(this.cfPaths);
     const { reports, backoffUntil } = readCloudflareStatus(this.cfPaths);
     const storedPdns = stored.connections.filter(isPowerDnsReport).map((entry) => ({ ...entry, provider: "powerdns" as const }));
@@ -455,41 +443,13 @@ class Files {
 
   saveStatus(status: Status): void {
     const connections = hasSharedCloudflareStore(this.cfPaths) ? status.connections.filter(isPowerDnsReport) : status.connections;
-    writeState(this.path("status"), { ...status, connections }, this.paths.rootUid);
+    this.write("status", { ...status, connections });
   }
 
-  managed(): Record<string, ManagedRecords> {
-    return readState(this.path("managed"), this.paths.rootUid, () => ({}));
-  }
-
-  saveManaged(managed: Record<string, ManagedRecords>): void {
-    writeState(this.path("managed"), managed, this.paths.rootUid);
-  }
-
-  pending(): Pending | null {
-    return readState<Pending | null>(this.path("pending"), this.paths.rootUid, () => null);
-  }
-
-  savePending(pending: Pending | null): void {
-    writeState(this.path("pending"), pending, this.paths.rootUid);
-  }
-
-  log(): LogLine[] {
-    return readState<LogLine[]>(this.path("log"), this.paths.rootUid, () => []);
-  }
-
-  appendLog(lines: LogLine[]): void {
-    if (!lines.length) return;
-    writeState(this.path("log"), [...lines.reverse(), ...this.log()].slice(0, MAX_LOG), this.paths.rootUid);
-  }
-
-  ssl(): Record<string, SslRequest> {
-    return readState(this.path("ssl"), this.paths.rootUid, () => ({}));
-  }
-
-  saveSsl(requests: Record<string, SslRequest>): void {
-    writeState(this.path("ssl"), requests, this.paths.rootUid);
-  }
+  managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
+  saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
+  ssl(): Record<string, SslRequest> { return this.read("ssl", () => ({})); }
+  saveSsl(requests: Record<string, SslRequest>): void { this.write("ssl", requests); }
 }
 
 // ---------------------------------------------------------------------------
@@ -2017,10 +1977,7 @@ class Action {
   noticeConnections(): void {
     const currentIds = readCloudflareConnections(this.files.cfPaths).map((connection) => connection.id);
     const status = this.files.status();
-    const prevIds = status.connectionIds;
-    if (prevIds !== undefined && prevIds.length === currentIds.length && prevIds.every((id, index) => id === currentIds[index])) {
-      return;
-    }
+    if (sameIdList(status.connectionIds, currentIds)) return;
     const shared = hasSharedCloudflareStore(this.files.cfPaths);
     const activeIds = new Set(currentIds);
     const policy = this.files.policy();
@@ -2445,28 +2402,14 @@ interface SiteVerbArguments {
 }
 
 function provisionArguments(args: string[]): SiteVerbArguments {
-  let domain = "";
-  let asUser = "";
-  let accessLevel = "";
-  let previewUser = "";
-  let ssl = false;
-  let cached = false;
-  for (const arg of args) {
-    if (arg.startsWith("--domain=")) domain = hostname(arg.slice("--domain=".length), "the site");
-    else if (arg.startsWith("--as-user=")) asUser = arg.slice("--as-user=".length);
-    else if (arg.startsWith("--access-level=")) accessLevel = arg.slice("--access-level=".length);
-    else if (arg.startsWith("--preview-user=")) previewUser = arg.slice("--preview-user=".length);
-    else if (arg === "--ssl") ssl = true;
-    else if (arg === "--cached") cached = true;
-    else failAction(`unexpected argument '${arg}'`);
-  }
-  if (!domain) failAction("this needs --domain");
-  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
-  if (accessLevel && accessLevel !== "read" && accessLevel !== "write") failAction("invalid access level");
-  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
-  if (accessLevel && !asUser) failAction("--access-level needs --as-user");
-  return { domain, asUser, accessLevel, previewUser, ssl, cached };
+  const { values, booleans } = parseActionFlags(args, {
+    values: ["--domain", ...DELEGATED_FLAG_NAMES],
+    booleans: ["--ssl", "--cached"],
+  });
+  if (!values["--domain"]) failAction("this needs --domain");
+  const domain = hostname(values["--domain"], "the site");
+  const { asUser, accessLevel, previewUser } = parseDelegatedFlags(values);
+  return { domain, asUser, accessLevel, previewUser, ssl: Boolean(booleans["--ssl"]), cached: Boolean(booleans["--cached"]) };
 }
 
 const DELEGATED_SITE_VERBS = new Set<DnsVerb>(["site-detail", "site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
@@ -2534,29 +2477,19 @@ function refusePanelHost(action: Action, paths: DnsPaths, domain: string): void 
 
 /** Runs `work` under the DNS lock, redacting saved secrets from its errors and keeping its log and any provider backoff. */
 function underDnsLock<T>(action: Action, paths: DnsPaths, wait: number, work: () => Promise<T>): Promise<T> {
-  return withFileLock(paths.lockFile, wait, "DNS is busy checking your DNS provider; try again in a moment", async () => {
-    let failed = false;
-    try {
-      return await work();
-    } catch (error) {
-      failed = true;
-      if (!(error instanceof Error)) throw error;
-      // Redaction is best effort: state that cannot be read now must not
-      // replace the failure the operator needs to see.
-      let secrets;
-      try { secrets = action.files.secrets(); } catch { throw error; }
-      const message = redact(error.message, [...Object.values(secrets.cloudflare), ...Object.values(secrets.powerdns ?? {}), secrets.mailcowKey]);
-      if (message === error.message) throw error;
-      failAction(message);
-    } finally {
-      try {
-        action.writeLog();
-        await action.rememberBackoff();
-      } catch (afterError) {
-        if (!failed) throw afterError;
-      }
-    }
-  });
+  return withRedactedActionLock({
+    lockFile: paths.lockFile,
+    wait,
+    busyMessage: "DNS is busy checking your DNS provider; try again in a moment",
+    secrets: () => {
+      const secrets = action.files.secrets();
+      return [...Object.values(secrets.cloudflare), ...Object.values(secrets.powerdns ?? {}), secrets.mailcowKey];
+    },
+    after: async () => {
+      action.writeLog();
+      await action.rememberBackoff();
+    },
+  }, work);
 }
 
 /** Per-site SSL lock path shared between manual and automatic Let's Encrypt retries. */

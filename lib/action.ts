@@ -143,7 +143,7 @@ export function parseDelegatedFlags(
   if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
   if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
   if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
-  if (rawLevel && !asUser) failAction("--access-level requires --as-user");
+  if (rawLevel && !asUser) failAction("--access-level needs --as-user");
   if (asUser && options.allowAsUser === false) failAction(`${options.verb ?? "this action"} does not accept --as-user`);
   if (previewUser && options.allowPreview === false) failAction(`${options.verb ?? "this action"} does not accept --preview-user`);
   return { asUser, accessLevel: rawLevel as "" | "read" | "write", previewUser };

@@ -1,44 +1,74 @@
 // Client interactions for the site-scoped DNS tab (both embedded in a shadow
 // root and standalone ?embed=0). Every DOM query runs against CLP_ROOT.
 
-async function dnsSiteAction(path, method, payload, button, okFallback, errFallback, busyLabel) {
-  const prev = button && busyLabel ? button.textContent || "" : "";
+function dnsSiteRequest(path, method, payload) {
+  return call(path, {
+    method: method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+function dnsSiteRepaint(res) {
+  const holder = CLP_ROOT.getElementById("clp-content");
+  if (res.html && holder) repaintView(holder, res.html);
+}
+
+async function dnsSiteSync(domain, button) {
+  if (button) button.disabled = true;
+  try {
+    const res = await dnsSiteRequest("/api/site/sync", "POST", { domain: domain });
+    dnsSiteRepaint(res);
+    notify(res.notice || "DNS synced.", "ok");
+  } catch (err) {
+    notify((err && err.message) || "DNS sync failed.", "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function dnsSiteRetrySsl(domain, button) {
   if (button) {
     button.disabled = true;
-    if (busyLabel) button.textContent = busyLabel;
+    button.dataset.prevLabel = button.textContent || "";
+    button.textContent = "Requesting certificate…";
   }
   try {
-    const res = await sendJson(path, payload, method);
-    const holder = CLP_ROOT.getElementById("clp-content");
-    if (res.html && holder) repaintView(holder, res.html);
-    notify(res.notice || okFallback, "ok");
+    const res = await dnsSiteRequest("/api/site/retry-ssl", "POST", { domain: domain });
+    dnsSiteRepaint(res);
+    notify(res.notice || "Let's Encrypt certificate installed.", "ok");
   } catch (err) {
-    notify((err && err.message) || errFallback, "error");
+    notify((err && err.message) || "Let's Encrypt request failed.", "error");
   } finally {
     if (button) {
       button.disabled = false;
-      if (prev) button.textContent = prev;
+      if (button.dataset.prevLabel) button.textContent = button.dataset.prevLabel;
     }
   }
 }
 
-function dnsSiteSync(domain, button) {
-  return dnsSiteAction("/api/site/sync", "POST", { domain: domain }, button, "DNS synced.", "DNS sync failed.");
-}
-
-function dnsSiteRetrySsl(domain, button) {
-  return dnsSiteAction("/api/site/retry-ssl", "POST", { domain: domain }, button,
-    "Let's Encrypt certificate installed.", "Let's Encrypt request failed.", "Requesting certificate…");
-}
-
-function dnsSiteAddTxt(event, domain) {
+async function dnsSiteAddTxt(event, domain) {
   event.preventDefault();
   const form = event.target;
-  const val = function (sel) { const el = form.querySelector(sel); return el ? el.value.trim() : ""; };
-  const content = val('[name="content"]');
-  if (!content) return notify("Enter a TXT record value.", "error");
-  return dnsSiteAction("/api/site/txt", "POST", { domain: domain, name: val('[name="name"]'), content: content },
-    form.querySelector('button[type="submit"]'), "Verification TXT record added.", "Could not add verification TXT record.");
+  const nameInput = form.querySelector('[name="name"]');
+  const contentInput = form.querySelector('[name="content"]');
+  const submit = form.querySelector('button[type="submit"]');
+  const name = nameInput ? nameInput.value.trim() : "";
+  const content = contentInput ? contentInput.value.trim() : "";
+  if (!content) {
+    notify("Enter a TXT record value.", "error");
+    return;
+  }
+  if (submit) submit.disabled = true;
+  try {
+    const res = await dnsSiteRequest("/api/site/txt", "POST", { domain: domain, name: name, content: content });
+    dnsSiteRepaint(res);
+    notify(res.notice || "Verification TXT record added.", "ok");
+  } catch (err) {
+    notify((err && err.message) || "Could not add verification TXT record.", "error");
+  } finally {
+    if (submit) submit.disabled = false;
+  }
 }
 
 async function dnsSiteDeleteTxt(domain, id, name, button) {
@@ -48,10 +78,24 @@ async function dnsSiteDeleteTxt(domain, id, name, button) {
     confirmLabel: "Remove",
     danger: true,
   });
-  if (confirmed) return dnsSiteAction("/api/site/txt", "DELETE", { domain: domain, id: id },
-    button, "Verification TXT record removed.", "Could not remove verification TXT record.");
+  if (!confirmed) return;
+  if (button) button.disabled = true;
+  try {
+    const res = await dnsSiteRequest("/api/site/txt", "DELETE", { domain: domain, id: id });
+    dnsSiteRepaint(res);
+    notify(res.notice || "Verification TXT record removed.", "ok");
+  } catch (err) {
+    notify((err && err.message) || "Could not remove verification TXT record.", "error");
+  } finally {
+    if (button) button.disabled = false;
+  }
 }
 
-function dnsSiteCopy(text, label) {
-  return copyLiteral(text, (label || "Value") + " copied.");
+async function dnsSiteCopy(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify((label || "Value") + " copied.", "ok");
+  } catch {
+    notify("Could not copy to clipboard.", "warn");
+  }
 }

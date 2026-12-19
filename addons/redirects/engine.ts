@@ -13,7 +13,7 @@ import type { TokenAccess } from "../../lib/cloudflare/access";
 import { CloudflareApi, type Verified, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
 import {
   discoverCloudflareApi, INACTIVE_ZONES, indexActiveZones, readTokenAccess, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey,
-  type CloudflareConnection, type CloudflareConnectionReport,
+  type CloudflareConnection, type CloudflareConnectionReport, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
@@ -39,24 +39,8 @@ export interface ZoneView {
   connectionId: string;
 }
 
-export interface Change {
-  action: "create" | "update" | "delete" | "note";
-  subject: string;
-  detail: string;
-  before?: string;
-  /** Waits for an administrator's review (provider transition hold). */
-  waits?: true;
-}
-
-export interface LogEntry {
-  at: string;
-  sites: string[];
-  zone: string;
-  action: "create" | "update" | "delete";
-  subject: string;
-  detail: string;
-  before?: string;
-}
+export type Change = PlanChange;
+export type LogEntry = PlanLogEntry;
 
 export interface RedirectPlan {
   domain: string;
