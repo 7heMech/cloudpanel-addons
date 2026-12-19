@@ -9,7 +9,7 @@ import { inspectPhpGuard } from "../lib/php-guard";
 import { managerSocketProblem, unitPid } from "./provision";
 import { unitActive } from "../lib/systemd";
 import { installedInjections, panelHolds } from "./reconcile";
-import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
+import { CLOUDPANEL_RANGE, describeRange, panelVersion, rangeFit, readPanelVersion, unplacedPanelVersion, type PanelReading } from "../lib/cloudpanel-version";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 import { CLI_VERSION } from "../lib/version";
 import { log, paint, requireRoot } from "../lib/log";
@@ -49,14 +49,25 @@ function anchorStatus(statuses: TargetStatus[]): string {
   return statusValue("Needs repair", false);
 }
 
-function panelStatus(): string {
-  const reading = readPanelVersion();
+function panelStatus(reading: PanelReading): string {
   const installed = reading.version;
   const fit = rangeFit(installed);
   const range = `this release supports ${describeRange(CLOUDPANEL_RANGE)}`;
   if (fit === "within") return statusValue(`${installed} (${range}) ✓`, true);
   if (fit === "unknown") return statusValue(`${unplacedPanelVersion(reading)} (${range})`, false);
   return statusValue(`${installed}, ${fit === "below" ? "older" : "newer"} than this release supports (${describeRange(CLOUDPANEL_RANGE)})`, false);
+}
+
+/** Reuses the version read at the start of status for `before`, while still re-querying dpkg on a baseline mismatch. */
+function versionReaderFrom(initial: string | null): () => string | null {
+  let first = true;
+  return () => {
+    if (first) {
+      first = false;
+      return initial;
+    }
+    return panelVersion();
+  };
 }
 
 function socketStatus(): string {
@@ -83,10 +94,11 @@ export async function cmdStatus(): Promise<void> {
   log.plain(`   • Manager unit ${statusValue(managerState, active)}`);
   log.plain(`   • Manager PID  ${statusValue(pid ?? "not available", active && pid !== null)}`);
   log.plain(`   • Socket       ${socketStatus()}`);
-  log.plain(`   • CloudPanel  ${panelStatus()}`);
+  const panelReading = readPanelVersion();
+  log.plain(`   • CloudPanel  ${panelStatus(panelReading)}`);
   // Asked once each: the summary lines and the paused list below read the same answers.
-  const templates = inspectTemplates(installedInjections());
-  const proxy = inspectNginxProxy();
+  const templates = inspectTemplates(installedInjections(), { panelVersion: versionReaderFrom(panelReading.version) });
+  const proxy = inspectNginxProxy({ panelVersion: versionReaderFrom(panelReading.version) });
   log.plain(`   • Nginx       ${nginxStatus(proxy)}`);
   for (const spec of Object.values(ADDONS).filter((item) => item.panelBlock)) {
     log.plain(`   • ${spec.panelBlock!.label.padEnd(11)} ${panelBlockStatus(spec)}`);

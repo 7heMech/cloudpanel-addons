@@ -345,27 +345,47 @@ const MANAGED_KEYS = [
 
 const MANAGED = new Set<string>(MANAGED_KEYS);
 
-function directiveKey(line: string): string | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith(";") || trimmed.startsWith("#") || trimmed.startsWith("[")) return null;
-  const match = /^([A-Za-z0-9_.]+)\s*=/.exec(trimmed);
-  return match ? match[1]! : null;
-}
+const DURATION_RE = /^([0-9]+)\s*([smhd])?$/i;
+const DURATION_SCALE: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86_400 };
+const DIGITS_RE = /^[0-9]+$/;
 
-function directiveValue(line: string): string {
-  return line.slice(line.indexOf("=") + 1).trim();
+/** Returns the directive name if `line` sets one of `MANAGED`, or null otherwise. */
+function managedDirectiveKey(line: string): string | null {
+  const len = line.length;
+  let start = 0;
+  while (start < len) {
+    const ch = line.charCodeAt(start);
+    if (ch !== 32 && ch !== 9 && ch !== 13) break;
+    start++;
+  }
+  if (start >= len) return null;
+  // Every managed PHP-FPM directive starts with `p` (`pm*`) or `r` (`request_*`, `rlimit_*`).
+  const first = line.charCodeAt(start);
+  if (first !== 112 && first !== 114) return null;
+  const eq = line.indexOf("=", start);
+  if (eq <= start) return null;
+  let keyEnd = eq;
+  while (keyEnd > start) {
+    const ch = line.charCodeAt(keyEnd - 1);
+    if (ch !== 32 && ch !== 9 && ch !== 13) break;
+    keyEnd--;
+  }
+  const key = line.slice(start, keyEnd);
+  return MANAGED.has(key) ? key : null;
 }
 
 /** php-fpm durations: a bare number is seconds, a suffix scales it. */
 function parseDuration(value: string, fallback: number): number {
-  const match = /^([0-9]+)\s*([smhd])?$/i.exec(value.trim());
+  if (!value) return fallback;
+  const match = DURATION_RE.exec(value.trim());
   if (!match) return fallback;
-  const scale = { s: 1, m: 60, h: 3600, d: 86_400 }[(match[2] ?? "s").toLowerCase() as "s" | "m" | "h" | "d"];
-  return Number(match[1]) * scale;
+  return Number(match[1]) * DURATION_SCALE[(match[2] ?? "s").toLowerCase()]!;
 }
 
 function parseInteger(value: string, fallback: number): number {
-  return /^[0-9]+$/.test(value.trim()) ? Number(value.trim()) : fallback;
+  if (!value) return fallback;
+  const trimmed = value.trim();
+  return DIGITS_RE.test(trimmed) ? Number(trimmed) : fallback;
 }
 
 /**
@@ -376,22 +396,44 @@ function parseInteger(value: string, fallback: number): number {
  * and CloudPanel always writes; there the stock template's value stands in.
  */
 export function readProfileFromPool(content: string): PoolProfile {
-  const values = new Map<string, string>();
-  for (const line of content.split("\n")) {
-    const key = directiveKey(line);
-    if (key && MANAGED.has(key)) values.set(key, directiveValue(line));
+  let pmRaw: string | undefined;
+  let maxChildrenRaw = "";
+  let startServersRaw = "";
+  let minSpareRaw = "";
+  let maxSpareRaw = "";
+  let idleTimeoutRaw = "";
+  let maxRequestsRaw = "";
+  let terminateTimeoutRaw = "";
+  let rlimitFilesRaw = "";
+
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const key = managedDirectiveKey(line);
+    if (key === null) continue;
+    const value = line.slice(line.indexOf("=") + 1).trim();
+    if (key === "pm") pmRaw = value;
+    else if (key === "pm.max_children") maxChildrenRaw = value;
+    else if (key === "pm.start_servers") startServersRaw = value;
+    else if (key === "pm.min_spare_servers") minSpareRaw = value;
+    else if (key === "pm.max_spare_servers") maxSpareRaw = value;
+    else if (key === "pm.process_idle_timeout") idleTimeoutRaw = value;
+    else if (key === "pm.max_requests") maxRequestsRaw = value;
+    else if (key === "request_terminate_timeout") terminateTimeoutRaw = value;
+    else if (key === "rlimit_files") rlimitFilesRaw = value;
   }
-  const pm = values.get("pm")?.trim().toLowerCase();
+
+  const pm = pmRaw?.toLowerCase();
   return {
-    pm: PM_MODES.includes(pm as PmMode) ? (pm as PmMode) : STOCK_PROFILE.pm,
-    maxChildren: parseInteger(values.get("pm.max_children") ?? "", STOCK_PROFILE.maxChildren),
-    startServers: parseInteger(values.get("pm.start_servers") ?? "", STOCK_PROFILE.startServers),
-    minSpareServers: parseInteger(values.get("pm.min_spare_servers") ?? "", STOCK_PROFILE.minSpareServers),
-    maxSpareServers: parseInteger(values.get("pm.max_spare_servers") ?? "", STOCK_PROFILE.maxSpareServers),
-    processIdleTimeout: parseDuration(values.get("pm.process_idle_timeout") ?? "", 10),
-    maxRequests: parseInteger(values.get("pm.max_requests") ?? "", 0),
-    requestTerminateTimeout: parseDuration(values.get("request_terminate_timeout") ?? "", 0),
-    rlimitFiles: parseInteger(values.get("rlimit_files") ?? "", STOCK_PROFILE.rlimitFiles),
+    pm: pm === "static" || pm === "dynamic" || pm === "ondemand" ? pm : STOCK_PROFILE.pm,
+    maxChildren: parseInteger(maxChildrenRaw, STOCK_PROFILE.maxChildren),
+    startServers: parseInteger(startServersRaw, STOCK_PROFILE.startServers),
+    minSpareServers: parseInteger(minSpareRaw, STOCK_PROFILE.minSpareServers),
+    maxSpareServers: parseInteger(maxSpareRaw, STOCK_PROFILE.maxSpareServers),
+    processIdleTimeout: parseDuration(idleTimeoutRaw, 10),
+    maxRequests: parseInteger(maxRequestsRaw, 0),
+    requestTerminateTimeout: parseDuration(terminateTimeoutRaw, 0),
+    rlimitFiles: parseInteger(rlimitFilesRaw, STOCK_PROFILE.rlimitFiles),
   };
 }
 
@@ -426,9 +468,20 @@ function poolDirectives(profile: PoolProfile): Map<string, string> {
  * numbers it has under `ondemand`, which never reach the file.
  */
 function sameDirectives(a: PoolProfile, b: PoolProfile): boolean {
-  const left = poolDirectives(a);
-  const right = poolDirectives(b);
-  return left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
+  if (
+    a.pm !== b.pm
+    || a.maxChildren !== b.maxChildren
+    || a.maxRequests !== b.maxRequests
+    || a.requestTerminateTimeout !== b.requestTerminateTimeout
+    || a.rlimitFiles !== b.rlimitFiles
+  ) return false;
+  if (a.pm === "dynamic") {
+    return a.startServers === b.startServers
+      && a.minSpareServers === b.minSpareServers
+      && a.maxSpareServers === b.maxSpareServers;
+  }
+  if (a.pm === "ondemand") return a.processIdleTimeout === b.processIdleTimeout;
+  return true;
 }
 
 /**
@@ -448,44 +501,49 @@ export function renderPool(content: string, profile: PoolProfile): string {
   const out: string[] = [];
   const at = new Map<string, number>();
 
-  for (const line of content.split("\n")) {
-    const key = directiveKey(line);
-    if (key !== null && MANAGED.has(key)) {
+  const lines = content.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const key = managedDirectiveKey(line);
+    if (key !== null) {
       const value = desired.get(key);
-      if (value === undefined) continue;
-      out.push(`${key} = ${value}`);
-      at.set(key, out.length - 1);
-      continue;
+      if (value !== undefined) {
+        out.push(`${key} = ${value}`);
+        at.set(key, out.length - 1);
+      }
+    } else {
+      out.push(line);
     }
-    out.push(line);
   }
 
-  /** The end of the file, ignoring the blank line a trailing newline leaves. */
-  const tail = (): number => {
-    let index = out.length;
-    while (index > 0 && out[index - 1]!.trim() === "") index--;
-    return index;
-  };
+  if (at.size < desired.size) {
+    /** The end of the file, ignoring the blank line a trailing newline leaves. */
+    const tail = (): number => {
+      let index = out.length;
+      while (index > 0 && out[index - 1]!.trim() === "") index--;
+      return index;
+    };
 
-  const order = [...desired.keys()];
-  for (const [position, key] of order.entries()) {
-    const known = at.get(key);
-    if (known !== undefined) continue;
-    // After the nearest directive that comes before this one in a stock pool
-    // file, or failing that before the nearest one that comes after it.
-    let insertAt = -1;
-    for (let before = position - 1; before >= 0 && insertAt === -1; before--) {
-      const anchor = at.get(order[before]!);
-      if (anchor !== undefined) insertAt = anchor + 1;
+    const order = [...desired.keys()];
+    for (let position = 0; position < order.length; position++) {
+      const key = order[position]!;
+      if (at.has(key)) continue;
+      // After the nearest directive that comes before this one in a stock pool
+      // file, or failing that before the nearest one that comes after it.
+      let insertAt = -1;
+      for (let before = position - 1; before >= 0 && insertAt === -1; before--) {
+        const anchor = at.get(order[before]!);
+        if (anchor !== undefined) insertAt = anchor + 1;
+      }
+      for (let after = position + 1; after < order.length && insertAt === -1; after++) {
+        const following = at.get(order[after]!);
+        if (following !== undefined) insertAt = following;
+      }
+      if (insertAt === -1) insertAt = tail();
+      out.splice(insertAt, 0, `${key} = ${desired.get(key)}`);
+      for (const [name, index] of at) if (index >= insertAt) at.set(name, index + 1);
+      at.set(key, insertAt);
     }
-    for (let after = position + 1; after < order.length && insertAt === -1; after++) {
-      const following = at.get(order[after]!);
-      if (following !== undefined) insertAt = following;
-    }
-    if (insertAt === -1) insertAt = tail();
-    out.splice(insertAt, 0, `${key} = ${desired.get(key)}`);
-    for (const [name, index] of at) if (index >= insertAt) at.set(name, index + 1);
-    at.set(key, insertAt);
   }
   return out.join("\n");
 }

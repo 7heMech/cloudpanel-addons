@@ -20,24 +20,27 @@ export interface VhostMapResult {
   reason: string;
 }
 
+const PLACEHOLDER_KEY_RE = /^[a-zA-Z0-9_]+$/;
+const CF_INCLUDE = "include /etc/nginx/cloudflare/ips;";
+
 export function learnVhostMapContent(template: string, renderedInput: string): VhostMapResult {
-  let rendered = renderedInput.replace(/\n$/, "");
+  const rendered = renderedInput.endsWith("\n") ? renderedInput.slice(0, -1) : renderedInput;
   const reject = (reason: string): VhostMapResult => ({ map: null, reason });
   const literals: string[] = [];
   const keys: string[] = [];
-  let rest = template;
-  while (rest.includes("{{")) {
-    const start = rest.indexOf("{{");
-    literals.push(rest.slice(0, start));
-    rest = rest.slice(start + 2);
-    const end = rest.indexOf("}}");
+  let cursor = 0;
+  for (;;) {
+    const start = template.indexOf("{{", cursor);
+    if (start === -1) break;
+    literals.push(template.slice(cursor, start));
+    const end = template.indexOf("}}", start + 2);
     if (end === -1) return reject("the template has an invalid placeholder");
-    const key = rest.slice(0, end);
-    rest = rest.slice(end + 2);
-    if (!/^[a-zA-Z0-9_]+$/.test(key)) return reject(`the template has an invalid placeholder {{${key}}}`);
+    const key = template.slice(start + 2, end);
+    if (!PLACEHOLDER_KEY_RE.test(key)) return reject(`the template has an invalid placeholder {{${key}}}`);
     keys.push(key);
+    cursor = end + 2;
   }
-  literals.push(rest);
+  literals.push(template.slice(cursor));
   const count = keys.length;
   if (count === 0) return { map: new Map(), reason: "" };
   for (let index = 1; index < count; index++) {
@@ -45,59 +48,68 @@ export function learnVhostMapContent(template: string, renderedInput: string): V
   }
 
   const forward = new Map<string, string>();
-  let remaining = rendered;
+  let pos = 0;
+  const renderedLen = rendered.length;
   for (let index = 0; index < count; index++) {
     const key = keys[index]!;
     const literal = literals[index]!;
-    if (!remaining.startsWith(literal)) return reject(`the rendered vhost does not start with the text before {{${key}}}`);
-    remaining = remaining.slice(literal.length);
+    if (!rendered.startsWith(literal, pos)) return reject(`the rendered vhost does not start with the text before {{${key}}}`);
+    pos += literal.length;
     let value: string;
     if (index + 1 < count) {
       const next = literals[index + 1]!;
-      let position = remaining.indexOf(next);
+      let position = rendered.indexOf(next, pos);
       if (position === -1) return reject(`the rendered vhost does not contain the text after {{${key}}}`);
-      const cfInclude = "include /etc/nginx/cloudflare/ips;";
-      if (keys[index] === "nginx_access_log" && remaining.slice(position + next.length).startsWith(`${cfInclude}${next}`)) {
-        position += next.length + cfInclude.length;
+      if (key === "nginx_access_log") {
+        const afterNext = position + next.length;
+        if (rendered.startsWith(CF_INCLUDE, afterNext) && rendered.startsWith(next, afterNext + CF_INCLUDE.length)) {
+          position = afterNext + CF_INCLUDE.length;
+        }
       }
-      value = remaining.slice(0, position);
+      value = rendered.slice(pos, position);
+      pos = position;
     } else {
       const tail = literals[count]!;
-      if (tail && !remaining.endsWith(tail)) return reject(`the rendered vhost does not end with the text after {{${key}}}`);
-      value = tail ? remaining.slice(0, -tail.length) : remaining;
+      const valueEnd = renderedLen - tail.length;
+      if (tail && (valueEnd < pos || !rendered.endsWith(tail))) return reject(`the rendered vhost does not end with the text after {{${key}}}`);
+      value = rendered.slice(pos, valueEnd);
+      pos = valueEnd;
     }
-    remaining = remaining.slice(value.length);
     const old = forward.get(key);
     if (old !== undefined && old !== value) return reject(`{{${key}}} resolves more than one way`);
     forward.set(key, value);
   }
-  if (remaining !== literals[count]) return reject("the rendered vhost was not consumed completely");
+  const finalLiteral = literals[count]!;
+  if (renderedLen - pos !== finalLiteral.length || !rendered.startsWith(finalLiteral, pos)) {
+    return reject("the rendered vhost was not consumed completely");
+  }
 
   const backward = new Map<string, string>();
-  let before = rendered;
-  const finalLiteral = literals[count]!;
+  let endPos = renderedLen;
   if (finalLiteral) {
-    if (!before.endsWith(finalLiteral)) return reject(`the rendered vhost does not end with the text after {{${keys[count - 1]}}}`);
-    before = before.slice(0, -finalLiteral.length);
+    if (!rendered.endsWith(finalLiteral)) return reject(`the rendered vhost does not end with the text after {{${keys[count - 1]}}}`);
+    endPos -= finalLiteral.length;
   }
   for (let index = count - 1; index >= 0; index--) {
     const key = keys[index]!;
     const literal = literals[index]!;
     let value: string;
     if (!literal) {
-      value = before;
-      before = "";
+      value = rendered.slice(0, endPos);
+      endPos = 0;
     } else {
-      const position = before.lastIndexOf(literal);
+      const searchFrom = endPos - literal.length;
+      if (searchFrom < 0) return reject(`the rendered vhost does not contain the text before {{${key}}}`);
+      const position = rendered.lastIndexOf(literal, searchFrom);
       if (position === -1) return reject(`the rendered vhost does not contain the text before {{${key}}}`);
-      value = before.slice(position + literal.length);
-      before = before.slice(0, position);
+      value = rendered.slice(position + literal.length, endPos);
+      endPos = position;
     }
     const old = backward.get(key);
     if (old !== undefined && old !== value) return reject(`{{${key}}} resolves more than one way`);
     backward.set(key, value);
   }
-  if (before) return reject("the rendered vhost was not consumed completely");
+  if (endPos !== 0) return reject("the rendered vhost was not consumed completely");
 
   const result = new Map<string, string>();
   for (const [key, value] of forward) {
@@ -109,20 +121,21 @@ export function learnVhostMapContent(template: string, renderedInput: string): V
 
 export function renderVhostBodyResult(body: string, mapping: Map<string, string>): { value: string | null; reason: string } {
   let output = "";
-  let rest = body;
-  while (rest.includes("{{")) {
-    const start = rest.indexOf("{{");
-    output += rest.slice(0, start);
-    rest = rest.slice(start + 2);
-    const end = rest.indexOf("}}");
+  let cursor = 0;
+  for (;;) {
+    const start = body.indexOf("{{", cursor);
+    if (start === -1) break;
+    output += body.slice(cursor, start);
+    const end = body.indexOf("}}", start + 2);
     if (end === -1) return { value: null, reason: "the template has an invalid placeholder" };
-    const key = rest.slice(0, end);
-    rest = rest.slice(end + 2);
-    if (!/^[a-zA-Z0-9_]+$/.test(key)) return { value: null, reason: `the placeholder {{${key}}} is invalid` };
-    if (!mapping.has(key)) return { value: null, reason: `the panel never fills the placeholder {{${key}}}` };
-    output += mapping.get(key)!;
+    const key = body.slice(start + 2, end);
+    if (!PLACEHOLDER_KEY_RE.test(key)) return { value: null, reason: `the placeholder {{${key}}} is invalid` };
+    const value = mapping.get(key);
+    if (value === undefined) return { value: null, reason: `the panel never fills the placeholder {{${key}}}` };
+    output += value;
+    cursor = end + 2;
   }
-  return { value: output + rest, reason: "" };
+  return { value: cursor === 0 ? body : output + body.slice(cursor), reason: "" };
 }
 
 export interface SiteVhostPaths {

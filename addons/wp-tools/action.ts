@@ -396,9 +396,12 @@ function isWordPress(root: string): boolean {
  * an account that is missing, belongs to the box, or shares its uid with
  * another site, the same refusals SMTP and Terminal make.
  */
-function resolvedSites(paths: WpToolsActionPaths): { row: PanelSiteRow; account: SiteAccount; root: string; uid: number }[] {
+function resolvedSites(
+  paths: WpToolsActionPaths,
+  panelRows: PanelSiteRow[] = panelSites(paths),
+): { row: PanelSiteRow; account: SiteAccount; root: string; uid: number }[] {
   const accounts = readAccounts(paths.passwd);
-  const rows = panelSites(paths).flatMap((row) => {
+  const rows = panelRows.flatMap((row) => {
     const account = accounts.get(row.user);
     return account ? [{ row, ...account }] : [];
   });
@@ -415,8 +418,8 @@ function resolvedSites(paths: WpToolsActionPaths): { row: PanelSiteRow; account:
   return resolved;
 }
 
-function resolvedWordPressSites(paths: WpToolsActionPaths) {
-  return resolvedSites(paths)
+function resolvedWordPressSites(paths: WpToolsActionPaths, panelRows?: PanelSiteRow[]) {
+  return resolvedSites(paths, panelRows)
     .filter((site) => isWordPress(site.root))
     .map((site) => ({
       ...site,
@@ -439,15 +442,16 @@ function varnishRun(
   paths: WpToolsActionPaths,
   request: { domain?: string; targets?: string[]; dueOnly?: boolean; deadline?: number } = {},
 ): VarnishRun {
+  const rows = panelSites(paths);
   return {
     statePath: paths.varnishState,
     runuser: paths.runuser,
-    sites: resolvedWordPressSites(paths).map((site) => ({
+    sites: resolvedWordPressSites(paths, rows).map((site) => ({
       domain: site.row.domain_name, user: site.row.user, root: site.root, home: site.account.home,
       phpVersion: String(site.row.php_version ?? ""),
       eligible: site.varnishCache,
     })),
-    domains: new Set(panelSites(paths).map((row) => row.domain_name)),
+    domains: new Set(rows.map((row) => row.domain_name)),
     ...request,
   };
 }
@@ -586,7 +590,13 @@ export interface WpNewSitesResult {
  * that changes nothing for a site does nothing, and one that finds the
  * policy's job running leaves the site for that job's end.
  */
-async function queueReadyChecks(paths: WpToolsActionPaths, state: NewSitesState, options: WpToolsActionOptions, result: WpNewSitesResult): Promise<void> {
+async function queueReadyChecks(
+  paths: WpToolsActionPaths,
+  state: NewSitesState,
+  options: WpToolsActionOptions,
+  result: WpNewSitesResult,
+  panelRows?: PanelSiteRow[],
+): Promise<void> {
   const safely = <T>(read: () => T): T | null => {
     try { return read(); } catch { return null; }
   };
@@ -596,7 +606,7 @@ async function queueReadyChecks(paths: WpToolsActionPaths, state: NewSitesState,
     state.pending = [];
     return;
   }
-  const sites = new Map(resolvedSites(paths).map((site) => [site.row.domain_name, site]));
+  const sites = new Map(resolvedSites(paths, panelRows).map((site) => [site.row.domain_name, site]));
   const wanted = new Map<NewSiteCheck, { site: NewSite; ready: string }[]>();
   state.pending = state.pending.filter((pending) => {
     const site = sites.get(pending.domain);
@@ -668,7 +678,8 @@ export async function reconcileWpNewSites(options: WpToolsActionOptions = {}, ev
     if (!existsSync(paths.configFile)) return result;
     const state = readNewSitesState(paths.newSitesState);
     if (event === "seed" && state) return result;
-    const domains = panelSites(paths).map((row) => row.domain_name);
+    const rows = panelSites(paths);
+    const domains = rows.map((row) => row.domain_name);
     // A panel that lists no site at all is far likelier a bad read than every site deleted.
     if (!domains.length) return result;
     if (!state) {
@@ -680,7 +691,7 @@ export async function reconcileWpNewSites(options: WpToolsActionOptions = {}, ev
     const before = JSON.stringify(state);
     result.added = noteSites(state, domains, now);
     state.pending = state.pending.filter((site) => now - site.since < NEW_SITE_PENDING_MS);
-    if (state.pending.length) await queueReadyChecks(paths, state, options, result);
+    if (state.pending.length) await queueReadyChecks(paths, state, options, result, rows);
     if (JSON.stringify(state) !== before) saveNewSitesState(paths.newSitesState, state);
     result.pending = state.pending.map((site) => site.domain);
     return result;
@@ -1029,9 +1040,10 @@ async function startJob(paths: WpToolsActionPaths, rest: string[], options: WpTo
 /** The new site as CloudPanel has it so far, or null before it exists or while its database is busy. */
 function newSiteLookup(paths: WpToolsActionPaths, domain: string, eventsAfter: number): NewSiteLookup | null {
   try {
-    const row = panelSites(paths).find((candidate) => candidate.domain_name.toLowerCase() === domain);
+    const rows = panelSites(paths);
+    const row = rows.find((candidate) => candidate.domain_name.toLowerCase() === domain);
     if (!row) return null;
-    const site = resolvedSites(paths).find((candidate) => candidate.row.domain_name === row.domain_name);
+    const site = resolvedSites(paths, rows).find((candidate) => candidate.row.domain_name === row.domain_name);
     return {
       createdAt: String(row.created_at ?? ""),
       site: site ? {

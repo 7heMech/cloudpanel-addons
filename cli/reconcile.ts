@@ -10,6 +10,7 @@ import { errorMessage } from "../lib/errors";
 import { mountPath } from "../lib/mount";
 import { log } from "../lib/log";
 import { type PanelHold, holdAdvice, holdSummary, rebaselineNote } from "../lib/panel-holds";
+import { panelVersion } from "../lib/cloudpanel-version";
 /**
  * `managerNav` is whether the panel keeps its "Addons" entry. It stays with
  * every addon disabled, since the page it leads to is where they are enabled
@@ -140,13 +141,27 @@ export async function runAnchorWork(quiet: boolean): Promise<void> {
 
 const MANAGER_LABEL = "Addons tab";
 
+function versionReaderFrom(initial: string | null): () => string | null {
+  let first = true;
+  return () => {
+    if (first) {
+      first = false;
+      return initial;
+    }
+    return panelVersion();
+  };
+}
+
 /** What `clp-addons status` and the Addons page list as left alone after a CloudPanel or Nginx change. */
 export function panelHolds(
-  templates: TargetStatus[] = inspectTemplates(installedInjections()), proxy = inspectNginxProxy(),
+  templates?: TargetStatus[], proxy?: ReturnType<typeof inspectNginxProxy>,
 ): PanelHold[] {
+  const initialVersion = templates === undefined || proxy === undefined ? panelVersion() : null;
+  const resolvedTemplates = templates ?? inspectTemplates(installedInjections(), { panelVersion: versionReaderFrom(initialVersion) });
+  const resolvedProxy = proxy ?? inspectNginxProxy({ panelVersion: versionReaderFrom(initialVersion) });
   const holds: PanelHold[] = [];
   const byTemplate = new Map<string, PanelHold>();
-  for (const status of templates) {
+  for (const status of resolvedTemplates) {
     if (status.state !== "upstream-changed") continue;
     const label = status.addon === "manager" ? MANAGER_LABEL : ADDONS[status.addon]?.title ?? status.addon;
     const hold = byTemplate.get(status.template);
@@ -160,8 +175,8 @@ export function panelHolds(
     });
   }
   holds.push(...byTemplate.values());
-  if (proxy.refusal) {
-    holds.push({ file: proxy.vhostPath ?? "CloudPanel's master vhost", addons: ["Addons page"], package: "CloudPanel", ...proxy.refusal });
+  if (resolvedProxy.refusal) {
+    holds.push({ file: resolvedProxy.vhostPath ?? "CloudPanel's master vhost", addons: ["Addons page"], package: "CloudPanel", ...resolvedProxy.refusal });
   }
   for (const spec of enabledAddons()) {
     const hold = spec.panelBlock?.inspect().hold;

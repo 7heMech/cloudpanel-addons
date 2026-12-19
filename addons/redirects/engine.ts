@@ -112,12 +112,19 @@ interface ZoneRef {
   connectionId: string;
 }
 
+interface ZoneRecordsIndex {
+  source: CfRecord[];
+  webByName: Map<string, CfRecord[]>;
+  delegations: string[];
+}
+
 interface ZoneState {
   ref: ZoneRef;
   records: CfRecord[] | null;
   ruleset: CfRuleset | null;
   rulesetLoaded: boolean;
   error: string | null;
+  recordsIndex?: ZoneRecordsIndex;
 }
 
 interface RecordOp {
@@ -166,8 +173,19 @@ function zoneMapKey(connectionId: string, zoneId: string): string {
   return `${connectionId}:${zoneId}`;
 }
 
+const IPV6_CACHE_LIMIT = 256;
+const ipv6Cache = new Map<string, string>();
+
 function canonicalIpv6(value: string): string {
-  return isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : value;
+  const cached = ipv6Cache.get(value);
+  if (cached !== undefined) return cached;
+  const result = isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : value;
+  if (ipv6Cache.size >= IPV6_CACHE_LIMIT) {
+    const oldest = ipv6Cache.keys().next().value;
+    if (oldest !== undefined) ipv6Cache.delete(oldest);
+  }
+  ipv6Cache.set(value, result);
+  return result;
 }
 
 function describeWebRecord(record: Pick<RecordWrite, "type" | "content" | "proxied" | "ttl">): string {
@@ -180,28 +198,62 @@ function sameHosts(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((host, index) => host === right[index]);
 }
 
+function indexZoneRecords(zoneName: string, published: CfRecord[]): ZoneRecordsIndex {
+  const webByName = new Map<string, CfRecord[]>();
+  const delegationSet = new Set<string>();
+  for (let i = 0; i < published.length; i++) {
+    const record = published[i]!;
+    if (record.type === "NS" && record.name !== zoneName) {
+      delegationSet.add(record.name);
+    } else if (WEB_TYPES.has(record.type)) {
+      let bucket = webByName.get(record.name);
+      if (!bucket) {
+        bucket = [];
+        webByName.set(record.name, bucket);
+      }
+      bucket.push(record);
+    }
+  }
+  return { source: published, webByName, delegations: [...delegationSet] };
+}
+
 /**
  * Computes web placeholder ops for `hosts` in `zoneName` without touching any
  * non-web records (MX, TXT, SRV, CAA, NS, SOA) or any other hostname.
  */
-function diffPlaceholders(hosts: string[], zoneName: string, published: CfRecord[]): PlaceholderDiff {
+function diffPlaceholders(hosts: string[], zoneName: string, published: CfRecord[], index?: ZoneRecordsIndex): PlaceholderDiff {
+  const idx = index ?? indexZoneRecords(zoneName, published);
   const problems: string[] = [];
-  const hostSet = new Set(hosts);
-  const delegations = published.filter((current) => current.type === "NS" && current.name !== zoneName);
-  for (const name of new Set(delegations.map((current) => current.name))) {
-    if (hosts.some((host) => host === name || host.endsWith(`.${name}`))) {
-      problems.push(`${name} is delegated to other nameservers by NS records`);
+  if (idx.delegations.length > 0) {
+    for (let i = 0; i < idx.delegations.length; i++) {
+      const name = idx.delegations[i]!;
+      const suffix = `.${name}`;
+      if (hosts.some((host) => host === name || host.endsWith(suffix))) {
+        problems.push(`${name} is delegated to other nameservers by NS records`);
+      }
     }
   }
 
-  const pool = published.filter((current) => hostSet.has(current.name) && WEB_TYPES.has(current.type));
+  const pool: CfRecord[] = [];
+  const seenHosts = new Set<string>();
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i]!;
+    if (seenHosts.has(host)) continue;
+    seenHosts.add(host);
+    const bucket = idx.webByName.get(host);
+    if (bucket) {
+      for (let j = 0; j < bucket.length; j++) pool.push(bucket[j]!);
+    }
+  }
   const used = new Set<CfRecord>();
   const updates: RecordOp[] = [];
   const creates: RecordOp[] = [];
 
-  for (const host of hosts) {
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i]!;
     const wanted: RecordWrite = { type: "AAAA", name: host, content: PLACEHOLDER, proxied: true, ttl: 1, priority: null };
-    const candidates = pool.filter((current) => !used.has(current) && current.name === host && current.type === "AAAA");
+    const bucket = idx.webByName.get(host);
+    const candidates = bucket ? bucket.filter((current) => !used.has(current) && current.type === "AAAA") : [];
     const exact = candidates.find((current) => canonicalIpv6(current.content) === PLACEHOLDER && current.proxied);
     if (exact) {
       used.add(exact);
@@ -229,6 +281,9 @@ export class RedirectsRun {
   readonly log: LogEntry[] = [];
   private readonly apis = new Map<string, CloudflareApi>();
   private readonly zoneRefs: ZoneRef[] = [];
+  private zoneRefsIndexedLen = -1;
+  private activeZonesByName = new Map<string, ZoneRef[]>();
+  private readonly connectionLabels: Map<string, string>;
   private readonly zones = new Map<string, ZoneState>();
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, PlaceholderDiff>();
@@ -248,6 +303,7 @@ export class RedirectsRun {
     this.redirects = new Map(context.policy.redirects.map((redirect) => [redirect.source, redirect]));
     this.held = new Set(context.policy.held);
     this.cloudflareBackoff = { until: context.backoff };
+    this.connectionLabels = new Map(context.connections.map((connection) => [connection.id, connection.label]));
     for (const connection of context.connections) {
       const token = context.tokens[connection.id];
       if (token) this.apis.set(connection.id, new CloudflareApi(token, context.fetch, this.cloudflareBackoff));
@@ -330,7 +386,33 @@ export class RedirectsRun {
   }
 
   private connectionLabel(id: string): string {
-    return this.context.connections.find((connection) => connection.id === id)?.label ?? id;
+    return this.connectionLabels.get(id) ?? id;
+  }
+
+  private activeZoneMap(): Map<string, ZoneRef[]> {
+    if (this.zoneRefsIndexedLen === this.zoneRefs.length) return this.activeZonesByName;
+    const byName = new Map<string, ZoneRef[]>();
+    for (let i = 0; i < this.zoneRefs.length; i++) {
+      const ref = this.zoneRefs[i]!;
+      if (INACTIVE_ZONES.has(ref.zone.status)) continue;
+      let list = byName.get(ref.zone.name);
+      if (!list) {
+        list = [];
+        byName.set(ref.zone.name, list);
+      }
+      list.push(ref);
+    }
+    this.activeZonesByName = byName;
+    this.zoneRefsIndexedLen = this.zoneRefs.length;
+    return byName;
+  }
+
+  private recordsIndexFor(state: ZoneState): ZoneRecordsIndex {
+    const records = state.records!;
+    if (state.recordsIndex && state.recordsIndex.source === records) return state.recordsIndex;
+    const idx = indexZoneRecords(state.ref.zone.name, records);
+    state.recordsIndex = idx;
+    return idx;
   }
 
   /** Whether the connection's token can write both the zone's placeholder records and its Single Redirect rule; null when unknown. */
@@ -364,11 +446,19 @@ export class RedirectsRun {
     if (redirect.mode === "local" || !this.context.connections.length) return { kind: "local" };
     const failure = this.discoveryFailure();
     if (failure) return { kind: "unreachable", reason: failure };
-    const source = redirect.source;
-    const matches = this.zoneRefs.filter(({ zone }) => !INACTIVE_ZONES.has(zone.status) && (source === zone.name || source.endsWith(`.${zone.name}`)));
-    if (!matches.length) return { kind: "local" };
-    const longest = Math.max(...matches.map(({ zone }) => zone.name.length));
-    const candidates = matches.filter(({ zone }) => zone.name.length === longest);
+    const byName = this.activeZoneMap();
+    let candidates: ZoneRef[] | undefined;
+    for (let cur = redirect.source;;) {
+      const hit = byName.get(cur);
+      if (hit) {
+        candidates = hit;
+        break;
+      }
+      const dot = cur.indexOf(".");
+      if (dot < 0) break;
+      cur = cur.slice(dot + 1);
+    }
+    if (!candidates || !candidates.length) return { kind: "local" };
     const name = candidates[0]!.zone.name;
     const choice = this.context.policy.zoneChoices[name];
     const chosen = choice && candidates.find((ref) => ref.connectionId === choice.connectionId && ref.zone.id === choice.zoneId);
@@ -530,17 +620,28 @@ export class RedirectsRun {
   }
 
   /** The hosts `redirect` answers for where it resolves now. */
-  private effectiveHosts(redirect: Redirect): string[] {
-    const resolved = this.resolve(redirect);
+  private effectiveHosts(redirect: Redirect, resolved: Resolution = this.resolve(redirect)): string[] {
     if (resolved.kind === "zone") return redirectHosts(redirect.source, resolved.ref.zone.name);
     if (resolved.kind === "choose") return redirectHosts(redirect.source, resolved.name);
     return this.standInHostsFor(redirect);
   }
 
   /** The real CloudPanel site at `redirect`'s source or at a host it answers for, here or through a rule still tracked elsewhere. */
-  replacingSite(redirect: Redirect): string | null {
-    const tracked = this.liveTracked(redirect.source).flatMap((rule) => redirectHosts(redirect.source, rule.zoneName));
-    return [redirect.source, ...this.effectiveHosts(redirect), ...tracked].find((host) => this.context.siteDomains.has(host)) ?? null;
+  replacingSite(redirect: Redirect, resolved?: Resolution): string | null {
+    if (this.context.siteDomains.size === 0) return null;
+    if (this.context.siteDomains.has(redirect.source)) return redirect.source;
+    const hosts = this.effectiveHosts(redirect, resolved);
+    for (let i = 0; i < hosts.length; i++) {
+      if (this.context.siteDomains.has(hosts[i]!)) return hosts[i]!;
+    }
+    const tracked = this.liveTracked(redirect.source);
+    for (let i = 0; i < tracked.length; i++) {
+      const trackedHosts = redirectHosts(redirect.source, tracked[i]!.zoneName);
+      for (let j = 0; j < trackedHosts.length; j++) {
+        if (this.context.siteDomains.has(trackedHosts[j]!)) return trackedHosts[j]!;
+      }
+    }
+    return null;
   }
 
   /** One problem per other redirect that answers for any of `redirect`'s hosts. */
@@ -548,13 +649,23 @@ export class RedirectsRun {
     if (!this.hostOwners) {
       this.hostOwners = new Map();
       for (const entry of this.context.policy.redirects) {
-        for (const host of this.effectiveHosts(entry)) this.hostOwners.set(host, [...this.hostOwners.get(host) ?? [], entry.source]);
+        for (const host of this.effectiveHosts(entry)) {
+          let owners = this.hostOwners.get(host);
+          if (!owners) { owners = []; this.hostOwners.set(host, owners); }
+          owners.push(entry.source);
+        }
       }
     }
     const shared = new Map<string, string[]>();
     for (const host of hosts) {
-      for (const other of this.hostOwners.get(host) ?? []) {
-        if (other !== redirect.source) shared.set(other, [...shared.get(other) ?? [], host]);
+      const owners = this.hostOwners.get(host);
+      if (!owners || owners.length < 2) continue;
+      for (const other of owners) {
+        if (other !== redirect.source) {
+          let names = shared.get(other);
+          if (!names) { names = []; shared.set(other, names); }
+          names.push(host);
+        }
       }
     }
     return [...shared].map(([other, names]) =>
@@ -599,7 +710,8 @@ export class RedirectsRun {
     };
     this.diffs.delete(redirect.source);
     this.seen.delete(redirect.source);
-    const site = this.replacingSite(redirect);
+    const resolved = this.resolve(redirect);
+    const site = this.replacingSite(redirect, resolved);
     if (site) {
       const removal = this.removal(redirect.source);
       this.removals.set(redirect.source, removal);
@@ -612,11 +724,10 @@ export class RedirectsRun {
     }
     if (this.held.has(redirect.source) || this.awaitsReview(redirect.source)) plan.held = true;
     plan.changes.push(...this.unlistedNotes(redirect.source));
-    const served = this.effectiveHosts(redirect);
+    const served = this.effectiveHosts(redirect, resolved);
     plan.problems.push(...this.overlaps(redirect, served));
     plan.problems.push(...this.failures.get(redirect.source) ?? []);
 
-    const resolved = this.resolve(redirect);
     if (resolved.kind === "local") {
       this.planStandInChanges(redirect, plan);
       return plan;
@@ -666,7 +777,7 @@ export class RedirectsRun {
       }
     }
 
-    const diff = diffPlaceholders(hosts, resolved.ref.zone.name, state.records);
+    const diff = diffPlaceholders(hosts, resolved.ref.zone.name, state.records, this.recordsIndexFor(state));
     this.diffs.set(redirect.source, diff);
     plan.problems.push(...diff.problems);
     for (const op of diff.ops) {

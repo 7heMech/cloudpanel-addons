@@ -22,7 +22,9 @@ import { esc } from "../../lib/app-http";
 
 export const REAL_IP_MARKER = "#clp-addons:untrusted ";
 const ANY = /^([ \t]*)(set_real_ip_from[ \t]+(?:0\.0\.0\.0\/0|::\/0)[ \t]*;)[ \t]*$/gm;
+const ANY_TEST = new RegExp(ANY.source, "m");
 const MARKED = new RegExp(`^([ \\t]*)${REAL_IP_MARKER}(set_real_ip_from[ \\t]+(?:0\\.0\\.0\\.0\\/0|::\\/0)[ \\t]*;)[ \\t]*$`, "gm");
+const MARKED_FIRST = new RegExp(MARKED.source, "m");
 const PROXIES_START = "# clp-addons:cloudflare-proxies:start";
 const PROXIES_END = "# clp-addons:cloudflare-proxies:end";
 const PROXIES = new RegExp(`^[ \\t]*${PROXIES_START}\\n(?:.*\\n)*?[ \\t]*${PROXIES_END}\\n`, "gm");
@@ -67,7 +69,7 @@ export function withoutAnyAddress(content: string, proxies: string[] = []): stri
   const marked = content.replace(PROXIES, "")
     .replace(ANY, (_line, indent: string, directive: string) => `${indent}${REAL_IP_MARKER}${directive}`);
   if (proxies.length === 0) return marked;
-  return marked.replace(new RegExp(MARKED.source, "m"), (line, indent: string) =>
+  return marked.replace(MARKED_FIRST, (line, indent: string) =>
     [line, `${indent}${PROXIES_START}`, ...proxies.map((proxy) => `${indent}set_real_ip_from ${proxy};`), `${indent}${PROXIES_END}`].join("\n"));
 }
 
@@ -96,7 +98,7 @@ export function realIpStatus(options: RealIpOptions = {}): RealIpStatus {
   for (const instance of panel ? [sites, panel] : [sites]) {
     try {
       const { content } = trustedVhost(instance.conf, instance.uid, instance.groupWritable);
-      if (new RegExp(ANY.source, "m").test(content)) trustsAnyAddress = true;
+      if (ANY_TEST.test(content)) trustsAnyAddress = true;
     } catch (error) {
       problems.push(errorMessage(error));
     }

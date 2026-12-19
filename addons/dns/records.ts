@@ -9,14 +9,16 @@
  * renders are never read for changes at all.
  */
 import { isIP } from "node:net";
-import { dnsName, wildcardBlocker, wildcardSource } from "../../lib/dns-name";
+import {
+  dnsName, wildcardBlockerLayered, wildcardSource, wildcardSourceLayered, ZoneRecordIndex, type RecordLayer,
+} from "../../lib/dns-name";
 import { PROXIABLE, type Profile, type RecordTemplate } from "./model";
 import {
   normalizeRecordForProvider, type DnsRecord, type ProviderCapabilities, type RecordOp, type RecordWrite,
 } from "./provider";
 import { isSpf, mergeSpf } from "./spf";
 
-export { wildcardSource, type RecordOp };
+export { wildcardSource, ZoneRecordIndex, type RecordOp };
 
 export interface SiteVars {
   domain: string;
@@ -49,10 +51,26 @@ export interface Rendered {
   problems: string[];
 }
 
+const DKIM_RE = /^v=DKIM1(?:;|\s|$)/i;
+const DMARC_RE = /^v=DMARC1(?:;|\s|$)/i;
+const PLACEHOLDER_RE = /\{([^{}]+)\}/g;
+const MULTI_DOT_RE = /\.{2,}/g;
+const EDGE_DOT_RE = /^\.|\.$/g;
+const TRAILING_DOT_RE = /\.$/;
+const WHITESPACE_RE = /\s+/;
+const CAA_CHECK_RE = /^\d{1,3}\s+(issue|issuewild|iodef)\s+"?[^"\s]*"?$/i;
+const CAA_PARSE_RE = /^(\d+)\s+(\S+)\s+"?(.*?)"?$/;
+const PROXIABLE_SET = new Set<string>(PROXIABLE);
+
 function txtKind(value: string): TxtKind {
-  if (isSpf(value)) return "spf";
-  if (/^v=DKIM1(?:;|\s|$)/i.test(value)) return "dkim";
-  if (/^v=DMARC1(?:;|\s|$)/i.test(value)) return "dmarc";
+  if (value.length >= 6) {
+    const first = value.charCodeAt(0);
+    if (first === 118 || first === 86) {
+      if (isSpf(value)) return "spf";
+      if (DKIM_RE.test(value)) return "dkim";
+      if (DMARC_RE.test(value)) return "dmarc";
+    }
+  }
   return "other";
 }
 
@@ -60,20 +78,30 @@ function subdomainPart(domain: string, zone: string): string {
   return domain === zone ? "" : domain.slice(0, -(zone.length + 1));
 }
 
-function fill(template: string, vars: SiteVars): string | null {
-  const values: Record<string, string | null> = {
-    domain: vars.domain,
-    zone: vars.zone,
-    sub: subdomainPart(vars.domain, vars.zone),
-    ipv4: vars.ipv4,
-    ipv6: vars.ipv6,
-    "mailcow.host": vars.mailcowHost,
-    "mailcow.selector": vars.mailcowSelector,
-    "mailcow.dkim": vars.mailcowDkim,
-  };
+function lookupVar(token: string, vars: SiteVars, sub: string): string | null | undefined {
+  switch (token) {
+    case "domain": return vars.domain;
+    case "zone": return vars.zone;
+    case "sub": return sub;
+    case "ipv4": return vars.ipv4;
+    case "ipv6": return vars.ipv6;
+    case "mailcow.host": return vars.mailcowHost;
+    case "mailcow.selector": return vars.mailcowSelector;
+    case "mailcow.dkim": return vars.mailcowDkim;
+    default: return undefined;
+  }
+}
+
+function fill(template: string, vars: SiteVars, sub: string): string | null {
+  const open = template.indexOf("{");
+  if (open < 0) return template;
+  if (open === 0 && template.charCodeAt(template.length - 1) === 125 && template.indexOf("{", 1) < 0) {
+    const value = lookupVar(template.slice(1, -1), vars, sub);
+    return value === null || value === undefined ? null : value;
+  }
   let missing = false;
-  const result = template.replace(/\{([^{}]+)\}/g, (_, token: string) => {
-    const value = values[token];
+  const result = template.replace(PLACEHOLDER_RE, (_, token: string) => {
+    const value = lookupVar(token, vars, sub);
     if (value === null || value === undefined) missing = true;
     return value ?? "";
   });
@@ -81,34 +109,60 @@ function fill(template: string, vars: SiteVars): string | null {
 }
 
 /** A filled-in name with the dots an empty `{sub}` leaves behind tidied away. */
-function recordName(template: string, vars: SiteVars): string | null {
-  const filled = fill(template, vars);
-  return filled === null ? null : filled.toLowerCase().replace(/\.{2,}/g, ".").replace(/^\.|\.$/g, "");
+function recordName(template: string, vars: SiteVars, sub: string): string | null {
+  const filled = fill(template, vars, sub);
+  if (filled === null) return null;
+  let out = filled.toLowerCase();
+  if (out.includes("..")) out = out.replace(MULTI_DOT_RE, ".");
+  if (out.length > 0 && (out.charCodeAt(0) === 46 || out.charCodeAt(out.length - 1) === 46)) {
+    out = out.replace(EDGE_DOT_RE, "");
+  }
+  return out;
 }
 
 function contentProblem(type: string, content: string): string | null {
   if (type === "A" && isIP(content) !== 4) return "must be an IPv4 address";
   if (type === "AAAA" && isIP(content) !== 6) return "must be an IPv6 address";
-  if ((type === "CNAME" || type === "MX") && (!dnsName(content.toLowerCase().replace(/\.$/, "")) || content.startsWith("*"))) return "must be a hostname";
+  if ((type === "CNAME" || type === "MX") && (!dnsName(content.toLowerCase().replace(TRAILING_DOT_RE, "")) || content.startsWith("*"))) return "must be a hostname";
   if (type === "SRV") {
-    const [weight, port, target, ...rest] = content.split(/\s+/);
-    const numbers = [weight, port].map(Number);
-    if (rest.length || !target || numbers.some((n) => !Number.isInteger(n) || n < 0 || n > 65535) || !dnsName(target.toLowerCase().replace(/\.$/, ""))) {
+    const [weight, port, target, ...rest] = content.split(WHITESPACE_RE);
+    const w = Number(weight);
+    const p = Number(port);
+    if (rest.length || !target || !Number.isInteger(w) || w < 0 || w > 65535 || !Number.isInteger(p) || p < 0 || p > 65535 || !dnsName(target.toLowerCase().replace(TRAILING_DOT_RE, ""))) {
       return "must be weight, port and target, such as 0 443 mail.example.com";
     }
   }
-  if (type === "CAA" && !/^\d{1,3}\s+(issue|issuewild|iodef)\s+"?[^"\s]*"?$/i.test(content)) return 'must be flags, tag and value, such as 0 issue "letsencrypt.org"';
+  if (type === "CAA" && !CAA_CHECK_RE.test(content)) return 'must be flags, tag and value, such as 0 issue "letsencrypt.org"';
   if (type === "TXT" && content.length > 2048) return "is longer than 2048 characters";
   return null;
 }
 
+const IPV6_CACHE_LIMIT = 256;
+const ipv6CanonicalCache = new Map<string, string>();
+
+function canonicalIpv6(content: string): string {
+  const cached = ipv6CanonicalCache.get(content);
+  if (cached !== undefined) return cached;
+  const result = isIP(content) === 6 ? new URL(`http://[${content}]/`).hostname.slice(1, -1) : content;
+  if (ipv6CanonicalCache.size >= IPV6_CACHE_LIMIT) {
+    const oldest = ipv6CanonicalCache.keys().next().value;
+    if (oldest !== undefined) ipv6CanonicalCache.delete(oldest);
+  }
+  ipv6CanonicalCache.set(content, result);
+  return result;
+}
+
 function canonical(type: string, content: string): string {
-  if (type === "AAAA" && isIP(content) === 6) return new URL(`http://[${content}]/`).hostname.slice(1, -1);
-  if (type === "CNAME" || type === "MX") return content.toLowerCase().replace(/\.$/, "");
-  if (type === "SRV") return content.trim().toLowerCase().replace(/\.$/, "").split(/\s+/).join(" ");
+  if (type === "AAAA") return canonicalIpv6(content);
+  if (type === "CNAME" || type === "MX") {
+    const lower = content.toLowerCase();
+    return lower.endsWith(".") ? lower.slice(0, -1) : lower;
+  }
+  if (type === "SRV") return content.trim().toLowerCase().replace(TRAILING_DOT_RE, "").split(WHITESPACE_RE).join(" ");
   if (type === "CAA") {
-    const match = /^(\d+)\s+(\S+)\s+"?(.*?)"?$/.exec(content.trim());
-    return match ? `${Number(match[1])} ${match[2]!.toLowerCase()} "${match[3]}"` : content.trim();
+    const trimmed = content.trim();
+    const match = CAA_PARSE_RE.exec(trimmed);
+    return match ? `${Number(match[1])} ${match[2]!.toLowerCase()} "${match[3]}"` : trimmed;
   }
   return content;
 }
@@ -123,70 +177,95 @@ function rowClaims(type: string, name: string, content: string): Claim {
  */
 export function renderProfile(profile: Profile, vars: SiteVars): Rendered {
   const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], problems: [] };
-  profile.records.forEach((row: RecordTemplate, index) => {
-    const where = `Record ${index + 1} (${row.type} ${row.name})`;
-    if (row.apexOnly && vars.domain !== vars.zone) return;
-    const name = recordName(row.name, vars);
+  const sub = subdomainPart(vars.domain, vars.zone);
+  const zoneSuffix = `.${vars.zone}`;
+  const rows = profile.records;
+  for (let index = 0; index < rows.length; index++) {
+    const row: RecordTemplate = rows[index]!;
+    if (row.apexOnly && vars.domain !== vars.zone) continue;
+    const name = recordName(row.name, vars, sub);
     if (name === null) {
-      rendered.problems.push(`${where}: Mailcow's DKIM selector is not known; check the Mailcow settings`);
-      return;
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): Mailcow's DKIM selector is not known; check the Mailcow settings`);
+      continue;
     }
-    if (!dnsName(name) || (name !== vars.zone && !name.endsWith(`.${vars.zone}`))) {
-      rendered.problems.push(`${where}: ${name || "its name"} is not a name in the ${vars.zone} zone`);
-      return;
+    if (!dnsName(name) || (name !== vars.zone && !name.endsWith(zoneSuffix))) {
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): ${name || "its name"} is not a name in the ${vars.zone} zone`);
+      continue;
     }
-    const unknown = (["ipv4", "ipv6"] as const).find((family) => vars[family] === null && row.content.includes(`{${family}}`));
-    if (unknown) {
-      rendered.problems.push(`${where}: this server's ${unknown === "ipv4" ? "IPv4" : "IPv6"} address could not be detected; set it under Server addresses`);
-      return;
+    if (vars.ipv4 === null && row.content.includes("{ipv4}")) {
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): this server's IPv4 address could not be detected; set it under Server addresses`);
+      continue;
     }
-    const content = fill(row.content, vars);
+    if (vars.ipv6 === null && row.content.includes("{ipv6}")) {
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): this server's IPv6 address could not be detected; set it under Server addresses`);
+      continue;
+    }
+    const content = fill(row.content, vars, sub);
     if (content === null) {
       // Only the DKIM key can be missing at this point; the selector was checked with the name.
       rendered.claims.push({ name, type: "TXT", kind: "dkim" });
       rendered.waitingDkim.push(name);
-      return;
+      continue;
     }
     const value = canonical(row.type, content.trim());
     rendered.claims.push(rowClaims(row.type, name, value));
     // An address row with no address to give still owns its name, so a stale address is removed.
-    if ((row.type === "A" || row.type === "AAAA") && value === "") return;
+    if ((row.type === "A" || row.type === "AAAA") && value === "") continue;
     const problem = contentProblem(row.type, value);
     if (problem) {
-      rendered.problems.push(`${where}: its content ${problem}`);
-      return;
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): its content ${problem}`);
+      continue;
     }
     if (row.type === "CNAME" && value === name) {
-      rendered.problems.push(`${where}: a CNAME cannot point to itself`);
-      return;
+      rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): a CNAME cannot point to itself`);
+      continue;
     }
     rendered.records.push({
       type: row.type,
       name,
       content: value,
-      proxied: PROXIABLE.includes(row.type) && row.proxied,
+      proxied: PROXIABLE_SET.has(row.type) && row.proxied,
       ttl: row.proxied ? 1 : row.ttl,
       priority: row.priority,
     });
-  });
+  }
   const unique = new Set<string>();
-  const cnameNames = new Set<string>();
-  for (const record of rendered.records) {
-    const key = JSON.stringify([record.type, record.name, record.content]);
+  let cnameNames: Set<string> | null = null;
+  let firstSpfName: string | null = null;
+  let spfNames: Set<string> | null = null;
+  let duplicateSpf = false;
+  for (let i = 0; i < rendered.records.length; i++) {
+    const record = rendered.records[i]!;
+    const key = `${record.type}\0${record.name.length}:${record.name}\0${record.content}`;
     if (unique.has(key)) rendered.problems.push(`${record.type} ${record.name}: remove the duplicate record row`);
     unique.add(key);
     if (record.type === "CNAME") {
+      cnameNames ??= new Set();
       if (cnameNames.has(record.name)) rendered.problems.push(`${record.name}: only one CNAME row may write to a name`);
       cnameNames.add(record.name);
+    } else if (record.type === "TXT" && isSpf(record.content)) {
+      if (firstSpfName === null) {
+        firstSpfName = record.name;
+      } else if (!duplicateSpf) {
+        if (spfNames === null) {
+          if (record.name === firstSpfName) duplicateSpf = true;
+          else { spfNames = new Set([firstSpfName, record.name]); }
+        } else if (spfNames.has(record.name)) {
+          duplicateSpf = true;
+        } else {
+          spfNames.add(record.name);
+        }
+      }
     }
   }
-  for (const name of cnameNames) {
-    if (rendered.claims.some((claim) => claim.name === name && claim.type !== "CNAME")) {
-      rendered.problems.push(`${name}: a CNAME cannot share its name with other records`);
+  if (cnameNames !== null) {
+    for (const name of cnameNames) {
+      if (rendered.claims.some((claim) => claim.name === name && claim.type !== "CNAME")) {
+        rendered.problems.push(`${name}: a CNAME cannot share its name with other records`);
+      }
     }
   }
-  const spfNames = rendered.records.filter((record) => record.type === "TXT" && isSpf(record.content)).map((record) => record.name);
-  if (new Set(spfNames).size !== spfNames.length) rendered.problems.push("Only one SPF row may write to a name");
+  if (duplicateSpf) rendered.problems.push("Only one SPF row may write to a name");
   return rendered;
 }
 
@@ -247,23 +326,38 @@ function claimedBy(record: Pick<DnsRecord, "name" | "type" | "content">, claims:
   });
 }
 
-export function sameRecord(current: Pick<DnsRecord, "type" | "name" | "content" | "proxied" | "ttl" | "priority">, wanted: RecordWrite): boolean {
-  if (current.type !== wanted.type || current.name !== wanted.name) return false;
+function sameRecordValue(current: Pick<DnsRecord, "type" | "content" | "proxied" | "ttl" | "priority">, wanted: RecordWrite): boolean {
+  if (current.type !== wanted.type) return false;
   if (canonical(current.type, current.content) !== canonical(wanted.type, wanted.content)) return false;
-  if (PROXIABLE.includes(wanted.type as never) && current.proxied !== wanted.proxied) return false;
+  if (PROXIABLE_SET.has(wanted.type) && current.proxied !== wanted.proxied) return false;
   // Cloudflare reports a proxied record's TTL as Auto whatever was asked for.
   if (!wanted.proxied && current.ttl !== wanted.ttl) return false;
   return (current.priority ?? null) === (wanted.priority ?? null);
 }
 
+export function sameRecord(current: Pick<DnsRecord, "type" | "name" | "content" | "proxied" | "ttl" | "priority">, wanted: RecordWrite): boolean {
+  return current.name === wanted.name && sameRecordValue(current, wanted);
+}
+
 function wildcardMatchesAddresses(wildcard: string, wildcardRecords: readonly RecordWrite[], wanted: readonly RecordWrite[]): boolean {
-  const candidates = wildcardRecords.filter((record) => WEB_TYPES.has(record.type));
+  const candidates: RecordWrite[] = [];
+  for (let i = 0; i < wildcardRecords.length; i++) {
+    const record = wildcardRecords[i]!;
+    if (WEB_TYPES.has(record.type)) candidates.push(record);
+  }
   if (!candidates.length || candidates.length !== wanted.length) return false;
   const matched = new Set<number>();
-  for (const record of wanted) {
-    const index = candidates.findIndex((candidate, i) => !matched.has(i) && sameRecord(candidate, { ...record, name: wildcard }));
-    if (index < 0) return false;
-    matched.add(index);
+  for (let w = 0; w < wanted.length; w++) {
+    const record = wanted[w]!;
+    let found = -1;
+    for (let i = 0; i < candidates.length; i++) {
+      if (!matched.has(i) && candidates[i]!.name === wildcard && sameRecordValue(candidates[i]!, record)) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0) return false;
+    matched.add(found);
   }
   return true;
 }
@@ -290,6 +384,10 @@ export interface DiffOptions {
   zoneRecords?: RecordWrite[];
   /** Claims of other sites in the same zone, so planned wildcard updates supersede stale published wildcards. */
   zoneClaims?: Claim[];
+  /** Pre-indexed view of `published` records in `rendered.zone`, reused across sites in one pass. */
+  publishedIndex?: ZoneRecordIndex<DnsRecord>;
+  /** Pre-indexed sibling layer for `zoneRecords`, avoiding O(N^2) per-site array copies during fleet planning. */
+  siblingLayer?: RecordLayer<RecordWrite>;
 }
 
 const PROTECTED = new Set(["NS", "SOA"]);
@@ -300,106 +398,251 @@ function syntheticTxt(name: string): RecordWrite {
 
 /** What it takes to turn `published` into what `rendered` wants, without touching anything it does not claim. */
 export function diffRecords(rendered: Rendered, published: DnsRecord[], options: DiffOptions = {}): Diff {
+  const pubIndex = options.publishedIndex;
+  const claimsByName = new Map<string, Claim[]>();
+  const claimedNames: string[] = [];
+  for (let i = 0; i < rendered.claims.length; i++) {
+    const claim = rendered.claims[i]!;
+    let list = claimsByName.get(claim.name);
+    if (!list) {
+      list = [];
+      claimsByName.set(claim.name, list);
+      claimedNames.push(claim.name);
+    }
+    list.push(claim);
+  }
+
+  // When a pre-built ZoneRecordIndex is absent (single-site calls), avoid indexing
+  // the whole zone; one pass over `published` collects claimed names, NS delegations,
+  // and whether any wildcard exists.
+  let publishedByName: Map<string, DnsRecord[]>;
+  let delegations: Set<string> | null;
+  let publishedHasWildcards: boolean;
+  if (pubIndex) {
+    publishedByName = pubIndex.byName;
+    delegations = pubIndex.delegations.size > 0 ? pubIndex.delegations : null;
+    publishedHasWildcards = pubIndex.hasWildcards;
+  } else {
+    publishedByName = new Map();
+    delegations = null;
+    publishedHasWildcards = false;
+    for (let i = 0; i < published.length; i++) {
+      const current = published[i]!;
+      const name = current.name;
+      if (!publishedHasWildcards && name.startsWith("*.")) publishedHasWildcards = true;
+      if (current.type === "NS" && name !== rendered.zone) {
+        delegations ??= new Set();
+        delegations.add(name);
+      }
+      if (claimsByName.has(name)) {
+        let bucket = publishedByName.get(name);
+        if (!bucket) {
+          bucket = [];
+          publishedByName.set(name, bucket);
+        }
+        bucket.push(current);
+      }
+    }
+  }
+
   const diff: Diff = {
-    ops: [], matched: [], wanted: [], names: [...new Set(rendered.claims.map((claim) => claim.name))],
+    ops: [], matched: [], wanted: [], names: [...claimedNames],
     covered: {}, blockedWildcard: {}, problems: [...rendered.problems],
   };
-  for (const record of rendered.records) {
+  let wantedHasWildcards = false;
+  for (let i = 0; i < rendered.records.length; i++) {
+    const record = rendered.records[i]!;
+    if (!wantedHasWildcards && record.name.startsWith("*.")) wantedHasWildcards = true;
     if (record.type !== "TXT" || !isSpf(record.content)) {
       diff.wanted.push(record);
       continue;
     }
-    const existing = published.filter((current) => current.type === "TXT" && current.name === record.name && isSpf(current.content));
-    const merged = mergeSpf(record.content, existing.map((current) => current.content));
+    const atName = publishedByName.get(record.name);
+    const existing: string[] = [];
+    if (atName) {
+      for (let j = 0; j < atName.length; j++) {
+        const current = atName[j]!;
+        if (current.type === "TXT" && isSpf(current.content)) existing.push(current.content);
+      }
+    }
+    const merged = mergeSpf(record.content, existing);
     if (!merged.ok) {
       diff.problems.push(`${record.name}: ${merged.problem}`);
       continue;
     }
     // An SPF record that already lists every sender the profile needs is left exactly as written.
-    diff.wanted.push({ ...record, content: merged.changed ? merged.value : existing[0]!.content });
+    diff.wanted.push({ ...record, content: merged.changed ? merged.value : existing[0]! });
   }
 
   if (options.allowWildcard !== false && !diff.problems.length) {
-    const plannedRecords = [...diff.wanted, ...(options.zoneRecords ?? [])];
-    const wildcardClaims = [...rendered.claims, ...(options.zoneClaims ?? [])].filter((claim) => claim.name.startsWith("*."));
-    // For wildcard names claimed in this plan, use the planned wildcard records in place of stale published ones.
-    const effectiveZone: RecordWrite[] = [
-      ...published.filter((record) => !(record.name.startsWith("*.") && claimedBy(record, wildcardClaims))),
-      ...plannedRecords,
-      ...rendered.waitingDkim.map(syntheticTxt),
-    ];
-    const claimedNames = [...new Set(rendered.claims.map((claim) => claim.name))];
-    const coveredNames = new Set<string>();
-    for (const name of claimedNames) {
-      if (name === rendered.zone || !name.endsWith(`.${rendered.zone}`) || name.startsWith("*.")) continue;
-      const claimsAtName = rendered.claims.filter((claim) => claim.name === name);
-      const addressClaims = claimsAtName.filter((claim) => ADDRESS_TYPES.has(claim.type));
-      if (!addressClaims.length) continue;
-      const wantedAddresses = diff.wanted.filter((record) => record.name === name && ADDRESS_TYPES.has(record.type));
-      if (!wantedAddresses.length) continue;
-      const ignore = (record: RecordWrite) => record.name === name && claimedBy(record, addressClaims);
-      const onlyAddresses = claimsAtName.length === addressClaims.length;
-      const source = onlyAddresses ? wildcardSource(name, rendered.zone, effectiveZone, ignore) : null;
-      if (source && wildcardMatchesAddresses(source.wildcard, source.records, wantedAddresses)) {
-        diff.covered[name] = source.wildcard;
-        if (!diff.names.includes(source.wildcard)) diff.names.push(source.wildcard);
-        coveredNames.add(name);
-      } else if (!source) {
-        const blocked = wildcardBlocker(name, rendered.zone, effectiveZone, ignore);
-        if (blocked && wildcardMatchesAddresses(blocked.wildcard, blocked.records, wantedAddresses)) {
-          diff.blockedWildcard[name] = { wildcard: blocked.wildcard, by: `${blocked.by.type} ${blocked.by.name}` };
+    let mayHaveWildcards = publishedHasWildcards || wantedHasWildcards;
+    if (!mayHaveWildcards && options.siblingLayer) {
+      mayHaveWildcards = options.siblingLayer.kind === "index"
+        ? options.siblingLayer.index.hasWildcards
+        : options.siblingLayer.records.some((record) => record.name.startsWith("*."));
+    } else if (!mayHaveWildcards && options.zoneRecords?.length) {
+      mayHaveWildcards = options.zoneRecords.some((record) => record.name.startsWith("*."));
+    }
+    if (mayHaveWildcards) {
+      const wildcardClaims: Claim[] = [];
+      for (let i = 0; i < rendered.claims.length; i++) {
+        const claim = rendered.claims[i]!;
+        if (claim.name.startsWith("*.")) wildcardClaims.push(claim);
+      }
+      const extraClaims = options.zoneClaims;
+      if (extraClaims) {
+        for (let i = 0; i < extraClaims.length; i++) {
+          const claim = extraClaims[i]!;
+          if (claim.name.startsWith("*.")) wildcardClaims.push(claim);
         }
       }
+      const skipPublished = wildcardClaims.length > 0
+        ? (record: RecordWrite) => record.name.startsWith("*.") && claimedBy(record, wildcardClaims)
+        : undefined;
+      // Ordered layers matching [...filteredPublished, ...diff.wanted, ...zoneRecords, ...waitingDkim]
+      // without allocating or linearly rescanning a combined array on every claimed name.
+      const layers: RecordLayer<RecordWrite>[] = [
+        pubIndex
+          ? { kind: "index", index: pubIndex as unknown as ZoneRecordIndex<RecordWrite>, exclude: skipPublished }
+          : { kind: "list", records: published, exclude: skipPublished },
+      ];
+      if (diff.wanted.length) layers.push({ kind: "list", records: diff.wanted });
+      if (options.siblingLayer) layers.push(options.siblingLayer);
+      else if (options.zoneRecords?.length) layers.push({ kind: "list", records: options.zoneRecords });
+      if (rendered.waitingDkim.length) layers.push({ kind: "list", records: rendered.waitingDkim.map(syntheticTxt) });
+
+      let coveredNames: Set<string> | null = null;
+      const zoneSuffix = `.${rendered.zone}`;
+      for (let i = 0; i < claimedNames.length; i++) {
+        const name = claimedNames[i]!;
+        if (name === rendered.zone || !name.endsWith(zoneSuffix) || name.startsWith("*.")) continue;
+        const claimsAtName = claimsByName.get(name)!;
+        const addressClaims = claimsAtName.filter((claim) => ADDRESS_TYPES.has(claim.type));
+        if (!addressClaims.length) continue;
+        const wantedAddresses = diff.wanted.filter((record) => record.name === name && ADDRESS_TYPES.has(record.type));
+        if (!wantedAddresses.length) continue;
+        const ignore = (record: RecordWrite) => record.name === name && claimedBy(record, addressClaims);
+        const onlyAddresses = claimsAtName.length === addressClaims.length;
+        const source = onlyAddresses ? wildcardSourceLayered(name, rendered.zone, layers, ignore) : null;
+        if (source && wildcardMatchesAddresses(source.wildcard, source.records, wantedAddresses)) {
+          diff.covered[name] = source.wildcard;
+          if (!diff.names.includes(source.wildcard)) diff.names.push(source.wildcard);
+          coveredNames ??= new Set();
+          coveredNames.add(name);
+        } else if (!source) {
+          const blocked = wildcardBlockerLayered(name, rendered.zone, layers, ignore);
+          if (blocked && wildcardMatchesAddresses(blocked.wildcard, blocked.records, wantedAddresses)) {
+            diff.blockedWildcard[name] = { wildcard: blocked.wildcard, by: `${blocked.by.type} ${blocked.by.name}` };
+          }
+        }
+      }
+      if (coveredNames !== null) {
+        const coveredSet = coveredNames;
+        diff.wanted = diff.wanted.filter((record) => !(coveredSet.has(record.name) && ADDRESS_TYPES.has(record.type)));
+      }
     }
-    if (coveredNames.size) diff.wanted = diff.wanted.filter((record) => !(coveredNames.has(record.name) && ADDRESS_TYPES.has(record.type)));
   }
 
-  const pool = published.filter((current) => claimedBy(current, rendered.claims) && !rendered.waitingDkim.includes(current.name));
-  const blocked = pool.filter((current) => PROTECTED.has(current.type));
-  for (const current of blocked) diff.problems.push(`${current.name} has ${current.type} records, which this addon does not replace`);
-  // Below the zone's own apex, NS records hand a name to other nameservers, and records written here would never be seen.
-  const delegations = published.filter((current) => current.type === "NS" && current.name !== rendered.zone);
-  for (const name of new Set(delegations.map((current) => current.name))) {
-    if (rendered.claims.some((claim) => claim.name === name || claim.name.endsWith(`.${name}`))) {
-      diff.problems.push(`${name} is delegated to other nameservers by NS records`);
+  const waitingDkimSet = rendered.waitingDkim.length > 0 ? new Set(rendered.waitingDkim) : null;
+  const pool: DnsRecord[] = [];
+  const poolByName = new Map<string, DnsRecord[]>();
+  for (let i = 0; i < claimedNames.length; i++) {
+    const name = claimedNames[i]!;
+    if (waitingDkimSet?.has(name)) continue;
+    const atName = publishedByName.get(name);
+    if (!atName) continue;
+    const claimsAtName = claimsByName.get(name)!;
+    for (let j = 0; j < atName.length; j++) {
+      const current = atName[j]!;
+      if (!claimedBy(current, claimsAtName)) continue;
+      pool.push(current);
+      let bucket = poolByName.get(name);
+      if (!bucket) { bucket = []; poolByName.set(name, bucket); }
+      bucket.push(current);
     }
   }
-  const used = new Set<DnsRecord>(blocked);
+  const used = new Set<DnsRecord>();
+  for (let i = 0; i < pool.length; i++) {
+    const current = pool[i]!;
+    if (PROTECTED.has(current.type)) {
+      used.add(current);
+      diff.problems.push(`${current.name} has ${current.type} records, which this addon does not replace`);
+    }
+  }
+  // Below the zone's own apex, NS records hand a name to other nameservers, and records written here would never be seen.
+  if (delegations !== null) {
+    for (const name of delegations) {
+      const suffix = `.${name}`;
+      if (claimedNames.some((claimName) => claimName === name || claimName.endsWith(suffix))) {
+        diff.problems.push(`${name} is delegated to other nameservers by NS records`);
+      }
+    }
+  }
 
   const wanted = diff.wanted.map((record) => {
     const kind = record.type === "TXT" ? txtKind(record.content) : null;
     // A TXT value of no known kind is only ever looked for, among every TXT at its name.
-    const candidates = kind === "other"
-      ? published.filter((current) => current.type === "TXT" && current.name === record.name && current.content === record.content)
-      : pool.filter((current) => current.type === record.type && current.name === record.name
-        && (kind === null || txtKind(current.content) === kind));
+    const source = kind === "other" ? publishedByName.get(record.name) : poolByName.get(record.name);
+    const candidates: DnsRecord[] = [];
+    if (source) {
+      for (let i = 0; i < source.length; i++) {
+        const current = source[i]!;
+        if (kind === "other") {
+          if (current.type === "TXT" && current.content === record.content) candidates.push(current);
+        } else if (current.type === record.type && (kind === null || txtKind(current.content) === kind)) {
+          candidates.push(current);
+        }
+      }
+    }
     return { record, candidates };
   });
   // Exact matches first, then records that differ only in proxy, TTL or priority, then any other: Cloudflare refuses
   // a second record with the same content, so an update must never give one record another's content.
-  const passes = [
-    (current: DnsRecord, record: RecordWrite) => sameRecord(current, record),
-    (current: DnsRecord, record: RecordWrite) => canonical(current.type, current.content) === canonical(record.type, record.content),
-    () => true,
-  ];
   const updates: RecordOp[] = [];
   let unmatched = wanted;
-  for (const [pass, fits] of passes.entries()) {
-    unmatched = unmatched.filter(({ record, candidates }) => {
-      const current = candidates.find((candidate) => !used.has(candidate) && fits(candidate, record));
-      if (!current) return true;
-      used.add(current);
-      if (pass === 0) diff.matched.push(current);
-      else updates.push({ action: "update", record, current });
-      return false;
-    });
+  for (let pass = 0; pass < 3 && unmatched.length > 0; pass++) {
+    const next: typeof wanted = [];
+    for (let i = 0; i < unmatched.length; i++) {
+      const item = unmatched[i]!;
+      const { record, candidates } = item;
+      let match: DnsRecord | undefined;
+      for (let c = 0; c < candidates.length; c++) {
+        const candidate = candidates[c]!;
+        if (used.has(candidate)) continue;
+        if (pass === 0 ? sameRecord(candidate, record)
+          : pass === 1 ? canonical(candidate.type, candidate.content) === canonical(record.type, record.content)
+          : true) {
+          match = candidate;
+          break;
+        }
+      }
+      if (!match) {
+        next.push(item);
+      } else {
+        used.add(match);
+        if (pass === 0) diff.matched.push(match);
+        else updates.push({ action: "update", record, current: match });
+      }
+    }
+    unmatched = next;
   }
-  const creates: RecordOp[] = unmatched.map(({ record }) => ({ action: "create", record }));
-  const allDeletes: RecordOp[] = pool.filter((current) => !used.has(current)).map((current) => ({ action: "delete", record: current, current }));
-  const conflictDeletes = allDeletes.filter((op) => !diff.covered[op.record.name]);
-  const coveredDeletes = allDeletes.filter((op) => Boolean(diff.covered[op.record.name]));
+
   // In place first, so a merged SPF is saved before its duplicates go; then conflicts blocking creates, then creates, then wildcard-handoff deletes.
-  diff.ops = [...updates, ...conflictDeletes, ...creates, ...coveredDeletes];
+  if (updates.length || unmatched.length || used.size < pool.length) {
+    const conflictDeletes: RecordOp[] = [];
+    const coveredDeletes: RecordOp[] = [];
+    if (used.size < pool.length) {
+      for (let i = 0; i < pool.length; i++) {
+        const current = pool[i]!;
+        if (used.has(current)) continue;
+        const op: RecordOp = { action: "delete", record: current, current };
+        if (diff.covered[current.name]) coveredDeletes.push(op);
+        else conflictDeletes.push(op);
+      }
+    }
+    const creates: RecordOp[] = unmatched.map(({ record }) => ({ action: "create", record }));
+    diff.ops = [...updates, ...conflictDeletes, ...creates, ...coveredDeletes];
+  }
   return diff;
 }
 
