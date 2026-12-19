@@ -9,23 +9,20 @@
  * that exact plan digest. A CloudPanel site at a redirect's host replaces it
  * without a review once Redirects is Automatic.
  */
-import { Database } from "bun:sqlite";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { ActionFailure, failAction, readJsonRequest, replyToAction } from "../../lib/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
-  cloudflareConnectionViews, readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus,
-  readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection, saveCloudflareConnection,
-  type CloudflareConnectionView, type CloudflareStorePaths,
+  cloudflareConnectionViews, cloudflarePathsFor, jsonHash, readCloudflareConnections, readCloudflareSecrets,
+  readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
+  requirePendingReview, saveCloudflareConnection, type CloudflareConnectionView, type CloudflareStorePaths,
 } from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { withFileLock } from "../../lib/file-lock";
 import { issuedForAll } from "../../lib/panel-custom-domain";
-import { withPanelDb } from "../../lib/panel-db";
-import {
-  addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB,
-} from "../../lib/paths";
+import { readPanelSites } from "../../lib/panel-db";
+import { addonConfigFile, addonStateDir, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB } from "../../lib/paths";
 import { type ApiFetch, redact } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
@@ -54,7 +51,6 @@ const MAX_BODY = 256 * 1024;
 const REVIEW_LIFETIME = 15 * 60_000;
 const MAX_LOG = 1000;
 const PAGE_LOG = 200;
-const SELF_SIGNED = "1";
 
 export interface PanelSiteInfo {
   id: number;
@@ -200,22 +196,13 @@ interface Pending {
 }
 
 const emptyStatus = (): Status => ({ checkedAt: null, plans: {} });
-const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
-
-function cloudflarePathsOf(paths: RedirectsPaths): CloudflareStorePaths {
-  const customState = paths.stateDir !== DEFAULT_REDIRECTS_PATHS.stateDir;
-  return {
-    stateDir: paths.cloudflareDir ?? (customState ? `${paths.stateDir}/cloudflare` : CLOUDFLARE_STATE_DIR),
-    lockFile: paths.cloudflareLockFile ?? (customState ? `${paths.lockFile}.cloudflare` : `${LOCK_DIR}/cloudflare.lock`),
-    rootUid: paths.rootUid,
-  };
-}
+const hash = jsonHash;
 
 class Files {
   readonly cfPaths: CloudflareStorePaths;
 
   constructor(private readonly paths: RedirectsPaths) {
-    this.cfPaths = cloudflarePathsOf(paths);
+    this.cfPaths = cloudflarePathsFor(paths, DEFAULT_REDIRECTS_PATHS.stateDir);
   }
 
   private path(name: string): string {
@@ -261,43 +248,8 @@ class Files {
 // CloudPanel's sites
 // ---------------------------------------------------------------------------
 
-function columns(db: Database, table: string): Set<string> {
-  return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table});`).all().map((row) => row.name));
-}
-
 export function panelSites(panelDb: string): PanelSiteInfo[] {
-  return withPanelDb(panelDb, (db) => {
-    const site = columns(db, "site");
-    const certCols = site.has("certificate_id") ? columns(db, "certificate") : new Set<string>();
-    const certificate = certCols.has("type");
-    const certPem = certificate && certCols.has("certificate");
-    const rows = db.query<{
-      id: number; domain_name: string; user: string | null; cert: string | null; cert_pem: string | null;
-    }, []>(
-      `SELECT s.id, s.domain_name, ${site.has("user") ? "s.user" : "NULL"} AS user,
-              ${certificate ? "c.type" : "NULL"} AS cert,
-              ${certPem ? "c.certificate" : "NULL"} AS cert_pem
-         FROM site s ${certificate ? "LEFT JOIN certificate c ON c.id = s.certificate_id" : ""}
-        ORDER BY s.domain_name`,
-    ).all();
-    const sites: PanelSiteInfo[] = [];
-    for (const row of rows) {
-      let domain: string;
-      try {
-        domain = hostname(row.domain_name, "a site");
-      } catch {
-        continue;
-      }
-      sites.push({
-        id: Number(row.id),
-        domain,
-        ...(row.user ? { user: row.user } : {}),
-        selfSigned: String(row.cert) === SELF_SIGNED,
-        ...(row.cert_pem ? { certificatePem: row.cert_pem } : {}),
-      });
-    }
-    return sites;
-  });
+  return readPanelSites(panelDb, (raw) => hostname(raw, "a site"));
 }
 
 // ---------------------------------------------------------------------------
@@ -861,14 +813,8 @@ class Action {
   }
 
   async confirm(token: unknown): Promise<RedirectsReply> {
-    const pending = this.files.pending();
     const current = this.files.policy();
-    if (!pending || typeof token !== "string" || !token || pending.token !== token || pending.expiresAt < this.now) {
-      failAction("This review has expired; make the change again to see a fresh plan");
-    }
-    if (pending.base !== hash(current)) {
-      failAction("The settings changed after this review; make the change again to see a fresh plan");
-    }
+    const pending = requirePendingReview(this.files.pending(), token, current, this.now);
     if (pending.deleteSource) return this.confirmDeletion(pending);
 
     const next = parsePolicy(pending.policy);
