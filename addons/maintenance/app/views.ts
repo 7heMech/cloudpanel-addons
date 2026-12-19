@@ -1,10 +1,9 @@
 import { esc, escJs } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_NONE_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, valueFilters, renderFragment, renderLayout, type AddonChrome,
+  ATTENTION_RANK, createAddonChrome, FLEET_NONE_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, plural, valueFilters,
 } from "../../../lib/app-ui";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
 import { mountPath } from "../../../lib/mount";
-import { siteTypeLabel, type SiteContext } from "../../../lib/site-context";
+import { siteTypeLabel } from "../../../lib/site-context";
 import type { MaintenanceFleet, MaintenancePageView, MaintenanceSiteView, MaintenanceTemplateView } from "./service";
 
 const BASE = mountPath("maintenance");
@@ -15,34 +14,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 
 export const CLIENT_JS = `${FLEET_ROW_SELECTION_JS}\n${CLIENT_BODY}`;
 
-const CHROME: AddonChrome = { base: BASE, css: STYLE, script: CLIENT_JS };
-
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "maintenance" } } : {}),
-  });
-}
-
-/**
- * The same page as `layout`, as a fragment for mounting inside CloudPanel's own
- * site page. No site context: the panel is already drawing it.
- */
-export function fragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, CHROME);
-}
-
-function plural(count: number, word: string, many = `${word}s`): string {
-  return `${count} ${count === 1 ? word : many}`;
-}
+export const { layout, fragment } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS }, "maintenance");
 
 /** Whether visitors to the site get the maintenance page right now. */
 function serving(site: MaintenanceSiteView, globalEnabled: boolean): boolean {

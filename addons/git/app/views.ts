@@ -5,11 +5,9 @@
 
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass,
-  renderFragment, renderLayout, sinceText, whenText, type AddonChrome,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass,
+  sinceText, whenText,
 } from "../../../lib/app-ui";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
-import type { SiteContext } from "../../../lib/site-context";
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
 import {
@@ -32,27 +30,10 @@ import STYLE from "./views.css" with { type: "text" };
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
-const CHROME: AddonChrome = { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_JS}` };
-
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "git" } } : {}),
-  });
-}
-
-/** The same page as `layout`, as a fragment mounted in CloudPanel's site page. */
-export function fragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, CHROME);
-}
+export const { layout, fragment } = createAddonChrome(
+  { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_JS}` },
+  "git",
+);
 
 /**
  * What the last delivery did.

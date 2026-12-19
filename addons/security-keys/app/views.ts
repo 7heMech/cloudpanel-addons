@@ -1,18 +1,11 @@
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
-import { renderLayout } from "../../../lib/app-ui";
+import { createAddonChrome } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { KeyView, Settings, UserKeysView } from "./service";
 
-export function layout(title: string, content: string, updateNotice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, {
-    base: mountPath("security-keys"),
-    css: STYLE,
-    script: CLIENT_JS,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: mountPath("security-keys"), css: STYLE, script: CLIENT_JS });
 
 const DAY_MS = 86_400_000;
 /** A key unused this long, or never, is one an administrator should look at. */

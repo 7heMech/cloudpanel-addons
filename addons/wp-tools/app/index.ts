@@ -1,7 +1,7 @@
 import { errorMessage } from "../../../lib/errors";
 import { signInWindow } from "./sign-in-window";
 import {
-  actionReply, BodyError, bodyErrorResponse, clientIp, decodedDomain, errorBlock, guardMutation, htmlResponse,
+  actionReply, addonPageResponse, BodyError, bodyErrorResponse, clientIp, decodedDomain, guardMutation,
   jsonResponse, newCsrfToken, readBody, readBoundedBytes, validateDomain,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
@@ -91,17 +91,11 @@ export async function handle(
   }
 
   if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("WordPress Tools", layout, updateNotice, async () => {
       const result = await wpToolsService.sites();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the WordPress site list is unavailable");
-      return htmlResponse(layout("WordPress Tools", dashboardView(result.data), updateNotice), { csrf });
-    } catch (error) {
-      return htmlResponse(
-        layout("WordPress Tools", errorBlock(error), updateNotice),
-        { status: 500, csrf },
-      );
-    }
+      return dashboardView(result.data);
+    });
   }
 
   if (method === "GET" && path === "/api/dashboard") {

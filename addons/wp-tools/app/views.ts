@@ -1,7 +1,7 @@
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_PROGRESS_JS, fleetFilterHtml,
-  jobProgressHtml, renderLayout, sectionShellHtml, type SectionTab,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_PROGRESS_JS, fleetFilterHtml,
+  jobProgressHtml, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { WpJobView, WpSiteView } from "../action";
@@ -18,18 +18,11 @@ import STYLE from "./views.css" with { type: "text" };
 
 import SCRIPT from "./views.client.js" with { type: "text" };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: `${FLEET_ROW_SELECTION_JS}\n${JOB_PROGRESS_JS}\n${SCRIPT}`,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({
+  base: BASE,
+  css: STYLE,
+  script: `${FLEET_ROW_SELECTION_JS}\n${JOB_PROGRESS_JS}\n${SCRIPT}`,
+});
 
 const PLUGIN_STATUS: Record<VarnishPluginStatus, [label: string, tone: string]> = {
   active: ["Active", "state-done"],

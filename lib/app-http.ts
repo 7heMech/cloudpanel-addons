@@ -363,3 +363,19 @@ const SECURITY_HEADER_ENTRIES = Object.entries(SECURITY_HEADERS);
 export function errorBlock(error: unknown): string {
   return `<div class="alert" role="alert">${esc(errorMessage(error))}</div>`;
 }
+
+/** Renders an addon's landing page with a fresh CSRF cookie and 500 error fallback. */
+export async function addonPageResponse(
+  title: string,
+  layout: (title: string, content: string, notice?: { current: string; latest: string } | null) => string,
+  updateNotice: { current: string; latest: string } | null | undefined,
+  render: () => Promise<string>,
+  options?: { headers?: Record<string, string> },
+): Promise<Response> {
+  const csrf = newCsrfToken();
+  try {
+    return htmlResponse(layout(title, await render(), updateNotice), { csrf, headers: options?.headers });
+  } catch (error) {
+    return htmlResponse(layout(title, errorBlock(error), updateNotice), { status: 500, csrf });
+  }
+}

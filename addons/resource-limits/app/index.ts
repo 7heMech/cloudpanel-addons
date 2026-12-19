@@ -1,7 +1,5 @@
 import { MEMORY_ERROR, memoryChange } from "../memory";
-import {
-  errorBlock, guardMutation, validateDomain, htmlResponse, jsonResponse, newCsrfToken, readBody,
-} from "../../../lib/app-http";
+import { addonPageResponse, guardMutation, htmlResponse, jsonResponse, readBody, validateDomain } from "../../../lib/app-http";
 import { resourceLimitsService } from "./service";
 import { dashboardView, layout, siteCardHtml } from "./views";
 
@@ -19,14 +17,11 @@ export async function handle(
   const url = new URL(req.url);
 
   if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("Resource Limits", layout, updateNotice, async () => {
       const result = await resourceLimitsService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "PHP pool settings are unavailable");
-      return htmlResponse(layout("Resource Limits", dashboardView(result.data), updateNotice), { csrf });
-    } catch (error) {
-      return htmlResponse(layout("Resource Limits", errorBlock(error), updateNotice), { status: 500, csrf });
-    }
+      return dashboardView(result.data);
+    });
   }
 
   // What CloudPanel's own site Settings tab shows: the limits one site ended up

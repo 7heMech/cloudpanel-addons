@@ -51,8 +51,8 @@ export function jobStateLabel(state: string): string {
   return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed" } as Record<string, string>)[state] ?? state;
 }
 
-export function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
+export function plural(count: number, word: string, many = `${word}s`): string {
+  return `${count} ${count === 1 ? word : many}`;
 }
 
 export function checkedAgo(iso: string | null, now: number): string {
@@ -414,6 +414,32 @@ export function renderFragment(title: string, content: string, chrome: AddonChro
     css: chrome.css ? `${BASE_SHADOW_STYLE}${shadowStyle(chrome.css)}` : BASE_SHADOW_STYLE,
     html: `${FLASH_HTML}${viewRoot(content)}${CONFIRM_HTML}`,
     script: `const CLP_BASE = "${escJs(chrome.base)}";\n${BASE_CLIENT_JS}${chrome.script}`,
+  };
+}
+
+/** Binds an addon's static chrome to `layout` and `fragment` renderers. */
+export function createAddonChrome(chrome: AddonChrome, activeSlug?: string): {
+  layout: (
+    title: string,
+    content: string,
+    updateNotice?: Chrome["updateNotice"],
+    siteOrAdmin?: SiteContext | boolean,
+    admin?: boolean,
+  ) => string;
+  fragment: (title: string, content: string) => EmbedFragment;
+} {
+  return {
+    layout: (title, content, updateNotice, siteOrAdmin, admin = true) => {
+      const site = typeof siteOrAdmin === "boolean" ? undefined : siteOrAdmin;
+      const isAdmin = typeof siteOrAdmin === "boolean" ? siteOrAdmin : admin;
+      return renderLayout(title, content, {
+        ...chrome,
+        updateNotice,
+        admin: isAdmin,
+        ...(site && activeSlug ? { site: { ...site, activeSlug } } : {}),
+      });
+    },
+    fragment: (title, content) => renderFragment(title, content, chrome),
   };
 }
 

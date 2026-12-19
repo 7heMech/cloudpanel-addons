@@ -1,6 +1,4 @@
-import {
-  actionReply, errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation,
-} from "../../../lib/app-http";
+import { actionReply, addonPageResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
 import type { ActionResult } from "../../../lib/gateway-client";
 import { lockState } from "../../../lib/root-locks";
 import { FIREWALL_PROTOCOLS, ruleKey, type FirewallProtocol, type FirewallStatus } from "../protocols";
@@ -33,14 +31,11 @@ export async function handle(
   updateNotice?: { current: string; latest: string } | null,
 ): Promise<Response> {
   if (req.method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    try {
+    return addonPageResponse("Firewall", layout, updateNotice, async () => {
       const result = await firewallService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the firewall state is unavailable");
-      return htmlResponse(layout("Firewall", dashboardView(result.data, lockState("firewall")), updateNotice), { csrf });
-    } catch (error) {
-      return htmlResponse(layout("Firewall", errorBlock(error), updateNotice), { status: 500, csrf });
-    }
+      return dashboardView(result.data, lockState("firewall"));
+    });
   }
 
   // CloudPanel's Firewall pages: the protocols, and a CSRF cookie for the page that sets one.

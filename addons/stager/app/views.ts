@@ -5,11 +5,9 @@ import type { SanitizedSite } from "../../../lib/snapshot-reader";
 
 import { esc } from "../../../lib/app-http";
 import {
-  FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel, renderFragment, renderLayout,
-  whenText, type AddonChrome,
+  createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  whenText,
 } from "../../../lib/app-ui";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
-import type { SiteContext } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
 
 const BASE = mountPath("stager");
@@ -23,27 +21,10 @@ import EXPAND_TARGET_JS from "./expand-target.client.js" with { type: "text" };
 const CLIENT_JS = `${EXPAND_TARGET_JS}\n${VIEWS_JS}`;
 export { CLIENT_JS };
 
-const CHROME: AddonChrome = { base: BASE, css: STYLE, script: `${FLEET_ROW_SELECTION_JS}\n${JOB_WATCH_JS}${CLIENT_JS}` };
-
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "stager" } } : {}),
-  });
-}
-
-/** No site context: CloudPanel's own site page is already drawing it. */
-export function fragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, CHROME);
-}
+export const { layout, fragment } = createAddonChrome(
+  { base: BASE, css: STYLE, script: `${FLEET_ROW_SELECTION_JS}\n${JOB_WATCH_JS}${CLIENT_JS}` },
+  "stager",
+);
 
 function stateBadge(job: JobView, id = ""): string {
   return `<span class="badge ${jobStateClass(job.state)}"${id ? ` id="${id}"` : ""}>${esc(jobStateLabel(job.state))}</span>`;

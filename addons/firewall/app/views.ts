@@ -1,7 +1,7 @@
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  badgeHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, renderLayout, sectionShellHtml,
+  badgeHtml, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, sectionShellHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -29,14 +29,7 @@ ${FLEET_ROW_SELECTION_JS}
 ${CLOUDFLARE_SCOPE_JS}
 ${CLIENT_JS_BODY}`;
 
-export function layout(title: string, content: string, updateNotice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: CLIENT_JS,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
 
 /** The Protocol switch, and the UDP ports its choices open. */
 function protocolsCard(status: FirewallPageState["protocols"]): string {

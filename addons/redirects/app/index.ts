@@ -1,4 +1,4 @@
-import { errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
+import { addonPageResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import { redirectsService } from "./service";
 import { dashboardContent, dashboardView, layout } from "./views";
@@ -28,12 +28,11 @@ export async function handle(
     return jsonResponse(result, { status: result.ok ? 200 : 400 });
   }
   if (req.method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    const result = await redirectsService.state();
-    if (!result.ok || !result.data) {
-      return htmlResponse(layout("Redirects", errorBlock(result.error ?? "Redirects state is unavailable"), notice), { status: 500, csrf });
-    }
-    return htmlResponse(layout("Redirects", dashboardView(result.data), notice), { csrf });
+    return addonPageResponse("Redirects", layout, notice, async () => {
+      const result = await redirectsService.state();
+      if (!result.ok || !result.data) throw new Error(result.error ?? "Redirects state is unavailable");
+      return dashboardView(result.data);
+    });
   }
   if (req.method === "POST" && CHANGES[path]) {
     const body = await readMutation(req, 256 * 1024);
