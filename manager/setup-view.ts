@@ -295,11 +295,17 @@ function stepRowHtml(
   </li>`;
 }
 
+/** A reason with the root commands it names set as code. */
+function reasonHtml(reason: string): string {
+  return esc(reason).replace(/clp-addons step-up (?:reset|trust (?:&lt;user&gt;|[^\s;,]+?))(?=[;,.]?(?:\s|$))/g, "<code>$&</code>");
+}
+
 function actionBandHtml(actions: ActionItem[]): string {
   if (!actions.length) return "";
   const rows = actions.map((item) => {
     const external = item.href && /^https?:/.test(item.href) ? ' target="_blank" rel="noopener noreferrer"' : "";
-    const owner = item.addon?.title ?? "CloudPanel";
+    const owner = item.addon?.title ?? "Addons";
+    const label = item.label ?? "Fix";
     return `<li class="setup-action-row" data-setup-action="${esc(item.id)}">
       <span class="setup-mark" role="img" aria-label="Action needed">${WARN_ICON}</span>
       <div class="setup-action-body">
@@ -307,10 +313,10 @@ function actionBandHtml(actions: ActionItem[]): string {
           <strong>${esc(item.title)}</strong>
           <span class="setup-action-owner">${esc(owner)}</span>
         </div>
-        <p class="setup-action-reason">${esc(item.reason)}</p>
+        <p class="setup-action-reason">${reasonHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
-        <a class="btn btn-primary" href="${esc(item.href)}"${external} aria-label="Fix: ${esc(item.title)}">Fix</a>
+        <a class="btn btn-primary" href="${esc(item.href)}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
       </div>` : ""}
     </li>`;
   }).join("");
@@ -371,7 +377,7 @@ function guidesHtml(view: SetupView, stepIds: Set<string>): string {
 
 type UsageSharing = NonNullable<SetupView["usageSharing"]>;
 
-const USAGE_WHY = "It decides which addons get maintained. No domains, site names, user names or addresses are in it, and it is never shared with third parties. Turning it off stops sending it.";
+const USAGE_PRIVACY = "No domains, site names, user names or addresses are in it, and it is never shared with third parties.";
 
 /** Indented JSON with lists of names and per-addon counts on one line each. */
 export function compactJson(value: unknown): string {
@@ -389,13 +395,16 @@ function usagePayloadHtml(sharing: UsageSharing, withUsage = true): string {
 function usageShareAskHtml(sharing: UsageSharing | undefined): string {
   if (!sharing || sharing.answered) return "";
   return `<section class="card setup-share" aria-labelledby="setup-share-heading">
-    <h2 id="setup-share-heading">Help decide which addons get maintained</h2>
-    <p>Once a day this server asks clp.7he.dev for updates. If you opt in, that check also carries <code>usage</code>: the CloudPanel version, the enabled addons and how many times they ran since the last check. ${esc(USAGE_WHY)}</p>
-    ${usagePayloadHtml(sharing)}
-    <form class="setup-share-form" onsubmit="setupSaveUsageSharing(event)">
-      <label class="setup-share-check"><input type="checkbox" name="enabled"> Share addon usage</label>
-      <button class="btn btn-primary" type="submit">Save</button>
-    </form>
+    <div class="setup-share-text">
+      <h2 id="setup-share-heading">Help decide which addons get maintained</h2>
+      <p>Once a day this server asks clp.7he.dev for updates. If you opt in, that check also carries <code>usage</code>: the CloudPanel version, the enabled addons and how many times they ran since the last check.</p>
+      <p>${esc(USAGE_PRIVACY)} You can change your answer at the bottom of this page.</p>
+      <details class="setup-share-details"><summary>Show exactly what is sent</summary>${usagePayloadHtml(sharing)}</details>
+    </div>
+    <div class="setup-share-actions">
+      <button class="btn" type="button" data-setup-share="on">Share usage</button>
+      <button class="btn" type="button" data-setup-share="off">Don't share</button>
+    </div>
   </section>`;
 }
 
@@ -404,7 +413,7 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
   return `<div class="setup-share-line">
     <label class="switch"><input type="checkbox" aria-label="Share addon usage"${sharing.enabled ? " checked" : ""} onchange="setupToggleUsageSharing(this)"><span></span></label>
     <span>Share addon usage with the daily update check</span>
-    <details><summary>What is sent</summary><p>${esc(USAGE_WHY)}</p>${usagePayloadHtml(sharing, sharing.enabled)}</details>
+    <details><summary>What is sent</summary><p>It decides which addons get maintained. ${esc(USAGE_PRIVACY)}</p>${usagePayloadHtml(sharing, sharing.enabled)}</details>
   </div>`;
 }
 

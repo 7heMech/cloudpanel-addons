@@ -2453,9 +2453,19 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
 })));
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
+    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
+    reason: "Until then it cannot confirm switching a protection off or raising delegated access. Root can make it count now with clp-addons step-up trust admin. If you did not add it, remove it in Account → Security.",
+    href: "/security", label: "Open Account → Security",
+  },
+  {
+    id: "step-up-1", addon: null, title: "2FA changed for alex",
+    reason: "The new 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-20 02:40 UTC. If alex added it, root can make it count now with clp-addons step-up trust alex; if not, remove the account or its 2FA.",
+    href: "/admin/users", label: "Open Users",
+  },
+  {
     id: "default-server", addon: { name: "system-tweaks", title: "System Tweaks" }, title: "Unknown hostnames reach a site",
     reason: "No server refuses them on port 443, so a domain pointed at this server reaches a site's PHP",
-    href: "https://github.com/7heMech/cloudpanel-addons/blob/main/docs/system-tweaks.md#unknown-hostnames",
+    href: "https://github.com/7heMech/cloudpanel-addons/blob/main/docs/system-tweaks.md#unknown-hostnames", label: "How to fix ↗",
   },
   {
     id: "dns-permissions", addon: { name: "dns", title: "DNS" }, title: "Cloudflare token needs a permission",
