@@ -69,6 +69,7 @@ import {
 } from "../addons/wp-tools/app/views";
 import type { MainwpSiteView, MainwpView } from "../addons/wp-tools/mainwp";
 import { WORDPRESS_APPLICATIONS, type WpJobView, type WpSiteView } from "../addons/wp-tools/action";
+import type { WpCronSiteRecord, WpCronState } from "../addons/wp-tools/wp-cron";
 import { siteTabs, type SiteContext } from "../lib/site-context";
 import { DEFAULT_MAINTENANCE_TEMPLATE } from "../addons/maintenance/action";
 import {
@@ -1965,6 +1966,21 @@ function mainwpPreview(url: URL): MainwpView {
 }
 /** Outlives a visit to the WP Tools page, so its switch shows on the site pages. */
 let wpDomainSignIn = true;
+let wpCronPreview: WpCronState = { enabled: false, sites: {} };
+/** ?wpcron shows the policy on with every kind of site; ?wpcron=removing, off with jobs still to remove. */
+function wpCronPreviewState(url: URL, domains: string[]): WpCronState {
+  const mode = url.searchParams.get("wpcron");
+  if (mode === null) return { enabled: false, sites: {} };
+  const record = (status: WpCronSiteRecord["status"], error = ""): WpCronSiteRecord => ({
+    status, job: status === "server" ? 1 : null, constant: status !== "multisite", checkedAt: "2026-10-09T08:45:00Z", error,
+  });
+  const sites = Object.fromEntries(domains.map((domain) => [domain,
+    domain === "network.example.com" ? record("multisite")
+    : domain === "shop.example.com" ? record("own-job")
+    : domain === "retry.example.com" ? record("error", "WP-CLI failed: Error: Strange wp-config.php file: wp-settings.php is not loaded directly.")
+    : record("server")]));
+  return { enabled: mode !== "removing", sites };
+}
 let wpToolsPreview = { sites: [] as WpSiteView[], automatic: false, error: "", mainwp: mainwpPreview(new URL("http://localhost")), mainwpError: "" };
 // A job advances one site a second from when it was started; ?wpjob=varnish or
 // ?wpjob=mainwp draws the page with one part-way through.
@@ -2093,6 +2109,7 @@ const wpToolsPreviewData = () => {
     varnishError: wpToolsPreview.error,
     mainwp: wpToolsPreview.mainwp, mainwpError: wpToolsPreview.mainwpError,
     domainLink: { signIn: wpDomainSignIn }, domainLinkError: "",
+    wpCron: wpCronPreview, wpCronError: "",
     jobs: { varnish: wpToolsJobs.varnish, mainwp: wpToolsJobs.mainwp },
   };
 };
@@ -2197,6 +2214,12 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
     case "varnish-settings":
       wpToolsPreview.automatic = body.enabled === true;
       return ok({});
+    case "wp-cron-settings":
+      // The pass is instant here: every site gets its job, or loses it.
+      wpCronPreview = body.enabled === true
+        ? wpCronPreviewState(new URL("http://localhost/?wpcron"), wpToolsPreview.sites.map((entry) => entry.domain))
+        : { enabled: false, sites: {} };
+      return ok({ wpCron: wpCronPreview, queued: true });
     case "new-site-settings":
       wpNewSiteManagers = body.siteManagers === true;
       return ok({ newSiteAccess: { siteManagers: wpNewSiteManagers } });
@@ -3224,6 +3247,7 @@ const server = Bun.serve({
           domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null,
         });
       }
+      wpCronPreview = wpCronPreviewState(url, wpToolsPreview.sites.map((entry) => entry.domain));
       wpToolsJobs = { varnish: null, mainwp: null };
       // ?newsites=none leaves the card with only its explanation; ?newsites=running adds one part-way.
       // Jobs the preview form started stay, so the page it lands on can still follow them.

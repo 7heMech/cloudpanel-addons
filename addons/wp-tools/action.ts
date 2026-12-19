@@ -68,9 +68,12 @@ import {
   GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LEGACY_GUARD, LEGACY_SIGN_IN, LEGACY_SIGN_IN_LOADER, LOADER_FILE, MODULE_DIR, SECRET_FILE, SIGN_IN_FILE,
 } from "./hosting-tools";
 import { basicAuthBlocks, basicAuthRewritable, withBasicAuthBypass, type reloadNginx } from "./basic-auth";
+import { readWpCronState, saveWpCronState, syncWpCron, wpCronActive, type WpCronResult, type WpCronRun, type WpCronState } from "./wp-cron";
+import { queueAddonPass } from "../../lib/job-store";
 
 type WpToolsVerb =
-  "sites" | "sign-in" | "site-kind" | "remove" | "sync" | "varnish-settings" | "varnish-install" | "varnish-sync" | "domain-link-settings";
+  "sites" | "sign-in" | "site-kind" | "remove" | "sync" | "varnish-settings" | "varnish-install" | "varnish-sync" | "domain-link-settings"
+  | "wp-cron-settings";
 export type { WpJobs, WpJobView } from "./jobs";
 
 /** How long a job's runner waits for a pass the timer started to finish. */
@@ -172,6 +175,11 @@ interface WpToolsActionPaths {
   pluginDefaultsLockFile: string;
   mainwpState: string;
   mainwpLockFile: string;
+  wpCronState: string;
+  wpCronLockFile: string;
+  /** Where CloudPanel writes each site user's crontab, and who owns them. */
+  cronDir: string;
+  cronUid: number;
   jobsDir: string;
   /** Held while a job is recorded, so one policy never gets two. */
   jobsLockFile: string;
@@ -203,6 +211,8 @@ export interface WpToolsActionOptions extends VarnishOptions, Pick<NewSiteOption
   input?: string;
   /** Test-only; production reads the file's owner from disk. */
   fileOwner?: (path: string) => number;
+  /** Test-only; production queues the policy pass with systemd. */
+  queuePass?: () => boolean;
 }
 
 export const DEFAULT_WP_TOOLS_PATHS: WpToolsActionPaths = {
@@ -225,6 +235,10 @@ export const DEFAULT_WP_TOOLS_PATHS: WpToolsActionPaths = {
   pluginDefaultsLockFile: `${LOCK_DIR}/wp-plugin-defaults.lock`,
   mainwpState: `${addonStateDir("wp-tools")}/mainwp.json`,
   mainwpLockFile: `${LOCK_DIR}/wp-mainwp.lock`,
+  wpCronState: `${addonStateDir("wp-tools")}/wp-cron.json`,
+  wpCronLockFile: `${LOCK_DIR}/wp-cron.lock`,
+  cronDir: "/etc/cron.d",
+  cronUid: 0,
   jobsDir: `${addonStateDir("wp-tools")}/jobs`,
   jobsLockFile: `${LOCK_DIR}/wp-jobs.lock`,
   newSitesState: `${addonStateDir("wp-tools")}/new-sites.json`,
@@ -242,6 +256,7 @@ function pathsFor(options: WpToolsActionOptions): WpToolsActionPaths {
 // --- panel database -------------------------------------------------------
 
 interface PanelSiteRow {
+  id: number;
   domain_name: string;
   user: string;
   application: string | null;
@@ -328,7 +343,7 @@ function panelSites(paths: WpToolsActionPaths): PanelSiteRow[] {
     const php = phpSettings ? "(SELECT p.php_version FROM php_settings p WHERE p.site_id = site.id LIMIT 1)" : "NULL";
     const created = columns.some((column) => column.name === "created_at") ? "created_at" : "NULL AS created_at";
     return db.query<PanelSiteRow, []>(
-      `SELECT domain_name, user, application, root_directory, type, ${varnish}, ${php} AS php_version, ${created} FROM site ORDER BY domain_name;`,
+      `SELECT id, domain_name, user, application, root_directory, type, ${varnish}, ${php} AS php_version, ${created} FROM site ORDER BY domain_name;`,
     ).all();
   } catch (error) {
     failAction(`CloudPanel site list could not be read: ${errorMessage(error)}`);
@@ -458,7 +473,35 @@ function mainwpRun(paths: WpToolsActionPaths, request: { dueOnly?: boolean; dead
   return { ...varnishRun(paths, pass), statePath: paths.mainwpState, ...(targets ? { targets } : {}) };
 }
 
-/** Whether the timer has anything to queue: automation is on, or MainWP still owes a site work. */
+/** Every site the addon can act as, since turning off removes jobs from a site that is no longer WordPress too. */
+function wpCronRun(paths: WpToolsActionPaths): WpCronRun {
+  return {
+    statePath: paths.wpCronState,
+    runuser: paths.runuser,
+    panelDb: paths.panelDb,
+    cronDir: paths.cronDir,
+    cronUid: paths.cronUid,
+    wpCli: existsSync("/usr/bin/wp") ? "/usr/bin/wp" : "/usr/local/bin/wp",
+    sites: resolvedSites(paths).map((site) => ({
+      siteId: Number(site.row.id), domain: site.row.domain_name, user: site.row.user, root: site.root, home: site.account.home,
+      phpVersion: String(site.row.php_version ?? ""), wordpress: site.row.type === "php" && isWordPress(site.root),
+    })),
+    domains: new Set(panelSites(paths).map((row) => row.domain_name)),
+  };
+}
+
+/** The queued timer's WP-Cron pass does not wait for another one. */
+export async function reconcileWpCron(options: WpToolsActionOptions = {}): Promise<WpCronResult> {
+  const paths = pathsFor(options);
+  return withFileLock(paths.wpCronLockFile, 1, "a WP-Cron change is still running", async () => {
+    if (!existsSync(paths.configFile) || !wpCronActive(readWpCronState(paths.wpCronState))) {
+      return { added: 0, removed: 0, checked: 0, pending: 0, failed: [] };
+    }
+    return syncWpCron(wpCronRun(paths), options);
+  });
+}
+
+/** Whether the timer has anything to queue: automation is on, or MainWP or WP-Cron still owes a site work. */
 export function wpPoliciesActive(options: WpToolsActionOptions = {}): boolean {
   const paths = pathsFor(options);
   // Each on its own: a damaged Varnish record must not keep MainWP's repair from being queued.
@@ -466,7 +509,8 @@ export function wpPoliciesActive(options: WpToolsActionOptions = {}): boolean {
     try { return read(); } catch { return false; }
   };
   return safely(() => readVarnishState(paths.varnishState).enabled)
-    || safely(() => mainwpNeedsRepair(readMainwpState(paths.mainwpState)));
+    || safely(() => mainwpNeedsRepair(readMainwpState(paths.mainwpState)))
+    || safely(() => wpCronActive(readWpCronState(paths.wpCronState)));
 }
 
 /** The queued timer's MainWP pass does not wait for a page's pass. */
@@ -480,11 +524,12 @@ async function reconcileWpMainwp(options: WpToolsActionOptions = {}): Promise<Ma
   });
 }
 
-/** Run both policies even when one fails; systemd bounds the whole pass. */
+/** Run every policy even when one fails; systemd bounds the whole pass. */
 async function syncPolicies(options: WpToolsActionOptions): Promise<unknown> {
   const failed: string[] = [];
   let varnish: VarnishSyncResult | undefined;
   let mainwp: MainwpResult | undefined;
+  let wpCron: WpCronResult | undefined;
   try {
     varnish = await reconcileWpVarnish(options, { dueOnly: true });
     failed.push(...varnish.failed);
@@ -497,8 +542,14 @@ async function syncPolicies(options: WpToolsActionOptions): Promise<unknown> {
   } catch (error) {
     failed.push(errorMessage(error));
   }
+  try {
+    wpCron = await reconcileWpCron(options);
+    failed.push(...wpCron.failed);
+  } catch (error) {
+    failed.push(errorMessage(error));
+  }
   if (failed.length) failAction(failed.join("; "));
-  return { varnish, mainwp };
+  return { varnish, mainwp, wpCron };
 }
 
 // --- new sites ------------------------------------------------------------
@@ -870,6 +921,7 @@ function parseAction(argv: string[], options: WpToolsActionOptions): ParsedActio
   const [rawVerb, ...rest] = argv;
   const verbs: WpToolsVerb[] = [
     "sites", "sign-in", "site-kind", "remove", "sync", "varnish-settings", "varnish-install", "varnish-sync", "domain-link-settings",
+    "wp-cron-settings",
   ];
   const verb = verbs.find((known) => known === rawVerb);
   if (!verb) failAction(`unknown WordPress Tools verb '${rawVerb ?? ""}'`);
@@ -917,7 +969,7 @@ function parseAction(argv: string[], options: WpToolsActionOptions): ParsedActio
   // Only an administrator may lift either Nginx gate for their request address.
   if ((addBypass || allowBasicAuth) && (asUser || !clientIp)) failAction("only an administrator's sign-in can add its address as a bypass");
   if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (verb === "varnish-settings" || verb === "domain-link-settings" ? enabled === undefined : enabled !== undefined) failAction(`'${verb}' has invalid --enabled`);
+  if (verb === "varnish-settings" || verb === "domain-link-settings" || verb === "wp-cron-settings" ? enabled === undefined : enabled !== undefined) failAction(`'${verb}' has invalid --enabled`);
   if (verb === "sign-in" || verb === "site-kind" || verb === "varnish-install") {
     // The panel's own hostname is refused here as it is everywhere else: the
     // panel is not a site, and nothing of ours writes into it.
@@ -1450,9 +1502,16 @@ export async function executeWpToolsAction(
     } catch (error) {
       pluginDefaultsError = `${paths.pluginDefaultsState} cannot be read: ${errorMessage(error)}`;
     }
+    let wpCron: WpCronState = { enabled: false, sites: {} };
+    let wpCronError = "";
+    try {
+      wpCron = readWpCronState(paths.wpCronState);
+    } catch (error) {
+      wpCronError = `${paths.wpCronState} cannot be read: ${errorMessage(error)}`;
+    }
     return {
       sites: wordpressSites(paths, varnish), varnish, varnishError, mainwp, mainwpError, domainLink, domainLinkError, jobs, newSites,
-      newSiteAccess, newSiteAccessError, pluginDefaults, pluginDefaultsError,
+      newSiteAccess, newSiteAccessError, pluginDefaults, pluginDefaultsError, wpCron, wpCronError,
     };
   }
   // The manager renders the templates again once this is saved; nothing here
@@ -1464,6 +1523,23 @@ export async function executeWpToolsAction(
     return { domainLink };
   }
   if (verb === "varnish-sync") return reconcileWpVarnish(options);
+  // Saved, then the pass is queued at once rather than at the next 15 minutes.
+  if (verb === "wp-cron-settings") {
+    const wpCron = await withFileLock(paths.wpCronLockFile, 15, "a WP-Cron change is still running", async () => {
+      if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before changing WP-Cron");
+      const state = readWpCronState(paths.wpCronState);
+      state.enabled = enabled!;
+      saveWpCronState(paths.wpCronState, state);
+      return state;
+    });
+    let queued = false;
+    try {
+      queued = (options.queuePass ?? (() => queueAddonPass({ addon: "wp-tools", verb: "sync", description: "WordPress plugin policies", runtime: 180 })))();
+    } catch {
+      // The repair timer queues it within 15 minutes.
+    }
+    return { wpCron, queued };
+  }
   if (verb === "varnish-settings" || verb === "varnish-install") {
     return withFileLock(paths.varnishLockFile, 15, "a WordPress Varnish change is still running", async () => {
       if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before a Varnish action");

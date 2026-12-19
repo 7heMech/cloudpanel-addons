@@ -3,7 +3,8 @@
 ## Why it is an addon and not a tweak
 
 WordPress Tools groups sign-in, plugins chosen while creating a site, optional
-Varnish installation and optional MainWP Child enrollment.
+Varnish installation, optional MainWP Child enrollment and optional WP-Cron
+from the server.
 [Panel Tweaks](panel-tweaks.md) changes what CloudPanel's own pages look like;
 this addon writes into a customer's site. An operator who enables a filterable
 site list does not thereby authorize those actions, and the gateway's fixed
@@ -19,8 +20,9 @@ the move, it puts both back under `wp-login` first, because the binary the
 rollback restores knows only that name. The old name is not accepted anywhere
 else.
 
-Sign-in is available whenever the addon is enabled. Automatic Varnish installation and
-MainWP enrollment are separate opt-in policies, off when no settings exist.
+Sign-in is available whenever the addon is enabled. Automatic Varnish installation,
+MainWP enrollment and WP-Cron from the server are separate opt-in policies, off
+when no settings exist.
 
 Disabling removes the sign-in helper from every site it is in.
 A site whose files cannot be deleted does not stop the ones after it; withdrawal
@@ -45,7 +47,7 @@ Every 15 minutes repair queues `clp-addons action wp-tools sync` through
 `queueAddonPass`. That pass runs outside repair's operation lock. The transient
 unit has a 180-second runtime limit and skips an already running pass. Each policy checks
 the enabled config under its own lock before reading state or discovering sites;
-disable holds both locks while removing config. The
+disable holds every policy's lock while removing config. The
 Varnish pass checks only sites automation can still act on: no record yet, or a
 plugin not yet seen. It has a 30-second budget. **Check now** checks every
 eligible site in a background job (see below) and refreshes what the page
@@ -121,7 +123,7 @@ is missing or inactive, Install is a guess, and the same holds for MainWP's
 Connect. With a Dashboard on this server the table also gets a selection column
 and **Connect selected to MainWP** and **Connect all unconnected** above it, for
 sites checked or not; see Background jobs. On a phone the two batch buttons
-share a line under shorter labels. The two automation policies and CloudPanel's
+share a line under shorter labels. The automation policies and CloudPanel's
 pages switches live under Settings. A row has no automation switch of its own: Varnish automation
 acts only on a site it has never seen, so a listed site has normally been
 handled by a pass already, and MainWP automation acts on every site. The
@@ -871,6 +873,54 @@ file, as do a certificate renewal and a job's end with nothing pending. The
 watchers, job ends and repair's upkeep take one lock of their own, so they never
 interleave. The jobs they queue still wait for their policy's lock, which keeps
 them from running alongside a 15-minute pass.
+
+## WP-Cron from the server
+
+WordPress triggers WP-Cron on PHP page loads, which Varnish, basic auth, and
+maintenance pages skip. CloudPanel's WordPress installer sets neither
+`DISABLE_WP_CRON` nor a cron job.
+
+The addon adds a normal CloudPanel `cron_job` row and rewrites
+`/etc/cron.d/<user>` in the exact format CloudPanel's `updateUserCrontab` uses
+(`MAILTO=""`, rows newest first, trailing newline, root-owned `0644`) inside
+one `IMMEDIATE` transaction. Using CloudPanel's table keeps the job visible in
+the panel and lets it survive disabling WordPress Tools (the switch removes it;
+disabling refuses only while a switch-off cleanup is still pending). CloudPanel
+builds its crontab outside any lock the addon holds, so the next pass rewrites
+the file if it drifted; CloudPanel's edit form also rejects commands containing
+`clp`, `root`, `ubuntu`, or `www-data`, so those schedules cannot be saved in
+the panel.
+
+The command is `/usr/bin/php<version> <wp-cli> --path=<root>
+--url=https://<domain> cron event run --due-now --quiet` as the site user, with
+minute `N-59/5` hashed from the domain. Paths outside `[A-Za-z0-9._/-]` and
+invalid domains are refused rather than shell-quoted. Because root writes every
+row for the site, schedule tokens must match `[0-9A-Za-z*,/-]{1,16}` and
+commands may not contain line breaks or NUL (`[\x00\n\x0b\x0c]`). The crontab
+is replaced only if it is a root-owned regular file whose non-`MAILTO=""` lines
+all match known `cron_job` rows or our own command, so hand-added cron lines
+and package crontabs (such as `php` or `clp-addons*`) are never overwritten.
+Inside the transaction the site must still match its id, domain, and unique
+user; failed commits restore the previous file.
+
+`/var/lib/clp-addons/wp-tools/wp-cron.json` (`0600`) tracks the switch and each
+site's status, row id, and whether the addon set `DISABLE_WP_CRON`. The command
+follows PHP version upgrades and CloudPanel `root_directory` renames under the
+same `htdocs` parent, while keeping panel-edited schedules. Any other row
+running `wp-cron.php` or `cron event run` for the site's folder or domain
+(including our row with an edited URL or subfolder path) counts as the site's
+own job, so our row is omitted or removed; subfolder WordPress installs do not
+count.
+
+Setup checks `is_multisite()` and `DISABLE_WP_CRON` via marked `wp eval`, skips
+multisite networks, writes the row before setting `DISABLE_WP_CRON` as the site
+user, and requires at least 10 seconds of pass budget before touching
+`wp-config.php` so WP-CLI is not killed mid-write. Sites that later stop being
+WordPress or become multisite keep their job until the switch is turned off. On
+switch-off, `DISABLE_WP_CRON` comes out first (for any site losing our job,
+including Stager clones; for own-job sites only if the addon set it), then the
+row. Passes run under `wp-cron.lock` with a 45-second budget; unreadable state
+stops the pass. The switch and `wp-cron-settings` verb are admin-only.
 
 ## Direction
 

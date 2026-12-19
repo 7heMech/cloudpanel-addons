@@ -140,6 +140,15 @@ async function setAutomatic(input) {
   })) input.checked = !enabled;
 }
 
+async function setWpCron(input) {
+  const enabled = input.checked;
+  if (!await change('/api/wp-cron-settings', { enabled: enabled }, function () {
+    return { text: enabled
+      ? 'WP-Cron moves to a cron job on each WordPress site over the next few minutes.'
+      : 'WP-Cron goes back to running on visits; the cron jobs WordPress Tools added are removed over the next few minutes.' };
+  })) input.checked = !enabled;
+}
+
 async function setDomainLink(input) {
   const signIn = input.checked;
   if (!await change('/api/domain-link', { signIn: signIn }, function () {
