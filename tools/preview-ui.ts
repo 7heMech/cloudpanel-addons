@@ -124,6 +124,42 @@ const sites: SiteSummary[] = [
 // is the widest strip a site can have.
 const siteVarnish: Record<string, boolean> = { "www.example.com": true };
 const PREVIEW_PUBLIC_IP = "203.0.113.10";
+const PREVIEW_SERVER_IPS = ["203.0.113.10", "2001:db8::10"];
+const PREVIEW_EDGE_DEFAULTS = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+
+const previewAt = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+const previewJobId = (ms = Date.now()) =>
+  `${new Date(ms).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
+const refererUrl = (req: Request, fallback: URL): URL => {
+  const ref = req.headers.get("referer");
+  if (!ref) return fallback;
+  try { return new URL(ref); } catch { return fallback; }
+};
+const onDomReady = (html: string, script: string): string =>
+  script ? html.replace("</body>", () => `<script>addEventListener("DOMContentLoaded",function(){${script.replaceAll("<", "\\u003c")}})</script></body>`) : html;
+const htmlReply = (body: string, csrf = false): Response => {
+  const headers: Record<string, string> = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" };
+  return new Response(body, { headers: csrf ? withCsrfCookie(headers, "preview-token") : headers });
+};
+const themedPage = async (page: Response, url: URL): Promise<Response> =>
+  new Response(previewTheme(await page.text(), url), { headers: page.headers });
+const previewSiteContext = (
+  domain: string, user: string, type: string, url: URL, isAdmin: boolean, addonSlugs: string[],
+): SiteContext => ({
+  domain, user, type, varnishCache: siteVarnish[domain] === true,
+  ...(isAdmin ? {} : { addonSlugs }),
+  ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
+});
+const cfPreviewZone = (name: string, status = "active", provider: "cloudflare" | "powerdns" = "cloudflare") => ({
+  id: provider === "powerdns" ? `${name}.` : "0".repeat(32),
+  name,
+  status: provider === "powerdns" ? "active" : status,
+  nameServers: provider === "powerdns" ? [] : ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
+  account: provider === "powerdns" ? "localhost" : "Example Agency",
+  connection: provider === "powerdns" ? "Primary NS" : "Agency",
+  connectionId: provider === "powerdns" ? "pdns-1" : "cf-1",
+  provider,
+});
 
 /** Connections and a mixed fleet. ?setup shows first visit, ?ask before Automatic, ?provider=powerdns|mixed switches DNS providers, ?mailcow=unlinked|removed previews Mailcow states. */
 function dnsPreviewState(url: URL): DnsState {
@@ -137,25 +173,19 @@ function dnsPreviewState(url: URL): DnsState {
   const powerdnsOnly = !setup && providerMode === "powerdns";
   const mixedProviders = !setup && providerMode === "mixed";
   const mode = automatic ? "enforce" as const : "report" as const;
-  const seeded = dnsSeededPolicy().profiles;
-  const web = seeded[0]!;
-  const google = seeded[1]!;
-  const dmarc = seeded[2]!;
-  const mailcow = dnsMailcowProfile();
-  const baseProfiles = mailcowUnlinked ? [web, google, dmarc] : [web, mailcow, google, dmarc];
-  const zone = (name: string, status = "active", provider: "cloudflare" | "powerdns" = powerdnsOnly ? "powerdns" : "cloudflare") => ({
-    id: provider === "powerdns" ? `${name}.` : "0".repeat(32),
-    name,
-    status: provider === "powerdns" ? "active" : status,
-    nameServers: provider === "powerdns" ? [] : ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
-    account: provider === "powerdns" ? "localhost" : "Example Agency",
-    connection: provider === "powerdns" ? "Primary NS" : "Agency",
-    connectionId: provider === "powerdns" ? "pdns-1" : "cf-1",
-    provider,
-  });
+  const [web, google, dmarc] = dnsSeededPolicy().profiles;
+  const baseProfiles = mailcowUnlinked ? [web!, google!, dmarc!] : [web!, dnsMailcowProfile(), google!, dmarc!];
+  const zone = (name: string, status = "active", provider: "cloudflare" | "powerdns" = powerdnsOnly ? "powerdns" : "cloudflare") =>
+    cfPreviewZone(name, status, provider);
   const plan = (domain: string, extra: Partial<DnsSitePlan>): DnsSitePlan => ({
     domain, httpProfileId: "web", mailProfileId: null, mode, zone: zone("example.com"), changes: [], problems: [], zoneChoices: [],
     certificateNames: [domain], ...extra,
+  });
+  const dnsSite = (
+    domain: string, type: string, httpProfileId: string | null, mailProfileId: string | null,
+    sitePlan: DnsSitePlan | null, extra: Partial<DnsState["sites"][number]> = {},
+  ): DnsState["sites"][number] => ({
+    domain, type, httpRole: httpProfileId ? "site" : "dns-only", httpProfileId, mailProfileId, plan: sitePlan, ssl: null, ...extra,
   });
   const redirectedBy = (source: string, target: string) => ({ redirectedBy: { source, target } });
   const mailRole = mailcowUnlinked ? "google" : "mailcow";
@@ -176,81 +206,78 @@ function dnsPreviewState(url: URL): DnsState {
       { action: "update", subject: "TXT mail.example.org", detail: `v=spf1 include:_spf.mlsend.com mx ~all${ttlSuffix}`, before: `v=spf1 include:_spf.mlsend.com ~all${ttlSuffix}` },
     ];
   };
+  const altProvider = mixedProviders ? "powerdns" : "cloudflare";
   const sortSites = (list: DnsState["sites"]): DnsState["sites"] => list.sort((a, b) => a.domain.localeCompare(b.domain));
+  const mailDomain = (provider: "cloudflare" | "powerdns", includeMailcowDomain: boolean) => dnsSite(
+    "mail.example.org", "php", null, mailRole,
+    plan("mail.example.org", { httpProfileId: null, mailProfileId: mailRole, zone: zone("example.org", "active", provider), problems: mailMissingProblems, changes: mailOrgChanges(provider === "powerdns", includeMailcowDomain) }),
+    mailMissing,
+  );
+  const brandDomain = (provider: "cloudflare" | "powerdns") => dnsSite(
+    "example-brand.net", "domain", null, mailRole,
+    plan("example-brand.net", { httpProfileId: null, mailProfileId: mailRole, zone: zone("example-brand.net", "active", provider), problems: mailMissingProblems, certificateNames: [] }),
+    { ...mailMissing, ...redirectedBy("example-brand.net", "https://example.com") },
+  );
   const sites: DnsState["sites"] = setup ? [
-    { domain: "example.com", type: "wordpress", httpRole: "dns-only", httpProfileId: null, mailProfileId: null, plan: null, ssl: null },
-    { domain: "shop.example.com", type: "php", httpRole: "dns-only", httpProfileId: null, mailProfileId: null, plan: null, ssl: null },
-    { domain: "old-name.example.org", type: "static", httpRole: "dns-only", httpProfileId: null, mailProfileId: null, plan: null, ssl: null,
-      ...redirectedBy("old-name.example.org", "https://example.com") },
+    dnsSite("example.com", "wordpress", null, null, null),
+    dnsSite("shop.example.com", "php", null, null, null),
+    dnsSite("old-name.example.org", "static", null, null, null, redirectedBy("old-name.example.org", "https://example.com")),
   ] : powerdnsOnly ? sortSites([
-    { domain: "example.com", type: "wordpress", httpRole: "site", httpProfileId: "web", mailProfileId: null, plan: plan("example.com", { certificateNames: ["example.com", "www.example.com"] }), ssl: null },
-    { domain: "shop.example.com", type: "php", httpRole: "site", httpProfileId: "web", mailProfileId: "google", plan: plan("shop.example.com", { mailProfileId: "google", changes: [
+    dnsSite("example.com", "wordpress", "web", null, plan("example.com", { certificateNames: ["example.com", "www.example.com"] })),
+    dnsSite("shop.example.com", "php", "web", "google", plan("shop.example.com", { mailProfileId: "google", changes: [
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · TTL 300", before: "198.51.100.4 · TTL 300" },
       { action: "create", subject: "AAAA shop.example.com", detail: "2001:db8::10 · TTL 300" },
-    ] }), ssl: null },
-    { domain: "mail.example.org", type: "php", httpRole: "dns-only", httpProfileId: null, mailProfileId: mailRole, ...mailMissing, plan: plan("mail.example.org", {
-      httpProfileId: null, mailProfileId: mailRole, zone: zone("example.org", "active", "powerdns"), problems: mailMissingProblems,
-      changes: mailOrgChanges(true, false) }), ssl: null },
-    { domain: "docs.example.com", type: "static", httpRole: "dns-only", httpProfileId: null, mailProfileId: null, plan: null, ssl: null },
-    { domain: "example-brand.net", type: "domain", httpRole: "dns-only", httpProfileId: null, mailProfileId: mailRole, ...mailMissing, ssl: null,
-      ...redirectedBy("example-brand.net", "https://example.com"),
-      plan: plan("example-brand.net", { httpProfileId: null, mailProfileId: mailRole, zone: zone("example-brand.net", "active", "powerdns"), problems: mailMissingProblems, certificateNames: [] }) },
+    ] })),
+    mailDomain("powerdns", false),
+    dnsSite("docs.example.com", "static", null, null, null),
+    brandDomain("powerdns"),
   ]) : sortSites([
-    { domain: "example.com", type: "wordpress", httpRole: "site", httpProfileId: "web", mailProfileId: "google", plan: plan("example.com", { mailProfileId: "google", certificateNames: ["example.com", "www.example.com"] }), ssl: null },
-    { domain: "shop.example.com", type: "php", httpRole: "site", httpProfileId: "web", mailProfileId: "dmarc", plan: plan("shop.example.com", { mailProfileId: "dmarc", changes: [
+    dnsSite("example.com", "wordpress", "web", "google", plan("example.com", { mailProfileId: "google", certificateNames: ["example.com", "www.example.com"] })),
+    dnsSite("shop.example.com", "php", "web", "dmarc", plan("shop.example.com", { mailProfileId: "dmarc", changes: [
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
       { action: "create", subject: "AAAA shop.example.com", detail: "2001:db8::10 · proxied" },
       { action: "delete", subject: "CNAME shop.example.com", detail: "shops.myshopify.com · DNS only" },
-    ] }), ssl: null },
-    { domain: "new-client.example.org", type: "wordpress", httpRole: "site", httpProfileId: "web", mailProfileId: null, plan: plan("new-client.example.org", { zone: zone("example.org", "pending", mixedProviders ? "powerdns" : "cloudflare") }),
-      ssl: mixedProviders ? null : "Waiting for DNS: Zone example.org is pending; set its nameservers at the registrar" },
-    { domain: "a-rather-long-customer-hostname.staging.example.net", type: "nodejs", httpRole: "site", httpProfileId: "web", mailProfileId: mailRole, ...mailMissing, plan: plan("a-rather-long-customer-hostname.staging.example.net", {
+    ] })),
+    dnsSite("new-client.example.org", "wordpress", "web", null, plan("new-client.example.org", { zone: zone("example.org", "pending", altProvider) }), {
+      ssl: mixedProviders ? null : "Waiting for DNS: Zone example.org is pending; set its nameservers at the registrar",
+    }),
+    dnsSite("a-rather-long-customer-hostname.staging.example.net", "nodejs", "web", mailRole, plan("a-rather-long-customer-hostname.staging.example.net", {
       mailProfileId: mailRole, zone: null,
       problems: ["example.net is reachable through more than one connection; choose which one manages it"],
       zoneChoices: [
         { zone: "example.net", connectionId: "cf-1", zoneId: "1".repeat(32), label: "Agency · Example Agency (active)" },
         { zone: "example.net", connectionId: mixedProviders ? "pdns-1" : "cf-2", zoneId: mixedProviders ? "example.net." : "1".repeat(32), label: mixedProviders ? "Primary NS · PowerDNS (localhost)" : "Church · Church account (active)" },
-      ] }), ssl: null },
-    { domain: "mail.example.org", type: "php", httpRole: "dns-only", httpProfileId: null, mailProfileId: mailRole, ...mailMissing, plan: plan("mail.example.org", {
-      httpProfileId: null, mailProfileId: mailRole, zone: zone("example.org", "active", mixedProviders ? "powerdns" : "cloudflare"), problems: mailMissingProblems,
-      changes: mailOrgChanges(mixedProviders, true) }), ssl: null },
-    { domain: "brand-new.example.co.uk", type: "wordpress", httpRole: "site", httpProfileId: "web", mailProfileId: null, plan: plan("brand-new.example.co.uk", { zone: null, changes: [
+      ],
+    }), mailMissing),
+    mailDomain(altProvider, true),
+    dnsSite("brand-new.example.co.uk", "wordpress", "web", null, plan("brand-new.example.co.uk", { zone: null, changes: [
       { action: "create", subject: "Cloudflare zone", detail: "example.co.uk in Example Agency; then set its nameservers at the registrar" },
       { action: "create", subject: "A brand-new.example.co.uk", detail: "203.0.113.10 · proxied" },
-    ] }), ssl: null },
-    { domain: "docs.example.com", type: "static", httpRole: "dns-only", httpProfileId: null, mailProfileId: null, plan: null, ssl: null },
-    { domain: "example-brand.net", type: "domain", httpRole: "dns-only", httpProfileId: null, mailProfileId: mailRole, ...mailMissing, ssl: null,
-      ...redirectedBy("example-brand.net", "https://example.com"),
-      plan: plan("example-brand.net", { httpProfileId: null, mailProfileId: mailRole, zone: zone("example-brand.net", "active", mixedProviders ? "powerdns" : "cloudflare"), problems: mailMissingProblems, certificateNames: [] }) },
-    { domain: "status.example.org", type: "domain", httpRole: "dns-only", httpProfileId: null, mailProfileId: "dmarc", ssl: null,
-      plan: plan("status.example.org", { httpProfileId: null, mailProfileId: "dmarc", zone: zone("example.org", "active", mixedProviders ? "powerdns" : "cloudflare"), certificateNames: [] }) },
-    { domain: "book.example.com", type: "static", httpRole: "site", httpProfileId: "web", mailProfileId: null, ssl: null,
-      ...redirectedBy("book.example.com", "https://shop.example.org/products/the-example-handbook-second-edition"),
-      plan: plan("book.example.com", { certificateNames: ["book.example.com"] }) },
+    ] })),
+    dnsSite("docs.example.com", "static", null, null, null),
+    brandDomain(altProvider),
+    dnsSite("status.example.org", "domain", null, "dmarc", plan("status.example.org", { httpProfileId: null, mailProfileId: "dmarc", zone: zone("example.org", "active", altProvider), certificateNames: [] })),
+    dnsSite("book.example.com", "static", "web", null, plan("book.example.com", { certificateNames: ["book.example.com"] }),
+      redirectedBy("book.example.com", "https://shop.example.org/products/the-example-handbook-second-edition")),
   ]);
-  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const log: DnsState["log"] = setup ? [] : powerdnsOnly ? [
-    { at: at(3), cause: "New site", sites: ["example.com"], zone: "example.com", action: "create", subject: "PowerDNS zone",
+    { at: previewAt(3), cause: "New site", sites: ["example.com"], zone: "example.com", action: "create", subject: "PowerDNS zone",
       detail: "In Primary NS; nameservers ns1.example.net, ns2.example.net" },
-    { at: at(3), cause: "New site", sites: ["example.com"], zone: "example.com", action: "create", subject: "A example.com", detail: "203.0.113.10 · TTL 300" },
+    { at: previewAt(3), cause: "New site", sites: ["example.com"], zone: "example.com", action: "create", subject: "A example.com", detail: "203.0.113.10 · TTL 300" },
   ] : [
-    { at: at(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "Cloudflare zone",
+    { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "Cloudflare zone",
       detail: "In Example Agency; nameservers ada.ns.cloudflare.com, bob.ns.cloudflare.com" },
-    { at: at(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "A new-client.example.org", detail: "203.0.113.10 · proxied" },
-    { at: at(64), cause: "Scheduled check", sites: ["example.com"], zone: "example.com", action: "update", subject: "A www.example.com",
+    { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "A new-client.example.org", detail: "203.0.113.10 · proxied" },
+    { at: previewAt(64), cause: "Scheduled check", sites: ["example.com"], zone: "example.com", action: "update", subject: "A www.example.com",
       detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
-    ...Array.from({ length: 12 }, (_, n) => ({ at: at(1440 + n), cause: "Confirmed review", sites: [`site-${n}.example.com`], zone: "example.com",
+    ...Array.from({ length: 12 }, (_, n) => ({ at: previewAt(1440 + n), cause: "Confirmed review", sites: [`site-${n}.example.com`], zone: "example.com",
       action: "create" as const, subject: `A site-${n}.example.com`, detail: "203.0.113.10 · proxied" })),
   ];
   const profiles = baseProfiles.map((profile) => ({
     ...profile,
-    sites: profile.role === "http"
-      ? sites.filter((site) => site.httpProfileId === profile.id).length
-      : sites.filter((site) => site.mailProfileId === profile.id).length,
+    sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
   }));
-  const affectedSites = mailcowRemoved
-    ? sites.filter((site) => site.mailProfileId === "mailcow").map((site) => site.domain)
-    : [];
+  const affectedSites = mailcowRemoved ? sites.filter((site) => site.mailProfileId === "mailcow").map((site) => site.domain) : [];
   const panelHost = dnsPreviewPanelHost(url, setup, plan, powerdnsOnly);
   const customDomain = setup ? null
     : url.searchParams.get("panelhost") === "adopt" ? { name: "panel.example.com", issued: true }
@@ -261,40 +288,25 @@ function dnsPreviewState(url: URL): DnsState {
     accounts: [{ id: "localhost", name: "Primary NS" }], zones: 14, error: null, hasToken: true, access: null,
     url: "http://127.0.0.1:8081", serverId: "localhost", defaultTtl: 300, createZones: true, nameservers: ["ns1.example.net", "ns2.example.net"],
   };
-  const previewEdgeDefaults = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
   const cfConnections: DnsState["connections"] = [
     { id: "cf-1", provider: "cloudflare", label: "Agency", active: true, status: "active", accounts: [{ id: "a".repeat(32), name: "Example Agency" }, { id: "b".repeat(32), name: "Clients" }], zones: 42, error: null, hasToken: true,
-      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.agency }, previewEdgeDefaults, false) },
+      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.agency }, PREVIEW_EDGE_DEFAULTS, false) },
     { id: "cf-2", provider: "cloudflare", label: "Church", active: true, status: "active", accounts: [{ id: "c".repeat(32), name: "Church account" }], zones: 7, error: null, hasToken: true,
-      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.church }, previewEdgeDefaults, true) },
+      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.church }, PREVIEW_EDGE_DEFAULTS, true) },
     { id: "cf-3", provider: "cloudflare", label: "Older token", active: true, status: "active", accounts: [{ id: "d".repeat(32), name: "Partner" }], zones: 3, error: null, hasToken: true,
-      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.older, refused: ["Single Redirect: Edit"] }, previewEdgeDefaults, false) },
+      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.older, refused: ["Single Redirect: Edit"] }, PREVIEW_EDGE_DEFAULTS, false) },
   ];
   const allConnections: DnsState["connections"] = setup ? []
     : powerdnsOnly ? [pdnsConnection]
     : mixedProviders ? [cfConnections[0]!, pdnsConnection]
     : cfConnections;
+  const connections = single ? allConnections.slice(0, 1) : allConnections;
+  const accounts = connections.flatMap((conn) =>
+    conn.id === "cf-3" ? [] : conn.accounts.map((acc) => ({ connectionId: conn.id, accountId: acc.id, label: `${acc.name} (${conn.label})` })),
+  );
   return {
-    automatic,
-    createIn: null,
-    profiles,
-    defaultHttpProfileId: setup ? null : "web",
-    defaultMailProfileId: null,
-    sites,
-    connections: single ? allConnections.slice(0, 1) : allConnections,
-    accounts: setup ? []
-      : powerdnsOnly ? [{ connectionId: "pdns-1", accountId: "localhost", label: "Primary NS (Primary NS)" }]
-      : mixedProviders ? [
-        { connectionId: "cf-1", accountId: "a".repeat(32), label: "Example Agency (Agency)" },
-        { connectionId: "pdns-1", accountId: "localhost", label: "Primary NS (Primary NS)" },
-      ]
-      : single ? [
-        { connectionId: "cf-1", accountId: "a".repeat(32), label: "Example Agency (Agency)" },
-      ] : [
-        { connectionId: "cf-1", accountId: "a".repeat(32), label: "Example Agency (Agency)" },
-        { connectionId: "cf-1", accountId: "b".repeat(32), label: "Clients (Agency)" },
-        { connectionId: "cf-2", accountId: "c".repeat(32), label: "Church account (Church)" },
-      ],
+    automatic, createIn: null, profiles, defaultHttpProfileId: setup ? null : "web", defaultMailProfileId: null,
+    sites, connections, accounts,
     zones: setup ? [] : powerdnsOnly ? ["example-brand.net", "example.com", "example.org"] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
     mailcow: mailcowLinked
       ? { url: "https://mail.example.net", host: "mail.example.net", dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net", hasKey: true, linked: true, affectedSites: [] }
@@ -302,16 +314,10 @@ function dnsPreviewState(url: URL): DnsState {
     smtpRelays: [{ profile: "Mailcow", host: "mail.example.net", username: "relay@example.net" }],
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
-    checkedAt: setup ? null : new Date(Date.now() - 4 * 60_000).toISOString(),
-    waitUntil: 0,
-    token: dnsTokenTemplate(previewEdgeDefaults, { dns: true }),
-    tokens: cloudflareTokenTemplates(previewEdgeDefaults),
-    firewallEnabled: true,
-    redirectsEnabled: true,
-    presets: dnsPresetsFor(mailcowLinked),
-    log,
-    panelHost,
-    customDomain,
+    checkedAt: setup ? null : previewAt(4), waitUntil: 0,
+    token: dnsTokenTemplate(PREVIEW_EDGE_DEFAULTS, { dns: true }),
+    tokens: cloudflareTokenTemplates(PREVIEW_EDGE_DEFAULTS),
+    firewallEnabled: true, redirectsEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
   };
 }
 
@@ -390,19 +396,16 @@ function redirectsPreviewState(url: URL): RedirectsState {
   const localOnly = !setup && url.searchParams.has("local");
   const automatic = !setup && !url.searchParams.has("ask");
   const mode = automatic ? "enforce" as const : "report" as const;
-  const cfZone = (name: string, status = "active") => ({
-    id: "0".repeat(32),
-    name,
-    status,
-    nameServers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
-    account: "Example Agency",
-    connection: "Agency",
-    connectionId: "cf-1",
-  });
   const plan = (domain: string, extra: Partial<RedirectPlan>): RedirectPlan => ({
-    domain, mode, zone: cfZone("example.com"), changes: [], problems: [], zoneChoices: [], ...extra,
+    domain, mode, zone: cfPreviewZone("example.com"), changes: [], problems: [], zoneChoices: [], ...extra,
   });
-  const seeded = dnsSeededPolicy().profiles;
+  const entry = (
+    source: string, target: string, planExtra: Partial<RedirectPlan>,
+    extra: Partial<RedirectsState["redirects"][number]> = {},
+  ): RedirectsState["redirects"][number] => ({
+    source, target, status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: false,
+    ...extra, plan: plan(source, planExtra),
+  });
   const connections: RedirectsState["connections"] = setup || localOnly ? [] : [
     {
       id: "cf-1", label: "Agency", active: true, status: "active",
@@ -416,110 +419,67 @@ function redirectsPreviewState(url: URL): RedirectsState {
     },
   ];
   const baseRedirects: RedirectsState["redirects"] = setup ? [] : localOnly ? [
-    {
-      source: "old-name.example.org", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: true,
-      plan: plan("old-name.example.org", { zone: null }),
-    },
-    {
-      source: "promo.example.net", target: "https://example.com/offer", status: 302, keepPath: false, keepQuery: true, mode: "local", standIn: true,
-      plan: plan("promo.example.net", { zone: null, changes: automatic ? [] : [
-        { action: "create", subject: "Stand-in site", detail: "302 to https://example.com/offer · keeps the query string" },
-      ] }),
-    },
+    entry("old-name.example.org", "https://example.com", { zone: null }, { standIn: true }),
+    entry("promo.example.net", "https://example.com/offer", {
+      zone: null,
+      changes: automatic ? [] : [{ action: "create", subject: "Stand-in site", detail: "302 to https://example.com/offer · keeps the query string" }],
+    }, { status: 302, keepPath: false, mode: "local", standIn: true }),
   ] : [
-    {
-      source: "example-brand.net", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: false,
-      plan: plan("example-brand.net", { zone: cfZone("example-brand.net") }),
-    },
-    {
-      source: "book.example.com", target: "https://shop.example.org/products/the-example-handbook-second-edition", status: 302, keepPath: false, keepQuery: true, mode: "auto", standIn: false,
-      plan: plan("book.example.com", {
-        zone: cfZone("example.com"),
-        changes: [
-          {
-            action: "update",
-            subject: "Cloudflare redirect rule",
-            detail: "book.example.com: 302 to https://shop.example.org/products/the-example-handbook-second-edition · keeps the query string",
-            before: "302 to https://shop.example.org/products/the-example-handbook-second-edition · keeps the path and query string · another tool's rule, taken over in place",
-          },
-          { action: "update", subject: "AAAA book.example.com", detail: "100:: · proxied", before: "2001:db8::10 · proxied" },
-          { action: "delete", subject: "A book.example.com", detail: "203.0.113.10 · proxied" },
-        ],
-      }),
-    },
-    {
-      source: "old-name.example.org", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "local", standIn: true,
-      plan: plan("old-name.example.org", { zone: null }),
-    },
-    {
-      source: "legacy.example.net", target: "https://example.com/archive", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: true,
-      plan: plan("legacy.example.net", {
-        zone: cfZone("legacy.example.net"),
-        held: true,
-        changes: [
-          { action: "create", subject: "Cloudflare redirect rule", detail: "legacy.example.net and www.legacy.example.net: 301 to https://example.com/archive · keeps the path and query string", waits: true },
-          { action: "create", subject: "AAAA legacy.example.net", detail: "100:: · proxied", waits: true },
-          { action: "delete", subject: "Stand-in site", detail: "Cloudflare answers this redirect now", waits: true },
-        ],
-      }),
-    },
-    {
-      source: "promo.example.co.uk", target: "https://example.com/offer", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: false,
-      plan: plan("promo.example.co.uk", { zone: cfZone("example.co.uk", "pending") }),
-    },
-    {
-      source: "newsite.example.org", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: false,
-      plan: plan("newsite.example.org", {
-        zone: cfZone("example.org"),
-        replacedBy: "newsite.example.org",
-        changes: [
-          { action: "delete", subject: "Cloudflare redirect rule", detail: "301 to concat(\"https://example.com\", http.request.uri.path)" },
-          { action: "delete", subject: "AAAA newsite.example.org", detail: "100:: · proxied" },
-        ],
-      }),
-    },
-    {
-      source: "conflict.example.net", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto", standIn: false,
-      plan: plan("conflict.example.net", {
-        zone: null,
-        problems: ["example.net is reachable through more than one connection; choose which one manages it"],
-        zoneChoices: [
-          { zone: "example.net", connectionId: "cf-1", zoneId: "1".repeat(32), label: "Agency · Example Agency (active)" },
-          { zone: "example.net", connectionId: "cf-2", zoneId: "2".repeat(32), label: "Church · Church account (active)" },
-        ],
-      }),
-    },
+    entry("example-brand.net", "https://example.com", { zone: cfPreviewZone("example-brand.net") }),
+    entry("book.example.com", "https://shop.example.org/products/the-example-handbook-second-edition", {
+      zone: cfPreviewZone("example.com"),
+      changes: [
+        {
+          action: "update", subject: "Cloudflare redirect rule",
+          detail: "book.example.com: 302 to https://shop.example.org/products/the-example-handbook-second-edition · keeps the query string",
+          before: "302 to https://shop.example.org/products/the-example-handbook-second-edition · keeps the path and query string · another tool's rule, taken over in place",
+        },
+        { action: "update", subject: "AAAA book.example.com", detail: "100:: · proxied", before: "2001:db8::10 · proxied" },
+        { action: "delete", subject: "A book.example.com", detail: "203.0.113.10 · proxied" },
+      ],
+    }, { status: 302, keepPath: false }),
+    entry("old-name.example.org", "https://example.com", { zone: null }, { mode: "local", standIn: true }),
+    entry("legacy.example.net", "https://example.com/archive", {
+      zone: cfPreviewZone("legacy.example.net"), held: true,
+      changes: [
+        { action: "create", subject: "Cloudflare redirect rule", detail: "legacy.example.net and www.legacy.example.net: 301 to https://example.com/archive · keeps the path and query string", waits: true },
+        { action: "create", subject: "AAAA legacy.example.net", detail: "100:: · proxied", waits: true },
+        { action: "delete", subject: "Stand-in site", detail: "Cloudflare answers this redirect now", waits: true },
+      ],
+    }, { standIn: true }),
+    entry("promo.example.co.uk", "https://example.com/offer", { zone: cfPreviewZone("example.co.uk", "pending") }),
+    entry("newsite.example.org", "https://example.com", {
+      zone: cfPreviewZone("example.org"), replacedBy: "newsite.example.org",
+      changes: [
+        { action: "delete", subject: "Cloudflare redirect rule", detail: '301 to concat("https://example.com", http.request.uri.path)' },
+        { action: "delete", subject: "AAAA newsite.example.org", detail: "100:: · proxied" },
+      ],
+    }),
+    entry("conflict.example.net", "https://example.com", {
+      zone: null,
+      problems: ["example.net is reachable through more than one connection; choose which one manages it"],
+      zoneChoices: [
+        { zone: "example.net", connectionId: "cf-1", zoneId: "1".repeat(32), label: "Agency · Example Agency (active)" },
+        { zone: "example.net", connectionId: "cf-2", zoneId: "2".repeat(32), label: "Church · Church account (active)" },
+      ],
+    }),
   ];
   const redirects = url.searchParams.has("many")
-    ? [
-        ...baseRedirects,
-        ...Array.from({ length: 8 }, (_, n) => ({
-          source: `campaign-${n + 1}.example.org`, target: "https://example.com/campaigns", status: 301 as const,
-          keepPath: true, keepQuery: true, mode: "auto" as const, standIn: localOnly,
-          plan: plan(`campaign-${n + 1}.example.org`, { zone: localOnly ? null : cfZone("example.org") }),
-        })),
-      ]
+    ? [...baseRedirects, ...Array.from({ length: 8 }, (_, n) =>
+        entry(`campaign-${n + 1}.example.org`, "https://example.com/campaigns", { zone: localOnly ? null : cfPreviewZone("example.org") }, { standIn: localOnly }))]
     : baseRedirects;
-  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const log: RedirectsState["log"] = setup ? [] : localOnly ? [
-    { at: at(18), cause: "Confirmed review", sites: ["old-name.example.org"], zone: "", action: "create", subject: "Stand-in site", detail: "301 to https://example.com · keeps the path and query string" },
+    { at: previewAt(18), cause: "Confirmed review", sites: ["old-name.example.org"], zone: "", action: "create", subject: "Stand-in site", detail: "301 to https://example.com · keeps the path and query string" },
   ] : [
-    { at: at(6), cause: "Confirmed review", sites: ["example-brand.net"], zone: "example-brand.net", action: "create", subject: "Cloudflare redirect rule", detail: "example-brand.net and www.example-brand.net: 301 to https://example.com · keeps the path and query string" },
-    { at: at(6), cause: "Confirmed review", sites: ["example-brand.net"], zone: "example-brand.net", action: "create", subject: "AAAA example-brand.net", detail: "100:: · proxied" },
-    { at: at(92), cause: "Confirmed review", sites: ["old-name.example.org"], zone: "", action: "create", subject: "Stand-in site", detail: "301 to https://example.com · keeps the path and query string" },
+    { at: previewAt(6), cause: "Confirmed review", sites: ["example-brand.net"], zone: "example-brand.net", action: "create", subject: "Cloudflare redirect rule", detail: "example-brand.net and www.example-brand.net: 301 to https://example.com · keeps the path and query string" },
+    { at: previewAt(6), cause: "Confirmed review", sites: ["example-brand.net"], zone: "example-brand.net", action: "create", subject: "AAAA example-brand.net", detail: "100:: · proxied" },
+    { at: previewAt(92), cause: "Confirmed review", sites: ["old-name.example.org"], zone: "", action: "create", subject: "Stand-in site", detail: "301 to https://example.com · keeps the path and query string" },
   ];
   return {
-    automatic,
-    redirects,
-    connections,
+    automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
-    checkedAt: setup ? null : at(4),
-    waitUntil: 0,
-    tokens: cloudflareTokenTemplates(DEFAULT_EDGE_DEFAULTS),
-    serverIps: ["203.0.113.10", "2001:db8::10"],
-    dnsEnabled: true,
-    firewallEnabled: true,
-    log,
+    checkedAt: setup ? null : previewAt(4), waitUntil: 0,
+    tokens: cloudflareTokenTemplates(DEFAULT_EDGE_DEFAULTS), serverIps: PREVIEW_SERVER_IPS, dnsEnabled: true, firewallEnabled: true, log,
   };
 }
 
@@ -889,91 +849,68 @@ function panelGatePreviewState(mode: string | null): PanelGateView | { error: st
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
   if (mode === "error") return { error: "Cloudflare edge defaults could not be read: file is malformed" };
-  const defaults = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
   if (!connected) {
     return {
-      connected: false,
-      defaults,
-      approved: false,
-      approvedAt: null,
-      needsApproval: false,
-      migrationNote: null,
-      checkedAt: null,
-      zones: [],
-      log: [],
+      connected: false, defaults: PREVIEW_EDGE_DEFAULTS, approved: false, approvedAt: null,
+      needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [],
     };
   }
   const unapproved = mode === "unapproved" || mode === "migration";
   const migrationNote = mode === "migration"
     ? "Legacy DNS profiles disagreed on SSL/TLS mode (Full vs Full (strict)), so SSL/TLS was left unchanged. Review and approve your Cloudflare edge defaults here."
     : null;
-  const checkedAt = new Date(Date.now() - 4 * 60_000).toISOString();
-  const approvedAt = unapproved ? null : new Date(Date.now() - 3 * 86_400_000).toISOString();
+  const edgeZone = (
+    digit: string, zoneName: string, connectionId: string, connectionLabel: string, accountName: string,
+    extra: Partial<EdgePageView["zones"][number]> = {},
+  ): EdgePageView["zones"][number] => {
+    const zoneId = digit.repeat(32);
+    return {
+      zoneKey: `${connectionId}:${zoneId}`, zoneId, zoneName, zoneStatus: "active",
+      connectionId, connectionLabel, accountName,
+      current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: true, skipIps: ["203.0.113.7"] },
+      changes: [], conflicts: [], error: null, status: "synced", managedRules: ["acme", "skip"], ...extra,
+    };
+  };
   return {
     connected: true,
-    defaults: mode === "migration" ? { ...defaults, ssl: null } : defaults,
+    defaults: mode === "migration" ? { ...PREVIEW_EDGE_DEFAULTS, ssl: null } : PREVIEW_EDGE_DEFAULTS,
     approved: !unapproved,
-    approvedAt,
+    approvedAt: unapproved ? null : previewAt(3 * 1440),
     needsApproval: unapproved,
     migrationNote,
-    checkedAt,
+    checkedAt: previewAt(4),
     zones: unapproved ? [
-      {
-        zoneKey: "cf-1:11111111111111111111111111111111", zoneId: "1".repeat(32), zoneName: "example.com", zoneStatus: "active",
-        connectionId: "cf-1", connectionLabel: "Agency", accountName: "Example Agency",
+      edgeZone("1", "example.com", "cf-1", "Agency", "Example Agency", {
         current: { ssl: "Full", alwaysHttps: "Off", acmeRule: false },
         changes: [
           { action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },
           { action: "update", subject: "Always Use HTTPS", detail: "On", before: "Off" },
           { action: "create", subject: "Full SSL for Let's Encrypt", detail: "Full SSL for /.well-known/acme-challenge/" },
         ],
-        conflicts: [], error: null, status: "pending", managedRules: [],
-      },
-      {
-        zoneKey: "cf-2:22222222222222222222222222222222", zoneId: "2".repeat(32), zoneName: "church.example", zoneStatus: "active",
-        connectionId: "cf-2", connectionLabel: "Church", accountName: "Church account",
-        current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: true, skipIps: ["203.0.113.7"] },
-        changes: [], conflicts: [], error: null, status: "synced", managedRules: ["acme", "skip"],
-      },
+        status: "pending", managedRules: [],
+      }),
+      edgeZone("2", "church.example", "cf-2", "Church", "Church account"),
     ] : [
-      {
-        zoneKey: "cf-1:11111111111111111111111111111111", zoneId: "1".repeat(32), zoneName: "example.com", zoneStatus: "active",
-        connectionId: "cf-1", connectionLabel: "Agency", accountName: "Example Agency",
-        current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: true, skipIps: ["203.0.113.7"] },
-        changes: [], conflicts: [], error: null, status: "synced", managedRules: ["acme", "skip"],
-      },
-      {
-        zoneKey: "cf-1:22222222222222222222222222222222", zoneId: "2".repeat(32), zoneName: "shop.example.org", zoneStatus: "active",
-        connectionId: "cf-1", connectionLabel: "Agency", accountName: "Clients",
+      edgeZone("1", "example.com", "cf-1", "Agency", "Example Agency"),
+      edgeZone("2", "shop.example.org", "cf-1", "Agency", "Clients", {
         current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: false, skipIps: ["198.51.100.4", "203.0.113.7"] },
-        changes: [
-          {
-            action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
-            before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true,
-            reason: "Removes 198.51.100.4 from the WAF skip rule",
-          },
-        ],
-        conflicts: [], error: null, status: "needs_review", managedRules: ["skip"],
-      },
-      {
-        zoneKey: "cf-2:33333333333333333333333333333333", zoneId: "3".repeat(32), zoneName: "legacy.example.net", zoneStatus: "active",
-        connectionId: "cf-2", connectionLabel: "Church", accountName: "Church account",
+        changes: [{
+          action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
+          before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true, reason: "Removes 198.51.100.4 from the WAF skip rule",
+        }],
+        status: "needs_review", managedRules: ["skip"],
+      }),
+      edgeZone("3", "legacy.example.net", "cf-2", "Church", "Church account", {
         current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: false },
-        changes: [],
         conflicts: ["Conflicting Cloudflare rule (“Custom ACME override”) overlaps with Full SSL for Let's Encrypt; resolve it in Cloudflare first."],
-        error: null, status: "conflict", managedRules: [],
-      },
-      {
-        zoneKey: "cf-1:44444444444444444444444444444444", zoneId: "4".repeat(32), zoneName: "fresh-client.example", zoneStatus: "pending",
-        connectionId: "cf-1", connectionLabel: "Agency", accountName: "Example Agency",
-        current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: true, skipIps: ["203.0.113.7"] },
-        changes: [], conflicts: [], error: null, status: "synced", managedRules: ["acme", "skip"],
-      },
+        status: "conflict", managedRules: [],
+      }),
+      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending" }),
     ],
     log: unapproved ? [] : [
-      { at: new Date(Date.now() - 12 * 60_000).toISOString(), cause: "New zone", zone: "fresh-client.example", action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },
-      { at: new Date(Date.now() - 12 * 60_000).toISOString(), cause: "New zone", zone: "fresh-client.example", action: "create", subject: "Full SSL for Let's Encrypt", detail: "Full SSL for /.well-known/acme-challenge/" },
-      { at: new Date(Date.now() - 3 * 86_400_000).toISOString(), cause: "Approved defaults", zone: "example.com", action: "update", subject: "Always Use HTTPS", detail: "On", before: "Off" },
+      { at: previewAt(12), cause: "New zone", zone: "fresh-client.example", action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },
+      { at: previewAt(12), cause: "New zone", zone: "fresh-client.example", action: "create", subject: "Full SSL for Let's Encrypt", detail: "Full SSL for /.well-known/acme-challenge/" },
+      { at: previewAt(3 * 1440), cause: "Approved defaults", zone: "example.com", action: "update", subject: "Always Use HTTPS", detail: "On", before: "Off" },
     ],
   };
 }
@@ -1109,19 +1046,16 @@ function previewTheme(html: string, url: URL): string {
   if (stepUp !== null) {
     const extra = stepUp === "error" ? "document.getElementById('clp-step-up-error').textContent='Invalid code. Try the next code.';"
       : stepUp === "keys" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false},50);" : "";
-    html = html.replace("</body>", () => `<script>addEventListener("DOMContentLoaded",function(){clpStepUp().catch(function(){});${extra}})</script></body>`);
+    html = onDomReady(html, `clpStepUp().catch(function(){});${extra}`);
   }
-  // ?open=id,id opens those disclosures, so a section that starts closed can be reviewed.
   const open = url.searchParams.get("open");
   if (open) {
-    html = html.replace("</body>", () => `<script>addEventListener("DOMContentLoaded",function(){${JSON.stringify(open.split(",")).replaceAll("<", "\\u003c")}.forEach(function(id){const d=document.getElementById(id);if(d)d.open=true})})</script></body>`);
+    html = onDomReady(html, `${JSON.stringify(open.split(","))}.forEach(function(id){const d=document.getElementById(id);if(d)d.open=true})`);
   }
-  // ?select=all ticks every row, so the selection's count and actions can be reviewed.
   if (url.searchParams.get("select") === "all") {
     html = html.replace("</body>", () => `<script>addEventListener("load",function(){setTimeout(function(){CLP_ROOT.querySelectorAll(".site-checkbox").forEach(function(b){b.checked=true});paintFleetSelection()},0)})</script></body>`);
   }
-  if (!url.searchParams.has("dark")) return html;
-  return html.replace("<head>", "<head><script>document.cookie='theme=dark; Path=/'</script>");
+  return url.searchParams.has("dark") ? html.replace("<head>", "<head><script>document.cookie='theme=dark; Path=/'</script>") : html;
 }
 
 /**
@@ -1384,86 +1318,36 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
   const measured = on && !url.searchParams.has("unmeasured");
   const at = "2026-09-17T08:45:00Z";
   if (url.searchParams.has("measuring") && !panelTweaksMeasurement) panelTweaksPreviewMeasure(Date.now() - 12_000);
+  const ptSite = (
+    domain: string, user: string, type: string, application: string, runtime: string, createdAt: string,
+    cloudflareOnly: boolean, varnish: boolean,
+    certificate: PanelTweaksState["sites"][number]["certificate"],
+    disk: [number, number] | null,
+    standIn = false,
+  ): PanelTweaksState["sites"][number] => ({
+    domain, user, type, application, runtime, createdAt, cloudflareOnly, varnish, certificate,
+    disk: measured && disk ? { bytes: disk[0], databaseBytes: disk[1], measuredAt: at } : null,
+    ...(standIn ? { standIn: true } : {}),
+  });
   return {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
-      deviceTheme: on,
-      sitesTable: on,
-      sitesMobile: on && !url.searchParams.has("nocards"),
-      actionMenu: on,
-      panelMobile: on,
-      diskUsage: on,
-      autoSsl: on,
-      branding: on,
+      deviceTheme: on, sitesTable: on, sitesMobile: on && !url.searchParams.has("nocards"),
+      actionMenu: on, panelMobile: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [
-      {
-        domain: "www.example.com", user: "example", type: "php", application: "WordPress",
-        runtime: "PHP 8.2", createdAt: "2024-03-02 09:30:00", cloudflareOnly: true, varnish: false, certificate: { type: "2", expiresAt: "2026-11-30 10:00:00" },
-        disk: measured ? { bytes: 4_812_003_328, databaseBytes: 412_003_328, measuredAt: at } : null,
-      },
-      {
-        domain: "shop.example.com", user: "shop", type: "php", application: "WordPress",
-        runtime: "PHP 8.3", createdAt: "2025-11-19 14:05:00", cloudflareOnly: true, varnish: true, certificate: { type: "2", expiresAt: "2026-09-24 10:00:00" },
-        disk: measured ? { bytes: 19_327_352_832, databaseBytes: 2_147_483_648, measuredAt: at } : null,
-      },
-      {
-        domain: "static.example.com", user: "static", type: "static", application: "Static",
-        runtime: "", createdAt: "2026-01-08 08:15:00", cloudflareOnly: false, varnish: false, certificate: null,
-        disk: measured ? { bytes: 24_117_248, databaseBytes: 0, measuredAt: at } : null,
-      },
-      {
-        domain: "app.example.com", user: "app", type: "nodejs", application: "Nodejs",
-        runtime: "Node.js 20", createdAt: "2026-06-21 17:40:00", cloudflareOnly: false, varnish: false, certificate: { type: "1", expiresAt: "2027-09-05 10:00:00" },
-        disk: null,
-      },
-      // One hostname competes with its type for a phone line, and another is
-      // wider than a phone. The type must use a detail heading without moving
-      // either detail column when it cannot use the hostname row.
-      {
-        domain: "portal.staging.example-group.com", user: "portal", type: "reverse-proxy",
-        application: "ReverseProxy", runtime: "", createdAt: "2026-04-17 09:10:00",
-        cloudflareOnly: true, varnish: false,
-        certificate: { type: "2", expiresAt: "2026-11-05 10:00:00" },
-        disk: measured ? { bytes: 2_097_152, databaseBytes: 0, measuredAt: at } : null,
-      },
-      {
-        domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", type: "php",
-        application: "WordPress", runtime: "PHP 8.2", createdAt: "2026-08-03 12:00:00",
-        cloudflareOnly: false, varnish: false,
-        certificate: { type: "2", expiresAt: "2026-10-30 10:00:00" },
-        disk: measured ? { bytes: 41_943_040, databaseBytes: 8_388_608, measuredAt: at } : null,
-      },
-      // An imported certificate is named by whoever issued it: Cloudflare's
-      // origin CA on one, a public authority on the other.
-      {
-        domain: "edge.example.com", user: "edge", type: "reverse-proxy", application: "ReverseProxy",
-        runtime: "", createdAt: "2026-02-11 10:20:00", cloudflareOnly: true, varnish: false,
-        certificate: { type: "3", expiresAt: "2041-02-07 10:00:00", issuer: "CF Origin" },
-        disk: measured ? { bytes: 8_388_608, databaseBytes: 0, measuredAt: at } : null,
-      },
-      {
-        domain: "mail.example.com", user: "mail", type: "php", application: "WordPress",
-        runtime: "PHP 8.3", createdAt: "2026-05-05 16:45:00", cloudflareOnly: false, varnish: false,
-        certificate: { type: "3", expiresAt: "2027-04-30 10:00:00", issuer: "ZeroSSL" },
-        disk: measured ? { bytes: 268_435_456, databaseBytes: 33_554_432, measuredAt: at } : null,
-      },
-      {
-        domain: "cdn.example.com", user: "cdn", type: "reverse-proxy", application: "ReverseProxy",
-        runtime: "", createdAt: "2026-09-01 11:00:00", cloudflareOnly: false, varnish: true, certificate: { type: "2", expiresAt: "2026-12-20 10:00:00" },
-        disk: measured ? { bytes: 1_048_576, databaseBytes: 0, measuredAt: at } : null,
-      },
-      {
-        domain: "old-name.example.org", user: "old-name-example-org-3f9a1c2e", type: "static", application: "Static",
-        runtime: "", createdAt: "2026-07-14 09:00:00", cloudflareOnly: false, varnish: false, certificate: { type: "2", expiresAt: "2027-01-12 10:00:00" },
-        disk: measured ? { bytes: 4096, databaseBytes: 0, measuredAt: at } : null, standIn: true,
-      },
-      {
-        domain: "promo.example.net", user: "promo-example-net-b71d04aa", type: "static", application: "Static",
-        runtime: "", createdAt: "2026-08-02 15:30:00", cloudflareOnly: false, varnish: false, certificate: { type: "1", expiresAt: "2036-08-02 15:30:00" },
-        disk: measured ? { bytes: 4096, databaseBytes: 0, measuredAt: at } : null, standIn: true,
-      },
+      ptSite("www.example.com", "example", "php", "WordPress", "PHP 8.2", "2024-03-02 09:30:00", true, false, { type: "2", expiresAt: "2026-11-30 10:00:00" }, [4_812_003_328, 412_003_328]),
+      ptSite("shop.example.com", "shop", "php", "WordPress", "PHP 8.3", "2025-11-19 14:05:00", true, true, { type: "2", expiresAt: "2026-09-24 10:00:00" }, [19_327_352_832, 2_147_483_648]),
+      ptSite("static.example.com", "static", "static", "Static", "", "2026-01-08 08:15:00", false, false, null, [24_117_248, 0]),
+      ptSite("app.example.com", "app", "nodejs", "Nodejs", "Node.js 20", "2026-06-21 17:40:00", false, false, { type: "1", expiresAt: "2027-09-05 10:00:00" }, null),
+      ptSite("portal.staging.example-group.com", "portal", "reverse-proxy", "ReverseProxy", "", "2026-04-17 09:10:00", true, false, { type: "2", expiresAt: "2026-11-05 10:00:00" }, [2_097_152, 0]),
+      ptSite("staging.newsletter.example-church-of-the-hills.com", "news", "php", "WordPress", "PHP 8.2", "2026-08-03 12:00:00", false, false, { type: "2", expiresAt: "2026-10-30 10:00:00" }, [41_943_040, 8_388_608]),
+      ptSite("edge.example.com", "edge", "reverse-proxy", "ReverseProxy", "", "2026-02-11 10:20:00", true, false, { type: "3", expiresAt: "2041-02-07 10:00:00", issuer: "CF Origin" }, [8_388_608, 0]),
+      ptSite("mail.example.com", "mail", "php", "WordPress", "PHP 8.3", "2026-05-05 16:45:00", false, false, { type: "3", expiresAt: "2027-04-30 10:00:00", issuer: "ZeroSSL" }, [268_435_456, 33_554_432]),
+      ptSite("cdn.example.com", "cdn", "reverse-proxy", "ReverseProxy", "", "2026-09-01 11:00:00", false, true, { type: "2", expiresAt: "2026-12-20 10:00:00" }, [1_048_576, 0]),
+      ptSite("old-name.example.org", "old-name-example-org-3f9a1c2e", "static", "Static", "", "2026-07-14 09:00:00", false, false, { type: "2", expiresAt: "2027-01-12 10:00:00" }, [4096, 0], true),
+      ptSite("promo.example.net", "promo-example-net-b71d04aa", "static", "Static", "", "2026-08-02 15:30:00", false, false, { type: "1", expiresAt: "2036-08-02 15:30:00" }, [4096, 0], true),
     ],
     redirectsUrl: url.searchParams.has("site-manager") ? null : "/addons/redirects/",
   };
@@ -1991,9 +1875,8 @@ let wpToolsPreview = { sites: [] as WpSiteView[], automatic: false, error: "", m
 type PreviewJob = WpJobView & { startedMs: number; finish: () => void; twoFactor?: boolean };
 let wpToolsJobs: Record<"varnish" | "mainwp", PreviewJob | null> = { varnish: null, mainwp: null };
 function wpToolsPreviewJob(task: WpJobView["task"], domains: string[], finish: () => void, startedMs = Date.now()): PreviewJob {
-  const id = `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
   const job: PreviewJob = {
-    id, task, policy: task.startsWith("varnish") ? "varnish" : "mainwp", domains, state: "running", step: "", error: "",
+    id: previewJobId(), task, policy: task.startsWith("varnish") ? "varnish" : "mainwp", domains, state: "running", step: "", error: "",
     createdAt: "", startedAt: "", finishedAt: "", completed: 0, total: domains.length, site: domains[0] ?? "", plugins: [], chosenBy: "", result: null,
     startedMs, finish,
   };
@@ -2025,9 +1908,8 @@ function wpPreviewAutomatic(referer: string | null): string[] {
     : [...(wpToolsPreview.automatic ? ["clp-varnish-cache"] : []), ...(wpToolsPreview.mainwp.enabled ? ["mainwp-child"] : [])];
 }
 function wpNewSitePreviewJob(domain: string, plugins: NewSitePlugin[], startedMs = Date.now(), twoFactor = false): PreviewJob {
-  const id = `${new Date(startedMs).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
   const job: PreviewJob = {
-    id, task: "new-site-plugins", policy: "plugins", domains: [domain], state: "running", step: `Waiting for WordPress on ${domain}`, error: "",
+    id: previewJobId(startedMs), task: "new-site-plugins", policy: "plugins", domains: [domain], state: "running", step: `Waiting for WordPress on ${domain}`, error: "",
     createdAt: new Date(startedMs).toISOString().slice(0, 19) + "Z", startedAt: "", finishedAt: "", completed: 0, total: 0, site: "", plugins, chosenBy: "", result: null,
     startedMs, finish: () => {}, twoFactor,
   };
@@ -2648,17 +2530,29 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     },
   };
   const enabledSet = new Set(enabledAddons);
+  const freshBlocked: Record<string, { id: string; title: string }> = {
+    "panel-gate": { id: "panel-hostname", title: "Panel hostname" },
+    passkeys: { id: "panel-hostname", title: "Panel hostname" },
+    "dns-automatic": { id: "dns-connection", title: "Connect DNS" },
+    "smtp-new-sites": { id: "smtp-relay", title: "Outgoing mail relay" },
+  };
+  const freshReasons: Record<string, string> = {
+    "dns-connection": "No Cloudflare connection is saved",
+    "panel-hostname": "Point a hostname at this server's IP, then enter it under Admin → Settings → Custom Domain",
+    "panel-cert": "CloudPanel uses the stock certificate",
+    "real-ip": "X-Real-IP is trusted from any address",
+    phpmyadmin: "phpMyAdmin answers unauthenticated requests",
+    "php-limits": "New sites use CloudPanel defaults",
+    "smtp-relay": "No mail relay is configured",
+  };
   const steps = setupPreviewSteps.map((step): SetupItem => {
     const addon = step.addon ? { ...step.addon, enabled: enabledSet.has(step.addon.name) } : null;
     let mapped: SetupItem = { ...step, addon };
     if (fresh) {
-      if (step.id === "dns-connection") mapped = { ...mapped, state: "todo", reason: "No Cloudflare connection is saved" };
-      else if (step.id === "panel-hostname") mapped = { ...mapped, state: "todo", href: "/admin/settings", reason: "Point a hostname at this server's IP, then enter it under Admin → Settings → Custom Domain" };
-      else if (step.id === "panel-gate") mapped = { ...mapped, state: "blocked", blockedBy: [{ id: "panel-hostname", title: "Panel hostname" }], reason: "Needs Panel hostname first" };
-      else if (step.id === "passkeys") mapped = { ...mapped, state: "blocked", blockedBy: [{ id: "panel-hostname", title: "Panel hostname" }], reason: "Needs Panel hostname first" };
-      else if (step.id === "dns-automatic") mapped = { ...mapped, state: "blocked", blockedBy: [{ id: "dns-connection", title: "Connect DNS" }], reason: "Needs Connect DNS first" };
-      else if (step.id === "smtp-new-sites") mapped = { ...mapped, state: "blocked", blockedBy: [{ id: "smtp-relay", title: "Outgoing mail relay" }], reason: "Needs Outgoing mail relay first" };
-      else mapped = { ...mapped, state: "todo", blockedBy: undefined, reason: step.id === "panel-cert" ? "CloudPanel uses the stock certificate" : step.id === "real-ip" ? "X-Real-IP is trusted from any address" : step.id === "phpmyadmin" ? "phpMyAdmin answers unauthenticated requests" : step.id === "php-limits" ? "New sites use CloudPanel defaults" : step.id === "smtp-relay" ? "No mail relay is configured" : step.reason };
+      const req = freshBlocked[step.id];
+      mapped = req
+        ? { ...mapped, state: "blocked", blockedBy: [req], reason: `Needs ${req.title} first` }
+        : { ...mapped, state: "todo", blockedBy: undefined, reason: freshReasons[step.id] ?? step.reason, ...(step.id === "panel-hostname" ? { href: "/admin/settings" } : {}) };
     } else if (scenario === "fallback" && step.id === "dns-connection") {
       mapped = { ...mapped, state: "todo", reason: "Agency's token lacks API Tokens: Read, which DNS now needs to show the token's permissions" };
     } else if (scenario === "done" || scenario === "fallback") {
@@ -2763,9 +2657,8 @@ type PreviewMeasurement = MeasureJobView & { startedMs: number };
 let panelTweaksMeasurement: PreviewMeasurement | null = null;
 const finishedMeasurements = new Map<string, PreviewMeasurement>();
 function panelTweaksPreviewMeasure(startedMs = Date.now()): PreviewMeasurement {
-  const id = `${new Date().toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}`;
   panelTweaksMeasurement = {
-    id, state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
+    id: previewJobId(), state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
     completed: 0, total: 40, site: "", result: null, startedMs,
   };
   return panelTweaksPreviewTick(panelTweaksMeasurement);
@@ -2793,6 +2686,49 @@ function panelTweaksPreviewApi(req: Request, path: string): Response | null {
   return Response.json({ ok: true, data: { job: panelTweaksPreviewTick(job), log: "" } });
 }
 
+function previewJobEventStream<T extends { state: string; id: string }>(
+  req: Request,
+  server: { timeout?: (req: Request, seconds: number) => void } | undefined,
+  jobSnapshot: T,
+  logText: string,
+  finishOnReferer?: () => void,
+): Response {
+  if (finishOnReferer && refererUrl(req, new URL("http://localhost/")).searchParams.has("finish")) {
+    return finishedPreviewStream({ ...jobSnapshot, state: "running" }, logText, finishOnReferer);
+  }
+  if (server && typeof server.timeout === "function") {
+    try { server.timeout(req, 0); } catch {}
+  }
+  return new Response(`data: ${JSON.stringify({ job: jobSnapshot, log: logText })}\n\n`, {
+    headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...SECURITY_HEADERS },
+  });
+}
+
+function previewFragmentResponse(path: string, url: URL): Response | null {
+  const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
+  const reply = (frag: unknown) => Response.json(frag, { headers: withCsrfCookie({}, "preview-token") });
+  if (path === "/addons/maintenance/fragment") {
+    const site = sites.find((candidate) => candidate.domain === domain);
+    if (!site) return Response.json({ ok: false, error: "no such site" }, { status: 404 });
+    const view = { domain: site.domain, type: site.siteType, user: site.siteUser, enabled: site.domain === sites[0]!.domain, customTemplate: false, bypasses: ["203.0.113.8"], uncovered: null };
+    return reply(maintenanceFragment(`Maintenance — ${domain}`, maintenanceSiteView(view, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "203.0.113.8", url.searchParams.has("global"))));
+  }
+  if (path === "/addons/git/fragment") {
+    const list = gitPreviewSites(url);
+    const site = list.find((candidate) => candidate.domain === domain) ?? list[0]!;
+    return reply(gitFragment(`Git — ${site.domain}`, gitSiteView(site, gitPreviewLog(site))));
+  }
+  if (path === "/addons/stager/fragment") {
+    const site = sites.find((candidate) => candidate.domain === domain);
+    if (!site) return Response.json({ ok: false, error: "no such site" }, { status: 404 });
+    return reply(stagerFragment(`Staging — ${domain}`, previewSiteStaging(domain, site.siteType, url)));
+  }
+  if (path === "/addons/dns/fragment") {
+    return reply(dnsSiteFragment(`DNS — ${domain}`, dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite: url.searchParams.get("access") !== "read" })));
+  }
+  return null;
+}
+
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT || 4100),
@@ -2810,46 +2746,28 @@ const server = Bun.serve({
         ok: true,
         data: {
           review: {
-            token: "0".repeat(32),
-            kind: "zone",
-            title: "Confirm changes for shop.example.org",
-            text: "Apply 1 change to shop.example.org.",
-            confirmLabel: "Confirm and apply",
-            danger: true,
-            blocked: false,
+            token: "0".repeat(32), kind: "zone", title: "Confirm changes for shop.example.org", text: "Apply 1 change to shop.example.org.",
+            confirmLabel: "Confirm and apply", danger: true, blocked: false,
             warnings: ["1 destructive change (such as an SSL downgrade, turning Always Use HTTPS off, or removing a rule or skip IP) requires your confirmation."],
             zones: [{
-              zoneKey: "cf-1:22222222222222222222222222222222",
-              zoneName: "shop.example.org",
-              connectionLabel: "Agency",
-              accountName: "Clients",
+              zoneKey: "cf-1:22222222222222222222222222222222", zoneName: "shop.example.org", connectionLabel: "Agency", accountName: "Clients",
               changes: [{
-                action: "update",
-                subject: "WAF skip rule",
-                detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
-                before: "Skip for 198.51.100.4, 203.0.113.7",
-                destructive: true,
-                reason: "Removes 198.51.100.4 from the WAF skip rule",
+                action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
+                before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true, reason: "Removes 198.51.100.4 from the WAF skip rule",
               }],
-              conflicts: [],
-              error: null,
+              conflicts: [], error: null,
             }],
           },
         },
       });
     }
-    const stepUpReply = await stepUpPreview(req, url);
-    if (stepUpReply) return stepUpReply;
-    const wpToolsApi = await wpToolsPreviewApi(req, path);
-    if (wpToolsApi) return wpToolsApi;
-    const redirectsApi = await redirectsPreviewApi(req, path);
-    if (redirectsApi) return redirectsApi;
-    const panelTweaksApi = panelTweaksPreviewApi(req, path);
-    if (panelTweaksApi) return panelTweaksApi;
-    const setupReply = await setupPreview(req, url);
-    if (setupReply) return setupReply;
-    const repaintReply = await repaintPreviewMutation(req, url);
-    if (repaintReply) return repaintReply;
+    const apiReply = await stepUpPreview(req, url)
+      ?? await wpToolsPreviewApi(req, path)
+      ?? await redirectsPreviewApi(req, path)
+      ?? panelTweaksPreviewApi(req, path)
+      ?? await setupPreview(req, url)
+      ?? await repaintPreviewMutation(req, url);
+    if (apiReply) return apiReply;
     if (req.method !== "GET") return Response.json({ ok: false, error: "UI preview only; no changes were made." }, { status: 409 });
     const logoPreview = /^\/addons\/panel-tweaks\/branding\/preview-header-(light|dark)\.svg$/.exec(path);
     if (logoPreview) {
@@ -2858,201 +2776,115 @@ const server = Bun.serve({
         headers: { "Content-Type": "image/svg+xml" },
       });
     }
-    // These are the same two logo URLs the installed manager gets from its
-    // CloudPanel origin. Only this development preview fetches the public demo.
+    // Proxy CloudPanel demo assets for local UI development preview only.
     if (["/assets/images/logo.svg", "/assets/images/logo-dark.svg", "/assets/images/cloudpanel-cloud.svg", "/assets/images/favicon.svg"].includes(path)) {
       const upstream = await fetch(`https://demo.cloudpanel.io${path}`);
-      // fetch decodes compression; do not forward the original Content-Encoding.
-      return new Response(await upstream.arrayBuffer(), {
-        status: upstream.status,
-        headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=3600" },
-      });
+      return new Response(await upstream.arrayBuffer(), { status: upstream.status, headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=3600" } });
     }
-    // The stylesheets the addon's own preview frame loads from its CloudPanel
-    // origin. Only this development preview borrows them from the public demo.
     if (path.startsWith("/assets/css/") && path.endsWith(".css")) {
       panelCss[path] ??= await (await fetch(`https://demo.cloudpanel.io${path}`)).text();
-      return new Response(panelCss[path], {
-        headers: { "Content-Type": "text/css", "Cache-Control": "public, max-age=3600" },
-      });
+      return new Response(panelCss[path], { headers: { "Content-Type": "text/css", "Cache-Control": "public, max-age=3600" } });
     }
-    // CloudPanel serves its own Ace build here, which the maintenance editor
-    // uses. Only this development preview borrows it from the public demo.
     if (path === "/assets/js/ace.min.js") {
-      // PREVIEW_NO_ACE stands in for a panel release that stopped shipping it,
-      // which has to leave a working textarea behind.
       if (process.env.PREVIEW_NO_ACE) return new Response("Not found", { status: 404 });
       panelAce ??= await (await fetch(`https://demo.cloudpanel.io${path}`)).text();
-      return new Response(panelAce, {
-        headers: { "Content-Type": "text/javascript", "Cache-Control": "public, max-age=3600" },
-      });
+      return new Response(panelAce, { headers: { "Content-Type": "text/javascript", "Cache-Control": "public, max-age=3600" } });
     }
     if (["/", "/dashboard"].includes(path)) return Response.redirect("/addons/");
-    // The popup page and its assets are the real handler's; only its API is canned.
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
       return terminalHandle(req, path.slice("/addons/terminal".length));
     }
-    // /sites stands in for the panel's own site list, with the addon's block in
-    // place; /addons/panel-tweaks/api/panel is what that block then asks for.
-    if (path === "/sites") {
-      return new Response(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark")), {
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-      });
-    }
-    // CloudPanel's New WordPress Site form and the page it lands on, with WP
-    // Tools' Plugins row and its status in place. The form submits here with
-    // GET, so the preview's refusal of other methods does not catch it.
+    if (path === "/sites") return htmlReply(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark")));
     if (path === "/site/new/wordpress" || path === "/site/new/wordpress/installed") {
       const dark = url.searchParams.has("dark");
-      const page = path.endsWith("/installed") ? panelNewSiteDoneStub(url.searchParams.get("site_new_word_press[domainName]") ?? url.searchParams.get("domain") ?? "", dark) : panelNewSiteStub(url, dark);
-      return new Response(page, { headers: withCsrfCookie({ "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }, "preview-token") });
+      const page = path.endsWith("/installed")
+        ? panelNewSiteDoneStub(url.searchParams.get("site_new_word_press[domainName]") ?? url.searchParams.get("domain") ?? "", dark)
+        : panelNewSiteStub(url, dark);
+      return htmlReply(page, true);
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return new Response(path === "/login" ? panelLoginStub(dark) : panelSecurityStub(dark), {
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-      });
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : panelSecurityStub(dark));
     }
     if (path === "/addons/security-keys/api/keys") {
-      const asked = req.headers.get("referer");
-      const users = securityKeysPreviewUsers(asked ? new URL(asked) : url);
-      // ?role-off draws the card for an account whose role has keys turned off.
-      const off = asked ? new URL(asked).searchParams.has("role-off") : false;
-      // ?hardware-only draws it on a panel that no longer accepts synced passkeys.
-      const hardwareOnly = asked ? new URL(asked).searchParams.has("hardware-only") : false;
-      return Response.json({ ok: true, data: { keys: users[0]?.keys ?? [], canAdd: !off, syncedPasskeys: !hardwareOnly } });
+      const ref = refererUrl(req, url);
+      const users = securityKeysPreviewUsers(ref);
+      return Response.json({ ok: true, data: { keys: users[0]?.keys ?? [], canAdd: !ref.searchParams.has("role-off"), syncedPasskeys: !ref.searchParams.has("hardware-only") } });
     }
     if (path === "/addons/panel-tweaks/api/panel") {
-      // The injected block's URL is fixed, so the fixture the stub was drawn
-      // from is named by the page that asked rather than by this request.
-      const asked = req.headers.get("referer");
-      const state = panelTweaksPreviewState(asked ? new URL(asked) : url);
-      return Response.json({ ok: true, data: state });
+      return Response.json({ ok: true, data: panelTweaksPreviewState(refererUrl(req, url)) });
     }
-    // /site/{domain}/{tab} stands in for the panel's own site page.
     const panelSite = /^\/site\/([^/]+)\/([^/]+)$/.exec(path);
     if (panelSite) {
       const domain = decodeURIComponent(panelSite[1]!);
       const site = sites.find((candidate) => candidate.domain === domain) ?? sites[0]!;
-      return new Response(
-        panelSiteStub(
-          { domain: site.domain, user: site.siteUser, type: site.siteType, varnishCache: siteVarnish[site.domain] === true },
-          panelSite[2]!,
-          WORDPRESS_APPLICATIONS.includes(site.application),
-        ),
-        { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
-      );
+      return htmlReply(panelSiteStub(
+        { domain: site.domain, user: site.siteUser, type: site.siteType, varnishCache: siteVarnish[site.domain] === true },
+        panelSite[2]!, WORDPRESS_APPLICATIONS.includes(site.application),
+      ));
     }
     if (path === "/addons/maintenance/ace/mode-html.js") {
       return new Response(ACE_MODE_HTML, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
     }
-    if (path === "/addons/maintenance/fragment") {
-      const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
-      const site = sites.find((candidate) => candidate.domain === domain);
-      if (!site) return Response.json({ ok: false, error: "no such site" }, { status: 404 });
-      const view = {
-        domain: site.domain, type: site.siteType, user: site.siteUser,
-        enabled: site.domain === sites[0]!.domain, customTemplate: false, bypasses: ["203.0.113.8"], uncovered: null,
-      };
-      // The real route sets the CSRF cookie here, and where that cookie is
-      // readable from decides whether a mounted page can act at all.
-      return Response.json(
-        maintenanceFragment(
-          `Maintenance — ${domain}`,
-          maintenanceSiteView(view, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "203.0.113.8", url.searchParams.has("global")),
-        ),
-        { headers: withCsrfCookie({}, "preview-token") },
-      );
-    }
+    const fragment = previewFragmentResponse(path, url);
+    if (fragment) return fragment;
     if (path.startsWith("/addons/api/jobs/") && previewManagerJob) {
-      const job = previewManagerJob;
-      return finishedPreviewStream(job, "Addon updated", () => {
-        if (job.kind === "update") return;
-        previewEnabled = previewEnabled!.filter((addon) => addon !== job.addon);
-        if (job.kind === "enable") previewEnabled.push(job.addon);
-      }, job.kind === "update" ? "failed" : "done");
+      const mgrJob = previewManagerJob;
+      return finishedPreviewStream(mgrJob, "Addon updated", () => {
+        if (mgrJob.kind === "update") return;
+        previewEnabled = previewEnabled!.filter((addon) => addon !== mgrJob.addon);
+        if (mgrJob.kind === "enable") previewEnabled.push(mgrJob.addon);
+      }, mgrJob.kind === "update" ? "failed" : "done");
     }
     if (path === "/addons/git/api/view") {
-      const source = req.headers.get("referer");
-      let sourceUrl = url;
-      if (source) {
-        try { sourceUrl = new URL(source); } catch {}
-      }
-      const selected = url.searchParams.get("domain");
+      const sourceUrl = refererUrl(req, url);
       const all = gitPreviewSites(sourceUrl);
-      const site = all.find((site) => site.domain === selected);
+      const site = all.find((candidate) => candidate.domain === url.searchParams.get("domain"));
       const canWrite = (url.searchParams.get("access") ?? sourceUrl.searchParams.get("access")) !== "read";
       const viewSite = site && !canWrite && site.config?.webhook
-        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } }
-        : site;
+        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } } : site;
       return Response.json({
         ok: true,
-        html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((site) => site.configured)),
+        html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((s) => s.configured)),
       });
     }
-    // The job the Git pages watch, so ?state=running can be reviewed as a live
-    // view rather than as a stream that never answers.
     if (path.startsWith("/addons/git/api/jobs/")) {
       const deployment = Array.from(previewDeployments.entries()).find(([id]) => path.includes(id))?.[1];
       if (deployment?.lastJob) {
-        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => {
-          deployment.lastJob!.finishedAt = new Date().toISOString();
-        });
+        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => { deployment.lastJob!.finishedAt = new Date().toISOString(); });
       }
-      // The watcher URL has no query, so use the page that requested it to keep
-      // a running preview running instead of reloading it in a loop as done.
-      const source = req.headers.get("referer");
-      const gitSite = gitPreviewSites(source ? new URL(source) : url).find((site) => site.lastJob && path.includes(site.lastJob.id));
+      const gitSite = gitPreviewSites(refererUrl(req, url)).find((s) => s.lastJob && path.includes(s.lastJob.id));
       if (!gitSite?.lastJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
       const gitJob = gitSite.lastJob;
       const gitLog = gitPreviewLog(gitSite);
       if (path.endsWith("/events") || req.headers.get("accept")?.includes("text/event-stream")) {
-        if (server && typeof server.timeout === "function") {
-          try { server.timeout(req, 0); } catch {}
-        }
+        if (server && typeof server.timeout === "function") { try { server.timeout(req, 0); } catch {} }
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
             controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ job: gitJob, log: gitLog })}\n\n`));
             if (gitJob.state !== "running" && gitJob.state !== "queued") controller.close();
           },
         });
-        return new Response(stream, {
-          headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...SECURITY_HEADERS },
-        });
+        return new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...SECURITY_HEADERS } });
       }
       return Response.json({ ok: true, data: { job: gitJob, log: gitLog } });
-    }
-    if (path === "/addons/git/fragment") {
-      const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
-      const site = gitPreviewSites(url).find((candidate) => candidate.domain === domain) ?? gitPreviewSites(url)[0]!;
-      return Response.json(
-        gitFragment(`Git — ${site.domain}`, gitSiteView(site, gitPreviewLog(site))),
-        { headers: withCsrfCookie({}, "preview-token") },
-      );
-    }
-    if (path === "/addons/stager/fragment") {
-      const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
-      const site = sites.find((candidate) => candidate.domain === domain);
-      if (!site) return Response.json({ ok: false, error: "no such site" }, { status: 404 });
-      return Response.json(
-        stagerFragment(`Staging — ${domain}`, previewSiteStaging(domain, site.siteType, url)),
-        { headers: withCsrfCookie({}, "preview-token") },
-      );
     }
     const empty = url.searchParams.has("empty");
     const urgentUpdate = url.searchParams.get("update") === "urgent" || url.searchParams.has("urgent");
     const notice = url.searchParams.has("update") || path === "/addons/update"
-      ? { current: "0.9.3", latest: "0.9.4", ...(urgentUpdate ? { urgent: true } : {}) }
-      : null;
+      ? { current: "0.9.3", latest: "0.9.4", ...(urgentUpdate ? { urgent: true } : {}) } : null;
     const age = url.searchParams.has("stale") ? 7200 : 30;
     const state = url.searchParams.get("state");
     const currentJob: JobView = !finishedPreviewJobs.has(job.id) && state && ["running", "failed", "queued"].includes(state)
       ? { ...job, state, result: null, finishedAt: "", step: "Copying files", error: state === "failed" ? "Could not copy the source files. The staging site was removed." : "" }
       : job;
+    const accessMode = url.searchParams.get("access");
+    const canWrite = accessMode !== "read";
+    const isAdmin = accessMode === null;
     let html: string;
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
-      const page = updatePage(url.searchParams.has("offline") ? null : {
+      return themedPage(updatePage(url.searchParams.has("offline") ? null : {
         current: "0.9.3", latest: url.searchParams.has("current") ? "0.9.3" : "0.9.4", hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
       }, "0.9.3", {
@@ -3062,17 +2894,10 @@ const server = Bun.serve({
           step: "Downloading release", error: jobState === "failed" ? "Could not download the release. Try again later." : "",
           createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
         } : null,
-      });
-      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+      }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") {
-      const page = setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" });
-      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
-    }
-    if (path === "/addons/access" || path === "/addons/access/") {
-      const page = accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" });
-      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
-    }
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" }), url);
+    if (path === "/addons/access" || path === "/addons/access/") return themedPage(accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access/preview") {
       const data = accessPreviewData(url);
       const userName = url.searchParams.get("user") ?? "bob";
@@ -3080,291 +2905,156 @@ const server = Bun.serve({
       const domain = url.searchParams.get("domain") ?? "www.example.com";
       const account = data.users.find((u) => u.userName === userName) ?? data.users[0];
       if (!account) {
-        const page = accessPreviewPage("Preview", `<div class="card"><h2>No accounts to preview</h2><p class="hint">CloudPanel has no Site Manager or User accounts yet.</p><a class="btn" href="/addons/access#users">Back to Access</a></div>`, "", notice, { csrf: "preview-csrf-token" });
-        return new Response(previewTheme(await page.text(), url), { headers: page.headers });
+        return themedPage(accessPreviewPage("Preview", `<div class="card"><h2>No accounts to preview</h2><p class="hint">CloudPanel has no Site Manager or User accounts yet.</p><a class="btn" href="/addons/access#users">Back to Access</a></div>`, "", notice, { csrf: "preview-csrf-token" }), url);
       }
-      const addon = (rawAddon === "git" || rawAddon === "maintenance" || rawAddon === "stager" ? rawAddon : "dns") as "dns" | "git" | "maintenance" | "stager";
+      const addon = (["git", "maintenance", "stager"].includes(rawAddon) ? rawAddon : "dns") as "dns" | "git" | "maintenance" | "stager";
       const eff = account.effective[addon];
-      const meta: AccessPreviewMeta = {
-        userName: account.userName,
-        role: account.role,
-        active: account.active,
-        addon,
-        domain,
-        effective: eff,
-        addonEnabled: true,
-      };
-      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.some((site) => site === domain));
+      const meta: AccessPreviewMeta = { userName: account.userName, role: account.role, active: account.active, addon, domain, effective: eff, addonEnabled: true };
+      const owns = account.sites === "all" || (Array.isArray(account.sites) && account.sites.includes(domain));
       const denied = url.searchParams.has("denied") || !account.active || eff.level === "off" || !owns;
       let page: Response;
       if (denied) {
-        const reasons: string[] = [];
-        if (!account.active) reasons.push("This CloudPanel account is inactive.");
-        if (eff.source === "restricted") reasons.push("Stager is restricted to Site Managers and cannot be granted to CloudPanel Users.");
-        else if (eff.level === "off") reasons.push(`Effective ${addon.toUpperCase()} access for ${account.userName} is Off.`);
-        if (!owns) reasons.push(`${domain} is not assigned to ${account.userName} in CloudPanel.`);
-        if (!reasons.length) reasons.push("Preview denial state.");
-        page = accessPreviewPage(`Preview: ${addon} on ${domain} as ${account.userName}`, accessPreviewDenied(meta, reasons), "", notice, { csrf: "preview-csrf-token" });
+        const reasons = [
+          !account.active && "This CloudPanel account is inactive.",
+          eff.source === "restricted" ? "Stager is restricted to Site Managers and cannot be granted to CloudPanel Users."
+            : eff.level === "off" ? `Effective ${addon.toUpperCase()} access for ${account.userName} is Off.` : "",
+          !owns && `${domain} is not assigned to ${account.userName} in CloudPanel.`,
+        ].filter(Boolean) as string[];
+        page = accessPreviewPage(`Preview: ${addon} on ${domain} as ${account.userName}`, accessPreviewDenied(meta, reasons.length ? reasons : ["Preview denial state."]), "", notice, { csrf: "preview-csrf-token" });
       } else {
-        const canWrite = eff.level === "write";
-        let bodyHtml = "";
-        let addonCss = "";
-        if (addon === "dns") {
-          bodyHtml = dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite, preview: true });
-          addonCss = DNS_SITE_CSS;
-        } else if (addon === "git") {
-          const gSite = gitPreviewSites(url).find((candidate) => candidate.domain === domain);
-          bodyHtml = gSite
-            ? gitSiteView(gSite, gitPreviewLog(gSite), { canWrite, preview: true })
-            : `<div class="card"><h2>No Git Deploy preview for ${esc(domain)}</h2><p class="hint">The preview data has no Git Deploy site with this name.</p></div>`;
-          addonCss = GIT_VIEWS_CSS;
-        } else if (addon === "maintenance") {
-          const mSite = maintenancePreviewFleet(url).sites.find((candidate) => candidate.domain === domain);
-          bodyHtml = mSite
-            ? maintenanceSiteView(mSite, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "", false, { canWrite, preview: true, admin: false })
-            : `<div class="card"><h2>No Maintenance Mode preview for ${esc(domain)}</h2><p class="hint">The preview data has no site with this name.</p></div>`;
-          addonCss = MAINTENANCE_VIEWS_CSS;
-        } else {
-          bodyHtml = previewSiteStaging(domain, "php", url, { canWrite, preview: true });
-          addonCss = STAGER_VIEWS_CSS;
-        }
-        page = accessPreviewPage(
-          `Preview: ${addon} on ${domain} as ${account.userName}`,
-          `${accessPreviewBanner(meta, true)}<div class="access-preview-frame">${bodyHtml}</div>`,
-          addonCss,
-          notice,
-          { csrf: "preview-csrf-token" },
-        );
+        const write = eff.level === "write";
+        const gSite = addon === "git" ? gitPreviewSites(url).find((c) => c.domain === domain) : undefined;
+        const mSite = addon === "maintenance" ? maintenancePreviewFleet(url).sites.find((c) => c.domain === domain) : undefined;
+        const [bodyHtml, addonCss] = addon === "dns"
+          ? [dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite: write, preview: true }), DNS_SITE_CSS]
+          : addon === "git"
+            ? [gSite ? gitSiteView(gSite, gitPreviewLog(gSite), { canWrite: write, preview: true }) : `<div class="card"><h2>No Git Deploy preview for ${esc(domain)}</h2><p class="hint">The preview data has no Git Deploy site with this name.</p></div>`, GIT_VIEWS_CSS]
+            : addon === "maintenance"
+              ? [mSite ? maintenanceSiteView(mSite, { domain, custom: false, html: maintenancePreviewDefault(url).html }, "", false, { canWrite: write, preview: true, admin: false }) : `<div class="card"><h2>No Maintenance Mode preview for ${esc(domain)}</h2><p class="hint">The preview data has no site with this name.</p></div>`, MAINTENANCE_VIEWS_CSS]
+              : [previewSiteStaging(domain, "php", url, { canWrite: write, preview: true }), STAGER_VIEWS_CSS];
+        page = accessPreviewPage(`Preview: ${addon} on ${domain} as ${account.userName}`, `${accessPreviewBanner(meta, true)}<div class="access-preview-frame">${bodyHtml}</div>`, addonCss, notice, { csrf: "preview-csrf-token" });
       }
-      return new Response(previewTheme(await page.text(), url), { headers: page.headers });
-    }
-    if (path === "/addons/dns/fragment") {
-      const domain = url.searchParams.get("domain") ?? sites[0]!.domain;
-      const canWrite = url.searchParams.get("access") !== "read";
-      return Response.json(
-        dnsSiteFragment(`DNS — ${domain}`, dnsSiteView(dnsSitePreviewDetail(domain, url), { canWrite })),
-        { headers: withCsrfCookie({}, "preview-token") },
-      );
+      return themedPage(page, url);
     }
     if (path === "/addons/") {
-      // ?enabled= picks which addons are on, so the Available section and the
-      // enable/disable buttons can be reviewed without a CloudPanel install.
       const enabledSet = new Set(previewEnabled ?? initialPreviewEnabled(url.searchParams));
       const catalogNames = Object.keys(ADDONS);
-      const enabled = catalogNames.filter((name) => enabledSet.has(name));
-      const previewJob = state && ["running", "queued", "failed"].includes(state)
-        ? {
-            id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
-            step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
-            createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
-          }
-        : null;
-      const page = indexPage(enabled, notice, {
-        available: catalogNames.filter((name) => !enabledSet.has(name)),
-        job: previewJob,
-        csrf: "preview-csrf-token",
-        // ?news shows what changed since 2.0.0, and ?locked root's lock on System Tweaks.
-        version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0",
-        since: url.searchParams.has("news") ? "2.0.0" : undefined,
+      const previewJob = state && ["running", "queued", "failed"].includes(state) ? {
+        id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
+        step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
+        createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
+      } : null;
+      const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
+        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
+        version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
-        // ?holds shows the notice a CloudPanel upgrade leaves when a page it changed no longer fits.
         holds: url.searchParams.has("holds") ? [
-          {
-            file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing",
-            package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm",
-          },
-          {
-            file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited",
-            package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3",
-          },
+          { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
+          { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },
         ] : [],
       });
-      // ?confirm=<addon> opens the disable dialog on load: a modal exists only
-      // after a click, which the screenshot tool does not make.
       const openDialogParam = url.searchParams.get("confirm");
       const openDialog = openDialogParam ? catalogNames.find((name) => name === openDialogParam) : undefined;
       const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
-      const title = ADDONS[openDialog]!.title;
-      return new Response(
-        body.replace(
-          "</body>",
-          `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(title)}" hidden></div>`
-            + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(el)disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`,
-        ),
-        { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } },
-      );
+      return htmlReply(body.replace("</body>",
+        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(ADDONS[openDialog]!.title)}" hidden></div>`
+          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(el)disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
     }
     if (path === "/addons/maintenance/" || path === "/addons/maintenance") {
       const fleet = maintenancePreviewFleet(url);
-      const globalEnabled = fleet.global.global;
-      const selected = url.searchParams.get("domain");
-      const site = fleet.sites.find((candidate) => candidate.domain === selected);
-      const accessMode = url.searchParams.get("access");
-      const canWrite = accessMode !== "read";
-      const isAdmin = accessMode === null;
+      const site = fleet.sites.find((candidate) => candidate.domain === url.searchParams.get("domain"));
       html = maintenanceLayout(
         site ? `Maintenance — ${site.domain}` : "Maintenance Mode",
         site
-          ? maintenanceSiteView(site, {
-              domain: site.domain, custom: site.customTemplate,
-              html: site.customTemplate ? PREVIEW_CUSTOM_PAGE : maintenancePreviewDefault(url).html,
-            }, "203.0.113.8", globalEnabled, { canWrite, admin: isAdmin })
+          ? maintenanceSiteView(site, { domain: site.domain, custom: site.customTemplate, html: site.customTemplate ? PREVIEW_CUSTOM_PAGE : maintenancePreviewDefault(url).html }, "203.0.113.8", fleet.global.global, { canWrite, admin: isAdmin })
           : maintenanceFleetView(fleet, "203.0.113.8"),
-        notice,
-        site
-          ? {
-              domain: site.domain,
-              user: site.user,
-              type: site.type,
-              varnishCache: siteVarnish[site.domain] === true,
-              ...(isAdmin ? {} : { addonSlugs: ["dns", "maintenance"] }),
-              ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
-            }
-          : undefined,
-        isAdmin,
+        notice, site ? previewSiteContext(site.domain, site.user, site.type, url, isAdmin, ["dns", "maintenance"]) : undefined, isAdmin,
       );
     } else if (path === "/addons/panel-tweaks/preview") {
-      return new Response(panelTweaksPreviewPage(panelTweaksPreviewState(url)), {
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
-      });
+      return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(url)));
     } else if (path === "/addons/panel-tweaks/" || path === "/addons/panel-tweaks") {
       html = panelTweaksLayout("Panel Tweaks", panelTweaksDashboardView(panelTweaksPreviewState(url), {
         ...DEFAULT_BRANDING, customCss: true, css: ".header { border-bottom: 2px solid #267ddd; }",
         customLogo: url.searchParams.has("custom-logos"),
-        logos: url.searchParams.has("custom-logos") ? {
-          ...DEFAULT_BRANDING.logos,
-          headerLight: "preview-header-light.svg", headerDark: "preview-header-dark.svg",
-        } : DEFAULT_BRANDING.logos,
+        logos: url.searchParams.has("custom-logos") ? { ...DEFAULT_BRANDING.logos, headerLight: "preview-header-light.svg", headerDark: "preview-header-dark.svg" } : DEFAULT_BRANDING.logos,
         footerHtml: '<li><a href="https://example.com/support">Support</a></li>\n<li>© Example Hosting</li>',
       }), notice);
     } else if (path === "/addons/system-tweaks/" || path === "/addons/system-tweaks") {
       systemTweaksPreview = null;
       html = systemTweaksLayout("System Tweaks", systemTweaksDashboardView(systemTweaksPreviewState(url), Date.now(), previewLock(url)), notice);
     } else if (path === "/addons/terminal/" || path === "/addons/terminal") {
-      // ?root shows the root shell's card, ?root=stale one whose password changed; ?many passes the phone's cut.
       const rootGrant = url.searchParams.get("root");
       const root = rootGrant === null ? { granted: false, problem: null }
         : { granted: true, problem: rootGrant === "stale" ? "A root terminal needs 2FA: turn it on in Account → Security." : null };
-      html = terminalLayout("Terminal", terminalDashboardView(empty ? [] : url.searchParams.has("many")
+      html = onDomReady(terminalLayout("Terminal", terminalDashboardView(empty ? [] : url.searchParams.has("many")
         ? [...terminalPreviewSites, ...Array.from({ length: 14 }, (_, i) => ({ domain: `site${i + 1}.example.net`, user: `site${i + 1}`, type: "php" }))]
-        : terminalPreviewSites, root, "admin"), notice);
-      // ?allow opens the dialog an administrator root has not allowed gets.
-      if (url.searchParams.has("allow")) html = html.replace("</body>", "<script>addEventListener('DOMContentLoaded',function(){document.getElementById('root-allow-dialog').showModal()})</script></body>");
+        : terminalPreviewSites, root, "admin"), notice),
+        url.searchParams.has("allow") ? "document.getElementById('root-allow-dialog').showModal()" : "");
     } else if (path === "/addons/wp-tools/" || path === "/addons/wp-tools") {
       wpToolsPreview = {
-        sites: wpToolsPreviewSites(url),
-        mainwp: mainwpPreview(url), mainwpError: url.searchParams.get("mainwp") === "unreadable" ? "The MainWP settings cannot be read." : "",
+        sites: wpToolsPreviewSites(url), mainwp: mainwpPreview(url),
+        mainwpError: url.searchParams.get("mainwp") === "unreadable" ? "The MainWP settings cannot be read." : "",
         automatic: url.searchParams.has("automatic"),
-        error: url.searchParams.get("varnish") === "unreadable"
-          ? "/var/lib/clp-addons/wp-tools/varnish.json cannot be read: the WordPress Varnish settings are invalid" : "",
+        error: url.searchParams.get("varnish") === "unreadable" ? "/var/lib/clp-addons/wp-tools/varnish.json cannot be read: the WordPress Varnish settings are invalid" : "",
       };
-      const mainwpOnly = ["mainwp.example.com", "new.example.com", "waiting.example.com", "removed.example.com", "network.example.com", "retry.example.com"];
       if (!empty) {
-        for (const domain of mainwpOnly) wpToolsPreview.sites.push({
-          domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null,
-        });
+        for (const domain of ["mainwp.example.com", "new.example.com", "waiting.example.com", "removed.example.com", "network.example.com", "retry.example.com"]) {
+          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null });
+        }
       }
       wpCronPreview = wpCronPreviewState(url, wpToolsPreview.sites.map((entry) => entry.domain));
       wpToolsJobs = { varnish: null, mainwp: null };
-      // ?newsites=none leaves the card with only its explanation; ?newsites=running adds one part-way.
-      // Jobs the preview form started stay, so the page it lands on can still follow them.
-      const started = wpNewSiteJobs.filter((job) => !wpNewSiteSamples().some((sample) => sample.id === job.id));
-      wpNewSiteJobs = url.searchParams.get("newsites") === "none" ? [] : [...started, ...wpNewSiteSamples()];
-      if (url.searchParams.get("newsites") === "running") {
-        wpNewSitePreviewJob("new-client.example.org", wpNewSiteSamples()[0]!.plugins, Date.now() - 4_400);
-      }
-      const job = url.searchParams.get("wpjob");
-      // Started a few seconds ago, and about a minute from done.
-      if (job === "varnish") wpToolsPreviewJob("varnish-check", Array.from({ length: 64 }, (_, i) => `site${i}.example.com`), () => {}, Date.now() - 17_400);
-      if (job === "mainwp") wpToolsPreviewJob("mainwp-connect", ["blog.example.com", "new.example.com", "waiting.example.com", "retry.example.com", "staging.newsletter.example-church-of-the-hills.com"], () => {}, Date.now() - 2_400);
+      const sampleIds = new Set(wpNewSiteSamples().map((s) => s.id));
+      wpNewSiteJobs = url.searchParams.get("newsites") === "none" ? [] : [...wpNewSiteJobs.filter((j) => !sampleIds.has(j.id)), ...wpNewSiteSamples()];
+      if (url.searchParams.get("newsites") === "running") wpNewSitePreviewJob("new-client.example.org", wpNewSiteSamples()[0]!.plugins, Date.now() - 4_400);
+      const wpJob = url.searchParams.get("wpjob");
+      if (wpJob === "varnish") wpToolsPreviewJob("varnish-check", Array.from({ length: 64 }, (_, i) => `site${i}.example.com`), () => {}, Date.now() - 17_400);
+      if (wpJob === "mainwp") wpToolsPreviewJob("mainwp-connect", ["blog.example.com", "new.example.com", "waiting.example.com", "retry.example.com", "staging.newsletter.example-church-of-the-hills.com"], () => {}, Date.now() - 2_400);
       html = wpToolsLayout("WordPress Tools", wpToolsDashboardView(wpToolsPreviewData()), notice);
     } else if (path === "/addons/resource-limits/" || path === "/addons/resource-limits") {
-      // ?dialog=new|edit opens the category dialog on load (edit: the first category), ?more with More limits open.
       const dialog = url.searchParams.get("dialog");
       const opener = dialog === null ? "" : `openCategoryDialog(${dialog === "edit" ? "CLP_ROOT.querySelector('tr[data-category] button')" : "document.body"});`
         + (url.searchParams.has("more") ? "CLP_ROOT.getElementById('category-more').open=true;" : "");
-      html = resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), notice)
-        .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener}})</script></body>` : "</body>");
+      html = onDomReady(resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), notice), opener);
     } else if (path === "/addons/dns/" || path === "/addons/dns") {
       const selected = url.searchParams.get("domain");
       if (selected) {
-        const accessMode = url.searchParams.get("access");
-        const canWrite = accessMode !== "read";
-        const isAdmin = accessMode === null;
-        const site = sites.find((candidate) => candidate.domain === selected) ?? {
-          domain: selected, siteType: "php", siteUser: "site", phpVersion: "8.2", application: "WordPress", databases: 1,
-        };
-        html = dnsSiteLayout(
-          `DNS — ${site.domain}`,
-          dnsSiteView(dnsSitePreviewDetail(site.domain, url), { canWrite }),
-          notice,
-          {
-            domain: site.domain,
-            user: site.siteUser,
-            type: site.siteType,
-            varnishCache: siteVarnish[site.domain] === true,
-            ...(isAdmin ? {} : { addonSlugs: ["dns", "git"] }),
-            ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
-          },
-          isAdmin,
-        );
+        const site = sites.find((c) => c.domain === selected) ?? { domain: selected, siteType: "php", siteUser: "site", phpVersion: "8.2", application: "WordPress", databases: 1 };
+        html = dnsSiteLayout(`DNS — ${site.domain}`, dnsSiteView(dnsSitePreviewDetail(site.domain, url), { canWrite }), notice,
+          previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git"]), isAdmin);
       } else {
-      // ?dialog=profile|advanced|new|review|site|pending|choose|connection|powerdns|mailcow|server
-      // opens that dialog on load; ?ask shows DNS before Automatic is turned on;
-      // ?at=<selector> hides the cards above that one, for a phone screenshot of
-      // something below the fold; ?dark draws the dark theme.
-      const state = dnsPreviewState(url);
-      const dialog = url.searchParams.get("dialog");
-      const at = url.searchParams.get("at");
-      const openers: Record<string, string> = {
-        profile: "dnsEditProfile('web', 'http')",
-        "mail-profile": "dnsEditProfile('mailcow', 'mail')",
-        advanced: "dnsEditProfile('web', 'http');document.getElementById('dns-advanced').click()",
-        new: "dnsEditProfile('', 'http')",
-        "new-mail": "dnsEditProfile('', 'mail')",
-        review: `dnsShowReview(${JSON.stringify(dnsPreviewReview(state))})`,
-        site: "dnsShowSite('shop.example.com')",
-        "mail-site": "dnsShowSite('mail.example.org')",
-        pending: "dnsShowSite('new-client.example.org')",
-        choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
-        connection: "dnsEditConnection('', 'cloudflare')",
-        powerdns: "dnsEditConnection('', 'powerdns')",
-        mailcow: "dnsEditMailcow()",
-        server: "dnsEditServer()",
-      };
-      const opener = (dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "");
-      html = dnsLayout("DNS", dnsDashboardView(state), notice)
-        .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener.replaceAll("<", "\\u003c")}})</script></body>` : "</body>");
+        const dnsState = dnsPreviewState(url);
+        const dialog = url.searchParams.get("dialog");
+        const at = url.searchParams.get("at");
+        const openers: Record<string, string> = {
+          profile: "dnsEditProfile('web', 'http')", "mail-profile": "dnsEditProfile('mailcow', 'mail')",
+          advanced: "dnsEditProfile('web', 'http');document.getElementById('dns-advanced').click()",
+          new: "dnsEditProfile('', 'http')", "new-mail": "dnsEditProfile('', 'mail')",
+          review: `dnsShowReview(${JSON.stringify(dnsPreviewReview(dnsState))})`,
+          site: "dnsShowSite('shop.example.com')", "mail-site": "dnsShowSite('mail.example.org')",
+          pending: "dnsShowSite('new-client.example.org')", choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
+          connection: "dnsEditConnection('', 'cloudflare')", powerdns: "dnsEditConnection('', 'powerdns')",
+          mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
+        };
+        const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";
+        html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), notice), opener);
       }
     } else if (path === "/addons/redirects/" || path === "/addons/redirects") {
-      // ?setup shows the first-run card, ?ask shows Ask-first mode, ?local omits
-      // Cloudflare connections, ?many passes the phone cut, and
-      // ?dialog=edit|new|detail|review|found|connect opens that dialog on load.
-      const state = redirectsPreviewState(url);
-      const dialog = url.searchParams.get("dialog");
+      const redirState = redirectsPreviewState(url);
       const openers: Record<string, string> = {
-        edit: "redirEdit('example-brand.net')",
-        new: "redirEdit('')",
-        detail: "redirShowDetail('book.example.com')",
-        held: "redirShowDetail('legacy.example.net')",
-        review: `redirShowReview(${JSON.stringify(redirectsPreviewReview(state))})`,
-        found: `redirShowFound(${JSON.stringify(REDIRECTS_PREVIEW_FOUND)})`,
-        connect: "redirEditConnection('')",
+        edit: "redirEdit('example-brand.net')", new: "redirEdit('')", detail: "redirShowDetail('book.example.com')",
+        held: "redirShowDetail('legacy.example.net')", review: `redirShowReview(${JSON.stringify(redirectsPreviewReview(redirState))})`,
+        found: `redirShowFound(${JSON.stringify(REDIRECTS_PREVIEW_FOUND)})`, connect: "redirEditConnection('')",
       };
-      const opener = dialog ? openers[dialog] ?? "" : "";
-      html = redirectsLayout("Redirects", redirectsDashboardView(state), notice)
-        .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener.replaceAll("<", "\\u003c")}})</script></body>` : "</body>");
+      html = onDomReady(redirectsLayout("Redirects", redirectsDashboardView(redirState), notice), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/smtp/" || path === "/addons/smtp") {
-      // ?profile=<id> (or ?profile= for a new one), ?domains=<site> and ?test=<site> open a dialog on load, like ?confirm= does.
-      const arg = (name: string) => JSON.stringify(url.searchParams.get(name)).replaceAll("<", "\\u003c");
+      const arg = (name: string) => JSON.stringify(url.searchParams.get(name));
       const opener = url.searchParams.has("profile") ? `smtpEditProfile(${arg("profile")})`
         : url.searchParams.has("domains") ? `smtpEditGrants(${arg("domains")})`
         : url.searchParams.has("test") ? `smtpOpenTest(${arg("test")})` : "";
-      html = smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), notice)
-        .replace("</body>", () => opener ? `<script>addEventListener("DOMContentLoaded",function(){${opener}})</script></body>` : "</body>");
+      html = onDomReady(smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), notice), opener);
     } else if (path === "/addons/security-keys/" || path === "/addons/security-keys") {
-      // ?hardware-only turns synced passkeys off; ?admins-only leaves one role on and ?no-roles none.
       html = securityKeysLayout("Security Keys", securityKeysDashboardView({
         users: securityKeysPreviewUsers(url),
         settings: {
@@ -3373,141 +3063,61 @@ const server = Bun.serve({
         },
       }), notice);
     } else if (path === "/addons/firewall/" || path === "/addons/firewall") {
-      html = firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), notice);
-      const fwDialog = url.searchParams.get("dialog");
-      if (fwDialog === "cloudflare") {
-        html = html.replace("</body>", '<script>addEventListener("DOMContentLoaded",function(){fwEditCloudflare("")})</script></body>');
-      }
+      html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), notice),
+        url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
-      html = instaticLayout("Instatic sites", empty ? dashboardView([], versions) : instaticDashboard(url), notice);
-      // ?dialog=update|delete|stop opens that dialog once the page is up.
-      const openers: Record<string, string> = {
-        update: "askUpdate('docs.example.com','0.0.18')",
-        delete: "askDelete('old.example.com')",
-        stop: "askStop('pages.example.com')",
-      };
-      const opener = openers[url.searchParams.get("dialog") ?? ""];
-      if (opener) html = html.replace("</body>", `<script>addEventListener("DOMContentLoaded",function(){${opener}})</script></body>`);
+      const openers: Record<string, string> = { update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
+      html = onDomReady(instaticLayout("Instatic sites", empty ? dashboardView([], versions) : instaticDashboard(url), notice), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/instatic/new") {
-      html = instaticLayout("New Instatic site", newInstanceView(
-        url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions,
-        url.searchParams.get("from") === "new-site",
-      ), notice);
+      html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), notice);
     } else if (path === "/addons/instatic/jobs/preview-instatic-job") {
-      // ?cert=failed shows a creation whose certificate request failed.
       const certificate = url.searchParams.get("cert") === "failed" ? "failed" as const : "issued" as const;
       html = instaticLayout("Creating blog.example.com", instaticJobView(url.searchParams.has("finish") && !finishedPreviewJobs.has(instaticCreationJob.id) ? { ...instaticCreationJob, state: "running" } : { ...instaticCreationJob, certificate }, instaticLogs), notice);
     } else if (path.startsWith("/addons/instatic/api/") && path.endsWith("/logs")) {
       return Response.json({ ok: true, data: { logs: "Instatic listening on 127.0.0.1:39000\nReady to accept requests" } });
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job/events" || (path === "/addons/instatic/api/jobs/preview-instatic-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
-      const source = req.headers.get("referer");
-      if (source && new URL(source).searchParams.has("finish")) {
-        return finishedPreviewStream({ ...instaticCreationJob, state: "running" }, instaticLogs, () => finishedPreviewJobs.add(instaticCreationJob.id));
-      }
-      if (server && typeof server.timeout === "function") {
-        try { server.timeout(req, 0); } catch {}
-      }
-      return new Response(
-        `data: ${JSON.stringify({ job: instaticCreationJob, log: instaticLogs })}\n\n`,
-        {
-          headers: {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            ...SECURITY_HEADERS,
-          },
-        },
-      );
+      return previewJobEventStream(req, server, instaticCreationJob, instaticLogs, () => finishedPreviewJobs.add(instaticCreationJob.id));
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job") {
       return Response.json({ ok: true, data: { job: instaticCreationJob, log: instaticLogs } });
     } else if (path === "/addons/git/" || path === "/addons/git") {
       const gitSites = gitPreviewSites(url);
-      const selected = url.searchParams.get("domain");
-      const site = gitSites.find((candidate) => candidate.domain === selected);
-      const accessMode = url.searchParams.get("access");
-      const canWrite = accessMode !== "read";
-      const isAdmin = accessMode === null;
+      const site = gitSites.find((candidate) => candidate.domain === url.searchParams.get("domain"));
       const viewSite = site && !canWrite && site.config?.webhook
-        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } }
-        : site;
+        ? { ...site, config: { ...site.config, webhook: { ...site.config.webhook, token: "" } } } : site;
       html = viewSite
-        ? gitLayout(`Git — ${viewSite.domain}`, gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }), notice, {
-            domain: viewSite.domain,
-            user: viewSite.siteUser,
-            type: viewSite.siteType,
-            varnishCache: siteVarnish[viewSite.domain] === true,
-            ...(isAdmin ? {} : { addonSlugs: ["dns", "git"] }),
-            ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
-          }, isAdmin)
-        : gitLayout("Git Deploy", gitFleetView(empty ? [] : gitSites.filter((site) => site.configured)
-          .map((site) => ({ ...site, publicKey: "", keyMissing: site.domain === "www.example.com" && url.searchParams.has("no-key") }))), notice);
+        ? gitLayout(`Git — ${viewSite.domain}`, gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }), notice,
+            previewSiteContext(viewSite.domain, viewSite.siteUser, viewSite.siteType, url, isAdmin, ["dns", "git"]), isAdmin)
+        : gitLayout("Git Deploy", gitFleetView(empty ? [] : gitSites.filter((s) => s.configured)
+            .map((s) => ({ ...s, publicKey: "", keyMissing: s.domain === "www.example.com" && url.searchParams.has("no-key") }))), notice);
     } else if (path === "/addons/stager/" || path === "/addons/stager") {
-      // ?domain= is the site-scoped page the Staging tab reaches, drawn here
-      // with the panel's chrome around it the way the standalone ?embed=0 page
-      // is; the fragment route above is the same content with no document.
-      const selected = url.searchParams.get("domain");
-      const site = sites.find((candidate) => candidate.domain === selected);
-      const accessMode = url.searchParams.get("access");
-      const canWrite = accessMode !== "read";
-      const isAdmin = accessMode === null;
+      const site = sites.find((candidate) => candidate.domain === url.searchParams.get("domain"));
       html = site
-        ? stagerLayout(
-            `Staging — ${site.domain}`,
-            previewSiteStaging(site.domain, site.siteType, url, { canWrite }),
-            notice,
-            {
-              domain: site.domain,
-              user: site.siteUser,
-              type: site.siteType,
-              varnishCache: siteVarnish[site.domain] === true,
-              ...(isAdmin ? {} : { addonSlugs: ["dns", "git", "stager"] }),
-              ...(url.searchParams.has("no-ip") ? {} : { publicIp: PREVIEW_PUBLIC_IP }),
-            },
-            isAdmin,
-          )
+        ? stagerLayout(`Staging — ${site.domain}`, previewSiteStaging(site.domain, site.siteType, url, { canWrite }), notice,
+            previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git", "stager"]), isAdmin)
         : stagerLayout("Staging sites", jobsView(empty ? [] : [
-          currentJob,
-          { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
-          { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
-          { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
-        ], age), notice);
+            currentJob,
+            { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
+            { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
+            { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
+          ], age), notice);
     } else if (path === "/addons/stager/new") {
       const source = sites.find((s) => s.domain === url.searchParams.get("source")) ?? null;
-      // ?many lists enough sites for the picker's search to appear.
       const picker = url.searchParams.has("many")
         ? [...sites, ...["shop", "docs", "agency", "careers"].map((name): SiteSummary => ({
-          domain: `${name}.example.org`, siteType: "php", siteUser: name, phpVersion: "8.3", application: "WordPress", databases: 1,
-        }))]
-        : sites;
+            domain: `${name}.example.org`, siteType: "php", siteUser: name, phpVersion: "8.3", application: "WordPress", databases: 1,
+          }))] : sites;
       html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), notice);
     } else if (path === "/addons/stager/promote") {
-      // ?job= is what the list's Promote link carries; without it the route
-      // sends the operator to the list, as the panel's does.
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
       html = stagerLayout("Promote to live", promoteView(currentJob), notice);
     } else if (path === "/addons/stager/jobs/preview-job") {
       html = stagerLayout("Staging site details", jobView(currentJob, logs), notice);
     } else if (path === "/addons/stager/api/jobs/preview-job/events" || (path === "/addons/stager/api/jobs/preview-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
-      const source = req.headers.get("referer");
-      if (source && new URL(source).searchParams.has("finish")) {
-        return finishedPreviewStream({ ...job, state: "running" }, logs, () => finishedPreviewJobs.add(job.id));
-      }
-      if (server && typeof server.timeout === "function") {
-        try { server.timeout(req, 0); } catch {}
-      }
-      return new Response(
-        `data: ${JSON.stringify({ job: { ...currentJob, state: "running", result: null }, log: logs })}\n\n`,
-        {
-          headers: {
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            ...SECURITY_HEADERS,
-          },
-        },
-      );
+      return previewJobEventStream(req, server, { ...currentJob, state: "running", result: null }, logs, () => finishedPreviewJobs.add(job.id));
     } else if (path === "/addons/stager/api/jobs/preview-job") {
       return Response.json({ ok: true, data: { job: { ...currentJob, state: "running", result: null }, log: logs } });
     } else return new Response("Not found", { status: 404 });
-    return new Response(previewTheme(html, url), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+    return htmlReply(previewTheme(html, url));
   },
 });
 console.log(`UI preview (fictional data): ${server.url}addons/`);
