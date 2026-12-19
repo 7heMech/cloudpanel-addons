@@ -58,7 +58,7 @@ const COPY: TweakCopy[] = [
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    description: "Turns the Sites table into readable cards on narrow screens. Switch it off to keep CloudPanel's sideways-scrolling table.",
+    description: "Turns the Sites table into readable cards on narrow screens: windows under 1100px wide, phones included. Switch it off to keep CloudPanel's sideways-scrolling table.",
   },
   {
     key: "actionMenu",
