@@ -46,6 +46,8 @@ export class FakeNetcup {
   updatePolicyNoTask = false;
   /** When true, a task-less policy PUT also leaves the policy as it was and answers with that. */
   updatePolicyIgnored = false;
+  /** When true, the device sign-in gives only the bare link, so netcup asks for the code. */
+  noCompleteLink = false;
   /** Answer the device poll with this HTTP status instead. */
   pollStatus: number | null = null;
   /** Answer the device poll with this OAuth error code instead. */
@@ -161,7 +163,7 @@ export class FakeNetcup {
         return json({
           device_code: "device-code-0123456789abcdefghijklmnopqrstuv", user_code: "BQMU-KITQ",
           verification_uri: "https://www.servercontrolpanel.de/realms/scp/device",
-          verification_uri_complete: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ",
+          ...(this.noCompleteLink ? {} : { verification_uri_complete: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ" }),
           expires_in: 600, interval: 5,
         });
       }

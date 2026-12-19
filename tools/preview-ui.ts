@@ -2424,16 +2424,16 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
   ],
   [
     ["panel-cert", "Port 8443 certificate", "system-tweaks", "done", "The panel serves a certificate made for this server", "Replaces the shared self-signed certificate on port 8443 with a fresh key unique to this server.", undefined],
-    ["login-jails", "Login jails", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
+    ["login-jails", "Failed logins", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
     ["real-ip", "Forged visitor IPs", "system-tweaks", "done", "X-Real-IP is trusted only from the proxies that set it", "Prevents visitors from spoofing X-Real-IP headers in Nginx logs and rate limits.", undefined],
-    ["phpmyadmin", "phpMyAdmin rules", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
+    ["phpmyadmin", "Lock down phpMyAdmin", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
     ["updates", "Automatic updates", "system-tweaks", "todo", "Updates are installed by hand", "Installs OS security patches automatically on a schedule.", undefined],
     ["hetzner-firewall", "Hetzner Cloud Firewall", "firewall", "todo", "No Hetzner token is saved", "Drops unwanted traffic at Hetzner's network edge before it reaches this server.", undefined],
   ],
   [
     ["remote-backups", "Remote backups", null, "todo", "Sites are backed up on this server only", "Stores scheduled site backups off this server so a disk or host failure does not lose data.", undefined],
     ["dns-automatic", "Automatic DNS records", "dns", "todo", "DNS asks before it changes records", "Creates and updates Cloudflare records automatically whenever a site is added or changed.", ["dns-connection"]],
-    ["auto-ssl", "Certificate at site creation", "panel-tweaks", "todo", "New sites start on a self-signed certificate", "Requests a Let's Encrypt certificate immediately when you create a new site.", undefined],
+    ["auto-ssl", "SSL after site creation", "panel-tweaks", "todo", "New sites start on a self-signed certificate", "Requests a Let's Encrypt certificate immediately when you create a new site.", undefined],
     ["php-limits", "PHP limits for new sites", "resource-limits", "done", "New sites join Standard", "Assigns a default PHP memory and worker category to every new site.", undefined],
     ["smtp-relay", "Outgoing mail relay", "smtp", "done", "Relay: Example Mail", "Sends site mail through an authenticated relay instead of the server's raw IP.", undefined],
     ["smtp-new-sites", "Mail for new sites", "smtp", "todo", "New sites get no outgoing mail relay automatically", "Grants new sites access to your default SMTP relay without manual setup.", ["smtp-relay"]],
@@ -2453,9 +2453,19 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
 })));
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
+    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
+    reason: "Until then it cannot confirm switching a protection off or raising delegated access. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust admin. If you did not, remove it in Account → Security.",
+    href: "/security", label: "Open Account → Security",
+  },
+  {
+    id: "step-up-1", addon: null, title: "2FA changed for alex",
+    reason: "The new 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-20 02:40 UTC. If alex added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove the account or its 2FA.",
+    href: "/admin/users", label: "Open Users",
+  },
+  {
     id: "default-server", addon: { name: "system-tweaks", title: "System Tweaks" }, title: "Unknown hostnames reach a site",
     reason: "No server refuses them on port 443, so a domain pointed at this server reaches a site's PHP",
-    href: "https://github.com/7heMech/cloudpanel-addons/blob/main/docs/system-tweaks.md#unknown-hostnames",
+    href: "https://github.com/7heMech/cloudpanel-addons/blob/main/docs/system-tweaks.md#unknown-hostnames", label: "How to fix ↗",
   },
   {
     id: "dns-permissions", addon: { name: "dns", title: "DNS" }, title: "Cloudflare token needs a permission",
@@ -2464,7 +2474,7 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
 ];
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
-  "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install daily",
+  "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
   "hetzner-firewall": "Only Cloudflare reaches the sites and the panel", "panel-gate": "Port 8443 is gated to Cloudflare",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",

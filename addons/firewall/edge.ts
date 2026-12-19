@@ -1369,7 +1369,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
       items.push({
         title: missing.length > 1 ? "Cloudflare token needs edge permissions" : "Cloudflare token needs an edge permission",
         reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Firewall's Cloudflare edge defaults need; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-        href: "/addons/firewall/#fw-edge-card",
+        href: "/addons/firewall/#fw-cf-card",
       });
     }
   }
@@ -1381,7 +1381,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
     items.push({
       title: "Cloudflare edge changes need review",
       reason: `${names}${more} ${guarded.length === 1 ? "has" : "have"} destructive edge changes or rule conflicts waiting for confirmation`,
-      href: "/addons/firewall/#fw-edge-card",
+      href: "/addons/firewall/#fw-edge-zones-card",
     });
   }
 

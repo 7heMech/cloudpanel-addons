@@ -304,7 +304,7 @@ function varnishSection(automatic: boolean, error: string, job: WpJobView | null
       <div class="wp-section split-card">
         <div>
           <h3>${title}</h3>
-          <p class="hint">On WordPress sites with Varnish enabled in CloudPanel, checked every 15 minutes; on a multisite network it is network-activated. A plugin deactivated or removed in WordPress is left alone. Check now shows each site's plugin without installing anything while this is off.</p>
+          <p class="hint">Every 15 minutes, installs and activates the plugin on each WordPress site with Varnish Cache on in CloudPanel, network-wide on a multisite. A plugin someone deactivated or removed is left alone. While this is off, Check now only reports.</p>
         </div>
         <div class="wp-controls">
           <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job ? "Checking…" : "Check now"}</button>
@@ -350,7 +350,7 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
       </div>`;
   }
   const summary = state.remote
-    ? "On every WordPress site that has never had MainWP Child, checked every 15 minutes. It stays inactive, since it turns itself off when no Dashboard connects soon after activation: activate a site just before adding it in your Dashboard. A Child removed in WordPress is left alone."
+    ? "Every 15 minutes, installs MainWP Child on each WordPress site that never had it, and leaves it inactive: it turns itself off when no Dashboard connects soon after activation, so activate a site just before adding it in your Dashboard. A Child removed in WordPress is left alone."
     : "Checked every 15 minutes: each WordPress site gets MainWP Child installed, activated and connected to this Dashboard once it answers over HTTPS, even if it was connected to another one. Site administrators cannot see, deactivate or disconnect it.";
   return `
       <div class="wp-section">
@@ -445,7 +445,7 @@ function wpCronSection(data: WpDashboard): string {
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            <p class="hint">Every 5 minutes, a cron job in each WordPress site's Cron Jobs tab runs its scheduled tasks, and WordPress stops starting them on visits, which cached and password-protected sites seldom get. Sites are checked every 15 minutes; a multisite network is left alone. Off removes what WordPress Tools added.</p>${
+            <p class="hint">Adds a cron job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits, which cached and password-protected sites seldom get. Checked every 15 minutes; a multisite network is left alone. Off removes what it added.</p>${
   summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
   failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}
           </div>

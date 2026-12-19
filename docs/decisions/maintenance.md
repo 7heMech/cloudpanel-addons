@@ -37,7 +37,7 @@ switch that decides what visitors get for every site at once and changes nothing
 a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation names
 the site count and how many have maintenance saved off. While it is on, a banner
 above both cards says every site serves the maintenance page, and a site whose own
-setting is off, or could not be read, shows a "Maintenance (Global)" badge;
+setting is off, or could not be read, shows an "In maintenance (global)" badge;
 turning it off returns each site to its saved setting. Turning it on or off
 purges Varnish cache across the fleet. Global bypasses (up to 64) apply to every
 site, including sites with their own maintenance setting on, and remain saved

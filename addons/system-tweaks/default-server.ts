@@ -128,6 +128,7 @@ export async function defaultServerCheck(options: { dump?: () => string | null |
     title: "Unknown hostnames reach a site",
     reason: `${problems.join("; ")}, so unknown domains pointed at this server reach that site`,
     href: DEFAULT_SERVER_GUIDE,
+    label: "How to fix ↗",
   }];
 }
 

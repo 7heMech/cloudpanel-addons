@@ -91,7 +91,7 @@ function setupCard(): string {
     )}
     ${step(
       "Or add a redirect on this server",
-      "Domains outside Cloudflare are served by a static stand-in site on this server with a Let's Encrypt certificate covering every effective host.",
+      "Domains outside Cloudflare are served by a small stand-in site on this server, with its own Let's Encrypt certificate.",
       '<button class="btn" type="button" onclick="redirEdit(\'\')">Add redirect</button>',
     )}
     ${step(
@@ -217,13 +217,13 @@ function dialogsHtml(state: RedirectsState): string {
   <dialog id="redir-edit-dialog" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
     <div class="dialog-header"><h2 id="redir-edit-heading">Add redirect</h2></div>
     <div class="form-grid">
-      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A zone's apex also covers its www. Any other host is redirected alone.")}
+      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
       ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" type="url" required autocomplete="off" spellcheck="false" placeholder="https://example.com">')}
       ${field("redir-status", "Status", `<select id="redir-status" name="status">${Object.entries(REDIRECT_STATUS_LABELS).map(([code, label]) => `<option value="${code}">${label}</option>`).join("")}</select>`)}
       <div class="form-field" id="redir-mode-field"><label for="redir-mode-select">Serve through</label>
         <select id="redir-mode-select" name="mode" onchange="redirSyncWhere()">
-          <option value="auto">Automatic (Cloudflare when available, else local stand-in)</option>
-          <option value="local">Local stand-in site on this server</option>
+          <option value="auto">Automatic</option>
+          <option value="local">Stand-in site on this server</option>
         </select></div>
     </div>
     ${switchField("keepPath", "Keep path", "/about on the old domain goes to /about on the target.")}

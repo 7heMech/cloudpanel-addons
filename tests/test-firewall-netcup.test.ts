@@ -121,12 +121,15 @@ async function refusal(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("signing in", () => {
-  test("the device sign-in shows netcup's code and link, waits, then keeps only the refresh token, root-only", async () => {
+  test("the device sign-in gives netcup's link with the code in it, waits, then keeps only the refresh token, root-only", async () => {
     const fake = new FakeNetcup();
     const server = box(fake);
     const started = await connectNetcup(server.options);
-    expect(started).toEqual({ userCode: "BQMU-KITQ", verificationUri: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ", interval: 5, expiresIn: 600 });
+    expect(started).toEqual({ userCode: "BQMU-KITQ", verificationUri: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ", enterCode: false, interval: 5, expiresIn: 600 });
     expect(JSON.stringify(started)).not.toContain("device-code");
+    const bare = new FakeNetcup();
+    bare.noCompleteLink = true;
+    expect(await connectNetcup(box(bare).options)).toMatchObject({ verificationUri: "https://www.servercontrolpanel.de/realms/scp/device", enterCode: true });
     expect(await pollNetcup(server.options)).toEqual({ pending: true, interval: 5 });
     fake.granted = true;
     expect(await pollNetcup(server.options)).toEqual({ notice: "Connected to netcup; this server is cp-nue-1 there." });

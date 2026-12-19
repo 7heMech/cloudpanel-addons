@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
-import { actionItems } from "../manager/setup";
+import { actionItems, setupView } from "../manager/setup";
 import { ADDON_VERBS } from "../lib/gateway-protocol";
 import { ACCESS_STEP_UP_WORDING, lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
@@ -320,8 +320,8 @@ test("a ledger of another version counts nothing, even at install or update, unt
   const { accounts } = JSON.parse(readFileSync(paths.ledger, "utf8"));
   writeFileSync(paths.ledger, JSON.stringify({ accounts }), { mode: 0o600 });
   rmSync(`${dirname(paths.ledger)}/seeded`);
-  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toStartWith("Step-up has no record of administrators' 2FA");
-  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toStartWith("This server has no record of administrators' 2FA");
+  expect(() => seedLedger(paths, now)).toThrow("This server has no record of administrators' 2FA");
   resetStepUp(paths, now);
   expect(JSON.parse(readFileSync(paths.ledger, "utf8"))).toMatchObject({ version: 2, accounts: { [USER]: { since: now, keys: { [passkeyPin("old", publicKey("old"))]: now } } } });
 });
@@ -425,15 +425,15 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   const now = Date.now();
   rmSync(paths.ledger);
   const refused = stepUpRefusal(USER, hold("live"), "x", paths, now);
-  expect(refused?.error).toStartWith("Step-up has no record of administrators' 2FA, so nothing can be switched off from the panel. Root can run clp-addons step-up reset");
+  expect(refused?.error).toStartWith("This server has no record of administrators' 2FA, so nothing can be switched off from the panel. Root can run clp-addons step-up reset");
   expect(refused?.data).toBeUndefined();
-  expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("Step-up has no record");
+  expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("This server has no record");
   expect(() => trustStepUp(USER, paths, now)).toThrow("run clp-addons step-up reset first");
-  expect(stepUpNotices(paths, now)).toEqual([expect.objectContaining({ title: "Step-up needs root" })]);
+  expect(stepUpNotices(paths, now)).toEqual([{ title: "Turning protections off is blocked", reason: expect.stringContaining("clp-addons step-up reset") }]);
   observeFactors(() => {}, paths, now);
   expect(existsSync(paths.ledger)).toBe(false);
   // A ledger was written here before, so even install or update leaves it to root.
-  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  expect(() => seedLedger(paths, now)).toThrow("This server has no record of administrators' 2FA");
   expect(existsSync(paths.ledger)).toBe(false);
   seedAgain(now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
@@ -479,7 +479,7 @@ test("an administrator whose only 2FA is a passkey is told to enable Security Ke
   seedAgain(now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toBe(
     `Switching this off needs 2FA, and ${USER}'s passkeys count only while Security Keys is enabled. Enable Security Keys or set up a 2FA code in Account → Security, or run as root: x`);
-  expect(personalStepUpNotice(USER, paths, now)).toMatchObject({ title: "Enable Security Keys or set up a 2FA code", href: "/addons/" });
+  expect(personalStepUpNotice(USER, paths, now)).toMatchObject({ title: "Enable Security Keys or set up a 2FA code", href: "/addons/#addon-security-keys" });
   writeFileSync(paths.factors.securityKeys, "");
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
   expect(personalStepUpNotice(USER, paths, now)).toBeNull();
@@ -537,4 +537,18 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   const items = await actionItems({ addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] });
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
+});
+
+test("Setup tells the administrator whose 2FA is new when it counts, and the others whose it is", async () => {
+  const now = Date.now();
+  stepUpRefusal(USER, hold("live"), "x", paths, now);
+  change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
+  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
+  const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
+  const own = await seenBy(USER);
+  expect(own).toEqual([{ id: "step-up", addon: null, title: expect.stringMatching(/^Your new 2FA counts from \d{4}-\d\d-\d\d \d\d:\d\d UTC$/),
+    reason: expect.stringContaining("If you did not, remove it in Account → Security."), href: "/security", label: "Open Account → Security" }]);
+  const other = await seenBy("someone-else");
+  expect(other).toEqual([expect.objectContaining({ title: `2FA changed for ${USER}`, href: "/admin/users", label: "Open Users" })]);
+  expect(other[0]).not.toHaveProperty("own");
 });

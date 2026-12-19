@@ -6,6 +6,7 @@
 .addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
   padding: 16px 24px; border-top: 1px solid var(--row-border); }
 .addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
+.addon-row:target { background: rgb(38 125 221 / 7%); scroll-margin-top: 20px; }
 .addon-find { margin: 0 0 20px; }
 .addon-find input { max-width: 320px; }
 .addon-about h3 { margin: 0; font-size: 15px; font-weight: 600; }

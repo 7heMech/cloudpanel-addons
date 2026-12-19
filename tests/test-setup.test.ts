@@ -701,7 +701,7 @@ describe("Setup client and route contracts", () => {
       "setupSavePanelHostName",
       "setupApplyPasskeyOrigin",
       "setupReviewLines",
-      "setupSaveUsageSharing",
+      "setupAnswerUsageSharing",
       "setupToggleUsageSharing",
     ];
     const baseGlobals: Record<string, unknown> = {
@@ -732,7 +732,7 @@ describe("Setup client and route contracts", () => {
     return fn(...keys.map((k) => baseGlobals[k])) as {
       setupSavePanelHostName: (name: string, source?: { disabled: boolean }) => Promise<void>;
       setupApplyPasskeyOrigin: () => void;
-      setupSaveUsageSharing: (event: unknown) => Promise<void>;
+      setupAnswerUsageSharing: (button: unknown) => Promise<void>;
       setupToggleUsageSharing: (input: { checked: boolean; disabled: boolean }) => Promise<void>;
     };
   }
@@ -975,8 +975,10 @@ describe("Setup client and route contracts", () => {
     expect(unanswered).toContain(compactJson(payload).replaceAll('"', "&quot;"));
     expect(compactJson(payload)).toContain('"addons": ["dns", "system-tweaks"]');
     expect(JSON.parse(compactJson(payload))).toEqual(payload);
-    expect(unanswered).toContain('<input type="checkbox" name="enabled"> Share addon usage');
-    expect(unanswered).toContain('type="submit">Save</button>');
+    expect(unanswered).toContain('<summary>Show exactly what is sent</summary><pre class="setup-share-payload">');
+    expect(unanswered).toContain('data-setup-share="on">Share usage</button>');
+    expect(unanswered).toContain('data-setup-share="off">Don\'t share</button>');
+    expect(unanswered).not.toContain('btn-primary" type="button" data-setup-share');
     expect(unanswered.indexOf("setup-share")).toBeLessThan(unanswered.indexOf("setup-sheet"));
     expect(unanswered).not.toContain("setup-share-line");
 
@@ -1010,16 +1012,14 @@ describe("Setup client and route contracts", () => {
       },
     });
 
-    const submitBtn = { disabled: false };
-    await client.setupSaveUsageSharing({
-      preventDefault: () => {},
-      currentTarget: {
-        querySelector: () => submitBtn,
-        elements: { namedItem: () => ({ checked: true }) },
-      },
-    });
+    const answerButtons: { disabled: boolean; dataset: { setupShare: string } }[] = [];
+    const parentNode = { querySelectorAll: () => answerButtons };
+    answerButtons.push({ disabled: false, dataset: { setupShare: "on" } }, { disabled: false, dataset: { setupShare: "off" } });
+    await client.setupAnswerUsageSharing({ dataset: answerButtons[0]!.dataset, parentNode });
     expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true }, csrf: "tok" });
     expect(notices[0]).toEqual({ msg: "The daily update check now shares addon usage.", kind: "ok" });
+    await client.setupAnswerUsageSharing({ dataset: answerButtons[1]!.dataset, parentNode });
+    expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false });
 
     shouldFail = true;
     const toggle = { checked: false, disabled: false };

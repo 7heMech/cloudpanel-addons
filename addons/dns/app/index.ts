@@ -123,7 +123,7 @@ export async function handle(
       const message = result.error ?? "DNS status unavailable";
       return jsonResponse({ ok: false, error: message }, { status: /not one of yours|access denied/i.test(message) ? 403 : /no site/i.test(message) ? 404 : 400 });
     }
-    return jsonResponse(siteFragment(`DNS — ${domain}`, siteView(result.data, { canWrite })), { csrf });
+    return jsonResponse(siteFragment(`DNS: ${domain}`, siteView(result.data, { canWrite })), { csrf });
   }
   if (req.method === "GET" && path === "/") {
     const selected = url.searchParams.get("domain");
@@ -138,7 +138,7 @@ export async function handle(
       }
       try {
         const page = await dnsService.sitePage(target, { viewer });
-        return htmlResponse(siteLayout(`DNS — ${target}`, siteView(page.detail, { canWrite }), { notice, site: { ...page.context, ...tabs }, admin }), { csrf });
+        return htmlResponse(siteLayout(`DNS: ${target}`, siteView(page.detail, { canWrite }), { notice, site: { ...page.context, ...tabs }, admin }), { csrf });
       } catch (error) {
         const message = errorMessage(error);
         return htmlResponse(siteLayout("DNS", errorBlock(message), { notice, admin }), { status: siteErrorStatus(message, undefined, /no site/i), csrf });

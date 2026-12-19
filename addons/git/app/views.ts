@@ -52,7 +52,7 @@ function deliveryLine(site: GitSiteStatus): string {
     : job.state === "done" ? `deployed ${job.result?.commit?.shortHash ?? site.config?.branch ?? "the branch"}`
     : job.state === "failed" ? "the deployment failed"
     : "deploying now";
-  return `Last delivery: ${sinceText(webhook.lastDeliveryAt)} — ${what}`;
+  return `Last delivery ${sinceText(webhook.lastDeliveryAt)}: ${what}`;
 }
 
 /** A delivery the token let in that deployed nothing, other than a push to another branch. */
@@ -285,8 +285,8 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
   const githubSteps = `
     <ol class="git-hook-steps">
       <li>In your GitHub repository, open <strong>Settings → Webhooks → Add webhook</strong>.</li>
-      <li>Paste the URL above and set the content type to <span class="mono">application/json</span>.</li>
-      <li>Send push events to deploy <strong>${esc(branch)}</strong>.</li>
+      <li>Paste the URL above as the <strong>Payload URL</strong> and set <strong>Content type</strong> to <span class="mono">application/json</span>.</li>
+      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>. Pushes to <strong>${esc(branch)}</strong> deploy.</li>
     </ol>`;
   return `
     <details class="disclosure git-push" id="git-webhook-setup">
@@ -366,14 +366,14 @@ export function fleetView(sites: GitSiteStatus[]): string {
       </div>
       <div class="actions">
         <a class="btn" href="/addons/access">Access</a>
-        <a class="btn" href="/">Connect a site</a>
+        <a class="btn" href="/sites">Connect a site</a>
       </div>
     </div>
     ${needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
     <div class="card card-table git-fleet">
       ${
         sites.length === 0
-          ? `<div class="git-empty"><h2>Deploy your first site</h2><p>Open a site in CloudPanel, choose the Git tab, and connect your repository.</p><a class="btn btn-primary" href="/">Open sites</a></div>`
+          ? `<div class="git-empty"><h2>Deploy your first site</h2><p>Open a site in CloudPanel, choose the Git tab, and connect your repository.</p><a class="btn btn-primary" href="/sites">Open sites</a></div>`
           : `<div class="card-header toolbar">
         <h2>Configured sites</h2>
         ${FLEET_SELECTION_HTML}

@@ -444,7 +444,7 @@ describe("the promote pages", () => {
     ]);
     expect(html).toContain("promote?job=20260916T090000Z-a1b2c3");
     for (const id of ["b2c3d4", "c3d4e5", "d4e5f6", "e5f6a7"]) expect(html).not.toContain(`promote?job=20260916T090000Z-${id}`);
-    expect(html.match(/>deleted</g)?.length).toBe(1);
+    expect(html.match(/>Deleted</g)?.length).toBe(1);
   });
 
   it("shows a staging site's last promote, which runs from the staging site", () => {
@@ -455,7 +455,7 @@ describe("the promote pages", () => {
     ], true);
     expect(html).toContain("Last promoted</a> 2026-09-17 09:00 UTC");
     expect(html).toContain("Promote to live.example.test");
-    expect(html).not.toContain("No staging copies");
+    expect(html).not.toContain("No staging sites");
   });
 
   it("does not offer Promote on the tab of a staging site whose live site is gone", () => {

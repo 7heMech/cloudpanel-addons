@@ -352,7 +352,10 @@ The shell in `lib/app-ui.ts` mirrors CloudPanel's header, navigation, theme
 toggle, Admin Area link, and account menu. Its logo and icons are inline SVGs
 so navigation never blinks while loading an image; the avatar is generic
 because the manager never receives the panel user's gravatar. Below 940px the
-header matches Panel Tweaks' two-row phone layout.
+header matches Panel Tweaks' two-row phone layout. From 941 to 1199px, or to
+1279px with the root terminal shown, the tools drop their labels so Setup and
+the root terminal fit on one row; the update notice takes a row of its own
+below 1440px, or 1600px with the root terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
@@ -441,7 +444,11 @@ An **Action needed** band above the path tabs surfaces urgent problems declared
 on `AddonDefinition.actionNeeded`, such as missing Cloudflare permissions or
 Nginx answering unknown hostnames. Action needed items cannot be skipped, turn
 the header link badge amber, and stay visible even when suggestions are hidden.
-Failed or timed-out checks never raise Action needed items.
+Failed or timed-out checks never raise Action needed items. Each names the
+addon that raised it, or Addons for the manager's own, and links the page and
+card that fixes it as Fix, or under its own `label` when the link is a guide
+or another account's page; one only a root shell fixes has no link. A step-up
+notice about the viewer's own account is shown in their own words.
 
 Every check re-runs from local state, so completed steps can regress to `todo`
 and restore the header link without undoing skips or Hide. Skips and Hide are
@@ -464,8 +471,9 @@ checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
 never show Setup.
 
 While root has not answered the usage-sharing prompt, where `answered ===
-false`, `/addons/setup` shows a card with the exact payload for this server, an
-unticked checkbox, and Save posting to `POST /addons/api/usage-sharing`. Once
+false`, `/addons/setup` shows a card with the exact payload for this server
+behind a disclosure, and equal Share usage and Don't share buttons posting to
+`POST /addons/api/usage-sharing`. Once
 answered, it collapses to a footer switch with a payload disclosure; see
 [Opt-in addon usage sharing](releases.md#opt-in-addon-usage-sharing).
 

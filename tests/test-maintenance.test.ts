@@ -471,7 +471,7 @@ test("the global override covers a site whose own setting could not be read", ()
   // Nginx serves the override from one file for every site, so an unreadable
   // saved setting changes what the page knows, not what visitors are getting.
   const globalOn = fleetView(fleetOf(sites, true));
-  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com">Maintenance (Global)</span>');
+  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com">In maintenance (global)</span>');
   expect(globalOn).toContain("2 of 2 in maintenance");
   expect(globalOn).toContain('<div class="hint">status unavailable</div>');
   expect(globalOn).toContain("Global maintenance is on: every site serves the maintenance page.");
@@ -515,8 +515,8 @@ test("fleet overview renders the global override in a card of its own", () => {
   const globalOn = fleetView(fleetOf([site({ enabled: true }), site({ domain: "two.example.com" })], true, ["203.0.113.8"]));
   expect(globalOn).toContain("<h2>Global maintenance</h2>");
   expect(globalOn).toContain('<input type="checkbox" id="global-toggle" checked');
-  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="one.example.com">Maintenance Mode (503)</span>');
-  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="two.example.com">Maintenance (Global)</span>');
+  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="one.example.com">In maintenance</span>');
+  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="two.example.com">In maintenance (global)</span>');
   // Global bypasses fold into a summary that counts them.
   expect(globalOn).toContain('<details class="disclosure bypass-disclosure" id="global-bypasses">');
   expect(globalOn).toContain('<span class="hint" id="global-bypass-ips-count">1 address</span>');
@@ -545,7 +545,7 @@ test("siteView explains that the global override outranks this site's saved sett
 
   const globalOn = siteView(site(), template, "1.2.3.4", true);
   expect(globalOn).toContain('data-global-maintenance="true"');
-  expect(globalOn).toContain("Maintenance (Global)");
+  expect(globalOn).toContain("In maintenance (global)");
   expect(globalOn).toContain('<div id="global-notice" class="notice">');
 
   const globalOff = siteView(site(), template, "1.2.3.4", false);
@@ -553,7 +553,7 @@ test("siteView explains that the global override outranks this site's saved sett
   expect(globalOff).toContain('<div id="global-notice" class="notice" hidden>');
 
   const siteEnabled = siteView(site({ enabled: true }), template, "1.2.3.4", true);
-  expect(siteEnabled).toContain("Maintenance Mode (503)");
+  expect(siteEnabled).toContain("In maintenance");
   expect(siteEnabled).toContain('<div id="global-notice" class="notice" hidden>');
 });
 

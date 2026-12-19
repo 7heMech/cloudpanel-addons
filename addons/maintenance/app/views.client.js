@@ -140,8 +140,8 @@ function paintSiteStatus(domain, enabled) {
   const uncovered = Boolean(heading && heading.dataset.uncovered === 'true');
   CLP_ROOT.querySelectorAll('[data-status-domain="' + CSS.escape(domain) + '"]').forEach(function (node) {
     const label = uncovered && (enabled || globalActive) ? ['Not covered', 'uncovered']
-      : enabled ? ['Maintenance Mode (503)', 'maintenance']
-      : globalActive ? ['Maintenance (Global)', 'maintenance'] : ['Live', 'live'];
+      : enabled ? ['In maintenance', 'maintenance']
+      : globalActive ? ['In maintenance (global)', 'maintenance'] : ['Live', 'live'];
     node.textContent = label[0];
     node.className = 'badge state-' + label[1];
   });

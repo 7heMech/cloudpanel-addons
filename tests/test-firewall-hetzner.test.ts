@@ -288,7 +288,7 @@ describe("safeguards", () => {
     expect(first.review.wayBack).toBe("Hetzner Console's web console still gives a root shell.");
     writeFileSync(join(server.dir, "terminal.conf"), "");
     const again = await setHetznerRole("web", true, undefined, server.options);
-    expect("review" in again && again.review.wayBack).toContain("so does Terminal from this panel, for an administrator root allows one");
+    expect("review" in again && again.review.wayBack).toContain("so does Terminal from this panel, for administrators root has allowed");
     expect(fake.writes()).toEqual([]);
 
     await turn(server, "web", true);
@@ -399,7 +399,7 @@ describe("safeguards", () => {
     const fake = new FakeHetzner(TOKEN);
     const office = fake.firewall("office", [ssh(["203.0.113.7/32"])], [SERVER]);
     const server = await connected(fake);
-    expect(await refusal(setHetznerRole("panel", true, undefined, server.options))).toContain("CloudPanel has no custom domain. Add one under Admin → Settings");
+    expect(await refusal(setHetznerRole("panel", true, undefined, server.options))).toContain("CloudPanel needs a custom domain proxied through Cloudflare first. Add it in Admin → Settings.");
     customDomain(server, "cp.example.com", ["46.225.93.37"]);
     expect(await refusal(setHetznerRole("panel", true, undefined, server.options))).toContain("cp.example.com resolves to 46.225.93.37, which is not Cloudflare");
     server.dns.set("cp.example.com", []);
