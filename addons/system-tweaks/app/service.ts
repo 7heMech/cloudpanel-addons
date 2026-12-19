@@ -1,68 +1,82 @@
-import { callGatewayAction, type ActionResult } from "../../../lib/gateway-client";
-import type { WebVerb } from "../../../lib/gateway-protocol";
-import { TWEAKS, type SystemTweaksState } from "../registry";
+import { createAddonAction } from "../../../lib/gateway-client";
+import { TWEAKS } from "../registry";
 import type { BackupCompressionSettings } from "../backup-compression";
 import {
-  BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS, INSTALL_GATEWAY_TIMEOUT_MS, LOCK_SETTINGS_GATEWAY_TIMEOUT_MS, LOGIN_JAILS_GATEWAY_TIMEOUT_MS, PANEL_PHP_GATEWAY_TIMEOUT_MS,
+  BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS, INSTALL_GATEWAY_TIMEOUT_MS, LOCK_SETTINGS_GATEWAY_TIMEOUT_MS,
+  LOGIN_JAILS_GATEWAY_TIMEOUT_MS, PANEL_PHP_GATEWAY_TIMEOUT_MS,
 } from "../limits";
-
-function call(verb: WebVerb<"system-tweaks">, input?: string, timeout?: number): Promise<ActionResult<SystemTweaksState>> {
-  return callGatewayAction("system-tweaks", verb, [], input, timeout ? { timeout } : undefined);
-}
+import type { SystemTweaksVerbResults } from "../verbs";
 
 type Switching = Extract<(typeof TWEAKS)[number], { switch: unknown }>;
-type SwitchVerb = Switching["switch"]["verb"];
+export type SwitchVerb = Switching["switch"]["verb"];
 
-/** Every on/off switch's verb, and how long its change may take when that is longer than the default. */
-const SWITCH_TIMEOUTS = new Map<string, number | undefined>(
-  TWEAKS.flatMap((tweak) => "switch" in tweak ? [[tweak.switch.verb, "timeout" in tweak.switch ? tweak.switch.timeout : undefined] as const] : []),
+export const SWITCH_VERBS: readonly SwitchVerb[] = TWEAKS.flatMap((tweak) =>
+  "switch" in tweak ? [tweak.switch.verb] : [],
 );
 
+const SWITCH_VERB_SET = new Set<string>(SWITCH_VERBS);
+
+/** Every on/off switch's verb timeout when it exceeds the gateway default. */
+const SWITCH_TIMEOUTS = Object.fromEntries(
+  TWEAKS.flatMap((tweak) => "switch" in tweak && "timeout" in tweak.switch ? [[tweak.switch.verb, tweak.switch.timeout] as const] : []),
+) as Partial<Record<SwitchVerb, number>>;
+
+const run = createAddonAction<"system-tweaks", SystemTweaksVerbResults>("system-tweaks", {
+  timeouts: {
+    ...SWITCH_TIMEOUTS,
+    "install-updates": INSTALL_GATEWAY_TIMEOUT_MS,
+    "set-panel-php": PANEL_PHP_GATEWAY_TIMEOUT_MS,
+    "set-login-jails": LOGIN_JAILS_GATEWAY_TIMEOUT_MS,
+    "lock-settings": LOCK_SETTINGS_GATEWAY_TIMEOUT_MS,
+    "install-fail2ban": INSTALL_GATEWAY_TIMEOUT_MS,
+    "set-backup-compression": BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS,
+  },
+});
+
 export function isSwitchVerb(verb: string): verb is SwitchVerb {
-  return SWITCH_TIMEOUTS.has(verb);
+  return SWITCH_VERB_SET.has(verb);
 }
 
 export const systemTweaksService = {
-  setSwitch(verb: SwitchVerb, enabled: boolean): Promise<ActionResult<SystemTweaksState>> {
-    return call(verb, JSON.stringify({ enabled }), SWITCH_TIMEOUTS.get(verb));
+  setSwitch(verb: SwitchVerb, enabled: boolean) {
+    return run(verb, [], JSON.stringify({ enabled }));
   },
 
-  state(): Promise<ActionResult<SystemTweaksState>> {
-    return call("state");
+  state() {
+    return run("state");
   },
 
-  setUpdates(wanted: Record<string, boolean | string>): Promise<ActionResult<SystemTweaksState>> {
-    return call("set-updates", JSON.stringify(wanted));
+  setUpdates(wanted: Record<string, boolean | string>) {
+    return run("set-updates", [], JSON.stringify(wanted));
   },
 
-  installUpdates(): Promise<ActionResult<SystemTweaksState>> {
-    return call("install-updates", undefined, INSTALL_GATEWAY_TIMEOUT_MS);
+  installUpdates() {
+    return run("install-updates");
   },
 
-  setPanelPhp(php: string): Promise<ActionResult<SystemTweaksState>> {
-    return call("set-panel-php", JSON.stringify({ php }), PANEL_PHP_GATEWAY_TIMEOUT_MS);
+  setPanelPhp(php: string) {
+    return run("set-panel-php", [], JSON.stringify({ php }));
   },
 
-  setLoginJails(wanted: { panel?: boolean; ssh?: boolean }): Promise<ActionResult<SystemTweaksState>> {
-    return call("set-login-jails", JSON.stringify(wanted), LOGIN_JAILS_GATEWAY_TIMEOUT_MS);
+  setLoginJails(wanted: { panel?: boolean; ssh?: boolean }) {
+    return run("set-login-jails", [], JSON.stringify(wanted));
   },
 
   /** Every lockable switch on, then root's lock; the page comes from its reply. */
-  lockSettings(): Promise<ActionResult<SystemTweaksState>> {
-    return call("lock-settings", undefined, LOCK_SETTINGS_GATEWAY_TIMEOUT_MS);
+  lockSettings() {
+    return run("lock-settings");
   },
 
-  installFail2ban(): Promise<ActionResult<SystemTweaksState>> {
-    return call("install-fail2ban", undefined, INSTALL_GATEWAY_TIMEOUT_MS);
+  installFail2ban() {
+    return run("install-fail2ban");
   },
 
-  unban(jail: string, ip: string): Promise<ActionResult<SystemTweaksState>> {
-    return call("unban", JSON.stringify({ jail, ip }));
+  unban(jail: string, ip: string) {
+    return run("unban", [], JSON.stringify({ jail, ip }));
   },
 
   /** Answers with the saved settings; the page comes from `state()`. */
-  setBackupCompression(settings: BackupCompressionSettings): Promise<ActionResult<SystemTweaksState>> {
-    return call("set-backup-compression", JSON.stringify(settings), BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS);
+  setBackupCompression(settings: BackupCompressionSettings) {
+    return run("set-backup-compression", [], JSON.stringify(settings));
   },
-
 };

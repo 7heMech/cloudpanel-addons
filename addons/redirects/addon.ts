@@ -1,4 +1,4 @@
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { tryRun } from "../../lib/command";
 import { queueAddonPass } from "../../lib/job-store";
 import { executeRedirectsAction, runRedirectsAction, type RedirectsActionOptions, type SyncSitesResult } from "./action";
@@ -6,7 +6,7 @@ import { handle } from "./app/index";
 import { CREATE_SITE_TARGETS } from "./inject/create-site";
 import { REDIRECTS_ACTIONS } from "./setup";
 
-export const REDIRECTS_ADDON: AddonDefinition = {
+export const REDIRECTS_ADDON = defineAddon({
   name: "redirects",
   title: "Redirects",
   description: "Forward domains at Cloudflare's edge with Single Redirect rules, or with local stand-in sites.",
@@ -43,4 +43,4 @@ export const REDIRECTS_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

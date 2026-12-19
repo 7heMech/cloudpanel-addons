@@ -2,10 +2,10 @@ import { handle } from "./app/index";
 import { BRANDING_ASSET_PREFIX, handleBrandingAsset } from "./app/branding-asset";
 import { panelTweaksUpkeep, runPanelTweaksAction, type PanelTweaksActionOptions } from "./action";
 import { PANEL_TWEAKS_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { PANEL_TWEAKS_SETUP } from "./setup";
 
-export const PANEL_TWEAKS_ADDON: AddonDefinition = {
+export const PANEL_TWEAKS_ADDON = defineAddon({
   name: "panel-tweaks",
   title: "Panel Tweaks",
   description: "UI improvements for CloudPanel: site search, sortable columns and CSV download, mobile layouts, SSL for new sites, and your own branding.",
@@ -28,4 +28,4 @@ export const PANEL_TWEAKS_ADDON: AddonDefinition = {
     label: "panel tweaks",
     run: (options) => panelTweaksUpkeep((options ?? {}) as PanelTweaksActionOptions),
   },
-};
+});

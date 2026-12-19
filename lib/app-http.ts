@@ -9,6 +9,8 @@ import { isIP } from "node:net";
 import { secretEquals } from "./secret-equals";
 import { normalizeMappedIpv4 } from "./ip-address";
 import { visibleAddonTabSlugs } from "./delegated-access";
+import type { AddonHandler, AddonRequestContext } from "./addon-definition";
+import type { UpdateNotice } from "./update-ui";
 
 export interface RequestAuth {
   user: string;
@@ -30,13 +32,19 @@ export interface AuthContext {
  * - An administrator (`ROLE_ADMIN`) receives `admin: true`, `canWrite: true`,
  *   `canRead: true`, and an empty `tabs` override (every applicable site tab).
  * - A delegated site user (`ROLE_SITE_MANAGER` or `ROLE_USER`) receives
- *   `admin: false`, `canWrite`/`canRead` from their verified `accessLevel`,
+ *   `admin: false`, `canWrite` and `canRead` from their verified `accessLevel`,
  *   and `tabs.addonSlugs` narrowed to the site tabs their grants allow.
  * - `null` (absent or unauthenticated session) fails closed with all access
  *   flags false and no site tabs.
  *
  * The `auth` parameter is required so callers cannot omit it and silently
  * default to administrator privileges.
+ *
+ * @example
+ * ```ts
+ * const { admin, canWrite, tabs } = authContext(ctx.auth);
+ * if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
+ * ```
  */
 export function authContext(auth: RequestAuth | null): AuthContext {
   const admin = Boolean(auth?.roles.includes("ROLE_ADMIN"));
@@ -46,6 +54,16 @@ export function authContext(auth: RequestAuth | null): AuthContext {
   return { admin, canWrite, canRead, tabs: slugs ? { addonSlugs: slugs } : {} };
 }
 
+/**
+ * Serializes a gateway `ActionResult` as a JSON `Response` with security headers,
+ * returning `okStatus` (default 200) when `result.ok` is true and `errStatus`
+ * (default 400) otherwise.
+ *
+ * @example
+ * ```ts
+ * return actionReply(await smtpService.test(body));
+ * ```
+ */
 export function actionReply(result: { ok: boolean }, okStatus = 200, errStatus = 400): Response {
   return jsonResponse(result, result.ok ? okStatus : errStatus);
 }
@@ -244,6 +262,18 @@ export function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
+/**
+ * Enforces same-origin (`Origin` vs `Host`) and double-submit CSRF validation
+ * (`clp_addons_csrf` cookie vs `x-clp-addons-csrf` header) on a mutating request.
+ * Returns `null` when allowed, or a 403 JSON `Response` to return immediately.
+ * `createAddonApp()` runs this automatically for every `post` route.
+ *
+ * @example
+ * ```ts
+ * const denied = guardMutation(req);
+ * if (denied) return denied;
+ * ```
+ */
 export function guardMutation(req: Request): Response | null {
   const denied = guardOrigin(req);
   if (denied) return denied;
@@ -379,11 +409,23 @@ export function errorBlock(error: unknown): string {
   return `<div class="alert" role="alert">${esc(errorMessage(error))}</div>`;
 }
 
-/** Renders an addon's landing page with a fresh CSRF cookie and 500 error fallback. */
+/**
+ * Renders an addon's landing page with security headers, a fresh CSRF cookie,
+ * and a 500 error-page fallback when `render` throws.
+ * `options.admin` is required so non-admin routes never accidentally render
+ * administrator navigation chrome.
+ *
+ * @example
+ * ```ts
+ * return addonPageResponse("SMTP Relay", layout, updateNotice, async () => {
+ *   return dashboardView(unwrapAction(await smtpService.state(), "SMTP state is unavailable"));
+ * }, { admin: true });
+ * ```
+ */
 export async function addonPageResponse(
   title: string,
-  layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
-  updateNotice: { current: string; latest: string; urgent?: boolean } | null | undefined,
+  layout: (title: string, content: string, options: { notice?: UpdateNotice | null; admin: boolean }) => string,
+  updateNotice: UpdateNotice | null | undefined,
   render: () => Promise<string>,
   options: { admin: boolean; headers?: Record<string, string> },
 ): Promise<Response> {
@@ -394,4 +436,150 @@ export async function addonPageResponse(
   } catch (error) {
     return htmlResponse(layout(title, errorBlock(error), layoutOptions), { status: 500, csrf, headers: options.headers });
   }
+}
+
+export type AddonRouteHandler = (ctx: AddonRequestContext) => Promise<Response> | Response;
+
+export type PostRouteHandler = (
+  ctx: AddonRequestContext,
+  body: Record<string, unknown>,
+) => Promise<Response> | Response;
+
+export type PostRoute =
+  | PostRouteHandler
+  | {
+      body?: true;
+      /** Maximum JSON request body size in bytes (defaults to `MAX_BODY_BYTES`). */
+      maxBodyBytes?: number;
+      handle: PostRouteHandler;
+    }
+  | {
+      /** Skips JSON body parsing for POST routes that accept an empty body. Still enforces CSRF and Origin. */
+      body: false;
+      handle: AddonRouteHandler;
+    };
+
+export interface AddonPageConfig {
+  title: string;
+  layout: (
+    title: string,
+    content: string,
+    options: { notice?: UpdateNotice | null; admin: boolean },
+  ) => string;
+  /** Explicitly controls whether administrator chrome is rendered. Never defaults to `true`. */
+  admin: boolean | ((ctx: AddonRequestContext) => boolean);
+  headers?: Record<string, string> | ((ctx: AddonRequestContext) => Record<string, string>);
+  render: (ctx: AddonRequestContext) => Promise<string> | string;
+}
+
+export interface AddonAppConfig {
+  /** Landing page served at `GET /` via `addonPageResponse()`. */
+  page?: AddonPageConfig;
+  /** Static `GET` JSON or HTML routes keyed by path relative to `/addons/<name>`. */
+  get?: Record<string, AddonRouteHandler>;
+  /** Static `POST` routes. Each runs `guardMutation(req)` and bounded `readBody()` before invoking the handler. */
+  post?: Record<string, PostRoute>;
+  /**
+   * Escape hatch for dynamic paths, SSE streams, binary uploads, or other HTTP
+   * methods. Return `null` for 404. `createAddonApp()` automatically runs
+   * `guardMutation(req)` on every non-`GET`/`HEAD` request before calling
+   * `fallback`.
+   */
+  fallback?: (ctx: AddonRequestContext) => Promise<Response | null> | Response | null;
+}
+
+/**
+ * Builds an unprivileged `AddonHandler` from declarative page, GET, POST, and
+ * fallback routes.
+ *
+ * Every `post` route and every non-`GET`/`HEAD` request routed to `fallback`
+ * runs `guardMutation(req)` (Origin and CSRF check) automatically before
+ * calling the handler. `post` routes also run bounded `readBody(req)` unless
+ * `{ body: false }` is set. `page.admin` is required so non-admin routes never
+ * render administrator chrome by mistake.
+ *
+ * @example
+ * ```ts
+ * export const handle = createAddonApp({
+ *   page: {
+ *     title: "SMTP Relay",
+ *     layout,
+ *     admin: true,
+ *     render: async () => dashboardView(unwrapAction(await smtpService.state(), "SMTP state is unavailable")),
+ *   },
+ *   post: {
+ *     "/api/test": {
+ *       maxBodyBytes: 256 * 1024,
+ *       handle: async (_ctx, body) => actionReply(await smtpService.test(body)),
+ *     },
+ *   },
+ * });
+ * ```
+ */
+export function createAddonApp(config: AddonAppConfig): AddonHandler {
+  return async (req, path, updateNotice = null, server = null, auth = null) => {
+    const ctx: AddonRequestContext = {
+      req,
+      path,
+      method: req.method,
+      url: new URL(req.url),
+      auth: auth ?? null,
+      updateNotice: updateNotice ?? null,
+      server: server ?? null,
+    };
+
+    if (ctx.method === "GET" && path === "/" && config.page) {
+      const { title, layout, admin, headers, render } = config.page;
+      let isAdmin = false;
+      let pageHeaders: Record<string, string> | undefined;
+      try {
+        isAdmin = typeof admin === "function" ? admin(ctx) : admin;
+        pageHeaders = typeof headers === "function" ? headers(ctx) : headers;
+      } catch (error) {
+        return htmlResponse(
+          layout(title, errorBlock(error), { notice: ctx.updateNotice, admin: false }),
+          { status: 500, csrf: newCsrfToken() },
+        );
+      }
+      return addonPageResponse(
+        title,
+        layout,
+        ctx.updateNotice,
+        async () => render(ctx),
+        { admin: isAdmin, headers: pageHeaders },
+      );
+    }
+
+    if (ctx.method === "GET" && config.get && Object.hasOwn(config.get, path)) {
+      return config.get[path]!(ctx);
+    }
+
+    if (ctx.method === "POST" && config.post && Object.hasOwn(config.post, path)) {
+      const denied = guardMutation(req);
+      if (denied) return denied;
+      const route = config.post[path]!;
+      if (typeof route === "function") {
+        const body = await readBody(req);
+        if (body instanceof Response) return body;
+        return route(ctx, body);
+      }
+      if (route.body === false) {
+        return route.handle(ctx);
+      }
+      const body = await readBody(req, route.maxBodyBytes);
+      if (body instanceof Response) return body;
+      return route.handle(ctx, body);
+    }
+
+    if (config.fallback) {
+      if (ctx.method !== "GET" && ctx.method !== "HEAD") {
+        const denied = guardMutation(req);
+        if (denied) return denied;
+      }
+      const response = await config.fallback(ctx);
+      if (response) return response;
+    }
+
+    return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
+  };
 }

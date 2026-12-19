@@ -1,8 +1,8 @@
 import { LOCK_DIR, addonConfigFile, addonStateDir, ROOT_UID } from "../../lib/paths";
-import { SYSTEM_TWEAKS_VERBS } from "./verbs";
+import { SYSTEM_TWEAKS_VERBS, type SystemTweaksVerbResults } from "./verbs";
 import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { replyToAction, failAction, readJsonRequest } from "../../lib/action";
+import { createVerbEmitter, failAction, readJsonRequest, replyToAction } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -203,7 +203,7 @@ function lockedSync<T>(options: SystemTweaksOptions, body: (ctx: Context) => T):
   return withFileLockSync(paths.lockFile, 15, SETTINGS_BUSY, () => body(contextFor(options, paths, "now")));
 }
 
-function verbContext(options: SystemTweaksOptions): VerbContext<SystemTweaksSettings, TweakOptions> {
+function verbContext(options: SystemTweaksOptions): VerbContext<SystemTweaksSettings, TweakOptions, SystemTweaksState> {
   return {
     options,
     body: () => readJsonRequest(options.input, MAX_INPUT_BYTES),
@@ -214,7 +214,8 @@ function verbContext(options: SystemTweaksOptions): VerbContext<SystemTweaksSett
   };
 }
 
-type Handler = (ctx: VerbContext<SystemTweaksSettings, TweakOptions>) => Promise<unknown>;
+type Handler = (ctx: VerbContext<SystemTweaksSettings, TweakOptions, SystemTweaksState>) => Promise<SystemTweaksState>;
+const reply = createVerbEmitter<SystemTweaksVerbResults>();
 
 /** How Lock settings turns a tweak on: its own way, or its switch. */
 export function lockSettingsStep(tweak: (typeof LOCK_SETTINGS.first)[number]): { verb: SystemTweaksVerb; blocked?(options: TweakOptions): string | null; run(ctx: Context): unknown } {
@@ -227,7 +228,7 @@ export function lockSettingsStep(tweak: (typeof LOCK_SETTINGS.first)[number]): {
  * settings lock throughout, so no change slips in between. A switch that does
  * not come on leaves nothing locked: the lock never holds one off.
  */
-async function lockSettings(ctx: VerbContext<SystemTweaksSettings, TweakOptions>): Promise<unknown> {
+async function lockSettings(ctx: VerbContext<SystemTweaksSettings, TweakOptions, SystemTweaksState>): Promise<SystemTweaksState> {
   const options = ctx.options as SystemTweaksOptions;
   const files = options.locks;
   // First, so a lock file root cannot trust stops it before anything changes.
@@ -290,10 +291,10 @@ function parseVerb(argv: string[]): SystemTweaksVerb {
   return verb;
 }
 
-export async function executeSystemTweaksAction(argv: string[], options: SystemTweaksOptions = {}): Promise<unknown> {
+export async function executeSystemTweaksAction(argv: string[], options: SystemTweaksOptions = {}): Promise<SystemTweaksState> {
   if ((options.processUid ?? process.getuid?.()) !== 0) failAction("system tweaks actions must run as root");
   const verb = parseVerb(argv);
-  return SYSTEM_TWEAKS_HANDLERS[verb](verbContext(options));
+  return reply.result(verb, await SYSTEM_TWEAKS_HANDLERS[verb](verbContext(options)));
 }
 
 export async function runSystemTweaksAction(argv: string[], options: SystemTweaksOptions = {}): Promise<number> {

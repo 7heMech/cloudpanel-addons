@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import {
   callerMay, isDelegatedAccess, webVerb, DEFAULT_GATEWAY_TIMEOUT_MS, type ActionResult,
-  type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
+  type AddonVerb, type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
 } from "./gateway-protocol";
 
 export type { ActionResult } from "./gateway-protocol";
@@ -297,16 +297,70 @@ export async function callGatewayAction<A extends GatewayAddon>(
   return callGatewaySocket<never>(request, socketPath, clientTimeoutMs);
 }
 
+export interface AddonActionDefaults<A extends GatewayAddon> {
+  timeouts?: Partial<Record<WebVerb<A>, number>>;
+  defaultTimeout?: number;
+  maxBuffer?: number;
+}
+
+export type UntypedAddonAction<A extends GatewayAddon> = <T = unknown>(
+  verb: WebVerb<A>,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<T>>;
+
+type ValidVerbResults<A extends GatewayAddon, Results> =
+  Partial<Record<AddonVerb<A>, unknown>> & Record<Exclude<keyof Results, AddonVerb<A>>, never>;
+
+export type TypedAddonAction<
+  A extends GatewayAddon,
+  Results extends ValidVerbResults<A, Results>,
+> = <V extends WebVerb<A>>(
+  verb: V,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<V extends keyof Results ? Results[V] : unknown>>;
+
+/**
+ * Creates a bound caller for one addon's root gateway verbs.
+ * Runs inside the unprivileged manager process and sends requests to
+ * `/run/clp-addons/auth.sock`.
+ *
+ * Pass a second type argument mapping each web verb to its reply `data` type
+ * so calls infer `Promise<ActionResult<Results[V]>>` without manual `<T>` annotations.
+ * Unknown keys in `Results` fail type-checking against `ADDON_VERBS[addon]`.
+ *
+ * @example
+ * ```ts
+ * const run = createAddonAction<"smtp", SmtpVerbResults>("smtp", {
+ *   defaultTimeout: 30_000,
+ * });
+ * const reply = await run("list");
+ * ```
+ */
 export function createAddonAction<A extends GatewayAddon>(
   addon: A,
-  defaults: { timeouts?: Partial<Record<WebVerb<A>, number>>; defaultTimeout?: number; maxBuffer?: number } = {},
+  defaults?: AddonActionDefaults<A>,
+): UntypedAddonAction<A>;
+export function createAddonAction<
+  A extends GatewayAddon,
+  Results extends ValidVerbResults<A, Results>,
+>(
+  addon: A,
+  defaults?: AddonActionDefaults<A>,
+): TypedAddonAction<A, Results>;
+export function createAddonAction<A extends GatewayAddon>(
+  addon: A,
+  defaults: AddonActionDefaults<A> = {},
 ) {
-  return <T = unknown>(
+  return (
     verb: WebVerb<A>,
     args: string[] = [],
     input?: string,
     options: GatewayClientOptions = {},
-  ): Promise<ActionResult<T>> =>
+  ): Promise<GatewayReply> =>
     callGatewayAction(addon, verb, args, input, {
       ...options,
       timeout: options.timeout ?? defaults.timeouts?.[verb] ?? defaults.defaultTimeout,
@@ -314,6 +368,16 @@ export function createAddonAction<A extends GatewayAddon>(
     });
 }
 
+/**
+ * Extracts `result.data` from an `ActionResult` or throws an `Error` using
+ * `result.error ?? fallbackError`. Useful inside `createAddonApp().page.render`
+ * where thrown errors become a 500 error page with a fresh CSRF cookie.
+ *
+ * @example
+ * ```ts
+ * const state = unwrapAction(await smtpService.state(), "SMTP state is unavailable");
+ * ```
+ */
 export function unwrapAction<T>(result: ActionResult<T>, fallbackError: string): T {
   if (!result.ok || result.data === undefined) throw new Error(result.error ?? fallbackError);
   return result.data;

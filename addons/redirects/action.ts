@@ -11,7 +11,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { ActionFailure, failAction, readJsonRequest, replyToAction, requireRoot } from "../../lib/action";
+import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction, requireRoot } from "../../lib/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
@@ -40,9 +40,10 @@ import {
   clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
   type CertificateIssue, type StandInAccounts, type StandInPaths, type StandIns,
 } from "./stand-in";
-import { REDIRECTS_VERBS } from "./verbs";
+import { REDIRECTS_VERBS, type RedirectsVerbResults } from "./verbs";
 
 type RedirectsVerb = keyof typeof REDIRECTS_VERBS;
+const reply = createVerbEmitter<RedirectsVerbResults>();
 
 const VERBS = Object.keys(REDIRECTS_VERBS) as RedirectsVerb[];
 const NO_BODY: RedirectsVerb[] = ["list", "check", "find-redirects", "create-site-helper", "reconcile", "sync-sites"];
@@ -885,31 +886,31 @@ async function perform(action: Action, verb: RedirectsVerb, body: Record<string,
     case "check":
       action.cause = "Check now";
       await action.check(false);
-      return action.reply({ notice: "Checked every redirect." });
+      return reply.result("check", action.reply({ notice: "Checked every redirect." }));
     case "reconcile":
       await action.check(true);
-      return { checked: action.files.policy().redirects.length };
+      return reply.result("reconcile", { checked: action.files.policy().redirects.length });
     case "sync-sites":
-      return action.syncSites();
+      return reply.result("sync-sites", await action.syncSites());
     case "set-automatic": {
       if (typeof body.automatic !== "boolean") failAction("Say whether Redirects is Automatic");
       const next = structuredClone(action.files.policy());
       next.automatic = body.automatic;
-      return action.change(next, body.automatic ? "Redirects is Automatic." : "Redirects asks first. Nothing in Cloudflare or on this server was changed.");
+      return reply.result("set-automatic", await action.change(next, body.automatic ? "Redirects is Automatic." : "Redirects asks first. Nothing in Cloudflare or on this server was changed."));
     }
     case "save-redirect":
-      return action.saveRedirect(body);
+      return reply.result("save-redirect", await action.saveRedirect(body));
     case "delete-redirect":
       action.cause = "Redirect deleted";
-      return action.deleteRedirect(hostname(body.source, "the redirect's domain"));
+      return reply.result("delete-redirect", await action.deleteRedirect(hostname(body.source, "the redirect's domain")));
     case "review-redirect":
-      return action.reviewRedirect(hostname(body.source, "the redirect's domain"));
+      return reply.result("review-redirect", await action.reviewRedirect(hostname(body.source, "the redirect's domain")));
     case "confirm":
-      return action.confirm(body.token);
+      return reply.result("confirm", await action.confirm(body.token));
     case "find-redirects":
-      return action.findRedirects();
+      return reply.result("find-redirects", await action.findRedirects());
     case "take-over":
-      return action.takeOver(body);
+      return reply.result("take-over", await action.takeOver(body));
     case "choose-zone": {
       const zone = hostname(body.zone, "the zone");
       const next = structuredClone(action.files.policy());
@@ -917,12 +918,12 @@ async function perform(action: Action, verb: RedirectsVerb, body: Record<string,
       const inZone = next.redirects
         .map((redirect) => redirect.source)
         .filter((source) => source === zone || source.endsWith(`.${zone}`));
-      return action.change(next, `${zone} is managed through the chosen connection.`, inZone);
+      return reply.result("choose-zone", await action.change(next, `${zone} is managed through the chosen connection.`, inZone));
     }
     case "save-connection":
-      return action.saveConnection(body);
+      return reply.result("save-connection", await action.saveConnection(body));
     case "remove-connection":
-      return action.removeConnection(connectionId(body.id));
+      return reply.result("remove-connection", await action.removeConnection(connectionId(body.id)));
     default:
       failAction(`unknown Redirects verb '${verb}'`);
   }
@@ -937,10 +938,12 @@ export async function executeRedirectsAction(argv: string[], options: RedirectsA
   const paths = { ...DEFAULT_REDIRECTS_PATHS, ...options.paths };
   const body = NO_BODY.includes(verb) ? {} : await readJsonRequest(options.input, MAX_BODY);
   const action = new Action(paths, options);
-  if (verb === "list") return action.state();
-  if (verb === "create-site-helper") return action.createSiteHelper();
+  if (verb === "list") return reply.result("list", action.state());
+  if (verb === "create-site-helper") return reply.result("create-site-helper", action.createSiteHelper());
   // A throwaway read: the locked run reads stand-ins afresh, after anything retired while it waited.
-  if (verb === "sync-sites" && (!existsSync(paths.configFile) || !new Action(paths, options).siteCandidates().length)) return { replaced: [], waiting: [], blocked: [] };
+  if (verb === "sync-sites" && (!existsSync(paths.configFile) || !new Action(paths, options).siteCandidates().length)) {
+    return reply.result("sync-sites", { replaced: [], waiting: [], blocked: [] });
+  }
 
   const wait = verb === "reconcile" ? 240 : 30;
   return withRedactedActionLock({
@@ -953,7 +956,7 @@ export async function executeRedirectsAction(argv: string[], options: RedirectsA
       await action.rememberBackoff();
     },
   }, async () => {
-    if (verb === "reconcile" && !existsSync(paths.configFile)) return { checked: 0 };
+    if (verb === "reconcile" && !existsSync(paths.configFile)) return reply.result("reconcile", { checked: 0 });
     action.noticeConnections();
     return perform(action, verb, body);
   });

@@ -14,7 +14,7 @@ export interface TweakContext<S, O> {
   save(patch: Partial<S>): void;
 }
 
-export interface VerbContext<S, O> {
+export interface VerbContext<S, O, R = unknown> {
   options: O;
   body(): Promise<Record<string, unknown>>;
   /**
@@ -28,7 +28,7 @@ export interface VerbContext<S, O> {
   /** Only holds the settings lock, for a change that does not read them. */
   exclusive<T>(body: () => Promise<T>): Promise<T>;
   /** The state, which most verbs answer with; `patch` replaces options for the read. */
-  state(patch?: Partial<O>): Promise<unknown>;
+  state(patch?: Partial<O>): Promise<R>;
 }
 
 /** One step of repair: the line it reports when it changed something, or nothing. */
@@ -83,7 +83,7 @@ export interface Tweak<S extends object, O extends object, St extends object> {
   /** Its settings as enabling the addon under root's lock starts them, beyond its switch: each at its default or on. */
   raise?(settings: S, defaults: S): Partial<S>;
   /** Verbs beyond the switch, such as a choice that is not on or off. */
-  verbs?: { readonly [V in SystemTweaksVerb]?: (ctx: VerbContext<S, O>) => Promise<unknown> };
+  verbs?: { readonly [V in SystemTweaksVerb]?: <R>(ctx: VerbContext<S, O, R>) => Promise<R> };
   repair?: { readonly [name: string]: RepairStep<S, O> };
   withdraw?: WithdrawStep<S, O>;
   restore?: RestoreStep<S, O>;

@@ -76,7 +76,7 @@ type VerbDeclaration =
   | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection; readonly stepUp?: StepUpRule }
   | { readonly web: false; readonly why: string };
 
-/** The `verbs.ts` files import nothing, so neither does the root gateway. */
+/** The `verbs.ts` files have no runtime imports, so neither does the root gateway. */
 export const ADDON_VERBS = {
   dns: DNS_VERBS,
   firewall: FIREWALL_VERBS,
@@ -97,6 +97,7 @@ export const ADDON_VERBS = {
 
 export type GatewayAddon = keyof typeof ADDON_VERBS;
 type Verbs<A extends GatewayAddon> = (typeof ADDON_VERBS)[A];
+export type AddonVerb<A extends GatewayAddon> = keyof Verbs<A> & string;
 export type WebVerb<A extends GatewayAddon> = A extends GatewayAddon
   ? { [V in keyof Verbs<A>]: Verbs<A>[V] extends { web: false } ? never : V }[keyof Verbs<A>] & string
   : never;

@@ -1,11 +1,12 @@
-import { callGatewayAction, type ActionResult } from "../../../lib/gateway-client";
-import type { WebVerb } from "../../../lib/gateway-protocol";
-import type { SmtpState, SmtpTestResult } from "../action";
+import { createAddonAction } from "../../../lib/gateway-client";
+import type { SmtpVerbResults } from "../verbs";
+
+export type SmtpChangeVerb = "save-profile" | "delete-profile" | "assign" | "set-default" | "save-grants";
+
+const run = createAddonAction<"smtp", SmtpVerbResults>("smtp");
 
 export const smtpService = {
-  state: (): Promise<ActionResult<SmtpState>> => callGatewayAction("smtp", "list"),
-  change: (verb: WebVerb<"smtp">, body: unknown): Promise<ActionResult<SmtpState>> =>
-    callGatewayAction("smtp", verb, [], JSON.stringify(body)),
-  test: (body: unknown): Promise<ActionResult<SmtpTestResult>> =>
-    callGatewayAction("smtp", "test", [], JSON.stringify(body)),
+  state: () => run("list"),
+  change: (verb: SmtpChangeVerb, body: unknown) => run(verb, [], JSON.stringify(body)),
+  test: (body: unknown) => run("test", [], JSON.stringify(body)),
 };

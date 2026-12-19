@@ -13,8 +13,33 @@ bun run test                      # one file: bun run test ./tests/<file>
 bun run preview:ui                # every page, sample data, http://127.0.0.1:4100/addons/
 bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; quote ?dark or ?setup where supported
 bun run build
+bun run build:dev                 # fast non-AOT binary in dist/dev/ for VM iteration
 bun run smoke:binary              # trim blockers, binary size, and FFI/Intl probe
 ```
+
+## Testing on a CloudPanel VM
+
+Use `bun run deploy:dev` to build and deploy directly to your own CloudPanel test VM (x64 or arm64).
+It detects the VM architecture via `uname -m`, builds a fast non-AOT binary under `dist/dev/`, and either runs `install --local` on a fresh VM or performs an atomic binary swap with rollback on an existing install.
+
+```bash
+bun run deploy:dev -- --host=root@<vm>                    # uses ~/.ssh/config or ssh-agent
+bun run deploy:dev -- --host=root@<vm> --key=~/.ssh/id_ed25519
+bun run deploy:dev -- --host=root@<vm> --addons=smtp,maintenance   # fresh VM: enable addons
+bun run deploy:dev -- --host=root@<vm> --no-repair        # skip repair when only UI/action code changed
+bun run deploy:dev -- --host=root@<vm> --aot              # full trimmed AOT binary (matching Linux host only)
+bun run deploy:dev -- --local                             # run directly as root in a checkout on the VM
+```
+
+You can also set `DEV_HOST`, `DEV_KEY`, and `DEV_KNOWN_HOSTS` in your environment instead of passing `--host`, `--key`, and `--known-hosts`.
+
+Notes for VM testing:
+
+- **Skip repair only for binary-only edits.** `--no-repair` restarts the gateway and manager without running `clp-addons repair`. Changes to injected Twig templates, Nginx config, or systemd units require a normal `deploy:dev` run or `clp-addons repair`.
+- **Avoid editing CloudPanel Twig files by hand.** `clp-addons-anchor.path` watches CloudPanel templates and holds future patches if a file changes outside `clp-addons`. If you did edit a watched file, restore the package version or run `clp-addons repair --rebaseline`.
+- **Fresh installs lock System Tweaks.** A first install locks `system-tweaks` so the panel cannot switch protections off. Run `clp-addons unlock system-tweaks` on the VM if you need to test toggling protections off from the UI.
+- **Revert to a released version.** Run `clp-addons update --version=vX.Y.Z` on the VM to replace your dev build with a published release. If `resource-limits` is enabled, choose `v2.1.0-rc.1` or newer, or run `clp-addons disable resource-limits` first before downgrading to an older release.
+- **Wipe all addon state.** Disable every enabled addon (`clp-addons disable <addon>`), run `clp-addons self-uninstall --yes`, and remove `/etc/clp-addons` and `/var/lib/clp-addons` only after uninstall succeeds.
 
 ## Layout
 
@@ -34,13 +59,15 @@ The web manager runs as the unprivileged `clp-addons` account and validates Clou
 
 ## An addon
 
-- `addon.ts`: `AddonDefinition` (fields documented in `lib/addon-definition.ts`)
-- `verbs.ts`: verb allowlist and web access rules; imports nothing
-- `action.ts`: root-side handler for those verbs
-- `app/`: manager routes and views, with `views.css` and `views.client.js` beside them
+- `addon.ts`: `defineAddon(...)` declaration (fields and root vs unprivileged contexts documented in `lib/addon-definition.ts`)
+- `verbs.ts`: verb allowlist, web access rules, and `<Name>VerbResults` type map; zero runtime imports
+- `action.ts`: root-side handler for those verbs, using `requireRoot`, `parseActionFlags`, and `createVerbEmitter`
+- `app/`: manager routes (`createAddonApp`) and views (`createAddonChrome`), with `views.css` and `views.client.js` beside them
 - `inject/`, `setup.ts`: optional CloudPanel template snippets and Setup checks
 
-To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts`, `ADDON_VERBS`, and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
+To add an addon, scaffold a starter with `bun run new:addon <name>` (pass `--kind=site` for a delegatable per-site addon) or follow `addons/smtp/` (server-wide) and `addons/maintenance/` (per-site). See the [Addon API reference](docs/addon-api.md) for the full helper reference, hook execution contexts, and wiring checklist.
+
+Register the addon in `addons/catalog.ts`, `ADDON_VERBS` (`lib/gateway-protocol.ts`), and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
 
 If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review the snapshot diff.
 

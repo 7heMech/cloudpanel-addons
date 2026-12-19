@@ -14,7 +14,7 @@ import {
 } from "./visitor-ip";
 import { CLI_BIN } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
 
@@ -100,7 +100,7 @@ async function firewallRules(): Promise<string | null> {
   return lines.join("; ") || null;
 }
 
-export const FIREWALL_ADDON: AddonDefinition = {
+export const FIREWALL_ADDON = defineAddon({
   name: "firewall",
   title: "Firewall",
   description: "Cloudflare-only access, visitor IPs, and zone-wide edge defaults for every site, a Cloudflare Access gate in front of the panel, Hetzner Cloud or netcup firewalls that admit only Cloudflare, and TCP, UDP or both for each rule on CloudPanel's Firewall page.",
@@ -161,4 +161,4 @@ export const FIREWALL_ADDON: AddonDefinition = {
     try { keepNetcupTimeSync(); }
     catch (error) { log.warn(`netcup time sync waits for the next repair: ${errorMessage(error)}`); }
   },
-};
+});

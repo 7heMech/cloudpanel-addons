@@ -1,14 +1,39 @@
 import type { Server } from "bun";
 import type { AddonTarget } from "./addon-target";
+import type { RequestAuth } from "./app-http";
 import type { PanelHold } from "./panel-holds";
+import type { UpdateNotice } from "./update-ui";
 
+/**
+ * Request context passed to declarative route handlers created by `createAddonApp()`.
+ * Every route handler runs in the unprivileged `clp-addons` manager process.
+ */
+export interface AddonRequestContext {
+  req: Request;
+  /** Path relative to `/addons/<name>`, normalized with no trailing slash except `/`. */
+  path: string;
+  method: string;
+  url: URL;
+  /** Authenticated panel user, or `null` when absent. Non-admin routes receive `accessLevel`. */
+  auth: RequestAuth | null;
+  /** Pending CloudPanel Addons release notice for administrator pages, or `null`. */
+  updateNotice: UpdateNotice | null;
+  /** Bun server instance behind the manager Unix socket, or `null` in unit tests. */
+  server: Server<unknown> | null;
+}
+
+/**
+ * Unprivileged HTTP request handler for an addon mounted at `/addons/<name>`.
+ * Runs as the `clp-addons` service user inside `clp-addons serve`, never as root.
+ * Perform privileged host work through `createAddonAction()` or `callGatewayAction()`.
+ */
 export type AddonHandler = (
   req: Request,
   path: string,
-  updateNotice?: { current: string; latest: string; urgent?: boolean } | null,
+  updateNotice?: UpdateNotice | null,
   server?: Server<unknown> | null,
   /** The session behind the request, for routes a non-admin reaches. */
-  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
+  auth?: RequestAuth | null,
 ) => Promise<Response>;
 
 export interface AddonHook {
@@ -126,78 +151,179 @@ export interface ActionNeededCheck {
   check: (options?: Record<string, unknown>) => (ActionNeeded | string)[] | Promise<(ActionNeeded | string)[]>;
 }
 
-/** Paths are derived from `name`, not declared. */
+/**
+ * Static declaration for one addon compiled into `clp-addons`.
+ * Config (`/etc/clp-addons/<name>.conf`) and state (`/var/lib/clp-addons/<name>`)
+ * paths come from `name` rather than fields on this object.
+ *
+ * Execution context boundary:
+ * - Unprivileged (`clp-addons` user inside `clp-addons serve`): `handler`, `preGate.handle`.
+ * - Root (CLI, systemd units, and the root gateway): `action`, `activate`, `deactivate`,
+ *   `withdraw`, `withdrawn`, `repair`, `newSites`, `certificates`, `firewall`, `anchors`,
+ *   `panelBlock`, `setup`, `actionNeeded`, `conffiles`, `phpGuardOff`, and `commands` with `root: true`.
+ */
 export interface AddonDefinition {
+  /** Kebab-case addon slug used in `/addons/<name>`, `/etc/clp-addons/<name>.conf`, and `/var/lib/clp-addons/<name>`. */
   name: string;
+  /** Human-readable addon name shown on the Addons page and in CLI output. */
   title: string;
+  /** One-sentence summary shown on the Addons page. */
   description: string;
-  /** Its operator guide: a path in this repository or a URL. */
+  /** Operator guide path in this repository (such as `"docs/smtp-relay.md"`) or an external URL. */
   docs?: string;
-  /** systemd units this addon cannot work without, such as `docker`. */
+  /** systemd units this addon cannot work without, such as `["postfix"]` or `["docker"]`. Checked as root before enable. */
   requiresUnits?: string[];
-  /** The stable release it first ships in, such as `2.0.0`, never an rc; the Addons page marks it New from that release's first rc. */
+  /** Stable release the addon first ships in (such as `"2.2.0"`, never an rc). Marks the addon New from that release's first rc. */
   added?: string;
-  /** Marked Recommended on the Addons page while it is off. */
+  /** Marks the addon Recommended on the Addons page while it is off. */
   recommended?: true;
-  /** Changes an operator must know about, such as moved settings or new effects on sites, each shown as Changed on the same terms as `added`; not for layout or speed. */
+  /** Operator-facing release notices tagged with the stable release they ship in (never an rc). Omit layout or speed tweaks. */
   changed?: { in: string; note: string }[];
+  /** CloudPanel Twig template snippets reconciled as root by install, update, repair, and toggles. Pass `[]` when the addon injects no templates. */
   targets: AddonTarget[];
+  /**
+   * Unprivileged HTTP handler mounted at `/addons/<name>` inside `clp-addons serve`.
+   * Runs as the `clp-addons` service user behind the administrator gate unless the
+   * route is allowed by `delegatable` or `selfScopedRoutes`. Build standard handlers
+   * with `createAddonApp()`.
+   */
   handler?: AddonHandler;
-  /** The privileged verbs this addon runs as root. */
+  /**
+   * Root entrypoint for `clp-addons action <name> <verb> [args...]`.
+   * Runs as root via the CLI or the root gateway (`/run/clp-addons/auth.sock`).
+   * Must call `requireRoot()`, validate every argument, enforce site ownership for
+   * delegated callers, and dispatch exactly the verbs declared in `verbs.ts`.
+   */
   action?: (argv: string[], options?: Record<string, unknown>) => Promise<number> | number;
-  /** Whether the operator switched the platform's PHP upload-progress guard off in this addon. */
+  /**
+   * Root check reporting whether the operator turned off the platform PHP
+   * upload-progress guard in this addon. Runs as root during repair and toggles.
+   */
   phpGuardOff?: () => boolean;
-  /** The mode of its state directory, 0750 unless something outside the addon must reach into it. */
+  /** Permissions for `/var/lib/clp-addons/<name>`, defaulting to `0o750`. Override only when another account such as Nginx must traverse it. */
   stateDirMode?: number;
-  /** Withdraw changes outside addon state before disabling. */
+  /**
+   * Root hook run before disabling removes `/etc/clp-addons/<name>.conf`.
+   * Withdraws changes outside `/var/lib/clp-addons/<name>` while the addon's
+   * config still exists. Keep addon state intact so re-enabling can restore it.
+   */
   deactivate?: () => void;
-  /** Stop what is still running once the config is gone and nothing new can start. */
+  /**
+   * Root hook run after disabling removes `/etc/clp-addons/<name>.conf`.
+   * Stops remaining background processes or transient units once no new work
+   * for the addon can start.
+   */
   withdrawn?: () => void;
-  /** Reapply the kept state outside addon state once enabled; `wasEnabled` when it already was, as on a re-run of the installer. */
+  /**
+   * Root hook run after enabling writes `/etc/clp-addons/<name>.conf`.
+   * Reapplies kept state outside the state directory. `wasEnabled` is `true`
+   * when the addon was already enabled (such as on an installer re-run).
+   */
   activate?: (wasEnabled: boolean) => void;
   /**
-   * Whether this addon participates in delegated, site-scoped non-admin access
-   * controlled by root-owned `manager/access.json` (`Off`, `Read`, `Site Write`).
+   * Opts this addon into delegated, site-scoped non-admin access controlled by
+   * root-owned `/var/lib/clp-addons/manager/access.json` (`off`, `read`, `write`).
+   * Enforced in both the unprivileged manager (`manager/server.ts`) and root
+   * actions (`authorizeDelegatedAction()`). Never enable on server-wide addons.
    */
   delegatable?: true;
   /**
-   * Routes under the mount, as `METHOD /path`, that any signed-in panel user
-   * reaches. Each scopes itself: its handler decides whom it answers for and
-   * calls only verbs declared `panel-user`, `site-manager` or `own-account`,
-   * which the manager holds it to.
+   * Unprivileged routes under `/addons/<name>`, written as `"METHOD /path"`,
+   * that any signed-in CloudPanel user can reach. Each handler must scope its
+   * own response and call only verbs declared `panel-user`, `site-manager`, or
+   * `own-account` in `verbs.ts`.
    */
   selfScopedRoutes?: string[];
   /**
-   * Requests under `prefix` (of the path past `/addons`) answered before the
-   * session gate, on a credential root checks. `handle` returns null to leave
-   * the request to the gate, and may call only `pre-gate` verbs.
+   * Unprivileged route prefix (relative to `/addons`) evaluated before the
+   * CloudPanel session gate on a credential that root verifies (such as a
+   * webhook token or WebAuthn signature). `handle` returns `null` to pass the
+   * request to the session gate, and may call only `pre-gate` verbs.
    */
   preGate?: { prefix: string; handle: (req: Request, path: string) => Promise<Response | null> };
-  /** Upkeep run by `repair` and its fifteen-minute timer. */
+  /**
+   * Root upkeep hook run inside `clp-addons repair` and its 15-minute systemd timer.
+   * Runs under repair's operation lock, so keep it short. Queue long network or
+   * per-site passes with `queueAddonPass()` instead of blocking repair.
+   */
   repair?: AddonHook;
-  /** Work for sites CloudPanel has just created, run seconds after it writes their vhost. */
+  /**
+   * Root hook triggered by `clp-addons-new-sites.path` seconds after CloudPanel
+   * writes a new site's vhost. Implement `resumePending` when work waits for a
+   * later CloudPanel installation step.
+   */
   newSites?: AddonNewSites;
-  /** Work for sites whose certificate CloudPanel has just written. */
+  /**
+   * Root hook triggered by `clp-addons-certificates.path` when CloudPanel writes
+   * or renews a site or panel certificate.
+   */
   certificates?: AddonHook;
-  /** Work after ufw's rule files change, which CloudPanel's Firewall page rebuilds. */
+  /**
+   * Root hook triggered by `clp-addons-firewall.path` after CloudPanel's Firewall
+   * page rebuilds `/etc/ufw/user.rules` or `user6.rules`.
+   */
   firewall?: AddonHook;
-  /** Work `repair --anchors-only` runs when CloudPanel rewrites a file the anchor watcher sees, each step reported on its own. */
+  /**
+   * Root hooks run by `clp-addons repair --anchors-only` whenever
+   * `clp-addons-anchor.path` detects that CloudPanel rewrote a watched file.
+   * Each entry reports its own status line.
+   */
   anchors?: AddonHook[];
+  /**
+   * Root reconciler for a marked block kept inside a CloudPanel-owned file
+   * (outside Twig templates). Installed while enabled and removed while disabled
+   * by install, update, repair, toggles, and self-uninstall.
+   */
   panelBlock?: PanelBlock;
-  /** What the Setup checklist suggests for this addon; listed with Enable while it is off. */
+  /**
+   * Root-evaluated Setup checklist items shown on `/addons/setup`.
+   * Checks run as root when an administrator opens addon pages, so every `check`
+   * must read local state only and never make network calls.
+   */
   setup?: SetupStep[];
-  /** What Setup raises as Action needed while this addon is on. */
+  /**
+   * Root-evaluated urgent findings shown as Action needed in Setup.
+   * Never skippable, shown even when Setup is hidden, and cleared once fixed.
+   * Must read local state only.
+   */
   actionNeeded?: ActionNeededCheck[];
-  /** The conffile edits `apt-hook pre` hands back to dpkg before an unattended upgrade. */
+  /**
+   * Root dpkg conffile edits that `clp-addons apt-hook pre` temporarily reverts
+   * to the package version before an unattended upgrade runs.
+   */
   conffiles?: ConffileEdit[];
-  /** Top-level commands, by name, such as `maintenance` or ones systemd runs. */
+  /**
+   * Top-level CLI subcommands owned by this addon (`clp-addons <command>`).
+   * Set `root: true` to reject non-root callers before `run` executes, and set
+   * `usage` only for operator-facing commands listed in `clp-addons help`.
+   */
   commands?: Record<string, AddonCommand>;
   /**
-   * Disabling, when it must hold the addon's own locks: takes out what the addon
-   * put into sites and calls `removeConfig` while it still holds them, so nothing
-   * waiting on them starts again in a site the addon has just left.
+   * Root disable hook for addons that must hold their own locks while removing
+   * site changes and deleting `/etc/clp-addons/<name>.conf`. Call `removeConfig()`
+   * while holding those locks so queued work cannot start again after withdrawal.
    */
   withdraw?: (removeConfig: () => void) => void;
+}
+
+/**
+ * Declares an addon definition with full excess-property checking.
+ * Has zero runtime overhead and returns `definition` unchanged.
+ *
+ * @example
+ * ```ts
+ * export const MY_ADDON = defineAddon({
+ *   name: "my-addon",
+ *   title: "My Addon",
+ *   description: "Manage a focused server setting from CloudPanel.",
+ *   targets: [],
+ *   handler: handle,
+ *   action: runMyAddonAction,
+ * });
+ * ```
+ */
+export function defineAddon(definition: AddonDefinition): AddonDefinition {
+  return definition;
 }
 
 export interface AddonSpec extends AddonDefinition {

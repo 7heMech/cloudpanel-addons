@@ -1,4 +1,4 @@
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { activateSmtp, deactivateSmtp, executeSmtpAction, runSmtpAction, type SmtpActionOptions } from "./action";
 import { handle } from "./app/index";
 import { runSmtpSubmit } from "./submit";
@@ -6,7 +6,7 @@ import { SMTP_SETUP } from "./setup";
 
 const count = (value: number, word: string) => `${value} ${word}${value === 1 ? "" : "s"}`;
 
-export const SMTP_ADDON: AddonDefinition = {
+export const SMTP_ADDON = defineAddon({
   name: "smtp",
   title: "SMTP Relay",
   description: "Send each site's mail through a relay profile, with Postfix keeping every site to its own domains.",
@@ -38,4 +38,4 @@ export const SMTP_ADDON: AddonDefinition = {
       return done.length ? done.join(", ") : null;
     },
   },
-};
+});

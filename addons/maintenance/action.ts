@@ -4,7 +4,7 @@ import {
   PANEL_IDENTITY_PATH,
 } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { MAINTENANCE_VERBS } from "./verbs";
+import { MAINTENANCE_VERBS, type MaintenanceVerbResults } from "./verbs";
 import { Database } from "bun:sqlite";
 import { withPanelDb, withoutStandIns, deletedSites } from "../../lib/panel-db";
 import { isIP } from "node:net";
@@ -13,7 +13,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
-  ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, replyToAction, requireRoot,
+  ActionFailure, createVerbEmitter, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags,
+  replyToAction, requireRoot,
 } from "../../lib/action";
 import { normalizeIdentityHostname, validateDomain } from "../../lib/panel-identity";
 import { authorizeDelegatedAction } from "../../lib/delegated-access";
@@ -57,6 +58,22 @@ export interface GlobalMaintenanceStatus {
   bypasses: string[];
 }
 
+export interface MaintenanceFleetResult {
+  global: GlobalMaintenanceStatus;
+  sites: MaintenanceSiteStatus[];
+  defaultPage: MaintenancePageView;
+}
+
+export interface MaintenanceTemplateResult extends MaintenancePageView {
+  domain: string;
+}
+
+export interface MaintenanceBulkToggleResult {
+  enabled: boolean;
+  updated: string[];
+  failed: { domain: string; error: string }[];
+}
+
 export interface MaintenanceActionPaths {
   dataDir: string;
   lockDir: string;
@@ -95,6 +112,7 @@ export const DEFAULT_MAINTENANCE_ACTION_PATHS: MaintenanceActionPaths = {
 };
 
 type MaintenanceVerb = keyof typeof MAINTENANCE_VERBS;
+const reply = createVerbEmitter<MaintenanceVerbResults>();
 
 interface ParsedAction {
   verb: MaintenanceVerb;
@@ -576,22 +594,22 @@ export async function executeMaintenanceAction(
   const paths = pathsFor(options);
   const { verb, domain, asUser, accessLevel, previewUser } = parseAction(argv, paths, options);
 
-  if (verb === "sites") return allStatuses(paths);
+  if (verb === "sites") return reply.result("sites", allStatuses(paths));
   if (verb === "enable-many" || verb === "disable-many") {
-    return toggleMany(paths, verb === "enable-many", await readInput(options), options);
+    return reply.result(verb, await toggleMany(paths, verb === "enable-many", await readInput(options), options));
   }
 
   if (verb === "global-status") {
     const dir = siteDir(paths, "_global");
-    return { global: safeRegularFile(join(dir, "on"), 0), bypasses: bypasses(dir) };
+    return reply.result("global-status", { global: safeRegularFile(join(dir, "on"), 0), bypasses: bypasses(dir) });
   }
 
   if (verb === "global-set-bypass") {
     const updated = await replaceBypasses(paths, "_global", options);
-    return { global: safeRegularFile(join(paths.dataDir, "_global", "on"), 0), bypasses: updated };
+    return reply.result("global-set-bypass", { global: safeRegularFile(join(paths.dataDir, "_global", "on"), 0), bypasses: updated });
   }
 
-  if (verb === "get-default-template") return defaultPage(paths);
+  if (verb === "get-default-template") return reply.result("get-default-template", defaultPage(paths));
 
   if (verb === "set-default-template") {
     const input = await readInput(options);
@@ -600,7 +618,7 @@ export async function executeMaintenanceAction(
     writeFileAtomic(editedDefaultPath(paths), html, { mode: 0o600 });
     ensureDataDir(paths);
     await purgeDefaultServers(paths, options);
-    return { custom: true, html, removed: html.trim() !== input.trim() };
+    return reply.result("set-default-template", { custom: true, html, removed: html.trim() !== input.trim() });
   }
 
   if (verb === "reset-default-template") {
@@ -610,7 +628,7 @@ export async function executeMaintenanceAction(
     rmSync(edited, { force: true });
     ensureDataDir(paths);
     await purgeDefaultServers(paths, options);
-    return defaultPage(paths);
+    return reply.result("reset-default-template", defaultPage(paths));
   }
 
   if (verb === "global-enable" || verb === "global-disable") {
@@ -644,7 +662,7 @@ export async function executeMaintenanceAction(
       // panelDb may not exist in some unit tests or mock environments
     }
 
-    return { ok: true, global: enabled };
+    return reply.result(verb, { ok: true, global: enabled });
   }
 
   authorizeDelegatedAction({
@@ -661,7 +679,7 @@ export async function executeMaintenanceAction(
 
   assertPanelSite(paths, domain);
 
-  if (verb === "status") return maintenanceStatus(paths, domain);
+  if (verb === "status") return reply.result("status", maintenanceStatus(paths, domain));
 
   if (verb === "enable" || verb === "disable") {
     const dir = siteDir(paths, domain, verb === "enable");
@@ -669,33 +687,33 @@ export async function executeMaintenanceAction(
     if (verb === "enable") writeFileAtomic(flag, "", { mode: 0o600, createParent: true });
     else rmSync(flag, { force: true });
     await purgeVarnish(domain, options.varnishPort, options.fetchFn);
-    return maintenanceStatus(paths, domain);
+    return reply.result(verb, maintenanceStatus(paths, domain));
   }
 
   if (verb === "get-template") {
     ensureDataDir(paths);
     const custom = join(siteDir(paths, domain), "maintenance.html");
-    return safeRegularFile(custom)
+    return reply.result("get-template", safeRegularFile(custom)
       ? { domain, custom: true, html: readFileSync(custom, "utf8") }
-      : { domain, custom: false, html: defaultPage(paths).html };
+      : { domain, custom: false, html: defaultPage(paths).html });
   }
 
   if (verb === "set-template") {
     const input = await readInput(options);
     const html = sanitizeTemplate(input);
     writeFileAtomic(join(siteDir(paths, domain, true), "maintenance.html"), html, { mode: 0o644, createParent: true });
-    return { domain, custom: true, html, removed: html.trim() !== input.trim() };
+    return reply.result("set-template", { domain, custom: true, html, removed: html.trim() !== input.trim() });
   }
 
   if (verb === "reset-template") {
     rmSync(join(siteDir(paths, domain), "maintenance.html"), { force: true });
     ensureDataDir(paths);
-    return { domain, custom: false, html: defaultPage(paths).html };
+    return reply.result("reset-template", { domain, custom: false, html: defaultPage(paths).html });
   }
 
   if (verb === "set-bypass") {
     await replaceBypasses(paths, domain, options);
-    return maintenanceStatus(paths, domain);
+    return reply.result("set-bypass", maintenanceStatus(paths, domain));
   }
   failAction(`unknown maintenance verb '${verb}'`);
 }

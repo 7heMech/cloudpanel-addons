@@ -5,11 +5,11 @@ import {
 } from "./action";
 import { DEFAULT_REAL_IP_PATHS, REAL_IP_MARKER, releaseRealIp } from "./real-ip";
 import { runSyncVarnishCommand } from "./varnish-backend";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { SYSTEM_TWEAKS_SETUP } from "./setup";
 import { defaultServerCheck } from "./default-server";
 
-export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
+export const SYSTEM_TWEAKS_ADDON = defineAddon({
   name: "system-tweaks",
   title: "System Tweaks",
   description: "Server security, automatic updates, panel PHP, remote backup compression, SSH login message.",
@@ -74,4 +74,4 @@ export const SYSTEM_TWEAKS_ADDON: AddonDefinition = {
   phpGuardOff: () => systemTweaksPhpGuardOff(),
   deactivate: () => withdrawSystemTweaks(),
   activate: (wasEnabled) => restoreSystemTweaks({}, wasEnabled),
-};
+});

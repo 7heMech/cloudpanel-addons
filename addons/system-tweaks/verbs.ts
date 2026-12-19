@@ -3,6 +3,9 @@
 // only switch them on, and move the panel's PHP only to a newer version.
 // `lock-settings` switches every `"on"` protection on and then locks.
 // `stepUp` marks what needs a fresh second factor: what the lock would refuse, and automatic updates switched off.
+// Keep runtime imports out of this file; type-only imports are erased at build time.
+import type { SystemTweaksState } from "./registry";
+
 export const SYSTEM_TWEAKS_VERBS = {
   state: { web: "admin" },
   // Off for automatic updates or one of its origins; the schedule and reboot timing stay free.
@@ -26,3 +29,5 @@ export const SYSTEM_TWEAKS_VERBS = {
   "set-database-loopback": { web: "admin", lock: "on", stepUp: "off" },
   "lock-settings": { web: "admin" },
 } as const;
+
+export type SystemTweaksVerbResults = Record<keyof typeof SYSTEM_TWEAKS_VERBS, SystemTweaksState>;
