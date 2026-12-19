@@ -36,6 +36,20 @@ export function hasSite(db: Database, domain: string): boolean {
   return db.query("SELECT 1 FROM site WHERE domain_name = ? LIMIT 1;").get(domain) != null;
 }
 
+/** Returns every site domain recorded in CloudPanel's database, with `readable: false` if the DB cannot be opened. */
+export function readPanelSiteDomains(panelDb: string): { readable: boolean; domains: Set<string> } {
+  if (!readable(panelDb)) return { readable: false, domains: new Set() };
+  try {
+    const rows = withPanelDb(panelDb, (db) => db.query("SELECT domain_name FROM site;").all() as Array<{ domain_name?: unknown }>);
+    return {
+      readable: true,
+      domains: new Set(rows.map((row) => (typeof row.domain_name === "string" ? row.domain_name : ""))),
+    };
+  } catch {
+    return { readable: true, domains: new Set() };
+  }
+}
+
 export function tableColumns(db: Database, table: string): Set<string> {
   return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table});`).all().map((row) => row.name));
 }

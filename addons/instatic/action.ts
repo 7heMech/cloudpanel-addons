@@ -1,6 +1,6 @@
 import { errorMessage } from "../../lib/errors";
 import { CLI_BIN, LOCK_DIR, PANEL_DB, SYSTEMD_DIR, addonStateDir, PANEL_IDENTITY_PATH } from "../../lib/paths";
-import { hasSite, withPanelDb } from "../../lib/panel-db";
+import { hasSite, readPanelSiteDomains, withPanelDb } from "../../lib/panel-db";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
@@ -13,22 +13,25 @@ import { basename, dirname, join } from "node:path";
 import {
   at, copyFileAt, copyFileNoFollow, copyTreeNoFollow, mkdirNoFollow, openFileNoFollow, readFileNoFollow, removeNoFollow, withDirNoFollow,
 } from "../../lib/no-follow";
-import { ActionCommandFailure, ActionFailure, emitActionOk, failAction, reportActionFailure } from "../../lib/action";
+import {
+  ActionCommandFailure, ActionFailure, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags,
+  reportActionFailure, requireRoot,
+} from "../../lib/action";
 import { commandFailure, runCommand } from "../../lib/command";
 import { validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, siteUserTaken } from "../../lib/site-user";
-import { readable } from "../../lib/files";
+import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { validateFlag, validatePort, validateTag } from "../../lib/validate";
 import { withFileLock } from "../../lib/file-lock";
 import {
   diagnostic, emitJob, forwardCommandOutput, jobCommonFields, jobGet, jobSet, jobTimestamp,
-  JOB_ID_RE, jobViews, markJobDone, markJobRunning, pruneJobs, queueJob, recordJobFailure, requireJobDir,
-  runStdoutAsDiagnostic, setJobStep, startJobTranscript, watchJob, type JobTranscript, type PruneJobsResult,
+  jobViews, markJobDone, markJobRunning, pruneJobs, queueJob, recordJobFailure, requireJobDir,
+  runStdoutAsDiagnostic, setJobStep, startJobTranscript, validateJobId as validJobId, watchJob,
+  type JobTranscript, type PruneJobsResult,
 } from "../../lib/job-store";
 import { INSTATIC_VERBS } from "./verbs";
 import { tagArchRefusal } from "./app/tags";
-import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "../../lib/panel-users";
-import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
+import { authorizeDelegatedAction } from "../../lib/delegated-access";
 import { ensureMailBridge, ensureMailNetwork, MAIL_HOST, MAIL_NETWORK, seedRelayConnector } from "./mail-bridge";
 
 const REGISTRY_IMAGE = "ghcr.io/corebunch/instatic";
@@ -125,12 +128,8 @@ function pathsFor(options?: InstaticActionOptions): InstaticActionPaths {
   return { ...DEFAULT_INSTATIC_ACTION_PATHS, ...options?.paths };
 }
 
-function requireRoot(options?: InstaticActionOptions): void {
-  if ((options?.rootUid ?? process.getuid?.()) !== 0) failAction("instatic actions must run as root");
-}
-
 function validateJobId(id: string): string {
-  if (!JOB_ID_RE.test(id)) failAction(`'${id}' is not a valid job id`);
+  if (!validJobId(id)) failAction(`'${id}' is not a valid job id`);
   return id;
 }
 
@@ -174,52 +173,23 @@ function validateRunnableTag(tag: string): void {
 
 function parseAction(argv: string[], paths: InstaticActionPaths, options?: InstaticActionOptions): ParsedInstaticAction {
   const checkDomain = (value: string) => (options?.domainValidator ? options.domainValidator(value) : validateDomain(value, paths.panelIdentityFile));
-  argv = argv.flatMap((arg) => /^--(?:domain|port|tag|confirm|tls|job|as-user|access-level)=/.test(arg)
-    ? [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)] : [arg]);
   if (argv.length === 0) {
     failAction("usage: clp-addons action instatic {list|create|update|recreate|start|stop|restart|delete|snapshot|backup|status|logs|job|watch-job|jobs|prune|run} [options]");
   }
-
   const verb = argv[0] as string;
-  let domain = "";
-  let port = "";
-  let tag = "";
-  let confirm = "";
-  let tls = "no";
-  let job = "";
-  let isAsync = false;
-  let fromBackup = false;
-  let asUser = "";
-  let accessLevel: "" | "read" | "write" = "";
-
-  for (let i = 1; i < argv.length; i++) {
-    const flag = argv[i];
-    if (flag === "--from-backup") {
-      fromBackup = true;
-    } else if (flag === "--async") {
-      isAsync = true;
-    } else if (
-      flag === "--domain" || flag === "--port" || flag === "--tag" || flag === "--confirm"
-      || flag === "--tls" || flag === "--job" || flag === "--as-user" || flag === "--access-level"
-    ) {
-      if (i + 1 >= argv.length) failAction(`${flag} needs a value`);
-      const value = argv[++i]!;
-      if (flag === "--domain") domain = value;
-      else if (flag === "--port") port = value;
-      else if (flag === "--tag") tag = value;
-      else if (flag === "--confirm") confirm = value;
-      else if (flag === "--job") job = value;
-      else if (flag === "--as-user") asUser = value;
-      else if (flag === "--access-level") {
-        if (value !== "read" && value !== "write") failAction("invalid access level");
-        accessLevel = value;
-      } else tls = value;
-    } else {
-      failAction(`unknown argument: '${flag}'`);
-    }
-  }
-  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
+  const { values, booleans } = parseActionFlags(argv.slice(1), {
+    values: ["--domain", "--port", "--tag", "--confirm", "--tls", "--job", "--as-user", "--access-level"],
+    booleans: ["--from-backup", "--async"],
+  });
+  const domain = values["--domain"] ?? "";
+  const port = values["--port"] ?? "";
+  const tag = values["--tag"] ?? "";
+  const confirm = values["--confirm"] ?? "";
+  const tls = values["--tls"] ?? "no";
+  const job = values["--job"] ?? "";
+  const isAsync = Boolean(booleans["--async"]);
+  const fromBackup = Boolean(booleans["--from-backup"]);
+  const { asUser, accessLevel } = parseDelegatedFlags(values);
 
   let normalizedDomain = domain;
   if (fromBackup && verb !== "recreate") failAction("--from-backup is only valid with recreate");
@@ -254,8 +224,6 @@ function parseAction(argv: string[], paths: InstaticActionPaths, options?: Insta
     case "snapshot":
     case "status":
     case "logs":
-      normalizedDomain = checkDomain(domain);
-      break;
     case "delete":
       normalizedDomain = checkDomain(domain);
       break;
@@ -283,7 +251,6 @@ function parseAction(argv: string[], paths: InstaticActionPaths, options?: Insta
       if (port || tag) failAction("delete takes only --domain and --confirm");
       break;
     case "create":
-      // --confirm is accepted and ignored.
       break;
     default:
       if (port || tag || confirm || job) failAction(`${verb} takes only --domain`);
@@ -373,38 +340,12 @@ function writeMetaFile(file: string, content: string): void {
   writeFileAtomic(file, content, { mode: 0o600 });
 }
 
-function isRegularFile(path: string): boolean {
-  try {
-    const stat = lstatSync(path);
-    return stat.isFile() && !stat.isSymbolicLink();
-  } catch {
-    return false;
-  }
-}
-
 function isDirectory(path: string): boolean {
-  try {
-    const stat = lstatSync(path);
-    return stat.isDirectory() && !stat.isSymbolicLink();
-  } catch {
-    return false;
-  }
+  return isDir(path, true);
 }
 
 function readMeta(key: string, file: string): string {
-  let content: string;
-  try {
-    content = readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`.*"${escapedKey}"\\s*:\\s*"?([^",}]*)"?[^\\n]*$`);
-  for (const line of content.split("\n")) {
-    const match = line.match(pattern);
-    if (match) return match[1] ?? "";
-  }
-  return "";
+  return readFlatJsonField(file, key);
 }
 
 function queryPanel<T>(paths: InstaticActionPaths, query: (db: Database) => T): T {
@@ -420,16 +361,7 @@ function panelSiteExists(domain: string, paths: InstaticActionPaths): PanelSiteQ
 }
 
 function panelSiteDomains(paths: InstaticActionPaths): { readable: boolean; domains: Set<string> } {
-  if (!readable(paths.panelDb)) return { readable: false, domains: new Set() };
-  try {
-    const rows = queryPanel(paths, (db) => db.query("SELECT domain_name FROM site;").all() as Array<{ domain_name?: unknown }>);
-    return {
-      readable: true,
-      domains: new Set(rows.map((row) => typeof row.domain_name === "string" ? row.domain_name : "")),
-    };
-  } catch {
-    return { readable: true, domains: new Set() };
-  }
+  return readPanelSiteDomains(paths.panelDb);
 }
 
 function siteIsOurProxy(domain: string, port: string | number, paths: InstaticActionPaths): SiteProxyCheck {
@@ -524,11 +456,6 @@ export function portHolder(port: number, self: string, paths: InstaticActionPath
   const listening = runCommand("ss", ["-ltnH", `sport = :${port}`]);
   if (listening.stdout.trim()) return `something already listening on 127.0.0.1:${port}`;
   return null;
-}
-
-function generatedPassword(): string {
-  const raw = randomBytes(24).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 16);
-  return `Aa1${raw}!`;
 }
 
 function writeEnvFile(file: string, key: string, port: number, domain: string): void {
@@ -947,21 +874,21 @@ function cleanupCreate(name: string, dir: string, domain: string, siteCreated: b
   rmSync(dir, { recursive: true, force: true });
 }
 
-async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPaths): Promise<void> {
-  const { domain, tag, tls } = action;
-  const port = validatePort(action.port);
+function assertCanCreate(domain: string, port: number, paths: InstaticActionPaths, portHint: string): { name: string; dir: string } {
   const name = containerName(domain);
   const dir = instanceDir(domain, paths);
   if (containerExists(name)) failAction(`container '${name}' already exists`);
   if (existsSync(join(dir, "meta.json"))) failAction(`instance '${domain}' already exists`);
   rejectOrphanedLegacyStorage(dir);
-
   const holder = portHolder(port, domain, paths);
-  if (holder) failAction(`port ${port} is already taken by ${holder}; retry, or pick a hostname whose instance can have a port of its own`);
+  if (holder) failAction(`port ${port} is already taken by ${holder}${portHint}`);
+  return { name, dir };
+}
 
-  let siteCreated = false;
-  let cleanupActive = true;
-  let storage: InstanceStorage | undefined;
+async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPaths): Promise<void> {
+  const { domain, tag, tls } = action;
+  const port = validatePort(action.port);
+  const { dir } = assertCanCreate(domain, port, paths, "; retry, or pick a hostname whose instance can have a port of its own");
 
   if (action.isAsync) {
     const id = queueJob({
@@ -975,7 +902,7 @@ async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPath
       name: "creation",
       forwardOutput: true,
     });
-    emitActionOk({ job: id, domain, port, tag, siteCreatedByAddon: siteCreated, status: "queued" });
+    emitActionOk({ job: id, domain, port, tag, siteCreatedByAddon: false, status: "queued" });
     return;
   }
 
@@ -985,31 +912,53 @@ async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPath
     const logPath = join(dir, "create.log");
     writeFileSync(logPath, "", { mode: 0o640 });
     transcript = startJobTranscript(logPath, { ownerOnly: false });
+    await provisionInstance(domain, port, tag, tls, paths, {
+      adoptHint: ". Delete it, or use a hostname of its own for this instance",
+      healthStep: "health checking",
+    });
+  } finally {
+    transcript?.stop();
+  }
+}
 
+async function provisionInstance(
+  domain: string,
+  port: number,
+  tag: string,
+  tls: string,
+  paths: InstaticActionPaths,
+  options: { jobDir?: string; adoptHint?: string; healthStep: string },
+): Promise<void> {
+  const name = containerName(domain);
+  const dir = instanceDir(domain, paths);
+  const step = (text: string) => (options.jobDir ? setStep(options.jobDir, text) : diagnostic(`[instatic] ${text}\n`));
+  let siteCreated = false;
+  let cleanupActive = true;
+  let storage: InstanceStorage | undefined;
+  try {
     const existing = panelSiteExists(domain, paths);
     if (existing.ok && existing.exists) {
       const proxy = siteIsOurProxy(domain, port, paths);
       if (!proxy.ok) {
-        failAction(`a CloudPanel site for ${domain} already exists and cannot be adopted: ${proxy.reason}. Delete it, or use a hostname of its own for this instance`);
+        failAction(`a CloudPanel site for ${domain} already exists and cannot be adopted: ${proxy.reason}${options.adoptHint ?? ""}`);
       }
       diagnostic(`[instatic] CloudPanel site ${domain} already exists as the right reverse proxy; adopting it\n`);
     } else {
-      diagnostic(`[instatic] creating CloudPanel reverse-proxy site for ${domain}\n`);
+      step(`creating CloudPanel reverse-proxy site for ${domain}`);
       const siteUser = availableSiteUser(domain, (user) => siteUserTaken(user, paths.panelDb));
-      const password = generatedPassword();
       const result = runCommand(paths.clpctl, [
         "site:add:reverse-proxy",
         `--domainName=${domain}`,
         `--reverseProxyUrl=http://127.0.0.1:${port}`,
         `--siteUser=${siteUser}`,
-        `--siteUserPassword=${password}`,
+        `--siteUserPassword=${randomSitePassword()}`,
       ]);
       forwardCommandOutput(result);
       if (!result.ok) failAction(`clpctl site:add:reverse-proxy failed for ${domain}`);
       siteCreated = true;
     }
 
-    diagnostic("[instatic] preparing instance storage\n");
+    step("preparing instance storage");
     const destination = homeStorage(domain, paths);
     requireEmptyStorage(destination);
     storage = destination;
@@ -1017,12 +966,12 @@ async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPath
     chmodSync(dir, 0o750);
     chmodSync(join(dir, "snapshots"), 0o700);
 
-    diagnostic(`[instatic] pulling ${REGISTRY_IMAGE}:${tag}\n`);
+    step(`pulling ${REGISTRY_IMAGE}:${tag}`);
     const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
     forwardCommandOutput(pull);
     if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
 
-    diagnostic(`[instatic] starting ${name} on 127.0.0.1:${port}\n`);
+    step(`starting ${name} on 127.0.0.1:${port}`);
     try {
       runContainer(name, port, tag, domain, storage, paths, true);
     } catch (error) {
@@ -1030,43 +979,39 @@ async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPath
       failAction(`failed to start container ${name}`);
     }
 
-    diagnostic("[instatic] health checking\n");
+    step(options.healthStep);
     if (!(await healthCheck(port, domain))) failAction(`health check failed for ${domain}`);
 
     const siteUserFinal = siteUserOf(domain, paths) ?? "";
-    const meta = [
-      "{",
-      `  \"domain\": ${JSON.stringify(domain)},`,
-      `  \"port\": ${port},`,
-      `  \"tag\": ${JSON.stringify(tag)},`,
-      `  \"container\": ${JSON.stringify(name)},`,
-      `  \"siteUser\": ${JSON.stringify(siteUserFinal)},`,
-      '  "storage": "site-home",',
-      `  \"siteCreatedByAddon\": ${siteCreated},`,
-      `  \"createdAt\": ${JSON.stringify(dateStamp(true))}`,
-      "}",
-      "",
-    ].join("\n");
-    writeMetaFile(join(dir, "meta.json"), meta);
-    connectMail(name, domain, join(dir, "meta.json"));
+    const metaFile = join(dir, "meta.json");
+    writeMetaFile(metaFile, JSON.stringify({
+      domain, port, tag, container: name, siteUser: siteUserFinal, storage: "site-home",
+      siteCreatedByAddon: siteCreated, createdAt: dateStamp(true),
+    }, null, 2) + "\n");
+    connectMail(name, domain, metaFile);
     cleanupActive = false;
     initialNativeBackup(domain, paths);
 
     if (tls === "yes") {
-      diagnostic(`[instatic] requesting a Let's Encrypt certificate for ${domain}\n`);
+      step(`requesting a Let's Encrypt certificate for ${domain}`);
       const certificate = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${domain}`]);
       forwardCommandOutput(certificate);
       if (!certificate.ok) {
         diagnostic(`[instatic] WARN: the certificate request failed; point ${domain} at this server and retry from Site -> SSL/TLS\n`);
       }
+      if (options.jobDir) jobSet(options.jobDir, "certificate", certificate.ok ? "issued" : "failed");
+    } else if (options.jobDir) {
+      jobSet(options.jobDir, "certificate", "none");
     }
 
+    if (options.jobDir) {
+      setStep(options.jobDir, "instance created successfully");
+      markJobDone(options.jobDir);
+    }
     emitActionOk({ domain, port, tag, container: name, siteUser: siteUserFinal, siteCreatedByAddon: siteCreated, status: "running" });
   } catch (error) {
     if (cleanupActive) cleanupCreate(name, dir, domain, siteCreated, paths, storage);
     throw error;
-  } finally {
-    transcript?.stop();
   }
 }
 
@@ -1587,106 +1532,16 @@ async function cmdRun(action: ParsedInstaticAction, paths: InstaticActionPaths):
   const tls = jobGet(jDir, "tls");
   if (!domain || !port || !tag) failAction(`corrupted job record: ${id}`);
 
-  const name = containerName(domain);
-  const dir = instanceDir(domain, paths);
-  if (containerExists(name)) failAction(`container '${name}' already exists`);
-  if (existsSync(join(dir, "meta.json"))) failAction(`instance '${domain}' already exists`);
-  rejectOrphanedLegacyStorage(dir);
-
-  const holder = portHolder(port, domain, paths);
-  if (holder) failAction(`port ${port} is already taken by ${holder}`);
+  assertCanCreate(domain, port, paths, "");
 
   const transcript = startJobTranscript(join(jDir, "log"));
   markJobRunning(jDir);
-
-  let siteCreated = false;
-  let cleanupActive = true;
-  let storage: InstanceStorage | undefined;
   try {
-    const existing = panelSiteExists(domain, paths);
-    if (existing.ok && existing.exists) {
-      const proxy = siteIsOurProxy(domain, port, paths);
-      if (!proxy.ok) {
-        failAction(`a CloudPanel site for ${domain} already exists and cannot be adopted: ${proxy.reason}`);
-      }
-      diagnostic(`[instatic] CloudPanel site ${domain} already exists as the right reverse proxy; adopting it\n`);
-    } else {
-      setStep(jDir, `creating CloudPanel reverse-proxy site for ${domain}`);
-      const siteUser = availableSiteUser(domain, (user) => siteUserTaken(user, paths.panelDb));
-      const password = generatedPassword();
-      const result = runCommand(paths.clpctl, [
-        "site:add:reverse-proxy",
-        `--domainName=${domain}`,
-        `--reverseProxyUrl=http://127.0.0.1:${port}`,
-        `--siteUser=${siteUser}`,
-        `--siteUserPassword=${password}`,
-      ]);
-      forwardCommandOutput(result);
-      if (!result.ok) failAction(`clpctl site:add:reverse-proxy failed for ${domain}`);
-      siteCreated = true;
-    }
-
-    setStep(jDir, "preparing instance storage");
-    const destination = homeStorage(domain, paths);
-    requireEmptyStorage(destination);
-    storage = destination;
-    mkdirSync(join(dir, "snapshots"), { recursive: true });
-    chmodSync(dir, 0o750);
-    chmodSync(join(dir, "snapshots"), 0o700);
-
-    setStep(jDir, `pulling ${REGISTRY_IMAGE}:${tag}`);
-    const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
-    forwardCommandOutput(pull);
-    if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
-
-    setStep(jDir, `starting ${name} on 127.0.0.1:${port}`);
-    try {
-      runContainer(name, port, tag, domain, storage, paths, true);
-    } catch (error) {
-      if (error instanceof ActionFailure) throw error;
-      failAction(`failed to start container ${name}`);
-    }
-
-    setStep(jDir, "waiting for health check");
-    if (!(await healthCheck(port, domain))) failAction(`health check failed for ${domain}`);
-
-    const siteUserFinal = siteUserOf(domain, paths) ?? "";
-    const meta = [
-      "{",
-      `  \"domain\": ${JSON.stringify(domain)},`,
-      `  \"port\": ${port},`,
-      `  \"tag\": ${JSON.stringify(tag)},`,
-      `  \"container\": ${JSON.stringify(name)},`,
-      `  \"siteUser\": ${JSON.stringify(siteUserFinal)},`,
-      '  "storage": "site-home",',
-      `  \"siteCreatedByAddon\": ${siteCreated},`,
-      `  \"createdAt\": ${JSON.stringify(dateStamp(true))}`,
-      "}",
-      "",
-    ].join("\n");
-    writeMetaFile(join(dir, "meta.json"), meta);
-    connectMail(name, domain, join(dir, "meta.json"));
-    cleanupActive = false;
-    initialNativeBackup(domain, paths);
-
-    if (tls === "yes") {
-      setStep(jDir, `requesting a Let's Encrypt certificate for ${domain}`);
-      const certificate = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${domain}`]);
-      forwardCommandOutput(certificate);
-      if (!certificate.ok) {
-        diagnostic(`[instatic] WARN: the certificate request failed; point ${domain} at this server and retry from Site -> SSL/TLS\n`);
-      }
-      jobSet(jDir, "certificate", certificate.ok ? "issued" : "failed");
-    } else {
-      jobSet(jDir, "certificate", "none");
-    }
-
-    setStep(jDir, "instance created successfully");
-    markJobDone(jDir);
-
-    emitActionOk({ domain, port, tag, container: name, siteUser: siteUserFinal, siteCreatedByAddon: siteCreated, status: "running" });
+    await provisionInstance(domain, port, tag, tls, paths, {
+      jobDir: jDir,
+      healthStep: "waiting for health check",
+    });
   } catch (error) {
-    if (cleanupActive) cleanupCreate(name, dir, domain, siteCreated, paths, storage);
     recordJobFailure("instatic", jDir, errorMessage(error), { finishedAt: true });
     throw error;
   } finally {
@@ -1719,34 +1574,24 @@ function authorizeInstaticAction(
   paths: InstaticActionPaths,
   options?: InstaticActionOptions,
 ): "all" | Set<string> {
-  if (!action.asUser) return "all";
-  let account: { role: string | null; owned: "all" | Set<string> | null };
-  try {
-    account = withPanelDb(paths.panelDb, (db) => ({
-      role: panelUserRole(db, action.asUser),
-      owned: panelUserSites(db, action.asUser),
-    }));
-  } catch {
-    failAction("CloudPanel's site database could not be read");
-  }
-  if (!account.role || account.owned === null) failAction("access denied");
-  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
-  const eff = effectiveAddonAccess(state, account.role, action.asUser, "instatic");
-  const required = INSTATIC_WRITE_VERBS.has(action.verb) ? "write" : "read";
-  if (!levelSatisfies(eff.level, required)) failAction("access denied");
+  const auth = authorizeDelegatedAction({
+    addon: "instatic",
+    asUser: action.asUser,
+    accessLevel: action.accessLevel,
+    writeRequired: INSTATIC_WRITE_VERBS.has(action.verb),
+    panelDb: paths.panelDb,
+    accessFile: paths.accessFile,
+    accessRootUid: options?.accessRootUid,
+    domain: action.domain && action.verb !== "create" ? action.domain : undefined,
+    jobDomain: action.verb === "job" || action.verb === "watch-job"
+      ? () => jobGet(requireJobDir(paths.jobsDir, action.job), "domain")
+      : undefined,
+  });
   // Both create or remove a CloudPanel site, which a CloudPanel User may not do.
-  if ((action.verb === "create" || action.verb === "delete") && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
+  if (auth.delegated && (action.verb === "create" || action.verb === "delete") && auth.role !== "ROLE_ADMIN" && auth.role !== "ROLE_SITE_MANAGER") {
     failAction(`${action.verb === "create" ? "creating" : "deleting"} Instatic sites requires Site Manager or Administrator`);
   }
-  const owns = (domain: string): boolean => account.owned === "all" || account.owned!.has(domain.toLowerCase());
-  if (action.domain && action.verb !== "create" && !owns(action.domain)) {
-    failAction("That site is not one of yours");
-  }
-  if (action.verb === "job" || action.verb === "watch-job") {
-    const jobDomain = jobGet(requireJobDir(paths.jobsDir, action.job), "domain");
-    if (!jobDomain || !owns(jobDomain)) failAction("That site is not one of yours");
-  }
-  return account.owned;
+  return auth.owned;
 }
 
 async function dispatch(
@@ -1791,7 +1636,7 @@ export function parseInstaticAction(argv: string[], options?: InstaticActionOpti
 
 export async function runInstaticAction(argv: string[], options?: InstaticActionOptions): Promise<number> {
   try {
-    requireRoot(options);
+    requireRoot("instatic", options?.rootUid);
     const paths = pathsFor(options);
     const action = parseAction(argv, paths, options);
     mkdirSync(paths.dataBaseDir, { recursive: true });

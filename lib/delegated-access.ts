@@ -9,10 +9,12 @@ import {
   chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
 } from "node:fs";
 import { dirname } from "node:path";
+import { failAction } from "./action";
 import { addonStateDir, LOCK_DIR, ROOT_UID, SERVICE_GROUP } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
-import { PANEL_USER_NAME_RE } from "./panel-users";
+import { withPanelDb } from "./panel-db";
+import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
 import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
 
 /**
@@ -511,4 +513,81 @@ export function writeAccessPolicy(
     const owner = rootUid === 0 ? { uid: rootUid, gid: gid ?? 0 } : undefined;
     writeFileAtomic(file, `${JSON.stringify(policy, null, 2)}\n`, { mode, owner });
   });
+}
+
+export interface DelegatedAuthResult {
+  delegated: boolean;
+  preview: boolean;
+  targetUser: string;
+  role: string | null;
+  level: AccessLevel;
+  readOnly: boolean;
+  owned: "all" | Set<string>;
+  policyState: AccessPolicyState | null;
+}
+
+/**
+ * Root-side fail-closed authorization for delegated addon actions.
+ * Re-reads CloudPanel's DB for active status, role, and site ownership,
+ * and `access.json` for effective addon grants.
+ */
+export function authorizeDelegatedAction(options: {
+  addon: DelegatableAddon;
+  asUser: string;
+  previewUser?: string;
+  accessLevel?: "" | "read" | "write";
+  writeRequired: boolean;
+  panelDb: string;
+  accessFile?: string;
+  accessRootUid?: number;
+  domain?: string;
+  jobDomain?: () => string;
+  previewJobDenied?: string;
+  requireSiteManager?: string;
+}): DelegatedAuthResult {
+  const targetUser = options.asUser || options.previewUser || "";
+  if (!targetUser) {
+    return {
+      delegated: false, preview: false, targetUser: "", role: null,
+      level: "write", readOnly: false, owned: "all", policyState: null,
+    };
+  }
+  const preview = !options.asUser && Boolean(options.previewUser);
+  let account: { role: string | null; owned: "all" | Set<string> | null };
+  try {
+    account = withPanelDb(options.panelDb, (db) => ({
+      role: panelUserRole(db, targetUser),
+      owned: panelUserSites(db, targetUser),
+    }));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!account.role || account.owned === null) {
+    failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+  }
+  if (options.requireSiteManager && account.role !== "ROLE_ADMIN" && account.role !== "ROLE_SITE_MANAGER") {
+    failAction(options.requireSiteManager);
+  }
+  const state = readAccessPolicy(options.accessFile ?? ACCESS_FILE, options.accessRootUid ?? ROOT_UID);
+  const eff = effectiveAddonAccess(state, account.role, targetUser, options.addon);
+  const required = preview ? "read" : (options.writeRequired ? "write" : "read");
+  if (!levelSatisfies(eff.level, required)) {
+    failAction(preview ? `${targetUser} does not have ${DELEGATED_ADDON_META[options.addon].title} access` : "access denied");
+  }
+  const owns = (domain: string): boolean =>
+    account.owned === "all" || account.owned!.has(domain) || account.owned!.has(domain.toLowerCase());
+  if (options.domain && !owns(options.domain)) {
+    failAction(preview ? `${targetUser} does not have access to ${options.domain}` : "That site is not one of yours");
+  }
+  if (options.jobDomain) {
+    const jobDomain = options.jobDomain();
+    if (!jobDomain || !owns(jobDomain)) {
+      failAction(preview && options.previewJobDenied ? options.previewJobDenied : "That site is not one of yours");
+    }
+  }
+  const readOnly = preview || eff.level === "read" || options.accessLevel === "read";
+  return {
+    delegated: true, preview, targetUser, role: account.role,
+    level: eff.level, readOnly, owned: account.owned, policyState: state,
+  };
 }
