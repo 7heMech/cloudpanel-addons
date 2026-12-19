@@ -34,8 +34,18 @@ export function panelUserSites(db: Database, userName: string): PanelUserSites {
 }
 
 export function panelUserOwnsSite(db: Database, userName: string, domain: string): boolean {
-  const sites = panelUserSites(db, userName);
-  return sites === "all" || (sites !== null && sites.has(domain));
+  const account = db.query<{ role: string | null; status: number | null }, [string]>(
+    "SELECT role, status FROM user WHERE user_name = ?",
+  ).get(userName);
+  if (!account || Number(account.status) !== 1) return false;
+  if (account.role === "ROLE_ADMIN" || account.role === "ROLE_SITE_MANAGER") return true;
+  if (account.role !== "ROLE_USER") return false;
+  return db.query<{ ok: number }, [string, string]>(
+    `SELECT 1 AS ok FROM user_sites
+       JOIN user ON user.id = user_sites.user_id
+       JOIN site ON site.id = user_sites.site_id
+      WHERE user.user_name = ? AND site.domain_name = ? LIMIT 1;`,
+  ).get(userName, domain) != null;
 }
 
 export function panelUserRole(db: Database, userName: string): string | null {

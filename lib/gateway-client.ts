@@ -10,6 +10,21 @@ import {
 
 export type { ActionResult } from "./gateway-protocol";
 
+const UTF8_DECODER = new TextDecoder();
+
+function decodeChunks(chunks: Uint8Array[], total: number): string {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]!);
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return UTF8_DECODER.decode(bytes);
+}
+
 /**
  * Nothing here checks the action's JSON. A caller states the shape it expects
  * by the type it gives the result, such as its own `Promise<ActionResult<T>>`;
@@ -204,13 +219,7 @@ async function callGatewaySocket<T>(
           total += chunk.byteLength;
         },
         close() {
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          const text = new TextDecoder().decode(bytes);
+          const text = decodeChunks(chunks, total);
           const reply = parseActionReply<T>(text);
           if (reply) {
             finish(reply);
@@ -563,13 +572,7 @@ export async function callGatewayAuth(
           total += chunk.byteLength;
         },
         close() {
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          finish(new TextDecoder().decode(bytes));
+          finish(decodeChunks(chunks, total));
         },
         error() {
           finish("");
