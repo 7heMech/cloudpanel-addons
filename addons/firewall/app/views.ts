@@ -566,7 +566,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
       ${total === 0
         ? '<div class="empty">No sites found in CloudPanel.</div>'
         : `<div class="card-header toolbar">
-            <div><h2>Cloudflare only</h2>${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
+            <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy.</p>${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
             ${FLEET_SELECTION_HTML}
             <div class="actions toolbar-actions">
               <button class="btn" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable selected</button>

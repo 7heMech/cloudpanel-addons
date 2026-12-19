@@ -125,3 +125,4 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-choice { max-width: 100%; width: 100%; }
   .fw-edge-log-time { width: auto; }
 }
+.card-header p.cf-intro { margin-bottom: 0; }
