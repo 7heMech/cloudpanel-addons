@@ -217,7 +217,7 @@ function dialogsHtml(state: RedirectsState): string {
   <dialog id="redir-edit-dialog" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
     <div class="dialog-header"><h2 id="redir-edit-heading">Add redirect</h2></div>
     <div class="form-grid">
-      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "old-name.com also covers www.old-name.com. Any other name is redirected alone.")}
+      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
       ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" type="url" required autocomplete="off" spellcheck="false" placeholder="https://example.com">')}
       ${field("redir-status", "Status", `<select id="redir-status" name="status">${Object.entries(REDIRECT_STATUS_LABELS).map(([code, label]) => `<option value="${code}">${label}</option>`).join("")}</select>`)}
       <div class="form-field" id="redir-mode-field"><label for="redir-mode-select">Serve through</label>

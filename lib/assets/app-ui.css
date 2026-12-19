@@ -478,7 +478,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
     padding: 10px 20px; justify-content: flex-end; border-top: 1px solid var(--border); }
   .clp-addon-header-inner > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: auto; }
 }
-@media (max-width: 1599px) {
+@media (min-width: 941px) and (max-width: 1599px) {
   .clp-addon-header-inner:has(#clp-root-shell:not([hidden])) > #clp-addons-update-notice { order: 3; flex: 1 0 100%; margin: 0;
     padding: 10px 20px; justify-content: flex-end; border-top: 1px solid var(--border); }
   .clp-addon-header-inner:has(#clp-root-shell:not([hidden])) > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: auto; }

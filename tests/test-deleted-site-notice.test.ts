@@ -91,7 +91,7 @@ describe("the stager's pages", () => {
   });
 
   test("say nothing when the site is present", () => {
-    expect(jobsView([JOB], 120, WITH_STAGING, SNAP_TIME)).not.toInclude("deleted</span>");
+    expect(jobsView([JOB], 120, WITH_STAGING, SNAP_TIME)).not.toInclude(">Deleted<");
   });
 
   test("drop the link to a site that is gone and say so once", () => {

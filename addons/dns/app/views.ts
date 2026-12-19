@@ -68,9 +68,9 @@ function mailOptionsSummary(profile: Profile, mailcowLinked: boolean): string {
 
 function httpProfileRow(profile: DnsState["profiles"][number]): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="http">
-    <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "site")}</span></td>
+    <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
     <td data-label="Records">${recordSummary(profile)}</td>
-    <td data-label="Sites" class="numeric dns-sites-cell">${profile.sites}</td>
+    <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'http')">Edit</button>
       <button class="btn btn-danger" type="button" onclick="dnsDeleteProfile('${esc(profile.id)}')">Delete</button>

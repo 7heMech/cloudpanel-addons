@@ -53,7 +53,7 @@ function mailHint(instances: InstanceView[]): string {
   const behind = instances.filter((i) => i.mail === false).map((i) => i.domain);
   return `<p class="hint mail-hint">Instatic sends mail through this server, so SMTP Relay's choice for the site applies. A site without mail settings gets an SMTP
   connector once, when it is created, updated or recreated. To add one yourself: host <span class="mono">${MAIL_HOST}</span>, port
-  <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` Mail works on ${behind.length === 1 ? "this site" : "these sites"} after an update or recreate: ${behind.map(esc).join(", ")}.` : ""}</p>`;
+  <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` ${behind.length === 1 ? "This site needs" : "These sites need"} an update or recreate before mail can work: ${behind.map(esc).join(", ")}.` : ""}</p>`;
 }
 
 export interface InstaticDashboardOptions {

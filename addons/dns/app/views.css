@@ -41,6 +41,7 @@
 .dns-mailcow-alert { margin:12px 0 16px; color:var(--text); border-color:var(--warn); }
 .dns-mailcow-value { text-align:right; }
 .dns-mailcow-http { white-space:nowrap; }
+@media (max-width: 940px) { .dns-mailcow-http { white-space:normal; overflow-wrap:anywhere; } }
 .dns-mailcow-value strong { display:block; font-weight:600; }
 .dns-mailcow-value .hint { display:block; margin-top:2px; }
 .dns-settings-table td:first-child { width:220px; }

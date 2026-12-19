@@ -436,7 +436,7 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     if (!ledgerError(error)) throw error;
     const fix = error instanceof UntrustedLedger && error.parent
       ? "In a root shell, chown it root:root and chmod go-w it"
-      : "In a root shell, run clp-addons step-up reset, then clp-addons step-up trust <user> for each administrator you know";
+      : "In a root shell, run clp-addons step-up reset, which counts every administrator's current 2FA as new. To skip the 24-hour wait for one, check its 2FA with clp-addons step-up, then run clp-addons step-up trust <user>";
     return [{ title: "Turning protections off is blocked", reason: `${error.message}, so the panel cannot confirm ${WHAT_2FA_CONFIRMS}. ${fix}.` }];
   }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
@@ -448,11 +448,11 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
       return [{
         account: user,
         title: `New admin ${user}`,
-        reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If you know this account, root can make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
+        reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
         ...users,
         own: {
           title: `Your 2FA counts from ${from}`,
-          reason: `Your account became an administrator less than a day ago, so until then your 2FA cannot confirm ${WHAT_2FA_CONFIRMS}. Root can make it count now with clp-addons step-up trust ${user}.`,
+          reason: `Your account became an administrator less than a day ago, so until then your 2FA cannot confirm ${WHAT_2FA_CONFIRMS}. Root can check your 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}.`,
         },
       }];
     }
@@ -465,11 +465,11 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     return [{
       account: user,
       title: `2FA changed for ${user}`,
-      reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
+      reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
       ...users,
       own: {
         title: `Your new 2FA counts from ${from}`,
-        reason: `Until then it cannot confirm ${WHAT_2FA_CONFIRMS}${older ? "; your older 2FA still can" : ""}. Root can make it count now with clp-addons step-up trust ${user}. If you did not add it, remove it in Account → Security.`,
+        reason: `Until then it cannot confirm ${WHAT_2FA_CONFIRMS}${older ? "; your older 2FA still can" : ""}. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}. If you did not, remove it in Account → Security.`,
         ...security,
       },
     }];

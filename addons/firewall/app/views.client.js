@@ -324,7 +324,7 @@ async function startNetcupConnect() {
   const sign = sent.reply.data;
   byId('nc-connect-code').textContent = sign.userCode;
   const codeLine = byId('nc-connect-code-line');
-  if (codeLine) codeLine.hidden = !sign.enterCode;
+  if (codeLine) codeLine.hidden = sign.enterCode === false;
   byId('nc-connect-link').href = sign.verificationUri;
   status.textContent = 'Waiting for netcup…';
   status.hidden = false;
