@@ -34,13 +34,15 @@ The web manager runs as the unprivileged `clp-addons` account and validates Clou
 
 ## An addon
 
-- `addon.ts`: `AddonDefinition` (fields documented in `lib/addon-definition.ts`)
-- `verbs.ts`: verb allowlist and web access rules; imports nothing
-- `action.ts`: root-side handler for those verbs
-- `app/`: manager routes and views, with `views.css` and `views.client.js` beside them
+- `addon.ts`: `defineAddon(...)` declaration (fields and root vs unprivileged contexts documented in `lib/addon-definition.ts`)
+- `verbs.ts`: verb allowlist, web access rules, and `<Name>VerbResults` type map; zero runtime imports
+- `action.ts`: root-side handler for those verbs, using `requireRoot`, `parseActionFlags`, and `createVerbEmitter`
+- `app/`: manager routes (`createAddonApp`) and views (`createAddonChrome`), with `views.css` and `views.client.js` beside them
 - `inject/`, `setup.ts`: optional CloudPanel template snippets and Setup checks
 
-To add an addon, start from `addons/smtp/` (server-wide) or `addons/maintenance/` (per-site). Register it in `addons/catalog.ts`, `ADDON_VERBS`, and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
+To add an addon, scaffold a starter with `bun run new:addon <name>` (pass `--kind=site` for a delegatable per-site addon) or follow `addons/smtp/` (server-wide) and `addons/maintenance/` (per-site). See the [Addon API reference](docs/addon-api.md) for the full helper reference, hook execution contexts, and wiring checklist.
+
+Register the addon in `addons/catalog.ts`, `ADDON_VERBS` (`lib/gateway-protocol.ts`), and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
 
 If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review the snapshot diff.
 

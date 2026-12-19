@@ -87,9 +87,11 @@ waiting on the network or site code uses `queueAddonPass`, which spawns a
 bounded transient unit for `clp-addons action <addon> <verb>` and skips if the
 previous pass is still running.
 
-Each addon's `verbs.ts` imports nothing so the root gateway can load its
-allowlist without importing addon code. The gateway allowlist, action verb
-types, typed service calls, and manager caller checks all come from `verbs.ts`.
+Each addon's `verbs.ts` has zero runtime imports (type-only imports are erased
+at build time) so the root gateway can load its allowlist without importing
+addon code. The gateway allowlist, action verb types, typed service calls, and
+manager caller checks all come from `verbs.ts`. See the
+[Addon API reference](../addon-api.md) for the authoring helpers.
 Tests verify every action dispatcher matches its verb table, and
 `tests/__snapshots__/test-web-verbs.test.ts.snap` tracks every web-reachable
 verb and caller rule in review.

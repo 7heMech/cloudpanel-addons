@@ -1,0 +1,194 @@
+# Addon API reference
+
+This guide describes the TypeScript helpers and security rules for building an addon under `addons/<name>/`.
+For architecture rationale, see [Platform integration](decisions/platform.md) and [Security](decisions/security.md).
+
+## Quick start
+
+Generate a starter addon with `bun run new:addon`:
+
+```bash
+bun run new:addon my-addon                     # server-wide admin addon
+bun run new:addon my-site-tool --kind=site     # delegatable per-site addon
+bun run new:addon my-addon --dry-run           # preview planned files without writing
+```
+
+The scaffolder creates `addons/<name>/` with `addon.ts`, `verbs.ts`, `action.ts`, and `app/{service.ts,views.ts,views.css,index.ts}`.
+It never edits shared registry files on its own. Wire the new addon in four places:
+
+1. `addons/catalog.ts`: import `<NAME>_ADDON` and add it to `DEFINITIONS` in catalog order (server and panel addons first, site tools after).
+2. `lib/gateway-protocol.ts`: import `<NAME>_VERBS` and add `<name>` to `ADDON_VERBS`.
+3. `cli/addon-dispatch.ts`: add `<name>` to `CLI_ADDON_NAMES` and `CLI_ACTION_LOADERS` (and `CLI_COMMAND_SPECS` if the addon declares top-level CLI commands).
+4. `tools/preview-ui.ts`: add sample fixtures and routes for `/addons/<name>/` so `bun run preview:ui` and `bun run preview:shot` render the addon.
+
+If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`.
+
+Before opening a pull request:
+
+- Add `docs/decisions/<name>.md` and list it in `docs/DECISIONS.md`.
+- Update the gateway access snapshot with `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and inspect the diff.
+- Run `bun run typecheck`, `bun run test`, and `bun run preview:shot /addons/<name>/`.
+
+## Declaring an addon with `defineAddon()`
+
+Every `addons/<name>/addon.ts` exports its definition through `defineAddon()` from `lib/addon-definition.ts`.
+`defineAddon()` returns the object unchanged at runtime while checking every field and preserving literal types.
+Config (`/etc/clp-addons/<name>.conf`) and state (`/var/lib/clp-addons/<name>`) paths come from `name` automatically.
+
+Reference addons:
+
+- Server-wide admin addon: `addons/smtp/`
+- Delegatable per-site addon: `addons/maintenance/`
+
+### Hook execution contexts
+
+The web manager runs as the unprivileged `clp-addons` service account. All host mutations run as root via the CLI, systemd units, or the root gateway (`/run/clp-addons/auth.sock`).
+
+| Field | Runs as | When it runs |
+| --- | --- | --- |
+| `handler` | Unprivileged (`clp-addons`) | Every request under `/addons/<name>` that passes the manager gate |
+| `preGate` | Unprivileged (`clp-addons`) | Requests under `preGate.prefix` before the session gate; may call only `pre-gate` verbs |
+| `action` | Root | `clp-addons action <name> <verb>` from the CLI or root gateway |
+| `activate` | Root | After enable writes `/etc/clp-addons/<name>.conf` |
+| `deactivate` | Root | Before disable removes `/etc/clp-addons/<name>.conf` |
+| `withdraw` | Root | Disable hook that holds addon locks around `removeConfig()` |
+| `withdrawn` | Root | After disable removes `/etc/clp-addons/<name>.conf` |
+| `repair` | Root | `clp-addons repair` and its 15-minute timer (keep short; queue slow passes with `queueAddonPass()`) |
+| `newSites` | Root | Seconds after CloudPanel writes a new site vhost (`clp-addons-new-sites.path`) |
+| `certificates` | Root | When CloudPanel writes or renews a certificate (`clp-addons-certificates.path`) |
+| `firewall` | Root | After CloudPanel rebuilds ufw rules (`clp-addons-firewall.path`) |
+| `anchors` | Root | `clp-addons repair --anchors-only` when CloudPanel rewrites a watched file |
+| `panelBlock` | Root | Marked block in a CloudPanel-owned file reconciled on install, update, repair, toggles, and uninstall |
+| `setup`, `actionNeeded` | Root | Evaluated when an administrator opens addon pages; must read local state only |
+| `conffiles` | Root | Released before unattended dpkg upgrades by `clp-addons apt-hook pre` |
+| `commands` | Root when `root: true` | Top-level `clp-addons <command>` invocations; list operator commands in `usage` |
+
+## Typed verb contracts
+
+Each addon declares its privileged verbs once in `addons/<name>/verbs.ts` alongside a `<Name>VerbResults` interface mapping every verb to its reply `data` type.
+
+```ts
+// addons/smtp/verbs.ts
+import type { SmtpState, SmtpTestResult } from "./action";
+
+export const SMTP_VERBS = {
+  list: { web: "admin" },
+  test: { web: "admin" },
+  reconcile: { web: false, why: "run by repair and on enable" },
+} as const;
+
+export interface SmtpVerbResults {
+  list: SmtpState;
+  test: SmtpTestResult;
+  reconcile: { repaired: number; joined: number };
+}
+```
+
+Keep `verbs.ts` free of runtime imports. Only `import type` statements and type declarations are allowed, because `lib/gateway-protocol.ts` imports every `verbs.ts` into the root gateway.
+
+### Checking root replies in `action.ts`
+
+Bind a zero-overhead emitter with `createVerbEmitter()` from `lib/action.ts`.
+Use `reply.result(verb, data)` inside `replyToAction()` (so direct unit tests of `execute*Action()` receive the typed data), or `reply.emit(verb, data)` to write stdout immediately and return `REPLIED`.
+
+```ts
+const reply = createVerbEmitter<SmtpVerbResults>();
+
+if (verb === "list") return reply.result("list", stateOf(paths, policy, siteSet));
+if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, waitMs));
+```
+
+Standalone emitters can also call `emitVerbOk<SmtpVerbResults, "list">("list", state)`.
+
+### Calling verbs from `app/service.ts`
+
+Pass the addon name and result map to `createAddonAction()` from `lib/gateway-client.ts`.
+TypeScript autocompletes web-reachable verb names, rejects root-only (`web: false`) and undeclared verbs, and infers `Promise<ActionResult<Results[V]>>` without manual `<T>` arguments on each call.
+
+```ts
+const run = createAddonAction<"smtp", SmtpVerbResults>("smtp", {
+  defaultTimeout: 30_000,
+});
+
+export const smtpService = {
+  state: () => run("list"),
+  test: (body: unknown) => run("test", [], JSON.stringify(body)),
+};
+```
+
+Existing services that omit the second type argument keep working with explicit per-call `run<MyType>("verb")` annotations.
+
+## Routes and UI
+
+### `createAddonApp()`
+
+Use `createAddonApp()` from `lib/app-http.ts` to build a standard `AddonHandler` from declarative route tables:
+
+```ts
+export const handle = createAddonApp({
+  page: {
+    title: "SMTP Relay",
+    layout,
+    admin: true,
+    render: async () => dashboardView(unwrapAction(await smtpService.state(), "SMTP state is unavailable")),
+  },
+  get: {
+    "/api/session": () => jsonResponse({ ok: true }, { csrf: newCsrfToken() }),
+  },
+  post: {
+    "/api/test": {
+      maxBodyBytes: 256 * 1024,
+      handle: async (_ctx, body) => actionReply(await smtpService.test(body)),
+    },
+    "/api/measure": {
+      body: false,
+      handle: async () => actionReply(await panelTweaksService.measure()),
+    },
+  },
+  fallback: async (ctx) => {
+    // Handle dynamic paths, SSE streams, binary uploads, or PUT/DELETE here.
+    return null; // Returns 404 JSON.
+  },
+});
+```
+
+Key behaviors of `createAddonApp()`:
+
+- `page` handles `GET /` through `addonPageResponse()`, sets security headers and a fresh CSRF cookie, and renders a 500 error card when `render` throws. `page.admin` is required (boolean or `(ctx) => boolean`) and never defaults to `true`.
+- `get` dispatches exact static `GET` paths with `Object.hasOwn()` lookup.
+- `post` runs `guardMutation(req)` (same-origin `Origin`/`Host` check and double-submit CSRF verification) and bounded `readBody(req, maxBodyBytes)` before calling the handler. Set `{ body: false, handle }` for `POST` routes that take an empty body.
+- `fallback` handles dynamic paths, SSE streams, or non-`GET`/`POST` methods. Returning `null` (or omitting `fallback`) answers with HTTP 404 JSON.
+- Every route receives an `AddonRequestContext` (`{ req, path, method, url, auth, updateNotice, server }`).
+
+### `createAddonChrome()`
+
+Bind an addon's mount path, CSS, and client script once in `app/views.ts` using `createAddonChrome()` from `lib/app-ui.ts`:
+
+```ts
+import STYLE from "./views.css" with { type: "text" };
+import CLIENT from "./views.client.js" with { type: "text" };
+import { createAddonChrome } from "../../../lib/app-ui";
+import { mountPath } from "../../../lib/mount";
+
+export const { layout, fragment } = createAddonChrome(
+  { base: mountPath("maintenance"), css: STYLE, script: CLIENT },
+  "maintenance", // active site tab slug, for site-scoped addons
+);
+```
+
+`layout(title, content, { notice, admin, site })` renders the full CloudPanel-styled page.
+`fragment(title, content)` returns a shadow-DOM embed payload for tabs injected into CloudPanel's `/site/<domain>/` pages.
+Follow the shared layout rules in `docs/decisions/platform.md`: show a focused first-run card when unconfigured, omit absent vendor cards, and use `.section-shell` tabs for multi-concern pages.
+
+## Root actions and security invariants
+
+Every root `action.ts` must obey these rules:
+
+1. **Require root first.** Call `requireRoot("<name>", options.rootUid)` before parsing flags or touching disk.
+2. **Parse flags strictly.** Call `parseActionFlags(argv.slice(1), { values, booleans })`. It rejects unknown arguments, space-separated values starting with `--`, and space-form identity flags (`--as-user`, `--access-level`, `--preview-user`, `--panel-user`).
+3. **Re-check delegated access in root.** For `delegatable: true` addons, validate gateway flags with `parseDelegatedFlags()` and call `authorizeDelegatedAction()`. Root re-reads CloudPanel's SQLite database for active status, role, and `panelUserSites`, and verifies root-owned `/var/lib/clp-addons/manager/access.json`.
+4. **Never expose global controls to non-admins.** Server-wide addons, API credentials, shared DNS profiles, whole-zone Cloudflare or WAF settings, and any site outside `panelUserSites` stay strictly admin-only and enforced server-side.
+5. **Check auth context in handlers.** Call `authContext(ctx.auth)` in delegatable or self-scoped handlers. It fails closed when `auth` is `null` and never defaults to administrator privileges.
+6. **Keep imports one-way.** `tests/test-addon-catalog.test.ts` enforces `cli/` to `manager/` to `addons/` to `lib/`. `lib/` imports only `lib/` and the zero-runtime-import `verbs.ts` files.
+7. **Match dispatched verbs to `verbs.ts`.** `tests/test-gateway-verbs.test.ts` verifies that every `action.ts` dispatches the exact set of verbs declared in `verbs.ts`.
+8. **Review access snapshot diffs.** Any change to web-reachable verbs, `delegatable`, `selfScopedRoutes`, or `preGate` changes `tests/__snapshots__/test-web-verbs.test.ts.snap`. Update it with `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review every changed line.
