@@ -609,7 +609,7 @@ async function dnsRemoveMailcow() {
   const assigned = (dnsState.sites || []).filter(function (site) { return site.mailProfileId && mailcowIds.has(site.mailProfileId); }).length;
   const accepted = await confirmAction({
     title: 'Remove Mailcow?',
-    text: 'Its API key is deleted from this server. Domains that assign Mailcow as their Mail role will show a warning and stay paused until Mailcow is reconnected or their Mail role changes; existing DNS records and Mailcow domains stay as they are.',
+    text: 'Its API key is deleted from this server. Domains with a Mailcow Mail role pause until Mailcow is reconnected or their Mail role changes. DNS records and Mailcow domains stay as they are.',
     details: assigned ? [plural(assigned, 'domain') + ' currently ' + (assigned === 1 ? 'uses' : 'use') + ' Mailcow as ' + (assigned === 1 ? 'its' : 'their') + ' Mail role.'] : [],
     confirmLabel: 'Remove', danger: true,
   });

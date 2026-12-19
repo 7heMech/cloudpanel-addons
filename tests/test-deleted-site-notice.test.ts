@@ -87,7 +87,7 @@ describe("a stager job's staging site", () => {
 describe("the stager's pages", () => {
   test("badge a missing site once", () => {
     const html = jobsView([JOB], 120, PROD_ONLY, SNAP_TIME);
-    expect(html.match(/>deleted</g)?.length).toBe(1);
+    expect(html.match(/>Deleted</g)?.length).toBe(1);
   });
 
   test("say nothing when the site is present", () => {

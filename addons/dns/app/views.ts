@@ -25,7 +25,6 @@ const TYPE_LABELS: Record<string, string> = {
   wordpress: "WordPress", php: "PHP", static: "Static", nodejs: "Node.js", python: "Python", "reverse-proxy": "Reverse proxy", domain: "DNS-only domain",
 };
 
-const HTTP_ROLE_LABELS: Record<SiteView["httpRole"], string> = { site: "Site", "dns-only": "DNS-only" };
 
 function profileOptions(profiles: Profile[], selected: string | null, none: string): string {
   return [`<option value="">${esc(none)}</option>`]
@@ -352,8 +351,8 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
     const domain = esc(site.domain);
     return `<tr data-mailcow-domain="${domain}">
       <td class="site-cell"><strong>${domain}</strong></td>
-      <td data-label="HTTP role"><span class="badge">${esc(HTTP_ROLE_LABELS[site.httpRole])}</span></td>
-      <td data-label="Mail profile">${mailProfile ? esc(mailProfile.name) : "—"}</td>
+      <td data-label="HTTP" class="dns-mailcow-http">${site.httpProfileId ? esc(state.profiles.find((candidate) => candidate.id === site.httpProfileId)?.name ?? "") : `<span class="tone-muted">${HTTP_NONE}</span>`}</td>
+      <td data-label="Mail">${mailProfile ? esc(mailProfile.name) : `<span class="tone-muted">${MAIL_NONE}</span>`}</td>
       <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, single)}</td>
       <td class="action-cell"><button class="btn" type="button" onclick="dnsShowSite('${domain}')">Details</button></td>
     </tr>`;
@@ -393,7 +392,7 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
       </div>
       ${mailcowDomains.length
         ? `<div class="table-scroll"><table class="fleet-table dns-mailcow-table"><thead><tr>
-            <th>Domain</th><th>HTTP role</th><th>Mail profile</th><th>DNS</th><th class="action-cell"></th>
+            <th>Domain</th><th>HTTP</th><th>Mail</th><th>DNS</th><th class="action-cell"></th>
           </tr></thead><tbody>${rows}</tbody></table></div>`
         : '<div class="empty">No domains use Mailcow yet. Choose Mailcow under Mail in Sites, adding a domain there first if it has no site.</div>'}
     </div>`;
@@ -452,8 +451,8 @@ function panelHostCard(state: DnsState): string {
   }
   return `<div class="card" id="dns-panel-host"><div class="card-header"><div><h2>Panel hostname</h2>
       <p class="hint">${hasCloudflare
-        ? "Points a hard-to-guess name at this server for CloudPanel's certificate, then proxies it or hands it off to your zone's wildcard."
-        : "Points a hard-to-guess name at this server for CloudPanel's certificate, or hands it off to your zone's wildcard."}</p></div></div>
+        ? "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it, then proxies it through Cloudflare. A wildcard record in the zone can cover it instead."
+        : "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it. A wildcard record in the zone can cover it instead."}</p></div></div>
     <div class="dns-panel-host-body">${adopt}${form}${body}</div></div>`;
 }
 
@@ -593,7 +592,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
         <div class="dns-default-field"><label class="hint" for="dns-default-http">New sites HTTP</label>
           <select id="dns-default-http" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select></div>
         <button class="btn btn-primary" type="button" onclick="dnsEditProfile('', 'http')">New HTTP profile</button></div></div>
-      ${httpRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Sites</th><th class="action-cell">Actions</th></tr></thead><tbody>${httpRows}</tbody></table></div>`
+      ${httpRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${httpRows}</tbody></table></div>`
         : '<div class="empty">No HTTP profiles yet. Create one from the Web preset.</div>'}
     </div>
     <div class="card card-table"><div class="card-header"><div><h2>Mail profiles</h2>
@@ -745,7 +744,7 @@ const DIALOGS = `
         <select id="dns-mailcow-relay" onchange="dnsFillFromRelay()"></select>
         <div class="hint">Takes the hostname and mailbox of an SMTP Relay profile.</div></div>
       ${field("dns-mailcow-url", "Hostname", '<input id="dns-mailcow-url" name="url" required placeholder="mail.example.com" autocomplete="off" spellcheck="false">', "Mailcow's web address, and what <code>{mailcow.host}</code> is: the MX and autodiscover target.")}
-      ${field("dns-mailcow-key", "API key", '<input id="dns-mailcow-key" name="key" type="password" autocomplete="new-password" spellcheck="false">', "A read-write key. Limit it to this server's IP in Mailcow.")}
+      ${field("dns-mailcow-key", "API key", '<input id="dns-mailcow-key" name="key" type="password" autocomplete="new-password" spellcheck="false">', "In Mailcow, under System → Configuration → Access → Administrators → API, add a key with Read-Write Access, allowed from this server's IP only.")}
       ${field("dns-mailcow-mailbox", "Shared mailbox", '<input id="dns-mailcow-mailbox" name="sharedMailbox" type="email" autocomplete="off" placeholder="relay@example.com">', "Optional. An existing mailbox allowed to send as every domain, such as SMTP Relay's.")}
       ${field("dns-mailcow-dkim", "DKIM key", '<select id="dns-mailcow-dkim" name="dkimMode" onchange="dnsSyncDkim()"><option value="generate">A new key for each domain</option><option value="share">The key of another domain</option></select>')}
       <div class="form-field" id="dns-dkim-generate"><label for="dns-mailcow-selector">Selector and size</label>

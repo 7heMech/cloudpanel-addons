@@ -20,7 +20,7 @@ async function sitePage(
   const page = await gitService.site(domain);
   const record = page.site.lastJob ? await gitService.getJob(page.site.lastJob.id) : null;
   const log = record?.ok && record.data ? record.data.log : "";
-  return { title: `Git — ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context };
+  return { title: `Git: ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context };
 }
 
 /** The change has landed even when its view cannot be drawn; the page then asks for the view again. */

@@ -118,7 +118,7 @@ export async function handle(
   const renderSiteStaging = async (domain: string) => {
     const [page, snap] = await Promise.all([stagerService.sitePage(domain), snapshotOrEmpty()]);
     return {
-      title: `Staging — ${domain}`,
+      title: `Staging: ${domain}`,
       content: siteStagingView(page.context.domain, page.jobs, page.clonable, snap.age, snap.sites, snap.takenAt, { canWrite }),
       context: page.context,
     };

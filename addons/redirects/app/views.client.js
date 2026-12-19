@@ -57,10 +57,10 @@ function redirSyncWhere() {
   const mode = form.elements.namedItem('mode').value;
   const hasCf = (redirState.connections || []).length > 0;
   CLP_ROOT.getElementById('redir-where').textContent = mode === 'local'
-    ? 'Served by a static stand-in site on this server with a Let\'s Encrypt certificate covering every effective host. Non-web DNS records stay untouched.'
+    ? 'A stand-in site on this server serves it, with a Let\'s Encrypt certificate. Other DNS records are left alone.'
     : hasCf
-      ? 'If a connected Cloudflare zone matches, Cloudflare answers with a Single Redirect rule and proxied placeholder record. Otherwise a local stand-in site on this server answers it.'
-      : 'With no Cloudflare connection, a static stand-in site on this server answers it and requests a Let\'s Encrypt certificate once the domain points here.';
+      ? 'Cloudflare serves it with a Single Redirect rule when a connected zone holds the domain. Otherwise a stand-in site on this server does.'
+      : 'A stand-in site on this server serves it, and gets a Let\'s Encrypt certificate once the domain points here.';
 }
 
 function redirEdit(source) {
