@@ -7,7 +7,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { errorMessage } from "../../lib/errors";
-import { replyToAction, failAction } from "../../lib/action";
+import { replyToAction, failAction, requireRoot } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateFlag, HOSTNAME_RE } from "../../lib/validate";
 import { withFileLock } from "../../lib/file-lock";
@@ -212,6 +212,17 @@ function readInput(verb: string, input: string | undefined): unknown {
   }
 }
 
+function readInputObject(verb: string, input: string | undefined): Record<string, unknown> {
+  const body = readInput(verb, input);
+  if (typeof body !== "object" || body === null) failAction(`${verb} input must be a JSON object`);
+  return body as Record<string, unknown>;
+}
+
+function readSwitchInput(verb: string, input: string | undefined): { confirm?: unknown; typed?: unknown } {
+  const body = readInput(verb, input);
+  return typeof body === "object" && body !== null ? body as { confirm?: unknown; typed?: unknown } : {};
+}
+
 function requestedDomains(input: string | undefined): string[] {
   const raw = readInput("set", input);
   const values = (raw as { domains?: unknown } | null)?.domains;
@@ -284,34 +295,14 @@ async function updateSites(
   }
 }
 
-function protocolsOrError(options?: FirewallOptions): FirewallStatus | { error: string } {
-  try { return firewallStatus(options); }
-  catch (error) { return { error: errorMessage(error) }; }
+function tryOr<T>(read: () => T, fallback: (message: string) => T): T {
+  try { return read(); }
+  catch (error) { return fallback(errorMessage(error)); }
 }
 
-async function hetznerOrError(options?: HetznerOptions): Promise<HetznerView> {
-  try { return await hetznerView(options); }
-  catch (error) { return { state: "error", connected: false, error: `Hetzner could not be read: ${errorMessage(error)}` }; }
-}
-
-async function netcupOrError(options?: NetcupOptions): Promise<NetcupView> {
-  try { return await netcupView(options); }
-  catch (error) { return { state: "error", connected: false, error: `netcup could not be read: ${errorMessage(error)}` }; }
-}
-
-function gateOrError(options?: GateOptions): PanelGateView | { error: string } {
-  try { return panelGateSummary(options); }
-  catch (error) { return { error: `The Panel gate could not be read: ${errorMessage(error)}` }; }
-}
-
-function visitorIpOrError(options?: VisitorIpOptions): VisitorIpState {
-  try { return visitorIpState(options); }
-  catch (error) { return { enabled: true, applied: false, problem: errorMessage(error) }; }
-}
-
-function edgeOrError(options?: EdgeOptions): EdgePageView | { error: string } {
-  try { return edgePageView(options); }
-  catch (error) { return { error: `Cloudflare edge defaults could not be read: ${errorMessage(error)}` }; }
+async function tryOrAsync<T>(read: () => Promise<T>, fallback: (message: string) => T): Promise<T> {
+  try { return await read(); }
+  catch (error) { return fallback(errorMessage(error)); }
 }
 
 function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: EdgeOptions): FirewallCloudflareView {
@@ -341,11 +332,11 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
   netcup: NetcupView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
 }> {
   const { protocols, hetzner, gate } = options;
-  const hetznerState = hetznerOrError(hetzner);
-  const netcupState = netcupOrError(options.netcup);
-  const gateState = gateOrError(gate);
-  const edgeState = edgeOrError(options.edge);
-  const visitorIp = visitorIpOrError(options.visitorIp);
+  const hetznerState = tryOrAsync(() => hetznerView(hetzner), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
+  const netcupState = tryOrAsync(() => netcupView(options.netcup), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+  const gateState = tryOr<PanelGateView | { error: string }>(() => panelGateSummary(gate), (error) => ({ error: `The Panel gate could not be read: ${error}` }));
+  const edgeState = tryOr<EdgePageView | { error: string }>(() => edgePageView(options.edge), (error) => ({ error: `Cloudflare edge defaults could not be read: ${error}` }));
+  const visitorIp = tryOr<VisitorIpState>(() => visitorIpState(options.visitorIp), (problem) => ({ enabled: true, applied: false, problem }));
   const cloudflare = cloudflareForFirewall(options.cloudflare, options.edge);
   const db = openPanelDatabase(paths.panelDb);
   try {
@@ -357,7 +348,7 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
       })),
       autoEnableNewSites: policy.autoEnableNewSites,
       visitorIp,
-      protocols: protocolsOrError(protocols),
+      protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus(protocols), (error) => ({ error })),
       hetzner: await hetznerState,
       netcup: await netcupState,
       panelGate: gateState,
@@ -467,89 +458,60 @@ export async function reconcileNewSites(
   });
 }
 
-function requireRoot(): void {
-  if (process.getuid?.() !== 0) failAction("Firewall actions must run as root");
-}
-
 export async function runFirewallAction(argv: string[], options: FirewallActionOptions = {}): Promise<number> {
   return replyToAction("firewall", options.emitReply !== false, async () => {
-    requireRoot();
+    requireRoot("Firewall");
     const paths = pathsFor(options);
     const action = parseAction(argv);
     const command = options.run ?? runCommand;
-    if (action.verb === "list") return listState(paths, options);
-    if (action.verb === "policy") {
-      const policy = await setPolicy(paths, action.enabled!);
-      return { autoEnableNewSites: policy.autoEnableNewSites };
-    }
-    if (action.verb === "set-visitor-ip") {
-      const body = readInput("set-visitor-ip", options.input);
-      if (typeof body !== "object" || body === null || typeof (body as { enabled?: unknown }).enabled !== "boolean") {
-        failAction("set-visitor-ip input must be JSON with a boolean enabled field");
+    switch (action.verb) {
+      case "list": return listState(paths, options);
+      case "policy": return { autoEnableNewSites: (await setPolicy(paths, action.enabled!)).autoEnableNewSites };
+      case "set-visitor-ip": {
+        const body = readInput("set-visitor-ip", options.input);
+        if (typeof body !== "object" || body === null || typeof (body as { enabled?: unknown }).enabled !== "boolean") {
+          failAction("set-visitor-ip input must be JSON with a boolean enabled field");
+        }
+        return setVisitorIpEnabled((body as { enabled: boolean }).enabled, options.visitorIp);
       }
-      return setVisitorIpEnabled((body as { enabled: boolean }).enabled, options.visitorIp);
-    }
-    if (action.verb === "set") return setSelected(paths, requestedDomains(options.input), action.enabled!, command);
-    if (action.verb === "reconcile") return reconcileNewSites(paths, command);
-    if (action.verb === "protocols") return firewallStatus(options.protocols);
-    if (action.verb === "set-protocol") {
-      const body = readInput("set-protocol", options.input);
-      if (typeof body !== "object" || body === null) failAction("set-protocol input must be a JSON object");
-      setRuleProtocol(body as Record<string, unknown>, options.protocols);
-      return firewallStatus(options.protocols);
-    }
-    if (action.verb === "set-protocols") {
-      setProtocolsEnabled(action.enabled!, options.protocols);
-      return firewallStatus(options.protocols);
-    }
-    if (action.verb === "hetzner-connect") {
-      const body = readInput("hetzner-connect", options.input);
-      if (typeof body !== "object" || body === null) failAction("hetzner-connect input must be a JSON object");
-      return connectHetzner(body as Record<string, unknown>, options.hetzner);
-    }
-    if (action.verb === "hetzner-disconnect") return disconnectHetzner(options.hetzner);
-    if (action.verb === "hetzner-switch") {
-      const body = readInput("hetzner-switch", options.input);
-      const { confirm, typed } = typeof body === "object" && body !== null ? body as { confirm?: unknown; typed?: unknown } : {};
-      return setHetznerRole(action.role!, action.enabled!, confirm, options.hetzner, typed);
-    }
-    if (action.verb === "netcup-connect") return connectNetcup(options.netcup);
-    if (action.verb === "netcup-poll") return pollNetcup(options.netcup);
-    if (action.verb === "netcup-disconnect") return disconnectNetcup(options.netcup);
-    if (action.verb === "netcup-switch") {
-      const body = readInput("netcup-switch", options.input);
-      const { confirm, typed } = typeof body === "object" && body !== null ? body as { confirm?: unknown; typed?: unknown } : {};
-      return setNetcupRole(action.role!, action.enabled!, confirm, options.netcup, typed);
-    }
-    if (action.verb === "panel-gate") return panelGateView(options.gate);
-    if (action.verb === "panel-gate-cleanup") return cleanUpPanelGate(options.gate);
-    if (action.verb === "panel-gate-switch") {
-      const body = readInput("panel-gate-switch", options.input);
-      const confirm = typeof body === "object" && body !== null ? (body as { confirm?: unknown }).confirm : undefined;
-      return setPanelGate(action.enabled!, confirm, options.gate);
-    }
-    if (action.verb === "edge-check") return checkCloudflareEdge(options.edge);
-    if (action.verb === "edge-save") {
-      const body = readInput("edge-save", options.input);
-      if (typeof body !== "object" || body === null) failAction("edge-save input must be a JSON object");
-      return saveCloudflareEdge(body as Record<string, unknown>, options.edge);
-    }
-    if (action.verb === "edge-confirm") {
-      const body = readInput("edge-confirm", options.input);
-      const token = typeof body === "object" && body !== null ? (body as { token?: unknown }).token : undefined;
-      if (typeof token !== "string") failAction("edge-confirm requires a review token");
-      return confirmCloudflareEdge(token, options.edge);
-    }
-    if (action.verb === "edge-review-zone") {
-      const body = readInput("edge-review-zone", options.input);
-      const zoneKey = typeof body === "object" && body !== null ? (body as { zoneKey?: unknown }).zoneKey : undefined;
-      if (typeof zoneKey !== "string") failAction("edge-review-zone requires a zoneKey");
-      return reviewCloudflareEdgeZone(zoneKey, options.edge);
-    }
-    if (action.verb === "edge-zone-choice") {
-      const body = readInput("edge-zone-choice", options.input);
-      if (typeof body !== "object" || body === null) failAction("edge-zone-choice input must be a JSON object");
-      return chooseCloudflareEdgeZone(body as Record<string, unknown>, options.edge);
+      case "set": return setSelected(paths, requestedDomains(options.input), action.enabled!, command);
+      case "reconcile": return reconcileNewSites(paths, command);
+      case "protocols": return firewallStatus(options.protocols);
+      case "set-protocol":
+        setRuleProtocol(readInputObject("set-protocol", options.input), options.protocols);
+        return firewallStatus(options.protocols);
+      case "set-protocols":
+        setProtocolsEnabled(action.enabled!, options.protocols);
+        return firewallStatus(options.protocols);
+      case "hetzner-connect": return connectHetzner(readInputObject("hetzner-connect", options.input), options.hetzner);
+      case "hetzner-disconnect": return disconnectHetzner(options.hetzner);
+      case "hetzner-switch": {
+        const { confirm, typed } = readSwitchInput("hetzner-switch", options.input);
+        return setHetznerRole(action.role!, action.enabled!, confirm, options.hetzner, typed);
+      }
+      case "netcup-connect": return connectNetcup(options.netcup);
+      case "netcup-poll": return pollNetcup(options.netcup);
+      case "netcup-disconnect": return disconnectNetcup(options.netcup);
+      case "netcup-switch": {
+        const { confirm, typed } = readSwitchInput("netcup-switch", options.input);
+        return setNetcupRole(action.role!, action.enabled!, confirm, options.netcup, typed);
+      }
+      case "panel-gate": return panelGateView(options.gate);
+      case "panel-gate-cleanup": return cleanUpPanelGate(options.gate);
+      case "panel-gate-switch": return setPanelGate(action.enabled!, readSwitchInput("panel-gate-switch", options.input).confirm, options.gate);
+      case "edge-check": return checkCloudflareEdge(options.edge);
+      case "edge-save": return saveCloudflareEdge(readInputObject("edge-save", options.input), options.edge);
+      case "edge-confirm": {
+        const token = readSwitchInput("edge-confirm", options.input) as { token?: unknown };
+        if (typeof token.token !== "string") failAction("edge-confirm requires a review token");
+        return confirmCloudflareEdge(token.token, options.edge);
+      }
+      case "edge-review-zone": {
+        const body = readSwitchInput("edge-review-zone", options.input) as { zoneKey?: unknown };
+        if (typeof body.zoneKey !== "string") failAction("edge-review-zone requires a zoneKey");
+        return reviewCloudflareEdgeZone(body.zoneKey, options.edge);
+      }
+      case "edge-zone-choice": return chooseCloudflareEdgeZone(readInputObject("edge-zone-choice", options.input), options.edge);
     }
     action.verb satisfies never;
     failAction(`unknown Firewall action '${action.verb}'`);

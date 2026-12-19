@@ -5,15 +5,14 @@
  * hostname alone (per-hostname origin pulls), and the panel's Nginx answers
  * only its loopback proxy. See "Panel gate" in docs/decisions/firewall.md.
  */
-import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
-import { ActionFailure, failAction } from "../../lib/action";
+import { failAction } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { fatal, log } from "../../lib/log";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { withOperationLock, withOperationLockSync } from "../../lib/operation-lock";
-import { nginxFileChange, trustedVhost, withNginxTransaction, withRecoveryFailures } from "../../lib/nginx-transaction";
+import { nginxFileChange, trustedVhost, withNginxTransaction } from "../../lib/nginx-transaction";
 import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
 import { withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, nginxLayout, PANEL_DB, ROOT_UID } from "../../lib/paths";
@@ -22,7 +21,7 @@ import { readState, writeState } from "../../lib/root-state";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { grants, selfReadPermission, targetFor, tokenListUrl, type TokenOwner } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
-import { listCloudflareSecrets } from "../../lib/cloudflare/store";
+import { jsonHash, listCloudflareSecrets } from "../../lib/cloudflare/store";
 import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import {
@@ -141,41 +140,53 @@ function panelTarget(paths: GatePaths) {
   };
 }
 
+function applyGateVhost(
+  vhost: string,
+  missingMessage: string,
+  enabled: boolean,
+  nginx: Parameters<typeof withNginxTransaction>[1],
+  uid: Parameters<typeof nginxFileChange>[2],
+  groupWritable: Parameters<typeof nginxFileChange>[3],
+  transform: (content: string) => string,
+  options: GateOptions,
+): boolean {
+  if (!existsSync(vhost)) {
+    if (enabled) failAction(missingMessage);
+    return false;
+  }
+  return withNginxTransaction(null, nginx, runOf(options), (changes) => {
+    const change = nginxFileChange(vhost, null, uid, groupWritable);
+    if (change.backup.content === null) return;
+    change.content = transform(change.backup.content);
+    changes.push(change);
+  }).changed;
+}
+
 /** Puts the custom domain's client-certificate check in or takes it out, validated and reloaded; false when nothing changed. */
 export function applySitesGate(enabled: boolean, hostname: string | null, options: GateOptions = {}): boolean {
   const paths = pathsOf(options);
-  if (!existsSync(paths.customDomainVhost)) {
-    if (enabled) failAction("CloudPanel's custom-domain vhost is missing");
-    return false;
-  }
-  return withNginxTransaction(null, { nginx: paths.nginx, systemctl: paths.systemctl }, runOf(options), (changes) => {
-    const change = nginxFileChange(paths.customDomainVhost, null, paths.rootUid);
-    const content = change.backup.content;
-    if (content === null) return;
-    change.content = enabled
+  return applyGateVhost(
+    paths.customDomainVhost, "CloudPanel's custom-domain vhost is missing", enabled,
+    { nginx: paths.nginx, systemctl: paths.systemctl }, paths.rootUid, false,
+    (content) => enabled
       ? withSitesGate(content, hostname ?? "", certPath(paths)) ?? failAction(sitesGateMisfit(content, hostname ?? "") ?? "CloudPanel's custom-domain vhost cannot take the gate")
-      : withoutSitesGate(content);
-    changes.push(change);
-  }).changed;
+      : withoutSitesGate(content),
+    options,
+  );
 }
 
 /** Puts the panel's loopback-only rule in or takes it out, tested with the panel's own config and reloaded. */
 export function applyPanelGate(enabled: boolean, hostname: string | null, options: GateOptions = {}): boolean {
   const paths = pathsOf(options);
   const target = panelTarget(paths);
-  if (!existsSync(target.vhost)) {
-    if (enabled) failAction(`the panel's vhost ${target.vhost} is missing`);
-    return false;
-  }
-  return withNginxTransaction(null, target.nginx, runOf(options), (changes) => {
-    const change = nginxFileChange(target.vhost, null, target.uid, target.groupWritable);
-    const content = change.backup.content;
-    if (content === null) return;
-    change.content = enabled
+  return applyGateVhost(
+    target.vhost, `the panel's vhost ${target.vhost} is missing`, enabled,
+    target.nginx, target.uid, target.groupWritable,
+    (content) => enabled
       ? withPanelGate(content, hostname ?? "") ?? failAction(panelGateMisfit(content) ?? "the panel's vhost cannot take the gate")
-      : withoutPanelGate(content);
-    changes.push(change);
-  }).changed;
+      : withoutPanelGate(content),
+    options,
+  );
 }
 
 /** What is wrong with the gate's Nginx edits on disk, for a gate that is on. */
@@ -400,8 +411,7 @@ export interface GateReview {
 }
 
 function reviewOf(enabled: boolean, fields: Omit<GateReview, "digest">): GateReview {
-  const digest = createHash("sha256").update(JSON.stringify({ enabled, ...fields })).digest("hex").slice(0, 32);
-  return { ...fields, digest };
+  return { ...fields, digest: jsonHash({ enabled, ...fields }).slice(0, 32) };
 }
 
 /** Where an operator deletes what the gate made, when its token cannot. */
@@ -532,70 +542,69 @@ async function turnOn(paths: GatePaths, found: Found, hostname: string, emails: 
     await api.setHostnameAuth(zone.id, hostname, certId, true);
     await waitDeployed(api, zone.id, hostname, certId, options);
 
-    const idp = await ensureIdentityProvider(api, accountId);
-    undo.push({
-      label: "Access policy",
-      run: async () => {
-        const id = state.policyId ?? (await api.accessPolicies(accountId)).find((entry) => entry.name === marker)?.id;
-        if (id) await api.deleteAccessPolicy(accountId, id);
-        delete state.policyId;
-      },
-    });
-    const policy = (await api.accessPolicies(accountId)).find((entry) => entry.name === marker)
-      ?? await api.createAccessPolicy(accountId, marker, emails);
-    state.policyId = policy.id;
-    save();
-    if (policy.emails.join() !== emails.join()) await api.updateAccessPolicy(accountId, policy.id, marker, emails);
-    undo.push({
-      label: "Access application",
-      run: async () => {
-        const id = state.appId ?? (await api.accessApps(accountId, hostname)).find((app) => app.domain === hostname && app.name === marker)?.id;
-        if (id) await api.deleteAccessApp(accountId, id);
-        delete state.appId;
-      },
-    });
-    const existing = (await api.accessApps(accountId, hostname)).find((app) => app.domain === hostname && app.name === marker);
-    if (existing) {
-      state.appId = existing.id;
+    const ensureAccessPair = async (spec: {
+      policyLabel: string;
+      appLabel: string;
+      marker: string;
+      domain: string;
+      policyField: "policyId" | "acmePolicyId";
+      appField: "appId" | "acmeAppId";
+      ensurePolicy: () => Promise<{ id: string }>;
+      buildApp: (policyId: string) => Record<string, unknown>;
+    }) => {
+      undo.push({
+        label: spec.policyLabel,
+        run: async () => {
+          const id = state[spec.policyField] ?? (await api.accessPolicies(accountId)).find((entry) => entry.name === spec.marker)?.id;
+          if (id) await api.deleteAccessPolicy(accountId, id);
+          delete state[spec.policyField];
+        },
+      });
+      const policy = await spec.ensurePolicy();
+      state[spec.policyField] = policy.id;
       save();
-    }
-    const app = existing ? await api.updateAccessApp(accountId, existing.id, appBody(hostname, idp, policy.id)) : await api.createAccessApp(accountId, appBody(hostname, idp, policy.id));
-    state.appId = app.id;
-    save();
+      undo.push({
+        label: spec.appLabel,
+        run: async () => {
+          const id = state[spec.appField] ?? (await api.accessApps(accountId, spec.domain)).find((entry) => entry.domain === spec.domain && entry.name === spec.marker)?.id;
+          if (id) await api.deleteAccessApp(accountId, id);
+          delete state[spec.appField];
+        },
+      });
+      const existingApp = (await api.accessApps(accountId, spec.domain)).find((entry) => entry.domain === spec.domain && entry.name === spec.marker);
+      if (existingApp) {
+        state[spec.appField] = existingApp.id;
+        save();
+      }
+      const body = spec.buildApp(policy.id);
+      const app = existingApp ? await api.updateAccessApp(accountId, existingApp.id, body) : await api.createAccessApp(accountId, body);
+      state[spec.appField] = app.id;
+      save();
+    };
+
+    const idp = await ensureIdentityProvider(api, accountId);
+    await ensureAccessPair({
+      policyLabel: "Access policy", appLabel: "Access application", marker, domain: hostname,
+      policyField: "policyId", appField: "appId",
+      ensurePolicy: async () => {
+        const policy = (await api.accessPolicies(accountId)).find((entry) => entry.name === marker)
+          ?? await api.createAccessPolicy(accountId, marker, emails);
+        if (policy.emails.join() !== emails.join()) await api.updateAccessPolicy(accountId, policy.id, marker, emails);
+        return policy;
+      },
+      buildApp: (policyId) => appBody(hostname, idp, policyId),
+    });
 
     // Let's Encrypt renews the custom domain's certificate over HTTP-01, which Access would otherwise turn away.
     const acmeMarker = acmeMarkerFor(hostname);
-    const acmeDomain = `${hostname}${ACME_PATH}`;
-    undo.push({
-      label: "Let's Encrypt bypass policy",
-      run: async () => {
-        const id = state.acmePolicyId ?? (await api.accessPolicies(accountId)).find((entry) => entry.name === acmeMarker)?.id;
-        if (id) await api.deleteAccessPolicy(accountId, id);
-        delete state.acmePolicyId;
-      },
+    await ensureAccessPair({
+      policyLabel: "Let's Encrypt bypass policy", appLabel: "Let's Encrypt bypass application",
+      marker: acmeMarker, domain: `${hostname}${ACME_PATH}`,
+      policyField: "acmePolicyId", appField: "acmeAppId",
+      ensurePolicy: async () => (await api.accessPolicies(accountId)).find((entry) => entry.name === acmeMarker && entry.decision === "bypass")
+        ?? api.createBypassPolicy(accountId, acmeMarker),
+      buildApp: (policyId) => acmeAppBody(hostname, policyId),
     });
-    const bypass = (await api.accessPolicies(accountId)).find((entry) => entry.name === acmeMarker && entry.decision === "bypass")
-      ?? await api.createBypassPolicy(accountId, acmeMarker);
-    state.acmePolicyId = bypass.id;
-    save();
-    undo.push({
-      label: "Let's Encrypt bypass application",
-      run: async () => {
-        const id = state.acmeAppId ?? (await api.accessApps(accountId, acmeDomain)).find((entry) => entry.domain === acmeDomain && entry.name === acmeMarker)?.id;
-        if (id) await api.deleteAccessApp(accountId, id);
-        delete state.acmeAppId;
-      },
-    });
-    const acmeExisting = (await api.accessApps(accountId, acmeDomain)).find((entry) => entry.domain === acmeDomain && entry.name === acmeMarker);
-    if (acmeExisting) {
-      state.acmeAppId = acmeExisting.id;
-      save();
-    }
-    const acmeApp = acmeExisting
-      ? await api.updateAccessApp(accountId, acmeExisting.id, acmeAppBody(hostname, bypass.id))
-      : await api.createAccessApp(accountId, acmeAppBody(hostname, bypass.id));
-    state.acmeAppId = acmeApp.id;
-    save();
 
     undo.push({ label: `${hostname}'s vhost`, run: () => applySitesGate(false, null, options) });
     applySitesGate(true, hostname, options);
@@ -891,20 +900,10 @@ export function panelGateSummary(options: GateOptions = {}): PanelGateView {
 }
 
 export async function panelGateView(options: GateOptions = {}): Promise<PanelGateView> {
-  const paths = pathsOf(options);
-  const state = readGate(paths);
-  if (state.on) {
-    return {
-      on: true, hostname: state.hostname ?? null, problems: [],
-      drift: panelGateActionNeeded(options),
-      checkedAt: state.checkedAt ?? null, leftover: false, editUrl: null,
-    };
-  }
+  const summary = panelGateSummary(options);
+  if (summary.on) return summary;
   const found = await check(options);
-  return {
-    on: false, hostname: found.hostname, problems: found.problems, drift: [], checkedAt: null,
-    leftover: Boolean(state.leftover), editUrl: found.editUrl,
-  };
+  return { ...summary, hostname: found.hostname, problems: found.problems, editUrl: found.editUrl, pending: undefined };
 }
 
 export async function runFirewallCommand(argv: string[]): Promise<void> {
