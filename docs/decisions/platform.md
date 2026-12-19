@@ -81,11 +81,6 @@ Generic platform hooks declared in `addon.ts`:
 - `withdraw`: disable logic run under the addon's own locks.
 - `stateDirMode`: alternate mode when external services must reach the state
   directory.
-- `supportedArches`: allowed `process.arch` values. On unsupported
-  architectures, `enable`, `install`, and manager enable jobs refuse it via
-  `archRefusal`, and the menu, Addons page, and Setup omit it via
-  `offeredAddonNames`. Already-enabled addons stay listed so they can be
-  disabled.
 
 Repair upkeep runs inside repair's operation lock and must stay short. Work
 waiting on the network or site code uses `queueAddonPass`, which spawns a

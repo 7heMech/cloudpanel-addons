@@ -103,9 +103,10 @@ Addons UI -- provisions Docker itself when it is missing: download
 never fails just because Docker was never installed; it only fails if that
 provisioning itself does not bring the unit up.
 
-Upstream publishes `ghcr.io/corebunch/instatic` for `linux/amd64` only, so
-Instatic declares `supportedArches: ["x64"]`: an arm64 box cannot enable it and
-does not list it.
+Upstream publishes `ghcr.io/corebunch/instatic` for `linux/arm64` from 1.0.0;
+earlier tags are `linux/amd64` only. On arm64 the version list leaves those
+out, and the action refuses them for `create` and `update`
+(`tagArchRefusal` in `addons/instatic/app/tags.ts`).
 
 ## Email
 

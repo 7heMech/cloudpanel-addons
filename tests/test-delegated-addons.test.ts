@@ -252,7 +252,7 @@ describe("Instatic CMS delegated access", () => {
 
     // ROLE_USER cannot create new Instatic sites even with Site Write!
     const bobCreate = await captureJson(() => runInstaticAction(
-      ["create", "--domain=new.example.com", "--port=39005", "--tag=0.0.19", "--tls=no", "--as-user=bob"],
+      ["create", "--domain=new.example.com", "--port=39005", "--tag=1.0.0", "--tls=no", "--as-user=bob"],
       opts,
     ));
     expect(bobCreate.code).toBe(1);

@@ -136,7 +136,7 @@ describe("the two addons allocate against each other", () => {
         mock.module("./lib/panel-identity.ts", () => ({ ...common, validateDomain: (value) => value }));
         const { runInstaticAction } = await import("./addons/instatic/action.ts");
         process.exit(await runInstaticAction(
-          ["create", "--domain", "mine.test", "--port", "39997", "--tag", "0.0.18", "--tls", "no"],
+          ["create", "--domain", "mine.test", "--port", "39997", "--tag", "1.0.0", "--tls", "no"],
           { paths: ${JSON.stringify(paths)} },
         ));
       `;

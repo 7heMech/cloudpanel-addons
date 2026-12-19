@@ -17,7 +17,16 @@ const MAX_PAGES = 20;
 
 // So the New Site page still renders with no outbound network; the UI says
 // when it falls back to this.
-const FALLBACK = ["0.0.18"];
+const FALLBACK = ["1.0.0"];
+
+/** Upstream images are amd64 only before this one. */
+const FIRST_ARM64_TAG = "1.0.0";
+
+/** Why `tag` cannot run on `arch`, or null when it can. */
+export function tagArchRefusal(tag: string, arch: string = process.arch): string | null {
+  if (arch !== "arm64" || Bun.semver.order(tag, FIRST_ARM64_TAG) >= 0) return null;
+  return `Instatic ${tag} has no arm64 image; arm64 servers need ${FIRST_ARM64_TAG} or later`;
+}
 
 /** "Update available" must not be claimed on a guess. */
 type TagSource = "registry" | "cache" | "fallback";
@@ -97,7 +106,7 @@ export async function listAvailableTags(): Promise<AvailableTags> {
     const { token } = (await tokenRes.json()) as { token?: string };
     if (!token) throw new Error("token endpoint returned no token");
 
-    const versions = (await fetchAllTags(token)).filter((t) => VERSION_RE.test(t)).sort(byVersionDesc);
+    const versions = (await fetchAllTags(token)).filter((t) => VERSION_RE.test(t) && !tagArchRefusal(t)).sort(byVersionDesc);
     if (versions.length === 0) throw new Error("registry listed no version-shaped tags");
 
     cache = { at: Date.now(), tags: versions };
