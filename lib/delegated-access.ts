@@ -5,9 +5,7 @@
 // lib/root-locks.ts. Only a missing file means the backwards-compatible
 // defaults; any symlink, untrusted owner/mode, or invalid schema fails closed
 // to Off for every non-administrator.
-import {
-  chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
-} from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "./action";
 import { addonStateDir, LOCK_DIR, ROOT_UID, SERVICE_GROUP } from "./paths";
@@ -15,7 +13,7 @@ import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
 import { withPanelDb } from "./panel-db";
 import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
-import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
+import { isTrustedDirectory, readTrustedJsonFile } from "./trusted-file";
 
 /**
  * The only addons that may ever be delegated to non-administrators.
@@ -302,49 +300,21 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * owner/mode, read error, or invalid schema fails closed to all Off.
  */
 export function readAccessPolicy(file = ACCESS_FILE, rootUid = ROOT_UID): AccessPolicyState {
-  const dir = dirname(file);
-  let dirInfo: Stats;
+  const result = readTrustedJsonFile(file, rootUid);
+  if (result.kind === "missing") return { policy: defaultAccessPolicy(), damaged: false };
+  if (result.kind === "untrusted") return { policy: allOffAccessPolicy(), damaged: true, error: result.message };
+  if (result.kind === "error") {
+    const error = result.stage === "dir" ? `${dirname(file)} could not be checked` : `${file} could not be read`;
+    return { policy: allOffAccessPolicy(), damaged: true, error };
+  }
   try {
-    dirInfo = lstatSync(dir);
+    return { policy: parseAccessPolicy(result.value), damaged: false };
   } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} could not be checked` };
-  }
-  if (!isTrustedDirectory(dirInfo, rootUid)) {
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} is not a directory only root can write` };
-  }
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    if (errno(error) === "ELOOP") {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${file} could not be read` };
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(fd, "utf8"));
-    } catch {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not valid JSON` };
-    }
-    try {
-      return { policy: parseAccessPolicy(parsed), damaged: false };
-    } catch (error) {
-      return {
-        policy: allOffAccessPolicy(),
-        damaged: true,
-        error: error instanceof Error ? error.message : `${file} is invalid`,
-      };
-    }
-  } finally {
-    closeSync(fd);
+    return {
+      policy: allOffAccessPolicy(),
+      damaged: true,
+      error: error instanceof Error ? error.message : `${file} is invalid`,
+    };
   }
 }
 

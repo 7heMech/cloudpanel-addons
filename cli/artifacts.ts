@@ -1,4 +1,5 @@
 import { writeFileAtomic } from "../lib/atomic-write";
+import { sha256 } from "../lib/baseline";
 import {
   ARTIFACT_MANIFEST_PATH, AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_ARTIFACT, CLI_BIN, LIBEXEC_DIR,
   MANAGER_UNIT,
@@ -21,10 +22,6 @@ function artifact(artifacts: FetchedArtifact[], name: string): Buffer {
 
 function artifactPaths(): Map<string, string> {
   return new Map([[CLI_ARTIFACT, CLI_BIN]]);
-}
-
-function sha256(bytes: Buffer): string {
-  return Bun.CryptoHasher.hash("sha256", bytes, "hex");
 }
 
 export function secureRegularFile(path: string, executable = false): boolean {

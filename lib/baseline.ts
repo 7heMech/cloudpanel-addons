@@ -8,7 +8,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
 import { errorMessage } from "./errors";
 
-export function sha256(s: string): string {
+export function sha256(s: string | Uint8Array): string {
   return new Bun.CryptoHasher("sha256").update(s).digest("hex");
 }
 

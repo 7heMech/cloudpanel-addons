@@ -436,17 +436,19 @@ function runDiagnostic(command: string, args: string[]): boolean {
   return result.ok;
 }
 
-export function portHolder(port: number, self: string, paths: InstaticActionPaths): string | null {
-  let entries: string[] = [];
+function listInstanceDirs(baseDir: string): string[] {
   try {
-    entries = readdirSync(paths.dataBaseDir, { withFileTypes: true })
+    return readdirSync(baseDir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name);
+      .map((entry) => entry.name)
+      .sort();
   } catch {
-    entries = [];
+    return [];
   }
+}
 
-  for (const domain of entries) {
+export function portHolder(port: number, self: string, paths: InstaticActionPaths): string | null {
+  for (const domain of listInstanceDirs(paths.dataBaseDir)) {
     if (domain === self) continue;
     const meta = join(paths.dataBaseDir, domain, "meta.json");
     if (!isRegularFile(meta)) continue;
@@ -1482,17 +1484,7 @@ function cmdStatus(action: ParsedInstaticAction): void {
 function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all"): void {
   const panel = panelSiteDomains(paths);
   const instances: Array<Record<string, unknown>> = [];
-  let entries: string[] = [];
-  try {
-    entries = readdirSync(paths.dataBaseDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name)
-      .sort();
-  } catch {
-    entries = [];
-  }
-
-  for (const entry of entries) {
+  for (const entry of listInstanceDirs(paths.dataBaseDir)) {
     const meta = join(paths.dataBaseDir, entry, "meta.json");
     if (!isRegularFile(meta)) continue;
     const domain = readMeta("domain", meta);

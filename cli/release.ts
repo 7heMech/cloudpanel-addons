@@ -1,3 +1,4 @@
+import { sha256 } from "../lib/baseline";
 import { errorMessage } from "../lib/errors";
 import { existsSync, readFileSync } from "node:fs";
 import { bundleFromJSON } from "@sigstore/bundle";
@@ -185,10 +186,6 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   const assets = new Map(release.assets.map((asset) => [asset.name, asset.browser_download_url]));
   if (!assets.has("SHA256SUMS")) fatal(`release ${release.tag_name} has no SHA256SUMS asset`);
   return { tag: release.tag_name, assets };
-}
-
-function sha256(bytes: Buffer): string {
-  return Bun.CryptoHasher.hash("sha256", bytes, "hex");
 }
 
 function parseSums(text: string): Map<string, string> {

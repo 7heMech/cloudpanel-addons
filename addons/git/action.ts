@@ -17,6 +17,7 @@ import {
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
+import { isDirectory } from "../../lib/files";
 import { secretEquals } from "../../lib/secret-equals";
 import {
   diagnostic, emitJob, failJob as failStoredJob, JobFailure, jobCommonFields, jobDir, jobGet,
@@ -361,14 +362,6 @@ export function validatePostDeploy(value: unknown): string {
 }
 
 /* ------------------------------------------------------------------- state */
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 function ensureState(paths: GitActionPaths): void {
   for (const directory of [paths.dataDir, paths.sitesDir, paths.jobsDir]) {

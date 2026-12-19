@@ -603,21 +603,21 @@ export function vhostShape(body: string, domain: string): string {
   return shaped;
 }
 
-function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
-  let sourceBody: string;
-  let targetBody: string;
+function readVhostPair(paths: StagerActionPaths, source: string, target: string): [string, string] | null {
   try {
-    sourceBody = stripTrailingNewlines(vhostOf(paths, source));
-    targetBody = stripTrailingNewlines(vhostOf(paths, target));
+    return [stripTrailingNewlines(vhostOf(paths, source)), stripTrailingNewlines(vhostOf(paths, target))];
   } catch {
-    return false;
+    return null;
   }
-  if (!sourceBody || !targetBody) return false;
-  let left = vhostShape(sourceBody, source);
-  const right = vhostShape(targetBody, target);
+}
+
+function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
+  const pair = readVhostPair(paths, source, target);
+  if (!pair || !pair[0] || !pair[1]) return false;
+  const left = vhostShape(pair[0], source);
+  const right = vhostShape(pair[1], target);
   if (!left || !right) return false;
-  left = left.split(source).join(target).split(srcUser).join(stgUser);
-  return left !== right;
+  return left.split(source).join(target).split(srcUser).join(stgUser) !== right;
 }
 
 let vhostTemplateReject = "";
@@ -851,15 +851,8 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
 }
 
 function composeVhostBody(paths: StagerActionPaths, source: string, target: string): string | null {
-  let sourceBody: string;
-  let targetBody: string;
-  try {
-    sourceBody = stripTrailingNewlines(vhostOf(paths, source));
-    targetBody = stripTrailingNewlines(vhostOf(paths, target));
-  } catch {
-    return null;
-  }
-  return composeVhostBodyContent(sourceBody, targetBody, source, target);
+  const pair = readVhostPair(paths, source, target);
+  return pair ? composeVhostBodyContent(pair[0], pair[1], source, target) : null;
 }
 
 function sqlLiteral(value: string): string {

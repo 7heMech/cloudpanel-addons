@@ -812,21 +812,32 @@ function shareTable(title: string, head: string[], rows: { label: string; share:
     `<tr><td>${esc(row.label)}</td>${row.cells.map((cell) => `<td class="num">${esc(cell)}</td>`).join("")}<td class="bar"><span style="width:${Math.round(row.share * 100)}%"></span></td></tr>`).join("")}</tbody></table></section>`;
 }
 
-function serversChart(days: Stats["days"]): string {
-  const recent = days.slice(-90);
-  if (!recent.length) return `<p class="muted">No checks counted yet.</p>`;
-  const max = Math.max(...recent.map((day) => day.servers), 1);
-  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
-  const bars = recent.map((day, i) => {
-    const height = Math.max(1, (day.servers / max) * (h - 20));
-    const optIn = day.servers ? ` (${pct(day.optIn / day.servers)} opted in)` : "";
-    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.servers} servers${optIn}</title></rect>`;
+const CHART_DAYS = 90;
+
+function dailyBarChart(
+  items: { day: string; value: number; title: string; minOne?: boolean }[],
+  ariaSubject: string,
+): string {
+  const max = Math.max(...items.map((item) => item.value), 1);
+  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * items.length) / items.length);
+  const bars = items.map((item, i) => {
+    const height = item.value || item.minOne ? Math.max(1, (item.value / max) * (h - 20)) : 0;
+    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${item.title}</title></rect>`;
   }).join("");
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Distinct servers per day, last ${recent.length} days, peak ${max}">${bars}</svg>
-  <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${ariaSubject}, last ${items.length} days, peak ${max}">${bars}</svg>
+  <p class="axis"><span>${items[0]!.day}</span><span>peak ${max}</span><span>${items.at(-1)!.day}</span></p>`;
 }
 
-const CHART_DAYS = 90;
+function serversChart(days: Stats["days"]): string {
+  const recent = days.slice(-CHART_DAYS);
+  if (!recent.length) return `<p class="muted">No checks counted yet.</p>`;
+  return dailyBarChart(recent.map((day) => ({
+    day: day.day,
+    value: day.servers,
+    minOne: true,
+    title: `${day.day}: ${day.servers} servers${day.servers ? ` (${pct(day.optIn / day.servers)} opted in)` : ""}`,
+  })), "Distinct servers per day");
+}
 
 function installScriptChart(days: Stats["installScript"], today: string): string {
   const earliest = dayOffset(today, -(CHART_DAYS - 1));
@@ -838,19 +849,13 @@ function installScriptChart(days: Stats["installScript"], today: string): string
     if (!first || entry.day < first) first = entry.day;
   }
   if (!first) return `<p class="muted">No install.sh visits counted yet.</p>`;
-  const recent: { day: string; visits: number; unique: number }[] = [];
+  const recent: { day: string; value: number; title: string }[] = [];
   for (let day = first; day <= today && recent.length < CHART_DAYS; day = dayOffset(day, 1)) {
     const entry = byDay.get(day);
-    recent.push({ day, visits: entry?.visits ?? 0, unique: entry?.unique ?? 0 });
+    const visits = entry?.visits ?? 0;
+    recent.push({ day, value: visits, title: `${day}: ${visits} visits (${entry?.unique ?? 0} unique)` });
   }
-  const max = Math.max(...recent.map((day) => day.visits), 1);
-  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
-  const bars = recent.map((day, i) => {
-    const height = day.visits ? Math.max(1, (day.visits / max) * (h - 20)) : 0;
-    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.visits} visits (${day.unique} unique)</title></rect>`;
-  }).join("");
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="install.sh visits per day, last ${recent.length} days, peak ${max}">${bars}</svg>
-  <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
+  return dailyBarChart(recent, "install.sh visits per day");
 }
 
 const POLICY_FIELD_RE = /^(version|hold|stage|urgent|remove)\.([0-9]{1,3})$/;

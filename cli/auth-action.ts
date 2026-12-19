@@ -745,23 +745,20 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           return;
         }
 
+        const endError = (error: string): void => {
+          socket.end(JSON.stringify({ ok: false, error }) + "\n");
+        };
+
         if (request.kind === "action") {
           // "manager" is not an addon; it is this project's own provisioning,
           // reached through the same gateway because enabling an addon and
           // replacing the binary are root work requested from an unprivileged
           // web process.
-          if (!isGatewayAddon(request.addon)) {
-            socket.end(JSON.stringify({ ok: false, error: "unknown addon" }) + "\n");
-            return;
-          }
+          if (!isGatewayAddon(request.addon)) return endError("unknown addon");
           // A duplex verb is only ever a stream: this path checks no session
           // and would hand the worker the manager's own arguments and stdin.
           const declared = webVerb(request.addon, request.verb);
-          if (!declared || declared.stream === "duplex") {
-            socket.end(JSON.stringify({ ok: false, error: "invalid verb" }) + "\n");
-            return;
-          }
-
+          if (!declared || declared.stream === "duplex") return endError("invalid verb");
           if (refuseLocked(request.addon, request.verb, request.input)) return;
 
           // An own-account or delegated verb is told whose account by the
@@ -771,8 +768,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           const delegated = isDelegatedAccess(declared.web);
           const requiresSession = ownAccount || delegated;
           if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
-            return;
+            return endError(requiresSession ? "a panel session is required" : "invalid verb");
           }
           let args = request.args ?? [];
           const stepUpEnv = await stepUpGate(request.addon, request.verb, args, request.input, request.sessionId);
@@ -786,57 +782,28 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           // The gateway's own environment never carries a session's answer.
           let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
           if (ownAccount) {
-            if (args.some((arg) => arg.startsWith("--panel-user"))) {
-              socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
-              return;
-            }
+            if (args.some((arg) => arg.startsWith("--panel-user"))) return endError("invalid arguments");
             const account = await sessionUser(request.sessionId!, options);
-            if (!account) {
-              socket.end(JSON.stringify({ ok: false, error: "the panel session is not valid" }) + "\n");
-              return;
-            }
+            if (!account) return endError("the panel session is not valid");
             args = [...args, `--panel-user=${account.user}`];
             env = { ...env, ...account.env };
           }
 
-          let actionTimeout = DEFAULT_GATEWAY_TIMEOUT_MS;
-          if (typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs)) {
-            const bounded = Math.trunc(request.timeoutMs);
-            if (bounded >= MIN_GATEWAY_TIMEOUT_MS && bounded <= MAX_GATEWAY_TIMEOUT_MS) {
-              actionTimeout = bounded;
-            } else if (bounded > MAX_GATEWAY_TIMEOUT_MS) {
-              actionTimeout = MAX_GATEWAY_TIMEOUT_MS;
-            } else {
-              actionTimeout = MIN_GATEWAY_TIMEOUT_MS;
-            }
-          }
+          const actionTimeout = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs)
+            ? Math.min(MAX_GATEWAY_TIMEOUT_MS, Math.max(MIN_GATEWAY_TIMEOUT_MS, Math.trunc(request.timeoutMs)))
+            : DEFAULT_GATEWAY_TIMEOUT_MS;
           timeout = setTimeout(() => {
-            try {
-              socket.end(JSON.stringify({ ok: false, error: "action execution timed out" }) + "\n");
-            } catch {
-              // already closed
-            }
+            try { endError("action execution timed out"); } catch { /* already closed */ }
           }, actionTimeout + 2_000);
 
           try {
             const stdin = request.input !== undefined ? new Blob([request.input]) : "ignore";
             const proc = (options.spawn ?? Bun.spawn)(
               [CLI_BIN, "action", request.addon, request.verb, ...args],
-              {
-                stdin,
-                stdout: "pipe",
-                stderr: "pipe",
-                env,
-                timeout: actionTimeout,
-                maxBuffer: 16 * 1024 * 1024,
-              },
+              { stdin, stdout: "pipe", stderr: "pipe", env, timeout: actionTimeout, maxBuffer: 16 * 1024 * 1024 },
             );
 
-            const [stdout, stderr, exitCode] = await Promise.all([
-              proc.stdout.text(),
-              proc.stderr.text(),
-              proc.exited,
-            ]);
+            const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
             cleanup();
             // An action's own account of what went wrong, kept even when it answered in JSON.
             const said = stderr.trim();
@@ -848,41 +815,24 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
               // After the answer, so counting can neither slow nor fail the action.
               if (exitCode === 0) setImmediate(() => void countAction(request.addon, request.verb));
             } else {
-              const err =
-                stderr.trim() ||
-                (exitCode !== 0
-                  ? `action process exited with code ${exitCode}`
-                  : "action returned non-json output");
-              socket.end(JSON.stringify({ ok: false, error: err }) + "\n");
+              endError(stderr.trim() || (exitCode !== 0 ? `action process exited with code ${exitCode}` : "action returned non-json output"));
             }
           } catch (err) {
             cleanup();
-            socket.end(
-              JSON.stringify({
-                ok: false,
-                error: errorMessage(err),
-              }) + "\n",
-            );
+            endError(errorMessage(err));
           }
         }
 
         if (request.kind === "stream-action") {
-          if (!isGatewayAddon(request.addon)) {
-            socket.end(JSON.stringify({ ok: false, error: "unknown addon" }) + "\n");
-            return;
-          }
+          if (!isGatewayAddon(request.addon)) return endError("unknown addon");
           const declared = webVerb(request.addon, request.verb);
-          if (!declared?.stream) {
-            socket.end(JSON.stringify({ ok: false, error: "invalid verb" }) + "\n");
-            return;
-          }
+          if (!declared?.stream) return endError("invalid verb");
           if (refuseLocked(request.addon, request.verb)) return;
           const duplex = declared.stream === "duplex";
           const delegated = isDelegatedAccess(declared.web);
           const requiresSession = duplex || delegated;
           if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
-            return;
+            return endError(requiresSession ? "a panel session is required" : "invalid verb");
           }
           cleanup();
           if (!duplex) {
@@ -908,15 +858,9 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             else pending.push(bytes);
           };
           const args = request.args ?? [];
-          if (args.some((arg) => arg.startsWith("--panel-user"))) {
-            socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
-            return;
-          }
+          if (args.some((arg) => arg.startsWith("--panel-user"))) return endError("invalid arguments");
           const account = await adminSessionUser(request.sessionId!, options);
-          if (!account) {
-            socket.end(JSON.stringify({ ok: false, error: "the panel session is not an active administrator's" }) + "\n");
-            return;
-          }
+          if (!account) return endError("the panel session is not an active administrator's");
           await runStreamAction(
             socket,
             [CLI_BIN, "action", request.addon, request.verb, ...args, `--panel-user=${account.user}`],
