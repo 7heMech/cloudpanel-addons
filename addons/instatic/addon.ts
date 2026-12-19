@@ -3,7 +3,7 @@ import { pruneInstaticJobs, runInstaticAction } from "./action";
 import { INSTATIC_TARGETS } from "./inject/targets";
 import { ensureMailBridge, mailGateway, syncMailFirewall, withdrawMailBridge } from "./mail-bridge";
 import { runInstaticMail } from "./mail";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
 
@@ -16,7 +16,7 @@ function keepMailBridge(): void {
   }
 }
 
-export const INSTATIC_ADDON: AddonDefinition = {
+export const INSTATIC_ADDON = defineAddon({
   name: "instatic",
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
@@ -50,4 +50,4 @@ export const INSTATIC_ADDON: AddonDefinition = {
       return removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : null;
     },
   },
-};
+});

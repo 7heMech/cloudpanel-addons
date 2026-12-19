@@ -297,6 +297,22 @@ export async function callGatewayAction<A extends GatewayAddon>(
   return callGatewaySocket<never>(request, socketPath, clientTimeoutMs);
 }
 
+/**
+ * Creates a bound caller for one addon's root gateway verbs.
+ * Runs inside the unprivileged manager process and sends requests to
+ * `/run/clp-addons/auth.sock`.
+ *
+ * Pass a second type argument mapping each web verb to its reply `data` type
+ * so calls infer `Promise<ActionResult<Results[V]>>` without manual `<T>` annotations.
+ *
+ * @example
+ * ```ts
+ * const run = createAddonAction<"smtp", SmtpVerbResults>("smtp", {
+ *   defaultTimeout: 30_000,
+ * });
+ * const reply = await run("list");
+ * ```
+ */
 export function createAddonAction<A extends GatewayAddon>(
   addon: A,
   defaults: { timeouts?: Partial<Record<WebVerb<A>, number>>; defaultTimeout?: number; maxBuffer?: number } = {},
@@ -314,6 +330,16 @@ export function createAddonAction<A extends GatewayAddon>(
     });
 }
 
+/**
+ * Extracts `result.data` from an `ActionResult` or throws an `Error` using
+ * `result.error ?? fallbackError`. Useful inside `createAddonApp().page.render`
+ * where thrown errors become a 500 error page with a fresh CSRF cookie.
+ *
+ * @example
+ * ```ts
+ * const state = unwrapAction(await smtpService.state(), "SMTP state is unavailable");
+ * ```
+ */
 export function unwrapAction<T>(result: ActionResult<T>, fallbackError: string): T {
   if (!result.ok || result.data === undefined) throw new Error(result.error ?? fallbackError);
   return result.data;

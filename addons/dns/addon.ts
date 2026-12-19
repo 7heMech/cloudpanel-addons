@@ -1,4 +1,4 @@
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
@@ -6,7 +6,7 @@ import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
 import { DNS_ACTIONS, DNS_SETUP } from "./setup";
 
-export const DNS_ADDON: AddonDefinition = {
+export const DNS_ADDON = defineAddon({
   name: "dns",
   title: "DNS",
   description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
@@ -55,4 +55,4 @@ export const DNS_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

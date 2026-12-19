@@ -425,7 +425,19 @@ export interface AddonLayoutOptions {
 
 export type AddonLayout = (title: string, content: string, options: AddonLayoutOptions) => string;
 
-/** Binds an addon's static chrome to `layout` and `fragment` renderers. */
+/**
+ * Binds an addon's mount path, CSS, and client script to `layout` and `fragment`
+ * renderers. Pass `activeSlug` for site-scoped addons that also render inside
+ * CloudPanel's `/site/<domain>/` tab strip.
+ *
+ * @example
+ * ```ts
+ * export const { layout, fragment } = createAddonChrome(
+ *   { base: mountPath("maintenance"), css: STYLE, script: CLIENT },
+ *   "maintenance",
+ * );
+ * ```
+ */
 export function createAddonChrome(chrome: AddonChrome, activeSlug?: string): {
   layout: AddonLayout;
   fragment: (title: string, content: string) => EmbedFragment;

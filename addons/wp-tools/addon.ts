@@ -7,7 +7,7 @@ import {
 import { queueAddonPass } from "../../lib/job-store";
 import { WP_TOOLS_TARGETS } from "./inject/targets";
 import { withdrawWpTools } from "./withdraw";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { log } from "../../lib/log";
 
 const CHECKS: Record<string, string> = { "varnish-check": "CLP Varnish Cache", "mainwp-check": "MainWP Child" };
@@ -23,7 +23,7 @@ function newSitesLine(result: WpNewSitesResult): string | null {
 const newSiteEvent = (event: WpNewSiteEvent) => async (options?: Record<string, unknown>) =>
   newSitesLine(await reconcileWpNewSites((options ?? {}) as WpToolsActionOptions, event));
 
-export const WP_TOOLS_ADDON: AddonDefinition = {
+export const WP_TOOLS_ADDON = defineAddon({
   name: "wp-tools",
   title: "WordPress Tools",
   description: "One-click WordPress sign-in, plugins chosen while creating a site, optional automatic installation of CLP Varnish Cache and MainWP Child on eligible sites, and WP-Cron run from the server.",
@@ -75,4 +75,4 @@ export const WP_TOOLS_ADDON: AddonDefinition = {
         ? "plugin policy pass queued" : null;
     },
   },
-};
+});

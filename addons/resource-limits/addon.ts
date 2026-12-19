@@ -5,7 +5,7 @@ import {
   type ResourceLimitsActionOptions, type ReconcileResult,
 } from "./action";
 import { RESOURCE_LIMITS_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { existsSync } from "node:fs";
 import { clearAbandonedTmpFiles } from "../../lib/tmp-cleanup";
 import { errorMessage } from "../../lib/errors";
@@ -14,7 +14,7 @@ import { RESOURCE_LIMITS_SETUP } from "./setup";
 
 const count = (value: number, word: string) => `${value} ${word}${value === 1 ? "" : "s"}`;
 
-export const RESOURCE_LIMITS_ADDON: AddonDefinition = {
+export const RESOURCE_LIMITS_ADDON = defineAddon({
   name: "resource-limits",
   title: "Resource Limits",
   description: "PHP worker limits and a shared memory budget for PHP, MySQL and Redis.",
@@ -72,4 +72,4 @@ export const RESOURCE_LIMITS_ADDON: AddonDefinition = {
       return `${result.applied} new site${result.applied === 1 ? "" : "s"} categorised, ${result.repaired} restored`;
     },
   },
-};
+});

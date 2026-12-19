@@ -2,9 +2,9 @@ import { handle } from "./app/index";
 import { GIT_HOOK_PREFIX, handleGitHook } from "./app/hook";
 import { runGitAction } from "./action";
 import { GIT_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 
-export const GIT_ADDON: AddonDefinition = {
+export const GIT_ADDON = defineAddon({
   name: "git",
   title: "Git Deploy",
   description: "Deploy a site from a Git remote and run a command afterwards.",
@@ -32,4 +32,4 @@ export const GIT_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

@@ -1,9 +1,9 @@
 import { handle } from "./app/index";
 import { runStagerAction } from "./action";
 import { STAGER_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 
-export const STAGER_ADDON: AddonDefinition = {
+export const STAGER_ADDON = defineAddon({
   name: "stager",
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
@@ -27,4 +27,4 @@ export const STAGER_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

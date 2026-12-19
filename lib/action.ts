@@ -20,6 +20,16 @@ export class ActionCommandFailure extends Error {
   }
 }
 
+/**
+ * Aborts a root action with a structured `ActionFailure`.
+ * `replyToAction()` catches this error, logs it to stderr, and writes
+ * `{ ok: false, error, data? }` to stdout with exit code 1.
+ *
+ * @example
+ * ```ts
+ * if (!domain) failAction("missing --domain");
+ * ```
+ */
 export function failAction(message: string, data?: unknown): never {
   throw new ActionFailure(message, data);
 }
@@ -42,6 +52,16 @@ function jsonSafe(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Writes a single sanitized `{ ok: true, data }` JSON reply line to stdout.
+ * Most actions return their payload from `replyToAction()` instead of calling
+ * this directly. Use `createVerbEmitter()` to type-check replies against `verbs.ts`.
+ *
+ * @example
+ * ```ts
+ * emitActionOk({ enabled: true });
+ * ```
+ */
 export function emitActionOk(data: unknown): void {
   process.stdout.write(`${JSON.stringify(jsonSafe({ ok: true, data }))}\n`);
 }
@@ -82,6 +102,15 @@ export async function readJsonRequest(input: string | undefined, maxBytes: numbe
 /** Returned by a verb that wrote its own replies, such as a stream of job snapshots. */
 export const REPLIED = Symbol("replied");
 
+/**
+ * Fails the action unless the current process runs as UID 0 (root).
+ * Call this at the top of every root `execute*Action()` function.
+ *
+ * @example
+ * ```ts
+ * requireRoot("maintenance", options.rootUid);
+ * ```
+ */
 export function requireRoot(addon: string, uid?: number): void {
   if ((uid ?? process.getuid?.()) !== 0) failAction(`${addon} actions must run as root`);
 }
@@ -99,8 +128,18 @@ export interface ParsedFlags<V extends string = string, B extends string = strin
 const EQUALS_ONLY_FLAGS: ReadonlySet<string> = new Set(["--as-user", "--access-level", "--preview-user", "--panel-user"]);
 
 /**
- * Parses declared value and boolean `--` flags, refusing unknown arguments,
- * space-separated values starting with `--`, and space-form delegated flags.
+ * Parses declared value and boolean `--` flags for a root action.
+ * Refuses unknown arguments, space-separated values starting with `--`, and
+ * space-form gateway identity flags (`--as-user`, `--access-level`,
+ * `--preview-user`, `--panel-user`).
+ *
+ * @example
+ * ```ts
+ * const { values, booleans } = parseActionFlags(argv.slice(1), {
+ *   values: ["--domain", ...DELEGATED_FLAG_NAMES],
+ *   booleans: ["--force"],
+ * });
+ * ```
  */
 export function parseActionFlags<const V extends string = never, const B extends string = never>(
   args: string[],
@@ -141,6 +180,19 @@ export interface DelegatedFlags {
 export const DELEGATED_FLAG_NAMES = ["--as-user", "--access-level", "--preview-user"] as const;
 export type DelegatedFlagName = (typeof DELEGATED_FLAG_NAMES)[number];
 
+/**
+ * Validates gateway-injected delegation flags (`--as-user`, `--access-level`,
+ * `--preview-user`) parsed by `parseActionFlags()`. Pass the result to
+ * `authorizeDelegatedAction()` in every delegatable root action.
+ *
+ * @example
+ * ```ts
+ * const { values } = parseActionFlags(argv.slice(1), {
+ *   values: ["--domain", ...DELEGATED_FLAG_NAMES],
+ * });
+ * const delegated = parseDelegatedFlags(values, { allowPreview: verb === "status", verb });
+ * ```
+ */
 export function parseDelegatedFlags(
   values: Partial<Record<DelegatedFlagName, string>>,
   options: { allowAsUser?: boolean; allowPreview?: boolean; verb?: string } = {},

@@ -536,8 +536,22 @@ export interface AuthorizeDelegatedOptions {
 
 /**
  * Root-side fail-closed authorization for delegated addon actions.
- * Re-reads CloudPanel's DB for active status, role, and site ownership,
- * and `access.json` for effective addon grants.
+ * Re-reads CloudPanel's SQLite database for active status, role, and site
+ * ownership, and verifies root-owned `manager/access.json` for the addon grant.
+ * Calls `failAction()` on any denied or untrusted check.
+ *
+ * @example
+ * ```ts
+ * authorizeDelegatedAction({
+ *   addon: "maintenance",
+ *   asUser: delegated.asUser,
+ *   previewUser: delegated.previewUser,
+ *   accessLevel: delegated.accessLevel,
+ *   writeRequired: verb !== "status",
+ *   panelDb: paths.panelDb,
+ *   domain,
+ * });
+ * ```
  */
 export function authorizeDelegatedAction(options: AuthorizeDelegatedOptions): DelegatedAuthResult {
   const targetUser = options.asUser || options.previewUser || "";

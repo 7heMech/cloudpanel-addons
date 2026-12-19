@@ -30,13 +30,19 @@ export interface AuthContext {
  * - An administrator (`ROLE_ADMIN`) receives `admin: true`, `canWrite: true`,
  *   `canRead: true`, and an empty `tabs` override (every applicable site tab).
  * - A delegated site user (`ROLE_SITE_MANAGER` or `ROLE_USER`) receives
- *   `admin: false`, `canWrite`/`canRead` from their verified `accessLevel`,
+ *   `admin: false`, `canWrite` and `canRead` from their verified `accessLevel`,
  *   and `tabs.addonSlugs` narrowed to the site tabs their grants allow.
  * - `null` (absent or unauthenticated session) fails closed with all access
  *   flags false and no site tabs.
  *
  * The `auth` parameter is required so callers cannot omit it and silently
  * default to administrator privileges.
+ *
+ * @example
+ * ```ts
+ * const { admin, canWrite, tabs } = authContext(ctx.auth);
+ * if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
+ * ```
  */
 export function authContext(auth: RequestAuth | null): AuthContext {
   const admin = Boolean(auth?.roles.includes("ROLE_ADMIN"));
@@ -46,6 +52,16 @@ export function authContext(auth: RequestAuth | null): AuthContext {
   return { admin, canWrite, canRead, tabs: slugs ? { addonSlugs: slugs } : {} };
 }
 
+/**
+ * Serializes a gateway `ActionResult` as a JSON `Response` with security headers,
+ * returning `okStatus` (default 200) when `result.ok` is true and `errStatus`
+ * (default 400) otherwise.
+ *
+ * @example
+ * ```ts
+ * return actionReply(await smtpService.test(body));
+ * ```
+ */
 export function actionReply(result: { ok: boolean }, okStatus = 200, errStatus = 400): Response {
   return jsonResponse(result, result.ok ? okStatus : errStatus);
 }
@@ -244,6 +260,18 @@ export function safeDecodePathSegment(segment: string): string | null {
   }
 }
 
+/**
+ * Enforces same-origin (`Origin` vs `Host`) and double-submit CSRF validation
+ * (`clp_addons_csrf` cookie vs `x-clp-addons-csrf` header) on a mutating request.
+ * Returns `null` when allowed, or a 403 JSON `Response` to return immediately.
+ * `createAddonApp()` runs this automatically for every `post` route.
+ *
+ * @example
+ * ```ts
+ * const denied = guardMutation(req);
+ * if (denied) return denied;
+ * ```
+ */
 export function guardMutation(req: Request): Response | null {
   const denied = guardOrigin(req);
   if (denied) return denied;
@@ -379,7 +407,19 @@ export function errorBlock(error: unknown): string {
   return `<div class="alert" role="alert">${esc(errorMessage(error))}</div>`;
 }
 
-/** Renders an addon's landing page with a fresh CSRF cookie and 500 error fallback. */
+/**
+ * Renders an addon's landing page with security headers, a fresh CSRF cookie,
+ * and a 500 error-page fallback when `render` throws.
+ * `options.admin` is required so non-admin routes never accidentally render
+ * administrator navigation chrome.
+ *
+ * @example
+ * ```ts
+ * return addonPageResponse("SMTP Relay", layout, updateNotice, async () => {
+ *   return dashboardView(unwrapAction(await smtpService.state(), "SMTP state is unavailable"));
+ * }, { admin: true });
+ * ```
+ */
 export async function addonPageResponse(
   title: string,
   layout: (title: string, content: string, options: { notice?: { current: string; latest: string; urgent?: boolean } | null; admin: boolean }) => string,
