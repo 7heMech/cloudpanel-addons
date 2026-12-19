@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
@@ -86,11 +86,37 @@ export function wpCronActive(state: WpCronState): boolean {
   return state.enabled || Object.keys(state.sites).length > 0;
 }
 
+/**
+ * Disabling WordPress Tools while WP-Cron is off but still cleaning up would
+ * leave those jobs and DISABLE_WP_CRON behind permanently.
+ */
+export function requireWpCronSettled(path: string): void {
+  if (!existsSync(path)) return;
+  let state: WpCronState;
+  try {
+    state = readWpCronState(path);
+  } catch (error) {
+    throw new Error(`${path} cannot be read (${errorMessage(error)}); restore or remove it after checking each site's Cron Jobs and wp-config.php, then retry`);
+  }
+  if (!state.enabled && Object.keys(state.sites).length > 0) {
+    throw new Error("WP-Cron is still removing its cron jobs; wait for the cleanup pass or run clp-addons action wp-tools sync, then retry");
+  }
+}
+
 // The job WordPress Tools writes for the site, with any PHP version or WP-CLI location: the site's PHP may change.
 const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
 
 function isOurs(command: string, site: WpCronSite): boolean {
-  return OURS.exec(command)?.[1] === `--path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
+  const args = OURS.exec(command)?.[1];
+  if (!args) return false;
+  const suffix = ` --url=https://${site.domain} cron event run --due-now --quiet`;
+  if (!args.startsWith("--path=") || !args.endsWith(suffix)) return false;
+  const path = args.slice("--path=".length, -suffix.length);
+  if (path === site.root) return true;
+  // Follow a CloudPanel root_directory rename under the same parent htdocs directory,
+  // while leaving an operator's subfolder edit (such as .../blog) untouched.
+  const folder = basename(path);
+  return SAFE_PATH.test(path) && folder !== "." && folder !== ".." && !path.split("/").includes("..") && dirname(path) === dirname(site.root);
 }
 // Anything else that already runs this site's WP-Cron: `wp-cron.php` in the
 // site's own folder or at its domain, or `cron event run` naming that folder or
@@ -136,31 +162,41 @@ function cronRows(db: Database, siteId: number): CronRow[] {
   ).all(siteId);
 }
 
+function cronLine(user: string, row: CronRow): string {
+  return `${row.minute} ${row.hour} ${row.day} ${row.month} ${row.weekday} ${user} ${row.command}`;
+}
+
 /** What CloudPanel writes to `/etc/cron.d/<user>` from the site's cron jobs. */
 export function crontabContent(user: string, rows: CronRow[]): string {
-  return `${['MAILTO=""', ...rows.map((row) => `${row.minute} ${row.hour} ${row.day} ${row.month} ${row.weekday} ${user} ${row.command}`)].join("\n")}\n`;
+  return `${['MAILTO=""', ...rows.map((row) => cronLine(user, row))].join("\n")}\n`;
 }
 
 // Root writes these rows: a schedule field that is not one token, or a line
 // break anywhere, would let a row add a line of its own, run as anyone.
 const SCHEDULE_FIELD = /^[0-9A-Za-z*,/-]{1,16}$/;
+const CRON_LINE = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S+)\s+(.+)$/;
 
 function checkRows(rows: CronRow[]): void {
   for (const row of rows) {
     if (![row.minute, row.hour, row.day, row.month, row.weekday].every((field) => SCHEDULE_FIELD.test(field))
-      || !row.command || /[\x00-\x1f\x7f]/.test(row.command)) {
+      || !row.command || /[\x00\n\x0b\x0c]/.test(row.command)) {
       throw new Error("one of the site's cron jobs cannot be written to its crontab; fix it in CloudPanel's Cron Jobs tab");
     }
   }
 }
 
-/** Only a file that is the site user's crontab as CloudPanel writes it may be replaced. */
-function replaceable(path: string, user: string, uid: number): boolean {
+function isOursCronLine(line: string, site: WpCronSite): boolean {
+  const match = CRON_LINE.exec(line.trim());
+  return Boolean(match && match[1] === site.user && isOurs(match[2]!, site));
+}
+
+/** Only a file whose non-MAILTO lines all match known CloudPanel rows or our own command may be replaced. */
+function replaceable(path: string, site: WpCronSite, uid: number, known: Set<string>): boolean {
   if (!existsSync(path)) return true;
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.uid !== uid) return false;
   return readFileSync(path, "utf8").split("\n").every((line) =>
-    !line || line === 'MAILTO=""' || line.trim().split(/\s+/)[5] === user);
+    !line || line === 'MAILTO=""' || known.has(line) || isOursCronLine(line, site));
 }
 
 /**
@@ -188,8 +224,10 @@ function changeCronJobs<T>(run: WpCronRun, site: WpCronSite, change: (db: Databa
       const content = crontabContent(site.user, after);
       const exists = existsSync(path);
       const changed = JSON.stringify(before) !== JSON.stringify(after);
-      if (changed || (exists ? readFileSync(path, "utf8") !== content : after.length > 0)) {
-        if (!replaceable(path, site.user, run.cronUid)) throw new Error(`${path} is not this site's crontab, so it is left alone`);
+      const hasOurs = after.some((row) => isOurs(row.command, site));
+      if (changed || (hasOurs && (exists ? readFileSync(path, "utf8") !== content : after.length > 0))) {
+        const known = new Set([...before, ...after].map((row) => cronLine(site.user, row)));
+        if (!replaceable(path, site, run.cronUid, known)) throw new Error(`${path} is not this site's crontab, so it is left alone`);
         previous = exists ? readFileSync(path, "utf8") : null;
         writeFileAtomic(path, content, { mode: 0o644 });
       }
@@ -281,6 +319,8 @@ async function removeConstant(run: WpCronRun, site: WpCronSite, options: WpOptio
   }
 }
 
+const CONFIG_WRITE_BUDGET_MS = 10_000;
+
 /**
  * One pass. With the policy on, every WordPress site gets the job and
  * DISABLE_WP_CRON; a site already done costs one database transaction, and
@@ -299,8 +339,9 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
 
   if (!state.enabled) {
     for (const [domain, record] of Object.entries(state.sites)) {
-      if (Date.now() > deadline - 1_000) { result.pending++; continue; }
       const site = sites.get(domain);
+      const needsConfigWrite = Boolean((record.constant || record.job !== null) && site?.wordpress);
+      if (Date.now() > deadline - (needsConfigWrite ? CONFIG_WRITE_BUDGET_MS : 1_000)) { result.pending++; continue; }
       try {
         // WordPress starts its cron on visits again before the job goes. A
         // site that loses our job loses the constant too, whoever set it, or
@@ -350,14 +391,20 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
           // The job is recorded before WordPress stops starting its cron on visits.
           if (ensureJob(run, site, record)) result.added++;
           const status = record.status;
-          // Saved unfinished, with the constant marked as ours before WP-CLI
-          // writes it: an interrupted setup is checked again, and switch-off
-          // takes out a constant that may have landed.
-          if (!found.disabled) record.constant = true;
-          Object.assign(record, { status: "error", error: "the setup was interrupted; the next pass finishes it" });
-          state.sites[site.domain] = record;
-          save();
-          if (!found.disabled) await runWp(run, site, ["config", "set", "DISABLE_WP_CRON", "true", "--raw", "--type=constant"], options, deadline);
+          if (!found.disabled) {
+            // WP-CLI writes wp-config.php non-atomically; never risk SIGKILL mid-write near the deadline.
+            if (Date.now() > deadline - CONFIG_WRITE_BUDGET_MS) {
+              throw new Error("not enough time left in the pass to update wp-config.php; the next pass finishes it");
+            }
+            // Saved unfinished, with the constant marked as ours before WP-CLI
+            // writes it: an interrupted setup is checked again, and switch-off
+            // takes out a constant that may have landed.
+            record.constant = true;
+            Object.assign(record, { status: "error", error: "the setup was interrupted; the next pass finishes it" });
+            state.sites[site.domain] = record;
+            save();
+            await runWp(run, site, ["config", "set", "DISABLE_WP_CRON", "true", "--raw", "--type=constant"], options, deadline);
+          }
           record.status = status;
         }
         record.checkedAt = now();

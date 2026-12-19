@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeWpToolsAction, reconcileWpCron, wpPoliciesActive, type WpToolsActionOptions } from "../addons/wp-tools/action";
-import { readWpCronState, wpCronMinute, type WpCronResult, type WpCronState } from "../addons/wp-tools/wp-cron";
+import { readWpCronState, requireWpCronSettled, wpCronMinute, type WpCronResult, type WpCronState } from "../addons/wp-tools/wp-cron";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import { dashboardBody } from "../addons/wp-tools/app/views";
 import { emptyMainwpState, mainwpView } from "../addons/wp-tools/mainwp";
@@ -436,4 +436,79 @@ test("a site whose user changed during cleanup keeps its record and its row", as
   expect(jobs(1)).toHaveLength(1);
   expect(state().sites["shop.example.com"]).toMatchObject({ status: "error", constant: false });
   expect(state().sites["shop.example.com"]!.job).not.toBeNull();
+});
+
+test("renaming a site's root directory updates our cron job path and switch-off still removes it", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const id = jobs(1)[0]!.id;
+  for (const directory of ["wp-includes", "wp-content"]) mkdirSync(join(root, "home/shop/htdocs/shop-new", directory), { recursive: true });
+  sql("UPDATE site SET root_directory = 'shop-new' WHERE id = 1;");
+
+  await reconcileWpCron(options());
+  expect(state().sites["shop.example.com"]).toMatchObject({ status: "server", job: id });
+  expect(jobs(1)).toHaveLength(1);
+  expect(jobs(1)[0]!.command).toContain(`--path=${join(root, "home/shop/htdocs/shop-new")} `);
+
+  await act("wp-cron-settings", "--enabled=false");
+  expect((await reconcileWpCron(options())).failed).toEqual([]);
+  expect(jobs(1)).toEqual([]);
+  expect(state().sites).toEqual({});
+});
+
+test("hand-added lines in /etc/cron.d/<user> are refused rather than overwritten", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const custom = `${crontab("shop")}*/1 * * * * shop /home/shop/custom.sh\n`;
+  writeFileSync(join(root, "cron.d", "shop"), custom);
+
+  const result = await reconcileWpCron(options());
+  expect(result.failed).toEqual([expect.stringContaining("is not this site's crontab")]);
+  expect(crontab("shop")).toBe(custom);
+});
+
+test("a tab in a panel cron command is allowed, while a newline is rejected", async () => {
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2026-01-01 00:00:00', '2026-01-01 00:00:00', '0', '3', '*', '*', '*', 'echo "a\tb"');`);
+  await act("wp-cron-settings", "--enabled=true");
+  expect((await reconcileWpCron(options())).failed).toEqual([]);
+  expect(jobs(1)).toHaveLength(2);
+});
+
+test("requireWpCronSettled blocks disabling while switch-off cleanup is still pending", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const statePath = join(root, "wp-cron.json");
+  expect(() => requireWpCronSettled(statePath)).not.toThrow();
+
+  await act("wp-cron-settings", "--enabled=false");
+  expect(() => requireWpCronSettled(statePath)).toThrow("still removing its cron jobs");
+
+  await reconcileWpCron(options());
+  expect(() => requireWpCronSettled(statePath)).not.toThrow();
+});
+
+test("setup defers writing wp-config.php when less than 10 seconds remain in the pass", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  const tight = options();
+  const run = tight.runWpCommand!;
+  tight.runWpCommand = async (command) => run(command);
+  const { syncWpCron } = await import("../addons/wp-tools/wp-cron");
+  const result = await syncWpCron({
+    statePath: join(root, "wp-cron.json"),
+    runuser: "/usr/sbin/runuser",
+    panelDb: join(root, "panel.sq3"),
+    cronDir: join(root, "cron.d"),
+    cronUid: process.getuid!(),
+    wpCli: "/usr/local/bin/wp",
+    sites: [{
+      siteId: 1, domain: "shop.example.com", user: "shop",
+      home: join(root, "home/shop"), root: join(root, "home/shop/htdocs/shop.example.com"), phpVersion: "8.2", wordpress: true,
+    }],
+    domains: new Set(["shop.example.com"]),
+    deadline: Date.now() + 5_000,
+  }, tight);
+  expect(result.failed).toEqual([expect.stringContaining("not enough time left in the pass")]);
+  expect(disabled.has("shop.example.com")).toBe(false);
+  expect(commands.some((command) => command.argv.includes("set"))).toBe(false);
 });

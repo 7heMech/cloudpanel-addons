@@ -174,7 +174,8 @@ site's domain or path contains `clp`, `root`, `ubuntu` or `www-data`, which
 CloudPanel refuses to save in a command. A job deleted there comes back while
 the switch is on. A site with a job of its own that runs `wp-cron.php` or
 `wp cron event run` for that site's folder or domain keeps it, and gets
-`DISABLE_WP_CRON` but no job of ours; editing our job's command into such a
+`DISABLE_WP_CRON` (making that job's schedule the site's only cron trigger)
+with no job of ours; editing our job's command into such a
 job makes it yours. Any other command, such as a script of your own, is not
 recognized, and the site gets our job beside it. Multisite networks are left
 alone.

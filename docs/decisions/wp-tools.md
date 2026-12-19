@@ -876,92 +876,51 @@ them from running alongside a 15-minute pass.
 
 ## WP-Cron from the server
 
-WordPress starts WP-Cron with a request to itself on a page load that reaches
-PHP. A page Varnish serves never does, and basic authentication or a
-maintenance page turns that request away, so on the sites this addon tends
-cron can wait for hours. CloudPanel's WordPress installer sets several
-`wp-config.php` constants but neither `DISABLE_WP_CRON` nor a cron job.
+WordPress triggers WP-Cron on PHP page loads, which Varnish, basic auth, and
+maintenance pages skip. CloudPanel's WordPress installer sets neither
+`DISABLE_WP_CRON` nor a cron job.
 
-The job is CloudPanel's own: a row in its `cron_job` table, shown and editable
-in the site's Cron Jobs tab, and kept by CloudPanel's later rewrites. After a
-change the site user's `/etc/cron.d/<user>` is written as CloudPanel's
-`updateUserCrontab` writes it: `MAILTO=""`, then `minute hour day month
-weekday user command` for each of the site's rows newest first, as its
-`cronJobs` mapping orders them, a final newline, root-owned `0644`. The row
-change and the file share one `IMMEDIATE` transaction, and the file is written
-only when it differs. CloudPanel builds its file from rows it reads after its
-own commit, outside any lock the addon can hold, so its write can still land
-after the addon's and leave out the addon's new row; the next pass, which
-compares the file with the rows, writes it again. CloudPanel's own edit form
-refuses a command containing the word `clp`, `root`, `ubuntu` or `www-data`,
-so on a site whose domain or path has one the job's schedule cannot be saved
-there; the addon's insert does not go through that form. A file of the addon's own would be invisible in
-the panel and would not survive the addon. So disabling WordPress Tools leaves
-the jobs: they are the panel's and keep working; the switch removes them.
+The addon adds a normal CloudPanel `cron_job` row and rewrites
+`/etc/cron.d/<user>` in the exact format CloudPanel's `updateUserCrontab` uses
+(`MAILTO=""`, rows newest first, trailing newline, root-owned `0644`) inside
+one `IMMEDIATE` transaction. Using CloudPanel's table keeps the job visible in
+the panel and lets it survive disabling WordPress Tools (the switch removes it;
+disabling refuses only while a switch-off cleanup is still pending). CloudPanel
+builds its crontab outside any lock the addon holds, so the next pass rewrites
+the file if it drifted; CloudPanel's edit form also rejects commands containing
+`clp`, `root`, `ubuntu`, or `www-data`, so those schedules cannot be saved in
+the panel.
 
 The command is `/usr/bin/php<version> <wp-cli> --path=<root>
---url=https://<domain> cron event run --due-now --quiet`, run by cron as the
-site user. WP-CLI rather than `php wp-cron.php`, because `--url` gives WordPress
-the host a command-line `wp-cron.php` lacks. The minute is `N-59/5`, N from a
-hash of the domain, so a box's sites do not all start on the same minute. A
-root or WP-CLI path outside `[A-Za-z0-9._/-]`, or a domain that is not a plain
-hostname, is refused rather than quoted, since cron hands the command to a
-shell.
+--url=https://<domain> cron event run --due-now --quiet` as the site user, with
+minute `N-59/5` hashed from the domain. Paths outside `[A-Za-z0-9._/-]` and
+invalid domains are refused rather than shell-quoted. Because root writes every
+row for the site, schedule tokens must match `[0-9A-Za-z*,/-]{1,16}` and
+commands may not contain line breaks or NUL (`[\x00\n\x0b\x0c]`). The crontab
+is replaced only if it is a root-owned regular file whose non-`MAILTO=""` lines
+all match known `cron_job` rows or our own command, so hand-added cron lines
+and package crontabs (such as `php` or `clp-addons*`) are never overwritten.
+Inside the transaction the site must still match its id, domain, and unique
+user; failed commits restore the previous file.
 
-Root writes every row of the site into that file, including ones a panel user
-made, so a row whose schedule field is not one token of `[0-9A-Za-z*,/-]`, or
-whose command holds a control character, stops the change for that site: such a
-row could add a line of its own, run as any user. The file is replaced only
-while it is a root-owned regular file whose lines are `MAILTO=""` or run as the
-site user, so a site user named after a package's `/etc/cron.d` file, such as
-`php`, cannot cost the server that file; names starting `clp-addons` are
-refused outright. Inside the transaction the site must still have that id,
-domain and user, and no other site that user, since the pass read the sites
-before it. A site gone meanwhile is left alone. If the commit fails after the
-file was written, the file is put back as it was.
+`/var/lib/clp-addons/wp-tools/wp-cron.json` (`0600`) tracks the switch and each
+site's status, row id, and whether the addon set `DISABLE_WP_CRON`. The command
+follows PHP version upgrades and CloudPanel `root_directory` renames under the
+same `htdocs` parent, while keeping panel-edited schedules. Any other row
+running `wp-cron.php` or `cron event run` for the site's folder or domain
+(including our row with an edited URL or subfolder path) counts as the site's
+own job, so our row is omitted or removed; subfolder WordPress installs do not
+count.
 
-Root-only `/var/lib/clp-addons/wp-tools/wp-cron.json` (`0600`) holds the switch
-and, per site, its status, the id of the row the addon added, and whether it set
-the constant. A row is the addon's while its command is the one the addon
-writes for that site, apart from the PHP version and WP-CLI location: the
-recorded id first, else such a row whose id an interrupted pass lost, and any
-further copy is deleted. The command follows the site's PHP version, and a
-schedule edited in the panel is kept. Any other row that runs `wp-cron.php`
-from the site's `htdocs/<folder>` or at its domain, or `cron event run` naming
-that folder or domain itself, including the addon's with its path or URL
-edited, is the site's own job: no row is added, and the addon's is taken out if
-both exist. One for another site, or for a WordPress in a subfolder, is not. A command that
-runs neither is not recognized, and the site gets the addon's row beside it.
-The record changes only once the transaction has committed. A row of the
-addon's that is deleted while the switch is on is added again: with
-`DISABLE_WP_CRON` set, a site without a job would run no cron at all.
-
-A marked `wp eval` reads `is_multisite()` and `DISABLE_WP_CRON`. A network is
-left alone, since each of its sites would need its own run, and not checked
-again until the switch goes off and on. Otherwise the record is saved
-unfinished before the row is added, so a pass stopped before recording the
-row's id still leaves switch-off a record, and switch-off removes every row of
-the addon's form for that site, recorded or not. Once the row is recorded, the
-record is saved unfinished again, with the constant marked as the addon's,
-before `wp config set DISABLE_WP_CRON true --raw --type=constant` runs as the
-site user. An interrupted or failed setup is therefore checked again in full,
-and switch-off takes out a constant that may have landed; removing one that is
-not there is not an error. A constant already true is not the addon's.
-
-The pass is part of the queued `sync`, under its own `wp-cron.lock` and with a
-45-second budget. A site already checked costs one transaction and no WP-CLI;
-only a site not yet checked, or one that failed, runs WordPress. The switch
-saves and queues that pass at once; if it cannot, the timer does within 15
-minutes. Off, each recorded site loses the constant first, so visits start
-cron again, then its row, and its record goes. A site with the addon's row
-loses the constant whoever set it, since without the row nothing would run its
-cron: a Stager clone copies `wp-config.php` with it, and a constant someone set
-with no job was already stopping cron. A site with its own job loses it only if
-the addon set it. A site whose account cannot be
-resolved keeps both, and its record, for a later pass. CloudPanel deletes a deleted
-site's cron jobs with it, so its record is only dropped. Unreadable state is
-shown on the page and stops the pass rather than reading as off. The switch
-and its verb are administrators' only.
+Setup checks `is_multisite()` and `DISABLE_WP_CRON` via marked `wp eval`, skips
+multisite networks, writes the row before setting `DISABLE_WP_CRON` as the site
+user, and requires at least 10 seconds of pass budget before touching
+`wp-config.php` so WP-CLI is not killed mid-write. Sites that later stop being
+WordPress or become multisite keep their job until the switch is turned off. On
+switch-off, `DISABLE_WP_CRON` comes out first (for any site losing our job,
+including Stager clones; for own-job sites only if the addon set it), then the
+row. Passes run under `wp-cron.lock` with a 45-second budget; unreadable state
+stops the pass. The switch and `wp-cron-settings` verb are admin-only.
 
 ## Direction
 
