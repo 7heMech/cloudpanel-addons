@@ -217,9 +217,11 @@ A changed file is re-baselined and patched only when every condition holds:
    otherwise repair refuses as `busy`.
 3. The installed version differs from the recorded version; same version or a
    pre-version record refuses as `edited` or `unrecorded`.
-4. For conffiles, the new file's MD5 matches `dpkg-query -W -f='${Conffiles}'`,
-   because dpkg silently preserves local operator edits across upgrades that
-   ship an unchanged conffile.
+4. For conffiles, when `dpkg-query -W -f='${Conffiles}'` reports a checksum,
+   the new file's MD5 matches it, because dpkg silently preserves local
+   operator edits across upgrades that ship an unchanged conffile. If no
+   package checksum is available, the maintenance reconciler passes `undefined`
+   and `rebaselineVerdict` skips the MD5 check.
 5. No marker text remains after stripping complete managed blocks.
 6. The new text structurally fits: every anchor for a wanted template block
    appears once, with a missing required anchor or any repeated anchor holding
@@ -242,9 +244,11 @@ verified on staging and checked by `tests/test-clpctl-guard.test.ts`. See
 [Retiring a mitigation](system-tweaks.md#retiring-a-mitigation).
 
 CloudPanel updates and addons are never held back on unknown panel versions. A
-refused file only withholds its injected link or button until a release
-supports it. `repair --rebaseline` drops only the version and conffile checks,
-still requiring settled dpkg, no stray markers, and structural fit.
+refused template only withholds its injected link or button until a release
+supports it; a refused master-vhost proxy leaves `/addons/` unavailable if the
+upgrade dropped it, and a refused `global_settings` can leave the Maintenance
+Mode check absent. `repair --rebaseline` drops only the version and conffile
+checks, still requiring settled dpkg, no stray markers, and structural fit.
 
 Held files are surfaced through the root `holds` verb, cached 30 seconds on the
 Addons page, and through root-only `clp-addons status`, formatted by
@@ -355,7 +359,7 @@ header matches Panel Tweaks' two-row phone layout.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
-`ok`, `info`, `warn`, `bad`, and `muted`, one `<dialog>` confirmation supporting
+`ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` confirmation supporting
 optional typed-word confirmation and backdrop close, and one top-layer popover
 notice holder. The notice holder stacks up to three deduplicated messages,
 dodges the pointer's corner, pauses on hover, keeps errors until dismissed, and

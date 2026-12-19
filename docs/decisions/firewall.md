@@ -329,8 +329,12 @@ only when the sites Cloudflare-only switch is off.
 
 It attaches while any addon role firewall is active and no operator firewall is
 attached, staying within Hetzner's five-firewall per-server limit, and detaches
-and deletes with the last role firewall. The ufw watcher queries Hetzner only
-when `rulesHash` in `hetzner.json` changes; repair checks every 15 minutes.
+and deletes with the last role firewall. If an operator attaches another
+firewall after the addon server-rules firewall is already attached, the addon
+firewall stays attached while an addon role remains active (Hetzner unions
+attached firewalls' rules, so its allowed ports stay open). The ufw watcher
+queries Hetzner only when `rulesHash` in `hetzner.json` changes; repair checks
+every 15 minutes.
 
 ### Attaching and keeping current
 

@@ -208,9 +208,12 @@ step phases written ahead of each mutation; the UI receives a redacted view.
 Connected means child and Dashboard public-key fingerprints match.
 
 **Local Dashboard enforcement.** Automation enforces membership on every pass:
-installing and connecting happen atomically, drifting or foreign-connected
-children disconnect and reconnect here, and failed takeovers restore the prior
-connection. Enabling enforcement or picking a Dashboard with it on requires
+installing the Child plugin and connecting it run as successive steps (recording
+partial state for recovery rather than rolling back plugin installation),
+drifting or foreign-connected children disconnect and reconnect here, and failed
+takeovers attempt best-effort restoration of the prior connection (ignoring
+`give-back` errors, so operators should verify the Child after a failed
+takeover). Enabling enforcement or picking a Dashboard with it on requires
 confirmation. Readbacks showing no change and no Dashboard record release the
 claim for retry; partial claims resume or roll back unrecorded registrations.
 
