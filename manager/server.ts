@@ -15,7 +15,7 @@ import { effectiveLevelMap, isDelegatableAddon, primaryDelegatedRole, readAccess
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { savedUpdate } from "../lib/update-check";
-import { handleManagerRoute } from "./index";
+import { handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
@@ -171,6 +171,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf });
     }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    setupOpened(user, view);
     return setupPage(view, notice, { job, csrf });
   }
   if (path === "/") {

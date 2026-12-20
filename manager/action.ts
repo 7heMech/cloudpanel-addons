@@ -50,7 +50,7 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
+import { changeSetupPrefs, nextFirstRun, setupStepIds, setupView, type SetupChange } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -615,11 +615,14 @@ export async function runManagerAction(
         if (verb === "setup-pref") {
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
+          const firstRun = flags["first-run"];
           const change: SetupChange | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
+            : firstRun === "seen" || firstRun === "later"
+              ? { firstRun: nextFirstRun(await setupView(user, options.setupFile), firstRun, options.version ?? CLI_VERSION) }
             : null;
-          if (!change) return failReply("'setup-pref' needs --skip, --unskip or --hidden=true|false", undefined, options.emitReply !== false);
+          if (!change) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later", undefined, options.emitReply !== false);
           changeSetupPrefs(user, change, options.setupFile);
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);

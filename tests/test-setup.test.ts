@@ -287,7 +287,7 @@ describe("collecting the checklist", () => {
     tokenHolds = false;
     const fallen = await setupView("admin", file, source);
     expect(setupShows(fallen)).toBe(true);
-    expect(setupPanelHtml(fallen)).toContain('href="/dns-connection"');
+    expect(setupPanelHtml(fallen)).toContain('href="/dns-connection?clp-setup=dns-connection"');
     changeSetupPrefs("admin", { hidden: true }, file);
     expect(setupShows(await setupView("admin", file, source))).toBe(false);
     changeSetupPrefs("ops", { skip: "dns-connection" }, file);
@@ -401,7 +401,7 @@ describe("collecting the checklist", () => {
     const panelStart = guidedHtml.indexOf('data-setup-panel="panel-hostname"');
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
-    expect(panelCard).toContain('href="/admin/settings"');
+    expect(panelCard).toContain('href="/admin/settings?clp-setup=panel-hostname"');
     expect(panelCard).toContain('id="setup-panel-host-name" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");

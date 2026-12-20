@@ -461,14 +461,37 @@ standard-port HTTPS hostname, marks Panel hostname done for the session,
 unblocks Passkeys, and leaves Panel gate open with a reminder to protect direct
 port 8443. Refocusing the tab refreshes the checklist after a throttle.
 
-Root verbs `manager setup` and `setup-pref` back the page. Every addon page
+Root verbs `manager setup` and `setup-pref` back the page and the guide. Every addon page
 calls `/addons/api/setup?header=1` after paint and caches visibility in
 `sessionStorage` to prevent header jumps. Checks read local files, SQLite, and
 local services only, never external networks or DNS, with a 10-second limit per
 check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. `clp-addons setup off` writes `/etc/clp-addons/setup-off` to disable
 checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
-never show Setup.
+show no Setup link, only the guide below.
+
+The Setup guide is a shadow root mounted on addon pages and, through the header
+snippets, on CloudPanel's own pages. Its loader, inline in both, fetches
+`GET /addons/api/setup/guide` only when something is due and runs what it
+returns, so neither stylesheet reaches the other and normal loads carry only the
+loader. That reply sets the CSRF cookie, which an administrator who has opened
+only CloudPanel's pages lacks.
+
+- **After an install or update** it pops up once per administrator while usage
+  sharing is unanswered or Action needed or an open step is new since they last
+  dealt with it: consent first, then the open items, each opening Setup at it.
+  Opening Setup, a row or "I'll check it out in Setup" closes the release;
+  Ask me later, the close button or Esc waits a day, and a second time waits for
+  the next release. A release with nothing due is closed at once, so what turns
+  up later in it waits. Never while Setup is hidden or off. The record is
+  `firstRun` in `setup.json`; the web server remembers for five minutes who has
+  nothing due, so CloudPanel's pages ask without a root call each load.
+- **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
+  keeps the step in `sessionStorage` for that tab and path, so the bar back to
+  Setup survives CloudPanel's reload after a save and new tabs work too. On
+  arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
+  card holding the Custom Domain or Remote Backup field, or Account → Security's
+  card; a missing target leaves only the bar. Back to Setup or close clears it.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server

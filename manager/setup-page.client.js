@@ -270,9 +270,20 @@ function setupAnimateDiff(before) {
   }
 }
 
+/** The pop-up's link to an Action needed item: its Fix button, pulsed once in view. */
+function setupShowAction() {
+  let id = '';
+  try { id = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { return; }
+  const row = id && CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id) + '"]');
+  if (!row) return;
+  row.scrollIntoView({ block: 'nearest' });
+  setupFlash(row.querySelector('.setup-action-cta .btn'), 'is-pulse', 800);
+}
+
 function setupInitPage(before) {
   const state = setupReadState();
   if (state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
+  if (!before) setupShowAction();
   const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
   if (!workspace) return;
   // Seed each path's default open step from the server-rendered markup.
