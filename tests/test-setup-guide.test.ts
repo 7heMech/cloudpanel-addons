@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import {
-  changeSetupPrefs, FIRST_RUN_LATER_MS, firstRunNeedsClosing, firstRunPending, nextFirstRun, setupView,
+  changeSetupPrefs, FIRST_RUN_LATER_MS, firstRunIds, firstRunNeedsClosing, firstRunPending, nextFirstRun, readSetupPrefs, setupView,
   type ActionItem, type SetupItem, type SetupView,
 } from "../manager/setup";
 import { returnHref, setupPanelHtml } from "../manager/setup-view";
@@ -46,7 +46,7 @@ describe("when the pop-up is due", () => {
 
   test("once dealt with, only a later release with something new brings it back", () => {
     const open = view({ usageSharing: sharing(true), steps: [stepItem("a"), stepItem("b")] });
-    const seen = view({ ...open, firstRun: nextFirstRun(open, "seen", "2.2.0", NOW) });
+    const seen = view({ ...open, firstRun: nextFirstRun(undefined, "seen", firstRunIds(open), "2.2.0", NOW) });
     expect(seen.firstRun).toEqual({ release: "2.2.0", seen: ["a", "b"], closed: true });
     expect(firstRunPending(seen, "2.2.0", NOW)).toBe(false);
     expect(firstRunPending(seen, "2.3.0", NOW)).toBe(false);
@@ -57,16 +57,34 @@ describe("when the pop-up is due", () => {
 
   test("Ask me later waits a day, and a second time stops it for the release", () => {
     const open = view({ steps: [stepItem("a")] });
-    const once = view({ ...open, firstRun: nextFirstRun(open, "later", "2.2.0", NOW) });
+    const once = view({ ...open, firstRun: nextFirstRun(undefined, "later", [], "2.2.0", NOW) });
     expect(once.firstRun).toEqual({ release: "2.2.0", laterUntil: NOW + FIRST_RUN_LATER_MS, snoozes: 1 });
     expect(firstRunPending(once, "2.2.0", NOW + FIRST_RUN_LATER_MS - 1)).toBe(false);
     expect(firstRunPending(once, "2.2.0", NOW + FIRST_RUN_LATER_MS)).toBe(true);
-    const twice = view({ ...open, firstRun: nextFirstRun(once, "later", "2.2.0", NOW + FIRST_RUN_LATER_MS) });
+    const twice = view({ ...open, firstRun: nextFirstRun(once.firstRun, "later", [], "2.2.0", NOW + FIRST_RUN_LATER_MS) });
     expect(twice.firstRun?.snoozes).toBe(2);
     expect(firstRunPending(twice, "2.2.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(false);
     // Snoozing is not seeing: the next release still lists it.
     expect(firstRunPending(twice, "2.3.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(true);
-    expect(nextFirstRun(twice, "later", "2.3.0", NOW).snoozes).toBe(1);
+    expect(nextFirstRun(twice.firstRun, "later", [], "2.3.0", NOW).snoozes).toBe(1);
+  });
+
+  test("a second tab's Ask me later neither spends the second snooze nor reopens a release", () => {
+    const once = nextFirstRun(undefined, "later", [], "2.2.0", NOW);
+    expect(nextFirstRun(once, "later", [], "2.2.0", NOW + 5000)).toEqual(once);
+    const closed = nextFirstRun(once, "seen", ["a"], "2.2.0", NOW + 6000);
+    expect(nextFirstRun(closed, "later", [], "2.2.0", NOW + 7000)).toEqual(closed);
+  });
+
+  test("an Action needed item is not taken for a step of the same id", () => {
+    const stepSeen = view({ steps: [stepItem("panel-gate")], firstRun: { release: "2.2.0", seen: ["panel-gate"], closed: true } });
+    expect(firstRunIds(stepSeen)).toEqual(["panel-gate"]);
+    const later = { ...stepSeen, steps: [stepItem("panel-gate", "done")], actions: [actionItem("panel-gate")] };
+    expect(firstRunIds(later)).toEqual(["action:panel-gate"]);
+    expect(firstRunPending(later, "2.3.0", NOW)).toBe(true);
+    const both = view({ steps: [stepItem("panel-gate", "todo", { title: "Panel gate" })], actions: [actionItem("panel-gate", { title: "Panel gate needs attention" })] });
+    expect(returnBarHtml(both, "action:panel-gate")).toInclude("<strong>Panel gate needs attention</strong>");
+    expect(returnBarHtml(both, "panel-gate")).toInclude("<strong>Panel gate</strong>");
   });
 
   test("a release with nothing due is closed, so what turns up later in it waits", () => {
@@ -82,9 +100,11 @@ describe("when the pop-up is due", () => {
     try {
       const file = join(dir, "setup.json");
       const source = { core: [{ id: "one", level: "secure" as const, title: "One", href: "/one", check: () => ({ state: "todo" as const, reason: "r" }) }], addons: [] };
-      const before = await setupView("admin", file, source);
-      changeSetupPrefs("admin", { firstRun: nextFirstRun(before, "seen", "2.2.0", NOW) }, file);
+      changeSetupPrefs("admin", { firstRun: "later", ids: [], release: "2.2.0", now: NOW }, file);
+      changeSetupPrefs("admin", { firstRun: "seen", ids: firstRunIds(await setupView("admin", file, source)), release: "2.2.0", now: NOW }, file);
+      changeSetupPrefs("admin", { firstRun: "later", ids: [], release: "2.2.0", now: NOW + 1000 }, file);
       changeSetupPrefs("admin", { skip: "one" }, file);
+      expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"], firstRun: { release: "2.2.0", seen: ["one"], closed: true } });
       expect((await setupView("admin", file, source)).firstRun).toEqual({ release: "2.2.0", seen: ["one"], closed: true });
       expect((await setupView("ops", file, source)).firstRun).toBeUndefined();
     } finally {
@@ -108,8 +128,8 @@ describe("what the pop-up shows", () => {
       steps: [stepItem("old"), stepItem("new"), stepItem("done", "done")],
       firstRun: { release: "2.1.0", seen: ["old"], closed: true },
     }), "2.2.0");
-    expect(html).toInclude('href="/addons/setup#token-scope"');
-    const order = ["#token-scope", "#new", "#old"].map((hash) => html.indexOf(`href="/addons/setup${hash}"`));
+    expect(html).toInclude('href="/addons/setup#action%3Atoken-scope"');
+    const order = ["#action%3Atoken-scope", "#new", "#old"].map((hash) => html.indexOf(`href="/addons/setup${hash}"`));
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(html).not.toInclude("#done");
     expect(html).not.toInclude("/addons/x/");
@@ -144,7 +164,7 @@ describe("a link out of Setup", () => {
       actions: [actionItem("token-scope", { href: "/addons/dns/?a=1#card" })],
       steps: [stepItem("remote-backups", "todo", { href: "/admin/remote-backup" })],
     }));
-    expect(html).toInclude('href="/addons/dns/?a=1&amp;clp-setup=token-scope#card"');
+    expect(html).toInclude('href="/addons/dns/?a=1&amp;clp-setup=action%3Atoken-scope#card"');
     expect(html).toInclude('href="/admin/remote-backup?clp-setup=remote-backups"');
   });
 

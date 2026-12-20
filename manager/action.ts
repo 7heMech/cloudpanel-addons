@@ -50,7 +50,7 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { changeSetupPrefs, nextFirstRun, setupStepIds, setupView, type SetupChange } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, firstRunIds, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -103,6 +103,12 @@ export interface ManagerJobView {
  * The web side passes `--addon=stager`; the transient unit `startJobUnit`
  * builds passes `--job <id>`. Both arrive here.
  */
+/** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
+async function setupAsSeen(user: string, proxyHost: string | undefined, setupFile?: string) {
+  const view = await setupView(user, setupFile);
+  return proxyHost && validProxyHost(proxyHost) ? applyRequestOrigin(view, proxyHost) : view;
+}
+
 export function parseManagerFlags(argv: string[]): Record<string, string> {
   const flags: Record<string, string> = {};
   for (let index = 0; index < argv.length; index++) {
@@ -616,11 +622,13 @@ export async function runManagerAction(
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
           const firstRun = flags["first-run"];
+          // Off, Setup lists nothing, and "seen" would forget what it listed before.
+          if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
           const change: SetupChange | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
             : firstRun === "seen" || firstRun === "later"
-              ? { firstRun: nextFirstRun(await setupView(user, options.setupFile), firstRun, options.version ?? CLI_VERSION) }
+              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options.setupFile)) : [], release: options.version ?? CLI_VERSION }
             : null;
           if (!change) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later", undefined, options.emitReply !== false);
           changeSetupPrefs(user, change, options.setupFile);

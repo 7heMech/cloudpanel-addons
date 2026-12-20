@@ -1,6 +1,6 @@
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
 
 export const MARK: Record<SetupItem["state"] | "here", string> = {
@@ -254,7 +254,7 @@ function stepRowHtml(
           <p class="setup-body-note" data-setup-passkey-note></p>
           <div class="setup-controls">${step.addon && !step.addon.enabled
             ? `<button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>`
-            : `<a class="btn btn-primary" href="${esc(step.href)}">Add a security key</a>`}</div>
+            : `<a class="btn btn-primary" href="${esc(returnHref(step.href, step.id))}">Add a security key</a>`}</div>
         </div>`
       : "";
     return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="blocked"${branchParent ? ` data-setup-branch-of="${esc(branchParent)}"` : ""}>${arm}
@@ -335,7 +335,7 @@ function actionBandHtml(actions: ActionItem[]): string {
         <p class="setup-action-reason">${reasonHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
-        <a class="btn btn-primary" href="${esc(returnHref(item.href, item.id))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
+        <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
       </div>` : ""}
     </li>`;
   }).join("");

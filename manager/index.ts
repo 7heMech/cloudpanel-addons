@@ -23,20 +23,26 @@ import { CLOUDFLARE_ACTION_MS } from "../lib/cloudflare/store";
 const quietUntil = new Map<string, number>();
 const QUIET_MS = 5 * 60_000;
 
+/** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
+function firstRunArgs(outcome: "seen" | "later", req: Request): string[] {
+  const host = proxyHostFromRequest(req);
+  return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
+}
+
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
-function firstRunDue(user: string, view: SetupView, now = Date.now()): boolean {
+function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now()): boolean {
   const due = firstRunPending(view, CLI_VERSION, now);
   if (due) quietUntil.delete(user);
   else quietUntil.set(user, now + QUIET_MS);
-  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, ["--first-run=seen"]).catch(() => {});
+  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   return due;
 }
 
 /** Opening Setup deals with the release's pop-up. */
-export function setupOpened(user: string, view: SetupView): void {
+export function setupOpened(user: string, view: SetupView, req: Request): void {
   quietUntil.set(user, Date.now() + QUIET_MS);
   if (!view.off && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
-    void setupAction(user, ["--first-run=seen"]).catch(() => {});
+    void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   }
 }
 
@@ -68,7 +74,7 @@ export async function handleManagerRoute(
       change = typeof body?.skip === "string" ? [`--skip=${body.skip}`]
         : typeof body?.unskip === "string" ? [`--unskip=${body.unskip}`]
         : typeof body?.hidden === "boolean" ? [`--hidden=${body.hidden}`]
-        : body?.firstRun === "seen" || body?.firstRun === "later" ? [`--first-run=${body.firstRun}`]
+        : body?.firstRun === "seen" || body?.firstRun === "later" ? firstRunArgs(body.firstRun, req)
         : [];
       if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
     }
@@ -83,7 +89,7 @@ export async function handleManagerRoute(
       data: {
         show: setupShows(view),
         attention: view.actions.length > 0,
-        ...(headerOnly ? { firstRun: firstRunDue(user, view) } : { html: setupPanelHtml(view) }),
+        ...(headerOnly ? { firstRun: firstRunDue(user, view, req) } : { html: setupPanelHtml(view) }),
       },
     });
   }
@@ -101,7 +107,7 @@ export async function handleManagerRoute(
     const result = await setupAction(user);
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    const popup = firstRunDue(user, view) ? firstRunHtml(view, CLI_VERSION) : "";
+    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION) : "";
     if (!popup && !bar) return jsonResponse({ ok: true });
     return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" }, { csrf: newCsrfToken() });
   }

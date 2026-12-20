@@ -471,11 +471,13 @@ checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
 show no Setup link, only the guide below.
 
 The Setup guide is a shadow root mounted on addon pages and, through the header
-snippets, on CloudPanel's own pages. Its loader, inline in both, fetches
-`GET /addons/api/setup/guide` only when something is due and runs what it
-returns, so neither stylesheet reaches the other and normal loads carry only the
-loader. That reply sets the CSRF cookie, which an administrator who has opened
-only CloudPanel's pages lacks.
+snippets, on CloudPanel's own pages. Its loader, inline in both, asks
+`GET /addons/api/setup/guide` on each of CloudPanel's pages, and on an addon
+page only when the header check says the pop-up is due or a Setup link opened
+it. It mounts what comes back only when the reply carries the guide, so neither
+stylesheet reaches the other and normal loads carry only the loader. That reply
+sets the CSRF cookie, which an administrator who has opened only CloudPanel's
+pages lacks.
 
 - **After an install or update** it pops up once per administrator while usage
   sharing is unanswered or Action needed or an open step is new since they last
@@ -484,8 +486,12 @@ only CloudPanel's pages lacks.
   Ask me later, the close button or Esc waits a day, and a second time waits for
   the next release. A release with nothing due is closed at once, so what turns
   up later in it waits. Never while Setup is hidden or off. The record is
-  `firstRun` in `setup.json`; the web server remembers for five minutes who has
-  nothing due, so CloudPanel's pages ask without a root call each load.
+  `firstRun` in `setup.json`, updated under its lock so a second tab cannot
+  reopen or snooze it again, with Action needed ids kept as `action:<id>` since
+  some match a step's. Root records what was listed through the same tunnel or
+  proxy the request came through. The web server remembers for five minutes who
+  has nothing due, so CloudPanel's pages ask without running Setup's checks each
+  load.
 - **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. On

@@ -274,7 +274,8 @@ function setupAnimateDiff(before) {
 function setupShowAction() {
   let id = '';
   try { id = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { return; }
-  const row = id && CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id) + '"]');
+  if (id.indexOf('action:') !== 0) return;
+  const row = CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id.slice(7)) + '"]');
   if (!row) return;
   row.scrollIntoView({ block: 'nearest' });
   setupFlash(row.querySelector('.setup-action-cta .btn'), 'is-pulse', 800);

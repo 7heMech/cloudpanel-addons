@@ -418,9 +418,12 @@ export async function setupView(
   };
 }
 
+/** An Action needed item's id where it sits beside step ids, which some share. */
+export const actionKey = (id: string): string => `action:${id}`;
+
 /** What the pop-up lists: Action needed, then the open steps. */
 export function firstRunIds(view: SetupView): string[] {
-  return [...view.actions.map((item) => item.id), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
+  return [...view.actions.map((item) => actionKey(item.id)), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
 }
 
 /** Whether a release's pop-up is due: unanswered usage sharing, or something open it has not listed before. */
@@ -438,11 +441,13 @@ export function firstRunNeedsClosing(view: SetupView, release: string, now = Dat
   return !view.off && !view.hidden && view.firstRun?.release !== release && !firstRunPending(view, release, now);
 }
 
-export function nextFirstRun(view: SetupView, outcome: FirstRunOutcome, release: string, now = Date.now()): FirstRunState {
-  const state = view.firstRun;
-  if (outcome === "seen") return { release, seen: firstRunIds(view), closed: true };
-  const snoozes = (state?.release === release ? state.snoozes ?? 0 : 0) + 1;
-  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes };
+/** `ids`: what the pop-up lists now, kept as seen. */
+export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
+  if (outcome === "seen") return { release, seen: ids, closed: true };
+  const same = state?.release === release;
+  // Another tab's Ask me later, after this release was dealt with or while it waits, changes nothing.
+  if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
+  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
 }
 
 /** A notice about the viewer's own account in their words; anyone else's without them. */
@@ -476,6 +481,11 @@ const FQDN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0
  * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access
  * on port 8443, IP literals, localhost and plain HTTP return null.
  */
+/** A hostname `proxyHostFromRequest` could have returned, for the web server to hand root. */
+export function validProxyHost(host: string): boolean {
+  return FQDN_RE.test(host) && !/^\d+(?:\.\d+){3}$/.test(host) && host !== "localhost";
+}
+
 export function proxyHostFromRequest(req: Request): string | null {
   const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").split(",")[0]!.trim().toLowerCase();
   const host = rawHost.endsWith(":443") ? rawHost.slice(0, -4) : rawHost;
@@ -533,7 +543,8 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
   return { ...view, steps, context };
 }
 
-export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean } | { firstRun: FirstRunState };
+export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
+  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number };
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
@@ -542,7 +553,7 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
     const skipped = new Set(mine.skipped ?? []);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
-    else if ("firstRun" in change) mine.firstRun = change.firstRun;
+    else if ("firstRun" in change) mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
     else if (change.hidden) mine.hidden = true;
     else delete mine.hidden;
     if (skipped.size) mine.skipped = [...skipped].sort();

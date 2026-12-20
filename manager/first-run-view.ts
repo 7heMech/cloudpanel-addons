@@ -3,7 +3,7 @@
 // And the bar on a page Setup sent them to, with the way back.
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { orderPathSteps, type SetupView } from "./setup";
+import { actionKey, orderPathSteps, type SetupView } from "./setup";
 import { MARK, USAGE_ASK_HTML, USAGE_PRIVACY, WARN_ICON, usagePayloadHtml } from "./setup-view";
 
 const MAX_ROWS = 6;
@@ -21,7 +21,7 @@ function openRows(view: SetupView): Row[] {
     .filter((step) => step.state === "todo")
     .map((step) => ({ id: step.id, title: step.title, reason: step.reason, warn: false }));
   return [
-    ...view.actions.map((item) => ({ id: item.id, title: item.title, reason: item.reason, warn: true })),
+    ...view.actions.map((item) => ({ id: actionKey(item.id), title: item.title, reason: item.reason, warn: true })),
     ...steps.filter((step) => !seen.has(step.id)),
     ...steps.filter((step) => seen.has(step.id)),
   ];
@@ -83,7 +83,9 @@ export function firstRunHtml(view: SetupView, release: string): string {
 
 /** The bar on the page a Setup link opened, naming the step it came from. */
 export function returnBarHtml(view: SetupView, id: string): string {
-  const title = view.steps.find((step) => step.id === id)?.title ?? view.actions.find((item) => item.id === id)?.title ?? "";
+  const title = id.startsWith("action:")
+    ? view.actions.find((item) => actionKey(item.id) === id)?.title
+    : view.steps.find((step) => step.id === id)?.title;
   return `<div class="guide-bar" role="region" aria-label="Back to Setup">
     <div class="guide-bar-inner">
       <p class="guide-bar-text"><span class="guide-bar-kicker">Setup</span>${title ? ` <strong>${esc(title)}</strong>` : ""}

@@ -171,7 +171,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf });
     }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    setupOpened(user, view);
+    setupOpened(user, view, req);
     return setupPage(view, notice, { job, csrf });
   }
   if (path === "/") {
