@@ -482,6 +482,9 @@ pages lacks.
 - **After an install or update** it pops up once per administrator while usage
   sharing is unanswered or Action needed or an open step is new since they last
   dealt with it: consent first, then the open items, each opening Setup at it.
+  Its answers name the release they were shown for, and one from before an
+  update is refused with a reload hint; it closes only once root has kept the
+  answer.
   Opening Setup, a row or "I'll check it out in Setup" closes the release;
   Ask me later, the close button or Esc waits a day, and a second time waits for
   the next release. A release with nothing due is closed at once, or when its
@@ -498,11 +501,14 @@ pages lacks.
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
   card holding the Custom Domain or Remote Backup field, or Account → Security's
   card; a missing target leaves only the bar. Back to Setup or close clears it.
+  While Setup is off the guide shows no bar.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server
 behind a disclosure, and equal Share usage and Don't share buttons posting to
-`POST /addons/api/usage-sharing`. Once
+`POST /addons/api/usage-sharing` with `first: true`, which root saves only
+while still unanswered: a prompt another administrator already answered says
+so instead of reversing them. Once
 answered, it collapses to a footer switch with a payload disclosure; see
 [Opt-in addon usage sharing](releases.md#opt-in-addon-usage-sharing).
 

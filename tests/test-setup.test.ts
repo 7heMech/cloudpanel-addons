@@ -1016,10 +1016,10 @@ describe("Setup client and route contracts", () => {
     const parentNode = { querySelectorAll: () => answerButtons };
     answerButtons.push({ disabled: false, dataset: { setupShare: "on" } }, { disabled: false, dataset: { setupShare: "off" } });
     await client.setupAnswerUsageSharing({ dataset: answerButtons[0]!.dataset, parentNode });
-    expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true }, csrf: "tok" });
+    expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true, first: true }, csrf: "tok" });
     expect(notices[0]).toEqual({ msg: "The daily update check now shares addon usage.", kind: "ok" });
     await client.setupAnswerUsageSharing({ dataset: answerButtons[1]!.dataset, parentNode });
-    expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false });
+    expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false, first: true });
 
     shouldFail = true;
     const toggle = { checked: false, disabled: false };

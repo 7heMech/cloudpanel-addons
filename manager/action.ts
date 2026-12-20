@@ -675,7 +675,7 @@ export async function runManagerAction(
       case "usage-sharing": {
         if (flags.enabled !== undefined) {
           if (flags.enabled !== "true" && flags.enabled !== "false") return failReply("'usage-sharing' takes --enabled=true|false", undefined, options.emitReply !== false);
-          saveUsageSharing(flags.enabled === "true");
+          saveUsageSharing(flags.enabled === "true", {}, flags.first === "true");
         }
         return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
       }

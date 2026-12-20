@@ -62,7 +62,7 @@ function openPage(view: SetupView): string {
 export function firstRunHtml(view: SetupView, release: string): string {
   const pages = [consentPage(view), openPage(view)].filter(Boolean);
   if (!pages.length) return "";
-  return `<dialog class="guide-pop" id="clp-guide-pop" aria-labelledby="clp-guide-title">
+  return `<dialog class="guide-pop" id="clp-guide-pop" aria-labelledby="clp-guide-title" data-release="${esc(release)}">
     <div class="dialog-header guide-head">
       <div class="guide-head-text">
         <h2 id="clp-guide-title">Setup</h2>

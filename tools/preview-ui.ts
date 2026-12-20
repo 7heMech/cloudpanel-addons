@@ -2638,7 +2638,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
     const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
     setupPreviewPrefs.usageSharingParam = page.get("share");
-    setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
+    if (!(body.first === true && setupPreviewPrefs.usageSharing)) setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
     const view = setupPreviewView(page);
     return Response.json({ ok: true, data: view.usageSharing });
   }

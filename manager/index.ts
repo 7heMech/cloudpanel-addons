@@ -77,6 +77,9 @@ export async function handleManagerRoute(
         : body?.firstRun === "seen" || body?.firstRun === "later" ? firstRunArgs(body.firstRun, req)
         : [];
       if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
+      if (body?.firstRun && body.release !== CLI_VERSION) {
+        return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
+      }
     }
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
@@ -108,8 +111,9 @@ export async function handleManagerRoute(
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
     const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION) : "";
-    if (!popup && !bar) return jsonResponse({ ok: true });
-    return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" }, { csrf: newCsrfToken() });
+    const back = bar && !view.off ? returnBarHtml(view, bar) : "";
+    if (!popup && !back) return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: back }, { csrf: newCsrfToken() });
   }
 
   // The step-up prompt any page opens when a change it asked for needs a fresh second factor.
@@ -166,7 +170,7 @@ export async function handleManagerRoute(
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
     if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
-    const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`]);
+    const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 

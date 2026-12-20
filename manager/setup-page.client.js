@@ -506,8 +506,8 @@ async function setupRunInline(target) {
   }
 }
 
-function setupPostUsageSharing(enabled) {
-  return setupFetch('/addons/api/usage-sharing', { enabled: enabled });
+function setupPostUsageSharing(enabled, first) {
+  return setupFetch('/addons/api/usage-sharing', first ? { enabled: enabled, first: true } : { enabled: enabled });
 }
 
 async function setupAnswerUsageSharing(button) {
@@ -515,8 +515,9 @@ async function setupAnswerUsageSharing(button) {
   const buttons = Array.from(button.parentNode.querySelectorAll('[data-setup-share]'));
   buttons.forEach(function (each) { each.disabled = true; });
   try {
-    await setupPostUsageSharing(enabled);
-    notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
+    const reply = await setupPostUsageSharing(enabled, true);
+    if (reply.data && typeof reply.data.enabled === 'boolean' && reply.data.enabled !== enabled) notify('Another administrator already answered. Setup now shows their answer.', 'error');
+    else notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
     await setupRefresh(null, false);
   } catch (error) {
     buttons.forEach(function (each) { each.disabled = false; });
