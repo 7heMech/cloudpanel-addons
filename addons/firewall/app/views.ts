@@ -45,7 +45,7 @@ function protocolsCard(status: FirewallPageState["protocols"]): string {
   return `
     <div class="card split-card cf-policy">
       <div><h2>Protocols</h2>
-        <p class="hint">Lets rules on CloudPanel's ${link} page open UDP too: each rule there gets a Protocol of TCP, UDP or both. Off, every rule is TCP only again, and the choices are kept for next time.</p>${detail}</div>
+        <p class="hint">Lets rules on CloudPanel's ${link} page open UDP too.</p>${detail}</div>
       <label class="switch"><input id="protocols-switch" type="checkbox" aria-label="Protocols on CloudPanel's Firewall page" ${on ? "checked" : ""} ${"error" in status ? "disabled" : ""} onchange="setProtocols(this)"><span></span></label>
     </div>`;
 }
