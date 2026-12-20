@@ -1533,7 +1533,7 @@ class Action {
    * role that could not be planned is refused, since its own records are unknown.
    */
   private async verificationRun(domain: string, policy: Policy, delegated: boolean): Promise<{ run: DnsRun; plan: SitePlan | undefined }> {
-    if (delegated && !policy.automatic) {
+    if (!policy.automatic) {
       failAction("DNS is set to Ask first; ask an administrator to change DNS records");
     }
     const run = this.run(policy);

@@ -283,12 +283,21 @@ function connectionsCard(state: DnsState): string {
     <div class="dns-setting-list">${rows}${newZonesRow(state)}</div></div>`;
 }
 
+function providerName(state: DnsState): string {
+  const cloudflare = state.connections.some((connection) => connection.provider === "cloudflare");
+  const powerDns = state.connections.some((connection) => connection.provider === "powerdns");
+  return cloudflare && !powerDns ? "Cloudflare" : powerDns && !cloudflare ? "PowerDNS" : "your DNS provider";
+}
+
 function syncModeCard(state: DnsState): string {
-  const onlyCf = state.connections.length > 0 && state.connections.every((connection) => connection.provider === "cloudflare");
-  return `<div class="card split-card" id="dns-mode"><div><h2>Sync records to ${onlyCf ? "Cloudflare" : "your DNS provider"}</h2>
+  const provider = providerName(state);
+  const mailcow = state.mailcow.linked;
+  return `<div class="card split-card" id="dns-mode"><div><h2>Sync records to ${provider}</h2>
       <p class="hint">${state.automatic
-        ? `On. One way, from your profiles to ${onlyCf ? "Cloudflare" : "your DNS provider"} and Mailcow: each assigned site's records are written there and kept matching.`
-        : `Ask first. DNS compares your profiles with ${onlyCf ? "Cloudflare" : "your DNS provider"} and Mailcow and shows what would change, but writes nothing until this is on.`}</p></div>
+        ? mailcow
+          ? `On. One way, from your profiles to ${provider} and Mailcow: each assigned site is kept matching, and missing zones are created where enabled.`
+          : `On. One way, from your profiles: assigned sites' records go to ${provider} and are kept matching, creating missing zones where enabled.`
+        : `Ask first. DNS compares your profiles with ${provider}${mailcow ? " and Mailcow" : ""} and shows what would change, applying none of it until this is on.`}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="dnsSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
@@ -540,9 +549,8 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
     return siteRow(site, state, single, status, httpNames, mailNames, httpOptions, mailOptions);
   }).join("");
   const checked = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
-  const orphanProvider = hasCloudflare && !hasPowerDns ? "Cloudflare" : hasPowerDns && !hasCloudflare ? "PowerDNS" : "your DNS provider";
   const orphans = state.orphans.length ? `<div class="card card-table"><div class="card-header"><div><h2>Records of deleted sites</h2>
-      <p class="hint">These sites are gone from CloudPanel. Their records stay in ${orphanProvider} until you remove them.</p></div></div>
+      <p class="hint">These sites are gone from CloudPanel. Their records stay in ${providerName(state)} until you remove them.</p></div></div>
       <div class="table-scroll"><table class="fleet-table dns-orphan-table"><tbody>${state.orphans.map((orphan) => `<tr>
         <td class="site-cell"><strong>${esc(orphan.domain)}</strong><span class="hint">${esc(plural(orphan.records, "record"))} in ${esc(orphan.zone)}</span></td>
         <td data-label="Actions" class="action-cell"><div class="actions">
