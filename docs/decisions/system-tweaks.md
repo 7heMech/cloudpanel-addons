@@ -398,10 +398,10 @@ stored as `blockTelemetry` and on by default, installs
 keeping dashboard graphs working while dropping all outbound traffic. Status
 marks it blocked only when `systemctl show` confirms the drop-in and a
 transient probe unit fails to send a UDP datagram that an unfiltered send
-delivers, catching containers lacking cgroup BPF. The datagram goes to
-`192.0.2.1`, or to `2001:db8::1` when the server has no IPv4 route, since an
-IPv6-only server refuses IPv4 sends before the filter sees them. Deactivation
-removes it last and warns on failure.
+gets out, catching containers lacking cgroup BPF. The datagram goes to
+`192.0.2.1`, or to `2001:db8::1` when an unfiltered send to `192.0.2.1` fails,
+as on an IPv6-only server, which refuses IPv4 sends before the filter sees them.
+Deactivation removes it last and warns on failure.
 
 ## SSH login message
 
