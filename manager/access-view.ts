@@ -35,16 +35,20 @@ function levelOptions(selected: AccessLevel): string {
 }
 
 const ADMIN_ONLY_AREAS = [
-  "Redirects",
+  "API credentials",
+  "Shared DNS profiles",
+  "Panel hostname",
   "DNS-only domains",
+  "Redirects",
   "Firewall (including per-site Cloudflare switches)",
+  "Whole-zone Cloudflare and WAF settings",
   "SMTP Relay",
   "Resource Limits",
   "System Tweaks",
   "Terminal",
   "Manager",
-  "Panel Tweaks",
-  "Security Keys",
+  "Panel Tweaks admin pages",
+  "Security Keys admin pages",
   "WP Tools admin pages",
 ] as const;
 
@@ -59,34 +63,33 @@ function roleDefaultsPanel(view: AccessAdminView): string {
     const enabled = enabledSet.has(addon);
     const smLevel = view.policy.roles.ROLE_SITE_MANAGER[addon];
     const userLevel = view.policy.roles.ROLE_USER[addon];
-    const readItems = meta.readActions ?? [meta.readSummary];
-    const writeItems = meta.writeActions ?? [meta.writeSummary];
-    const detailNote = meta.userNote ?? meta.scopeNote;
-    const summaryText = meta.summary ?? meta.readSummary;
+    const notes = [meta.scopeNote, meta.userNote]
+      .filter((note): note is string => Boolean(note))
+      .map((note) => `<p class="access-level-note">${esc(note)}</p>`).join("");
     const userControl = roleMayDelegateAddon("ROLE_USER", addon)
       ? `<select class="access-select" data-role-grant="ROLE_USER" data-addon="${addon}" aria-label="${esc(meta.title)} default for Users" onchange="syncAccessDirty()">${levelOptions(userLevel)}</select>`
-      : `<div class="access-unavailable" aria-label="${esc(meta.title)} is not available for Users. Site Manager only."><span>Not available</span><span class="hint">Site Manager only</span></div>`;
+      : `<div class="access-unavailable"><span><span class="visually-hidden">${esc(meta.title)} for Users: </span>Not available</span><span class="hint">Site Manager only</span></div>`;
     return `<tr>
       <td class="wide-cell access-addon-cell">
         <div class="access-addon-head">
           <strong>${esc(meta.title)}</strong>
           ${enabled ? '<span class="badge tone-ok">Enabled</span>' : '<span class="badge">Disabled</span>'}
         </div>
-        <p class="access-addon-summary">${esc(summaryText)}</p>
+        <p class="access-addon-summary">${esc(meta.summary)}</p>
         <details class="access-actions-detail" id="access-actions-${addon}" ontoggle="syncAccessDetailsToggle()">
-          <summary>Read and Site Write actions</summary>
+          <summary>Read and Site Write actions<span class="visually-hidden"> for ${esc(meta.title)}</span></summary>
           <div class="access-actions-panel">
             <div class="access-actions-grid">
               <div class="access-level-block">
                 <span class="badge tone-info">Read</span>
-                ${actionListHtml(readItems)}
+                ${actionListHtml(meta.readActions)}
               </div>
               <div class="access-level-block">
                 <span class="badge tone-ok">Site Write</span>
-                ${actionListHtml(writeItems)}
+                ${actionListHtml(meta.writeActions)}
               </div>
             </div>
-            ${detailNote ? `<p class="access-level-note">${esc(detailNote)}</p>` : ""}
+            ${notes}
           </div>
         </details>
       </td>

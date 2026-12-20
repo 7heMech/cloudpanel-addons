@@ -58,11 +58,9 @@ export interface EffectiveAccess {
 export interface DelegatedAddonMeta {
   addon: DelegatableAddon;
   title: string;
-  summary?: string;
-  readSummary: string;
-  writeSummary: string;
-  readActions?: readonly string[];
-  writeActions?: readonly string[];
+  summary: string;
+  readActions: readonly string[];
+  writeActions: readonly string[];
   scopeNote?: string;
   siteManagerOnly?: true;
   userNote?: string;
@@ -77,8 +75,6 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
     addon: "dns",
     title: "DNS",
     summary: "Zone status, DNS sync, SSL retries, and verification TXT records.",
-    readSummary: "View a site's HTTP and Mail role names, zone status, nameservers, site records, SSL status, and site diagnostics.",
-    writeSummary: "Sync a site's assigned DNS roles, retry Let's Encrypt on a self-signed site, and add or remove safe verification TXT records.",
     readActions: [
       "HTTP and Mail role names",
       "Zone status, nameservers, and site records",
@@ -95,16 +91,16 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
   git: {
     addon: "git",
     title: "Git Deploy",
-    summary: "Repository setup, deployments, deploy keys, and push webhooks.",
-    readSummary: "View a site's repository, branch, public deploy key, and deployment output.",
-    writeSummary: "Configure the repository, deploy, rotate deploy keys or push webhooks, and disconnect Git Deploy.",
+    summary: "Repository, deploys, keys, webhooks, and a post-deploy shell command.",
     readActions: [
-      "Repository, branch, and public deploy key",
+      "Repository, branch, post-deploy command, and public deploy key",
       "Deployment output",
     ],
     writeActions: [
       "Configure the repository and deploy",
-      "Rotate deploy keys or push webhooks",
+      "Set a post-deploy shell command, run as the site user",
+      "Generate or replace deploy keys",
+      "Turn push webhooks on or off, and view or rotate the secret URL",
       "Disconnect Git Deploy",
     ],
     tabSlug: "git",
@@ -114,8 +110,6 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
     addon: "maintenance",
     title: "Maintenance Mode",
     summary: "Per-site switch, bypass IPs, and custom page. Global stays admin-only.",
-    readSummary: "View a site's maintenance state, per-site bypass IPs, and maintenance page preview.",
-    writeSummary: "Toggle maintenance mode, edit per-site bypass IPs, and edit or reset a site's custom page. Global maintenance stays admin-only.",
     readActions: [
       "Site maintenance state and per-site bypass IPs",
       "Maintenance page preview",
@@ -133,8 +127,6 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
     addon: "instatic",
     title: "Instatic CMS",
     summary: "Owned instances, updates, and snapshots. Creating or deleting needs Site Manager.",
-    readSummary: "View owned Instatic instances, container status, logs, and jobs.",
-    writeSummary: "Start, stop, restart, update, recreate, and snapshot owned instances; creating and deleting Instatic sites (deleting also removes the CloudPanel site) requires Site Manager or Administrator.",
     readActions: [
       "Owned Instatic instances and container status",
       "Logs and jobs",
@@ -149,15 +141,15 @@ export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> 
     addon: "stager",
     title: "Stager",
     summary: "Staging clones and live promotions. Site Manager only.",
-    readSummary: "View staging copies and promotion history on sites.",
-    writeSummary: "Clone sites to staging and promote staging copies back to live.",
     readActions: [
       "Staging copies and promotion history on sites",
     ],
     writeActions: [
       "Clone sites to staging",
       "Promote staging copies back to live",
+      "See generated database passwords, hidden at Read",
     ],
+    scopeNote: "Instatic sites also need Instatic CMS Site Write to clone, promote, or show their Instatic passwords.",
     siteManagerOnly: true,
     userNote: "Site Manager only. Stager creates new CloudPanel sites, which Users cannot open.",
     tabSlug: "stager",

@@ -393,7 +393,7 @@ describe("tools/new-addon.ts scaffolder", () => {
         )
         .replace(
           '    tabSlug: "stager",\n    previewable: true,\n  },',
-          '    tabSlug: "stager",\n    previewable: true,\n  },\n  "demo-site": { addon: "demo-site", title: "Demo Site", readSummary: "Read", writeSummary: "Write" },',
+          '    tabSlug: "stager",\n    previewable: true,\n  },\n  "demo-site": { addon: "demo-site", title: "Demo Site", summary: "Demo", readActions: ["Read"], writeActions: ["Write"] },',
         )
         .replaceAll('        stager: "off",', '        stager: "off",\n        "demo-site": "off",')
         .replaceAll(

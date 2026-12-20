@@ -482,7 +482,15 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');
     expect(html).toContain("Always administrator-only");
     expect(html).toContain("Firewall (including per-site Cloudflare switches)");
+    for (const area of ["API credentials", "Shared DNS profiles", "Panel hostname", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
+      expect(html).toContain(`<li>${area}</li>`);
+    }
     expect(html).toContain("/addons/instatic/");
+    expect(html).toContain('Read and Site Write actions<span class="visually-hidden"> for Git Deploy</span>');
+    expect(html).toContain("Set a post-deploy shell command, run as the site user");
+    expect(html).toContain("Instatic sites also need Instatic CMS Site Write");
+    expect(html).toContain("Site Manager only. Stager creates new CloudPanel sites");
+    expect(html).not.toMatch(/<div class="access-unavailable"[^>]*aria-label/);
 
     const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
     expect(client).toContain("function toggleAllAccessDetails()");

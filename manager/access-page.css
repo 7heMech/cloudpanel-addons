@@ -90,6 +90,7 @@ html.dark .access-actions-panel .tone-info {
   font-size: 13px;
   line-height: 1.45;
 }
+.access-level-note + .access-level-note { margin-top: 6px; padding-top: 0; border-top: 0; }
 
 .access-select { min-width: 140px; max-width: 100%; }
 .access-role-table .access-select {
@@ -156,10 +157,10 @@ html.dark .access-unavailable { background: transparent; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 32px;
+  padding: 14px 20px;
   border-top: 1px solid var(--border);
 }
-.card-table > .access-save-bar { background: var(--surface); }
+.card-table > .access-save-bar { padding: 16px 32px; background: var(--surface); }
 .access-save-bar .hint { margin: 0; }
 .access-save-bar .hint.is-dirty { color: var(--warn); font-weight: 500; }
 .access-users-save { border-top: 1px solid var(--card-border); margin-top: 14px; }
@@ -214,7 +215,8 @@ html.dark .access-unavailable { background: transparent; }
 }
 
 @media (max-width: 1200px) {
-  .access-save-bar { padding: 14px 20px; }
+  .card-table > .card-header.access-role-header { padding-left: 20px; padding-right: 20px; }
+  .card-table > .access-save-bar { padding: 14px 20px; }
 }
 
 @media (max-width: 940px) {
@@ -313,7 +315,7 @@ html.dark .access-unavailable { background: transparent; }
 @media (max-width: 680px) {
   .access-actions-grid { grid-template-columns: 1fr; gap: 12px; }
   .access-override-grid { grid-template-columns: 1fr; }
-  .access-save-bar { padding: 14px 16px; }
+  .access-users-save { padding: 12px 14px; }
   .card-table > .access-save-bar .btn-primary { width: 100%; min-height: 44px; }
   .access-user-card { padding: 14px; }
   .access-preview-field { min-width: 0; flex: 1 1 100%; }
