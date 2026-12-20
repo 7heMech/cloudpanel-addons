@@ -484,8 +484,8 @@ pages lacks.
   dealt with it: consent first, then the open items, each opening Setup at it.
   Opening Setup, a row or "I'll check it out in Setup" closes the release;
   Ask me later, the close button or Esc waits a day, and a second time waits for
-  the next release. A release with nothing due is closed at once, so what turns
-  up later in it waits. Never while Setup is hidden or off. The record is
+  the next release. A release with nothing due is closed at once, or when its
+  wait ends, so what turns up later in it waits. Never while Setup is hidden or off. The record is
   `firstRun` in `setup.json`, updated under its lock so a second tab cannot
   reopen or snooze it again, with Action needed ids kept as `action:<id>` since
   some match a step's. Root records what was listed through the same tunnel or
