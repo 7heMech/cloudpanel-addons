@@ -2424,7 +2424,7 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
   ],
   [
     ["panel-cert", "Port 8443 certificate", "system-tweaks", "done", "The panel serves a certificate made for this server", "Replaces the shared self-signed certificate on port 8443 with a fresh key unique to this server.", undefined],
-    ["login-jails", "Failed logins", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
+    ["login-jails", "Block failed logins", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
     ["real-ip", "Forged visitor IPs", "system-tweaks", "done", "X-Real-IP is trusted only from the proxies that set it", "Prevents visitors from spoofing X-Real-IP headers in Nginx logs and rate limits.", undefined],
     ["phpmyadmin", "Lock down phpMyAdmin", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
     ["updates", "Automatic updates", "system-tweaks", "todo", "Updates are installed by hand", "Installs OS security patches automatically on a schedule.", undefined],
