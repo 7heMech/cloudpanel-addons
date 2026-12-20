@@ -45,7 +45,7 @@ function protocolsCard(status: FirewallPageState["protocols"]): string {
   return `
     <div class="card split-card cf-policy">
       <div><h2>Protocols</h2>
-        <p class="hint">Lets rules on CloudPanel's ${link} page open UDP too.</p>${detail}</div>
+        <p class="hint">Adds a Protocol choice to each rule on CloudPanel's ${link} page: TCP, UDP or both.</p>${detail}</div>
       <label class="switch"><input id="protocols-switch" type="checkbox" aria-label="Protocols on CloudPanel's Firewall page" ${on ? "checked" : ""} ${"error" in status ? "disabled" : ""} onchange="setProtocols(this)"><span></span></label>
     </div>`;
 }
@@ -427,10 +427,11 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   // Unconfigured state: focused first-run card without empty tables or forms.
   if (!edge.connected) {
     return `
-      <div class="card fw-edge-setup" id="fw-edge-card">
-        <h2>Cloudflare edge defaults</h2>
-        <p class="hint">Set your zone-wide Cloudflare defaults once: SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs. Once approved, new Cloudflare zones inherit them automatically while destructive changes and rule conflicts still ask first.</p>
-        <div class="actions"><button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button></div>
+      <div class="card split-card" id="fw-edge-card">
+        <div><h2>Cloudflare edge defaults</h2>
+          <p class="hint">Set SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs once for all your zones.</p>
+          <p class="hint">Once you approve them, new zones inherit them. Destructive changes and rule conflicts still ask first.</p></div>
+        <button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>
       </div>`;
   }
 
