@@ -45,12 +45,14 @@ export interface TelemetryStatus {
 /**
  * systemd ignores IPAddressDeny= where the kernel or a container manager offers
  * no cgroup BPF, so a unit with the same filter sends one UDP datagram to a
- * documentation address. The filter is enforced when that send is refused and
- * the same send outside it is not.
+ * documentation address. The address is the first family this server routes
+ * outside the filter, as an IPv6-only server refuses any IPv4 send before the
+ * filter sees it. The filter is enforced when that send is then refused inside it.
  */
-const PROBE_SCRIPT = 'if r=$({ echo > /dev/udp/192.0.2.1/9; } 2>&1); then echo clp-addons-probe:sent; else echo "clp-addons-probe:refused:$r"; fi';
-const FILTERED_PROBE = ["--quiet", "--wait", "--collect", "--pipe", "-p", "IPAddressDeny=any", "-p", "IPAddressAllow=localhost",
-  "/bin/bash", "-c", PROBE_SCRIPT];
+const PROBE_ADDRESSES = ["192.0.2.1", "2001:db8::1"];
+const probeScript = (address: string) =>
+  `if r=$({ echo > /dev/udp/${address}/9; } 2>&1); then echo clp-addons-probe:sent; else echo "clp-addons-probe:refused:$r"; fi`;
+const FILTER = ["--quiet", "--wait", "--collect", "--pipe", "-p", "IPAddressDeny=any", "-p", "IPAddressAllow=localhost"];
 
 type ProbeResult = "sent" | "refused" | "other";
 
@@ -62,14 +64,13 @@ function probe(result: CommandResult): ProbeResult | null {
 }
 
 function enforcementProblem(ctx: ReturnType<typeof context>): string {
-  const filtered = ctx.run(ctx.paths.systemdRun, FILTERED_PROBE);
+  const address = PROBE_ADDRESSES.find((candidate) => probe(ctx.run(ctx.paths.bash, ["-c", probeScript(candidate)])) === "sent");
+  if (!address) return "whether the block is enforced could not be checked: this server refuses a test send to IPv4 and IPv6 even outside the block";
+  const filtered = ctx.run(ctx.paths.systemdRun, [...FILTER, ctx.paths.bash, "-c", probeScript(address)]);
   const inside = probe(filtered);
   if (inside === null) return `whether the block is enforced could not be checked: ${filtered.stderr.trim() || "systemd-run failed"}`;
   if (inside === "sent") return "systemd loaded the block, but this kernel or container does not enforce IP filters, so clp-agent can still send";
   if (inside === "other") return `whether the block is enforced could not be checked: ${filtered.stdout.trim()}`;
-  if (probe(ctx.run(ctx.paths.bash, ["-c", PROBE_SCRIPT])) !== "sent") {
-    return "whether the block is enforced could not be checked: something else on this server also refuses the test send";
-  }
   return "";
 }
 
