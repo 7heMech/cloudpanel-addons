@@ -546,7 +546,7 @@ async function setupGuideAgain(button) {
   button.setAttribute('aria-disabled', 'true');
   try {
     await setupFetch('/addons/api/setup', { firstRun: 'reset' });
-    await clpGuide.again();
+    if (await clpGuide.again() === null) throw new Error('The pop-up could not load. Reload the page and try again.');
   } catch (error) {
     notify(error.message, 'error');
   }

@@ -2647,7 +2647,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone ? firstRunHtml(view, "2.2.0") : "";
+    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, "2.2.0") : "";
     if (!popup && !bar) return Response.json({ ok: true });
     return Response.json({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
   }
@@ -2670,7 +2670,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     data: {
       show: setupShows(view),
       attention: view.actions.length > 0,
-      ...(headerOnly ? { firstRun: guidePageParams(req).has("firstrun") && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view) }),
+      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view) }),
     },
   });
 }
