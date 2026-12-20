@@ -28,7 +28,7 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
       key: "backup-compression", title: "Compress remote backups with Zstandard",
       description: [
         "Creates backup.tar.zst for CloudPanel's Remote Backups. Higher levels can make smaller files but use more CPU time and memory. One worker thread is the default.",
-        "Old backups, database dumps, schedules, exclusions and retention are unchanged. Restore over SSH with tar --zstd -xf backup.tar.zst in an empty directory.",
+        "Old backups, database dumps, schedules, exclusions and retention are unchanged. To restore, download it and run tar --zstd -xf backup.tar.zst in an empty directory.",
       ],
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       extra: `<p class="st-status">${status} <span>${esc(state.problem || (state.active ? "The next remote backup uses backup.tar.zst." : "CloudPanel's backup format is unchanged."))}</span></p>

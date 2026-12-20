@@ -280,7 +280,7 @@ function newSitesCard(data: WpDashboard): string {
   return `
     <div class="card card-table">
       <div class="card-header wp-new-site-header"><h2>Plugins on new sites</h2><a class="btn" href="/site/new/wordpress">New WordPress site</a></div>
-      <p class="hint wp-card-note">Choose WordPress.org plugins or upload zips on CloudPanel's New WordPress Site form. Each is installed as the site's user, and the new site's page says how it went.</p>${
+      <p class="hint wp-card-note">Choose WordPress.org plugins or upload zips on CloudPanel's New WordPress Site form. Each is installed as the site's user; the page after creation says how it went.</p>${
   running.length ? `
       <div class="wp-jobs">${running.map((job) => `
         ${jobProgressHtml(job, `Plugins for ${job.domains[0] ?? ""}`)}`).join("")}
@@ -397,7 +397,7 @@ function panelPagesCard(data: WpDashboard): string {
     "Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default. Zip uploads stay with administrators.",
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
-    "The New WordPress Site form offers the Two Factor plugin with an authenticator code for the admin user, shown on the new site's page. WP Login works without it.",
+    "The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation. WP Login works without it.",
     data.newSiteAccessError ?? "")}
       ${passwordManagerSection(data)}
     </div>`;
