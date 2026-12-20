@@ -113,11 +113,13 @@ export function newSiteFormSnippet(url: string, settings: WpNewSiteAccess): stri
                   </div>
                 </div>
                 <div class="clp-wp-plugins-bar">
-                  <input type="search" class="form-control" id="clp-wp-plugin-search" placeholder="Search WordPress.org plugins" autocomplete="off"
-                    role="combobox" aria-expanded="false" aria-controls="clp-wp-plugin-results" aria-describedby="clp-wp-plugins-note">
+                  <div class="clp-wp-plugins-find">
+                    <input type="search" class="form-control" id="clp-wp-plugin-search" placeholder="Search WordPress.org plugins" autocomplete="off"
+                      aria-controls="clp-wp-plugin-results" aria-describedby="clp-wp-plugins-note">
+                    <ul class="clp-wp-plugin-results" id="clp-wp-plugin-results" aria-label="WordPress.org plugins" hidden></ul>
+                  </div>
                   {% if is_granted('ROLE_ADMIN') %}<label class="btn btn-gray clp-wp-plugins-upload">Upload .zip<input type="file" id="clp-wp-plugin-file" accept=".zip,application/zip" multiple></label>{% endif %}
                 </div>
-                <ul class="clp-wp-plugin-results" id="clp-wp-plugin-results" role="listbox" aria-label="WordPress.org plugins" hidden></ul>
                 <ul class="clp-wp-plugin-chosen" id="clp-wp-plugin-chosen" aria-label="Plugins to install" hidden></ul>
                 <div class="form-text" id="clp-wp-plugins-note">Installed as the site's own user once WordPress is set up.{% if is_granted('ROLE_ADMIN') %} A zip may be up to 32 MB.{% endif %}</div>
                 <div class="alert alert-danger clp-wp-plugins-error" id="clp-wp-plugins-error" role="alert" hidden></div>${twoFactor}

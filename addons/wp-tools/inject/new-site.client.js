@@ -178,40 +178,60 @@
   // --- search ---------------------------------------------------------------
 
   var found = [];
+  // What the list says instead of, or after, results: searching, no match or a failure.
+  var status = null;
+
+  // The icon sits over a placeholder, which shows when a plugin has none or it fails to load.
+  function icon(url) {
+    var holder = element('span', 'clp-wp-plugin-icon');
+    if (url) {
+      var image = element('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', function () { holder.removeChild(image); });
+      image.src = url;
+      holder.appendChild(image);
+    }
+    return holder;
+  }
+
   function paintResults() {
     results.textContent = '';
     found.forEach(function (plugin) {
-      var row = element('li');
-      row.setAttribute('role', 'presentation');
-      var pick = element('button', 'clp-wp-plugin-result');
-      pick.type = 'button';
-      pick.setAttribute('role', 'option');
-      var head = element('span', 'clp-wp-plugin-result-head');
-      head.appendChild(element('strong', '', plugin.name));
-      var meta = [plugin.author ? 'by ' + plugin.author : '', installs(plugin.activeInstalls)].filter(Boolean).join(' · ');
-      if (meta) head.appendChild(element('span', 'clp-wp-plugin-meta', meta));
-      pick.appendChild(head);
-      if (plugin.summary) pick.appendChild(element('span', 'clp-wp-plugin-summary', plugin.summary));
-      var added = has(plugin.slug);
+      var row = element('li', 'clp-wp-plugin-result');
+      var text = element('span', 'clp-wp-plugin-text');
+      text.title = plugin.summary ? plugin.name + '\n' + plugin.summary : plugin.name;
+      text.appendChild(element('span', 'clp-wp-plugin-title', plugin.name));
+      text.appendChild(element('span', 'clp-wp-plugin-meta',
+        [plugin.author ? 'by ' + plugin.author : '', installs(plugin.activeInstalls)].filter(Boolean).join(' · ')));
       var auto = automatic.indexOf(plugin.slug) !== -1;
-      var state = element('span', 'clp-wp-plugin-add', auto ? AUTOMATIC_LABEL : added ? 'Added' : 'Add');
-      if (auto) state.title = AUTOMATIC_TITLE;
-      pick.appendChild(state);
-      pick.disabled = added || auto;
-      if (auto) pick.classList.add('is-automatic');
-      pick.addEventListener('click', function () {
-        if (has(plugin.slug) || full()) return;
-        showError('');
-        touched();
-        chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: true });
-        paint();
-        paintResults();
-      });
-      row.appendChild(pick);
+      var control;
+      if (auto || has(plugin.slug)) {
+        control = element('span', 'clp-wp-plugin-state' + (auto ? '' : ' is-added'), auto ? AUTOMATIC_LABEL : 'Added');
+        if (auto) control.title = AUTOMATIC_TITLE;
+      } else {
+        control = element('button', 'btn btn-white btn-sm clp-wp-plugin-add', 'Add');
+        control.type = 'button';
+        control.setAttribute('aria-label', 'Add ' + plugin.name);
+        control.addEventListener('click', function () {
+          if (has(plugin.slug) || full()) return;
+          showError('');
+          touched();
+          chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: true });
+          paint();
+          paintResults();
+          // The Add that was pressed is gone; the search is where the next one starts.
+          search.focus();
+        });
+      }
+      row.appendChild(icon(plugin.icon));
+      row.appendChild(text);
+      row.appendChild(control);
       results.appendChild(row);
     });
-    results.hidden = found.length === 0;
-    search.setAttribute('aria-expanded', found.length ? 'true' : 'false');
+    if (status) results.appendChild(element('li', 'clp-wp-plugin-status' + (status.error ? ' is-error' : ''), status.text));
+    results.hidden = !found.length && !status;
   }
 
   function installs(count) {
@@ -224,17 +244,21 @@
   function find() {
     var term = search.value.trim();
     var ticket = ++asked;
-    if (term.length < 2) { found = []; paintResults(); return; }
+    if (term.length < 2) { found = []; status = null; paintResults(); return; }
     box.classList.add('is-searching');
+    if (!found.length) { status = { text: 'Searching WordPress.org…' }; paintResults(); }
     call('/api/plugin-search?q=' + encodeURIComponent(term)).then(function (data) {
       if (ticket !== asked) return;
       found = data.plugins;
       automatic = data.automatic || [];
-      if (!found.length) showError('WordPress.org has no plugin matching “' + term + '”.'); else showError('');
+      status = found.length ? null : { text: 'No WordPress.org plugin matches “' + term + '”.' };
       paint();
       paintResults();
     }, function (failure) {
-      if (ticket === asked) showError(failure.message);
+      if (ticket !== asked) return;
+      found = [];
+      status = { text: failure.message, error: true };
+      paintResults();
     }).then(function () {
       if (ticket === asked) box.classList.remove('is-searching');
     });
@@ -247,7 +271,7 @@
   // Enter searches; it must not submit the form.
   search.addEventListener('keydown', function (event) {
     if (event.key === 'Enter') { event.preventDefault(); clearTimeout(timer); find(); }
-    if (event.key === 'Escape' && found.length) { event.preventDefault(); found = []; paintResults(); }
+    if (event.key === 'Escape' && (found.length || status)) { event.preventDefault(); ++asked; box.classList.remove('is-searching'); found = []; status = null; paintResults(); }
   });
 
   // --- uploads --------------------------------------------------------------

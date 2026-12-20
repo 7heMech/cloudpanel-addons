@@ -19,9 +19,10 @@ helper, and the MainWP guard below, are one must-use plugin, **Hosting Tools**
 ## Plugins for a new site
 
 On CloudPanel's **New WordPress Site** form, the **Plugins** row chooses plugins
-to install on the site being created. Search WordPress.org and click a result to
-add it, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Untick
+to install on the site being created. Search WordPress.org and choose **Add** on
+a result, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Untick
 **Activate** to leave one installed but inactive. Then create the site as usual.
+Results show each plugin's icon, which your browser loads from WordPress.org.
 
 The row is for administrators. To offer it to site managers too, turn on **Site
 managers choose plugins for new sites** under **CloudPanel's pages**. They get
@@ -82,11 +83,12 @@ policy says to, with it off it changes nothing. A site shows **Install** or
 **Activate** only once a check has found the plugin missing or inactive. The
 status badge shows when it was checked.
 
-Checks, installs and MainWP connections run in the background with a progress
-bar under the table. You can keep using the page, or leave and come back; the
-progress is still there. When the job ends the table updates and a message
-says what happened. A job stops starting sites after about an hour; check again
-to continue.
+Checks, installs and MainWP connections run in the background. **Check now**
+shows its progress under its setting, a batch connection under the buttons
+above the sites table, and a single site's action on that site's row. You can
+keep using the page, or leave and come back; the progress is still there. When
+the job ends the table updates and a message says what happened. A job stops
+starting sites after about an hour; check again to continue.
 
 An existing inactive plugin is never activated automatically. A plugin removed
 after a check is never installed again automatically, so removing it in

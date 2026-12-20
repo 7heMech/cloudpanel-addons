@@ -583,10 +583,12 @@ function adminScript(
     querySelectorAll: (selector: string) => selector === "#wp-default-list > li[data-slug]" ? listRows : [],
   };
   const notifications: { text: string; kind: string }[] = [];
+  const announced: string[] = [];
   const repaints: string[] = [];
   const source = readFileSync(join(import.meta.dir, "../addons/wp-tools/app/views.client.js"), "utf8");
   const api = new Function(
     "CLP_BASE", "CLP_ROOT", "document", "call", "busy", "notify", "clearNotice", "repaintView", "followJobProgress", "plural",
+    "announce", "focusLost", "followedJobs",
     `${source}\nreturn { addDefault, removeDefault, setDefaultActivate, findDefault, jobFinished, defaultPlugins };`,
   )(
     "/addons/wp-tools",
@@ -599,13 +601,18 @@ function adminScript(
     (_holder: unknown, html: string) => { repaints.push(html); applyHtml(html); },
     () => {},
     (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`,
+    (text: string) => announced.push(text),
+    () => false,
+    new Set(),
   ) as AdminClient;
-  const resultStates = () => results.children.map((row: FakeNode) => {
-    const pick = row.children[0];
-    return { name: pick.children[0].textContent, state: pick.children[2].textContent, disabled: pick.disabled };
+  // A row is the icon, the name and author, and Add or what it already is.
+  const resultStates = () => results.children.filter((row: FakeNode) => row.className === "wp-plugin-result").map((row: FakeNode) => {
+    const control = row.children[2];
+    return { name: row.children[1].children[0].textContent, state: control.textContent, disabled: control.type !== "button" || control.disabled };
   });
+  const resultNote = () => results.children.find((row: FakeNode) => row.className.startsWith("wp-plugin-status"))?.textContent ?? null;
   const domSlugs = () => listRows.map((row) => row.dataset.slug);
-  return { api, search, results, notifications, repaints, resultStates, domSlugs, listRows: () => listRows };
+  return { api, search, results, notifications, announced, repaints, resultStates, resultNote, domSlugs, listRows: () => listRows };
 }
 
 test("a failed dashboard refresh after saving server defaults keeps the saved list for the next edit", async () => {
@@ -715,6 +722,40 @@ test("an older dashboard refresh from jobFinished cannot overwrite a newer defau
   await secondJob;
   expect(admin.domSlugs()).toEqual(["wordpress-seo", "contact-form-7"]);
   expect(admin.api.defaultPlugins().map((plugin) => plugin.slug)).toEqual(["wordpress-seo", "contact-form-7", "woocommerce"]);
+});
+
+test("the search says in its list that nothing matched or that WordPress.org failed, and shows each result's icon", async () => {
+  let answer: unknown = { ok: true, data: { plugins: [] } };
+  const admin = adminScript(dashboardHtml([yoast]), async (path) => {
+    if (path.startsWith("/api/plugin-search")) {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+  admin.search.value = "zzqx";
+  await admin.api.findDefault();
+  expect(admin.results.hidden).toBe(false);
+  expect(admin.resultNote()).toBe("No WordPress.org plugin matches “zzqx”.");
+  expect(admin.notifications).toEqual([]);
+
+  answer = new Error("WordPress.org did not answer the search: The operation timed out.");
+  admin.search.value = "shop";
+  await admin.api.findDefault();
+  expect(admin.resultNote()).toBe("WordPress.org did not answer the search: The operation timed out.");
+  expect(admin.announced).toEqual(["No WordPress.org plugin matches “zzqx”.", "WordPress.org did not answer the search: The operation timed out."]);
+
+  answer = { ok: true, data: { plugins: [{ ...mine, author: "Automattic", activeInstalls: 7000000, icon: "https://ps.w.org/woocommerce/assets/icon.svg?rev=1" }, forms] } };
+  await admin.api.findDefault();
+  expect(admin.resultNote()).toBeNull();
+  const [first, second] = admin.results.children;
+  expect(first.children[0].children[0].src).toBe("https://ps.w.org/woocommerce/assets/icon.svg?rev=1");
+  expect(first.children[1].children[1].textContent).toBe("by Automattic · 7M+ installs");
+  expect(second.children[0].children).toEqual([]);
+
+  admin.search.value = "s";
+  await admin.api.findDefault();
+  expect(admin.results.hidden).toBe(true);
 });
 
 test("jobFinished repaints open default-plugin search results after replacing the dashboard", async () => {

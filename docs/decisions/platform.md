@@ -339,8 +339,11 @@ five minutes while `systemd-run` settles; `pruneJobs` fails stale ones.
 
 Per-site batch jobs such as WordPress checks and Panel Tweaks size measurements
 share `runSiteJob`, rendered with `jobProgressHtml` in `lib/app-ui.ts` and
-tracked across reloads by `followJobProgress`. Job ID syntax lives once in
-`lib/job-id.ts`, anchored at both ends because IDs join file paths.
+tracked across reloads by `followJobProgress`. The progress sits in the section
+whose control started the job, not in a banner above the page;
+`paintJobProgress` updates every copy of a job a page shows. Job ID syntax
+lives once in `lib/job-id.ts`, anchored at both ends because IDs join file
+paths.
 
 `readPanelSnapshot` in `lib/snapshot-reader.ts` returns the snapshot and its
 age, converting unparseable timestamps to `Infinity` rather than `NaN` so

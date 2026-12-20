@@ -340,9 +340,10 @@ function jobProgressText(job: SiteJobProgress): string {
   return job.state === "queued" ? "Waiting to start" : job.site ? `${count}${job.site}` : job.step;
 }
 
-export function jobProgressHtml(job: SiteJobProgress, title: string, hidden = false): string {
+export function jobProgressHtml(job: SiteJobProgress, title: string, hidden = false, note = ""): string {
   return `<div class="job-progress" data-job="${esc(job.id)}" role="status"${hidden ? " hidden" : ""}>
-        <div class="job-progress-head"><strong>${esc(title)}</strong><span class="job-progress-step hint">${esc(jobProgressText(job))}</span></div>
+        <div class="job-progress-head"><strong>${esc(title)}</strong><span class="job-progress-step hint">${esc(jobProgressText(job))}</span>${
+  note ? `<span class="job-progress-note hint">${esc(note)}</span>` : ""}</div>
         <progress class="job-progress-bar" max="${Math.max(job.total, 1)}"${job.total ? ` value="${job.completed}"` : ""}></progress>
       </div>`;
 }
