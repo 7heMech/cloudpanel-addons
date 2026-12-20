@@ -111,13 +111,17 @@ keeps the policy; enabling applies it again.
 
 ## The page
 
-Sites come first; from six sites, a search and filters for Not handled,
-Discarded, Blocked and site type sit above them, and the headings sort. Each site's Mail choice reads as what
-happens to its mail: Relay through a profile, Don't handle, or Discard (never
-delivered). Then come the profiles that have an SMTP server, with where
-new sites' mail goes in their header. Until a profile has one, a checklist
-shows the three steps to a relayed site, and a `dont-send` default is called
-out, since new sites' mail would be discarded. A site's extra sending domains
+Until a profile has an SMTP server, a checklist shows the three steps to a
+relayed site; with no default and no site's Mail choice or extra domains set
+either, the checklist is the whole page. Otherwise `.section-shell` splits the
+page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
+Profiles. In Sites, from six sites, a search and filters for Not handled,
+Discarded, Blocked and site type sit above the list, and the headings sort.
+Each site's Mail choice reads as what happens to its mail: Relay through a
+profile, Don't handle, or Discard (never delivered). Profiles lists the
+profiles that have an SMTP server, with where new sites' mail goes in its
+header. A `dont-send` default is called out above the tabs, since new sites'
+mail would be discarded. A site's extra sending domains
 show under its name, and its row opens the domains dialog and the test. Test is
 offered only for a site whose mail reaches a relay.
 

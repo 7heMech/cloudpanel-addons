@@ -96,6 +96,12 @@ function setupCard(state: SmtpState): string {
   </ol></div>`;
 }
 
+/** Anything to show beyond the setup card: a relay profile, a default, or a site with a Mail choice or extra domains. */
+function configured(state: SmtpState): boolean {
+  return relays(state.profiles).length > 0 || state.defaultProfileId !== null
+    || state.sites.some((site) => site.profileId !== null || site.grants.length > 0);
+}
+
 export function dashboardView(state: SmtpState): string {
   return `<div id="smtp-root">${dashboardContent(state)}</div>`;
 }
@@ -152,7 +158,7 @@ export function dashboardContent(state: SmtpState): string {
     <div class="page-heading"><div><h1>SMTP Relay</h1>
       <p>Send each site's mail through an SMTP account you choose. A site sends only as its own domains, and only through its own profile.</p></div></div>
     ${setupCard(state)}${discardDefault}
-    ${sectionShellHtml("smtp", "SMTP Relay sections", tabs, "sites")}
+    ${configured(state) ? sectionShellHtml("smtp", "SMTP Relay sections", tabs, "sites") : ""}
     <dialog id="smtp-profile-dialog" aria-labelledby="smtp-profile-heading"><form id="smtp-profile-form" onsubmit="smtpSaveProfile(event)">
       <div class="dialog-header"><h2 id="smtp-profile-heading">New profile</h2></div><input type="hidden" name="id">
       <div class="form-grid">

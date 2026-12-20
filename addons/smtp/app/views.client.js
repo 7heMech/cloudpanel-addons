@@ -63,7 +63,7 @@ function smtpSaveProfile(event) {
     name: fields.name,
     relay: { host: fields.host, port: Number(fields.port), username: fields.username, password: fields.password },
     sender: fields.sender,
-  }, fields.id ? 'Saved ' + fields.name + '. Its sites use it now.' : 'Created ' + fields.name + '. Assign sites to it above.');
+  }, fields.id ? 'Saved ' + fields.name + '. Its sites use it now.' : 'Created ' + fields.name + '. Assign sites to it under Sites.');
 }
 
 async function smtpDeleteProfile(id) {
