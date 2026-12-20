@@ -127,7 +127,7 @@ const html = `<!DOCTYPE html>
 
   <main>
     <h1>Addons for CloudPanel</h1>
-    <p class="lead">${ADDON_NAMES.length} unofficial, open-source addons for CloudPanel. They add extra features and also fix security issues.</p>
+    <p class="lead">10+ unofficial, open-source addons for CloudPanel. They add extra features and also fix security issues.</p>
 
     <h2>Install</h2>
     <p>Log in to a CloudPanel ${esc(describeRange(CLOUDPANEL_RANGE))} server as root and run:</p>
