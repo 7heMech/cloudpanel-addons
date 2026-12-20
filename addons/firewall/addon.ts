@@ -103,7 +103,7 @@ async function firewallRules(): Promise<string | null> {
 export const FIREWALL_ADDON = defineAddon({
   name: "firewall",
   title: "Firewall",
-  description: "Cloudflare-only access, visitor IPs, and zone-wide edge defaults for every site, a Cloudflare Access gate in front of the panel, Hetzner Cloud or netcup firewalls that admit only Cloudflare, and TCP, UDP or both for each rule on CloudPanel's Firewall page.",
+  description: "Cloudflare-only sites, visitor IPs and edge defaults, a Cloudflare Access gate for the panel, Hetzner or netcup firewalls, and UDP rules.",
   docs: "docs/firewall.md",
   changed: [
     { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Panel gate, Protocols and Cloud firewall tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },

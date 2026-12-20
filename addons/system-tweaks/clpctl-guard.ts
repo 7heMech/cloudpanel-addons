@@ -322,7 +322,7 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
     title: "Restrict clpctl for site users",
     description: [
       "Restricts clpctl calls from site users to prevent privilege escalation and cross-site access.",
-      "Root and the panel are unaffected. Site users can still export databases, reset home permissions, and purge Varnish, but must import databases with their own database user.",
+      "Site users can still export databases, reset home permissions and purge Varnish, but must import databases with their own database user.",
     ],
     checked: "error" in clpctlGuard ? true : clpctlGuard.enabled,
     extra: statusLine(clpctlGuardLine(clpctlGuard)),

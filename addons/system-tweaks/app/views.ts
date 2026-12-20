@@ -28,7 +28,7 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
       key: "backup-compression", title: "Compress remote backups with Zstandard",
       description: [
         "Creates backup.tar.zst for CloudPanel's Remote Backups. Higher levels can make smaller files but use more CPU time and memory. One worker thread is the default.",
-        "Existing backups, database dumps, schedules, exclusions and retention stay as configured. To restore, download the archive and extract it over SSH with tar --zstd -xf backup.tar.zst in an empty directory.",
+        "Old backups, database dumps, schedules, exclusions and retention are unchanged. Restore over SSH with tar --zstd -xf backup.tar.zst in an empty directory.",
       ],
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       extra: `<p class="st-status">${status} <span>${esc(state.problem || (state.active ? "The next remote backup uses backup.tar.zst." : "CloudPanel's backup format is unchanged."))}</span></p>
@@ -309,7 +309,7 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
         key: "panel",
         title: "Block panel login guessing",
         description: [
-          `After ${LIMIT_TEXT}, fail2ban blocks the address from the panel's port 8443 for an hour. This server's own addresses, private networks and Cloudflare are never blocked.`,
+          `After ${LIMIT_TEXT}, fail2ban blocks the address from port 8443 for an hour. This server, private networks and Cloudflare are never blocked.`,
           "Behind Cloudflare the server sees only Cloudflare's addresses, so nothing is blocked; use Cloudflare's rate limiting there.",
         ],
         checked: jails.panel,

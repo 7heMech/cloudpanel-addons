@@ -326,8 +326,8 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
   return `
     <div class="card split-card cf-policy" id="visitor-ip-card">
       <div><h2>Cloudflare visitor IPs</h2>
-        <p class="hint">Site access logs and PHP read the visitor's IP from Cloudflare when a request arrives through Cloudflare's proxy or a Cloudflare Tunnel on this server, and ignore untrusted headers from other clients.</p>
-        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules still see the connecting address. In a vhost's port 8080 server that is 127.0.0.1, so keep rules you add by IP in its first server.</p>
+        <p class="hint">Site access logs and PHP see the visitor's IP for requests through Cloudflare's proxy or a Cloudflare Tunnel on this server. Other clients cannot fake it.</p>
+        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules still see the connecting address, so put a vhost's IP rules in its first server, not port 8080.</p>
         <p class="fw-status">${line}</p>${lockHint}</div>
       <label class="switch"><input id="visitor-ip-switch" type="checkbox" aria-label="Cloudflare visitor IPs" ${state.enabled ? "checked" : ""} ${locked ? "disabled" : ""} onchange="setVisitorIp(this)"><span></span></label>
     </div>`;
