@@ -278,7 +278,8 @@ before `firewall-panel-gate.lock`.
 SSH tunneling to `127.0.0.1:8443` always reaches the panel, and root
 `clp-addons firewall panel-gate off` strips both Nginx edits offline without
 calling Cloudflare, leaving remote cleanup to repair. Disabling Firewall strips
-Nginx edits first, then runs `action firewall panel-gate-cleanup` as a child.
+Nginx edits first, then runs `action firewall panel-gate-cleanup` as a child
+while Cloudflare has objects of the gate or a provider has `gateClosed`.
 
 Port 8443 at Hetzner and netcup follows the gate; see
 [Port 8443 at the provider](#port-8443-at-the-provider).
@@ -403,21 +404,28 @@ gate is on, no addon firewall or policy admits TCP 8443:
 `clp-addons-cloudflare-panel` is never planned and `clp-addons-open-panel`
 comes off. While it is off, `clp-addons-open-panel` goes where no operator
 firewall covers 8443 and it was reachable, or already there, or only the gate
-kept it off, which `gateClosed` in `hetzner.json` or `netcup.json` records
-while an addon firewall stays. Nothing is attached only to close 8443, and
-`serverRules` always cuts it from `clp-addons-rules-<id>`.
+kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
+case. It counts only while an addon firewall or policy is attached, and is
+cleared once 8443 has followed the gate turning off, or once none of the
+addon's are attached; a held, failed, or inactive-firewall follow keeps it.
+Nothing is attached only to close 8443, and `serverRules` always cuts it from
+`clp-addons-rules-<id>`.
 
 `server-access.ts` changes the gate first and then each connected provider,
 both ways, so a provider never closes 8443 while the gate is off or opens it
 while the gate is on; closing needs no review because the gate already drops
 every non-loopback connection to 8443. A provider failure leaves the gate
 change in place: its notice says so, the card lists the difference, and
-repair, which runs the gate before the providers, retries. Following refuses,
-shown on the card and in repair, when it would close any other watched port or
-take `clp-addons-rules-<id>` off while CloudPanel's rules are unreadable. A
-provider left with under a minute of the gateway's 240 seconds waits for
-repair. `clp-addons firewall panel-gate off` follows too, and so does
-`panel-gate-cleanup`, which disabling Firewall runs after turning the gate off.
+repair, which runs the gate before the providers, retries. Repair follows the
+gate even when Cloudflare's list cannot be read, leaving only the Cloudflare
+role's rules. Following refuses, shown on the card and in repair, when it would
+close any other watched port, take `clp-addons-rules-<id>` off while
+CloudPanel's rules are unreadable, or exceed Hetzner's five firewalls. Both
+providers' API calls stop at the action's deadline, and a provider left with
+under a minute of the gateway's 240 seconds waits for repair.
+`clp-addons firewall panel-gate off` follows too. `panel-gate-cleanup`, run by
+disabling Firewall after the gate is off, follows before deleting Cloudflare's
+objects, and fails with what it could not open, since no repair runs after.
 
 ## netcup firewall
 
@@ -433,7 +441,9 @@ client `scp` and scopes `openid offline_access`, keeping device codes in
 `netcup-device.json` and checking links stay on `www.servercontrolpanel.de`.
 Grant completion atomically writes `netcup-token.json`, storing only the
 refresh token, and `netcup.json` under the token lock, revoking the new token
-and restoring prior state on any failure or server mismatch. Every API pass
+and restoring prior state on any failure or server mismatch. Signing in again
+to the same account, server and MAC keeps the rest of `netcup.json`, such as
+`gateClosed`. Every API pass
 exchanges the refresh token under the token lock and saves any rotated refresh
 token before using the access token. Disconnecting revokes the refresh token
 and deletes both files under the token lock, refusing while netcup's firewall

@@ -734,7 +734,7 @@ export function planFor<F>(ctx: PlanContext<F>, sites: boolean): Plan<F> {
       // Only when nothing of the operator's allows any of the ports: the open firewall opens them all.
       const needed = ports.every((port) => !anyTcpAllowed(others, port));
       const reachableNow = ctx.fallsOpenNow || ports.some((port) => anyTcpAllowed(attached, port, true))
-        || (each === "panel" && ctx.gateClosed);
+        || (each === "panel" && ctx.gateClosed && addonAttached(ctx));
       if (needed && (ctx.open[each] || reachableNow)) open.add(each);
     }
   }
@@ -992,6 +992,13 @@ function closesUnreviewed<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPath
   return watched.unread && ctx.rules && !plan.rules ? [...lines, "what CloudPanel's Firewall page opens, whose rules could not be read"] : lines;
 }
 
+/** Whether any of the addon's firewalls is on this server; `gateClosed` means nothing without one. */
+const addonAttached = <F>(ctx: PlanContext<F>) =>
+  [...ROLES.flatMap((role) => [ctx.cloudflare[role], ctx.open[role]]), ctx.rules].some((firewall) => firewall !== null);
+
+/** A recorded `gateClosed` that no longer holds: the gate is off and 8443 followed it, or nothing of the addon's is here. */
+export const staleGateClosed = <F>(ctx: PlanContext<F>) => ctx.gateClosed && !(ctx.gateOn && addonAttached(ctx));
+
 export interface GateFollow<F> {
   plan: Plan<F>;
   /** What it would close besides 8443; it waits for the operator while there is any. */
@@ -1004,7 +1011,7 @@ export interface GateFollow<F> {
  * addon's is attached here, which leaves 8443 to the operator's firewalls.
  */
 export function gateFollow<F>(ctx: PlanContext<F>, paths: HostPaths, options: HostOptions): GateFollow<F> | null {
-  if (![...ROLES.flatMap((role) => [ctx.cloudflare[role], ctx.open[role]]), ctx.rules].some((firewall) => firewall !== null)) return null;
+  if (!addonAttached(ctx)) return null;
   const plan = planFor(ctx, ctx.cloudflare.web !== null);
   if (!ctx.cloudflare.panel && plan.open.has("panel") === (ctx.open.panel !== null)) return null;
   return { plan, held: closesUnreviewed(ctx, plan, paths, options) };
@@ -1012,9 +1019,11 @@ export function gateFollow<F>(ctx: PlanContext<F>, paths: HostPaths, options: Ho
 
 export const heldText = (held: string[]) => `Port 8443 does not follow Panel gate here yet, as that would also close ${held.join("; ")}.`;
 
-export function panelPortView<F>(ctx: PlanContext<F>, follow: GateFollow<F> | null): PanelPortView {
+/** `blocked` is why following cannot happen yet, besides `held`; the card then says that instead of promising a repair. */
+export function panelPortView<F>(ctx: PlanContext<F>, follow: GateFollow<F> | null, blocked: string | null = null): PanelPortView {
   const drift: string[] = [];
   if (follow?.held.length) drift.push(heldText(follow.held));
+  else if (follow && blocked) drift.push(`Port 8443 does not follow Panel gate here yet. ${blocked}`);
   else if (follow) {
     if (ctx.cloudflare.panel) drift.push(`${ctx.guard(ctx.cloudflare.panel).name} still lets Cloudflare reach 8443; the next repair takes it off.`);
     if (ctx.open.panel && !follow.plan.open.has("panel")) drift.push(`${ctx.guard(ctx.open.panel).name} still lets anyone reach 8443; the next repair takes it off.`);

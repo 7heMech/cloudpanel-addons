@@ -8,7 +8,7 @@ import { ANYONE, openToOthers, parseCloudflareRanges, sshMissing, type Guard } f
 import * as rootState from "../lib/root-state";
 import {
   connectNetcup, disconnectNetcup, isPublicAddress, keepNetcupTimeSync, netcupOpenRules, netcupRules, netcupSetupState, netcupSignature, netcupView,
-  NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
+  netcupGateClosed, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
 } from "../addons/firewall/netcup";
 import { NetcupApi, NetcupAuth, NetcupError, type NetcupRule } from "../addons/firewall/netcup-api";
 import { netcupActions } from "../addons/firewall/setup";
@@ -1392,6 +1392,49 @@ describe("port 8443 follows the Panel gate", () => {
     const writes = fake.writes().length;
     expect(await followGateNetcup(server.options)).toBeNull();
     expect(fake.writes()).toHaveLength(writes);
+  });
+
+  test("connecting again to the same account keeps what the gate closed, so 8443 opens once the gate is off", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    await followGateNetcup(server.options);
+    expect(netcupGateClosed(server.options)).toBe(true);
+    await connectNetcup(server.options);
+    fake.granted = true;
+    expect(await pollNetcup(server.options)).toEqual({ notice: "Connected to netcup; this server is cp-nue-1 there." });
+    expect(netcupGateClosed(server.options)).toBe(true);
+    gate(server, false);
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel gate");
+  });
+
+  test("once the gate is off and 8443 follows it, what the gate closed is forgotten", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    await followGateNetcup(server.options);
+    const office = fake.policy("office", [ssh(), ssh("8443")], [SERVER]);
+    gate(server, false);
+    expect(await followGateNetcup(server.options)).toBeNull();
+    expect(netcupGateClosed(server.options)).toBe(false);
+    office.rules = [ssh()];
+    await syncNetcup("repair", server.options);
+    expect(fake.userPolicies()).not.toContain("clp-addons-open-panel");
+  });
+
+  test("repair without Cloudflare's list still follows the gate, and says what it left", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    await followGateNetcup(server.options);
+    rmSync(join(server.dir, "ips"));
+    gate(server, false);
+    const failure = await refusal(syncNetcup("repair", server.options));
+    expect(failure).toContain("are missing; the rules of clp-addons-cloudflare-web were not changed");
+    expect(fake.userPolicies()).toContain("clp-addons-open-panel");
   });
 });
 

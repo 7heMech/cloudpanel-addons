@@ -9,7 +9,7 @@ import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
-import { runFirewallCommand } from "./server-access";
+import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
@@ -35,17 +35,17 @@ async function protectNewSites(options?: Record<string, unknown>): Promise<strin
 }
 
 /**
- * Disabling is synchronous and Cloudflare is not, so the gate's Cloudflare
- * objects are deleted, and 8443 at Hetzner or netcup opened again, by the root
- * action in a child process while the addon's config still exists. What it
- * cannot do waits for a repair after Firewall is enabled again.
+ * Disabling is synchronous and Cloudflare is not, so 8443 at Hetzner or
+ * netcup is opened again, and the gate's Cloudflare objects deleted, by the
+ * root action in a child process while the addon's config still exists. What
+ * it cannot do is reported here.
  */
 function cleanUpPanelGateNow(): void {
   const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000);
   let reply: { ok?: boolean; error?: string } = {};
   try { reply = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}"); } catch { /* reported below */ }
   if (!result.ok || reply.ok === false) {
-    log.warn(`the Panel gate is off, but ${reply.error ?? (result.stderr.trim() || "its Cloudflare objects could not be deleted")}`);
+    log.warn(`the Panel gate is off. ${reply.error ?? (result.stderr.trim() || "Port 8443 at Hetzner or netcup may still be closed, and Cloudflare may still have the gate's objects.")}`);
   }
 }
 
@@ -148,7 +148,7 @@ export const FIREWALL_ADDON = defineAddon({
     try { syncFirewall("withdraw"); }
     catch (error) { log.warn(`ufw still has UDP rules from Firewall: ${errorMessage(error)}`); }
     try {
-      if (withdrawPanelGate()) cleanUpPanelGateNow();
+      if (withdrawPanelGate() || gateClosedAtProvider()) cleanUpPanelGateNow();
     } catch (error) { log.warn(`the Panel gate's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
   },
   activate: () => {

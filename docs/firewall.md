@@ -132,8 +132,8 @@ clp-addons firewall panel-gate off
 ## Hetzner Cloud Firewall
 
 On a Hetzner Cloud server, Firewall can block everything but Cloudflare at
-Hetzner, before it reaches the server. Elsewhere the card says the server is
-not a Hetzner Cloud server. Dedicated (Robot) servers are not covered.
+Hetzner, before it reaches the server. Elsewhere the card is not shown.
+Dedicated (Robot) servers are not covered.
 
 Choose **Connect Hetzner** on the card:
 
@@ -145,15 +145,14 @@ Choose **Connect Hetzner** on the card:
    **Replace token** and **Remove token** are on the card.
 
 Once any firewall is attached, Hetzner drops whatever no attached firewall
-allows. On a server with no firewall yet, turning the switch on therefore
-closes SSH, and the ports CloudPanel's Firewall page opens that the addon's
-firewalls do not; 80 and 443 stay reachable, and 8443 unless the Panel gate is
-on. Site users lose
-SFTP. The review lists exactly what closes, and you type the server's name to
-go ahead. Hetzner's web console still gives a root shell, and so does the
-Terminal addon while the panel answers, for an administrator root allows one
-(`clp-addons terminal root allow <user>`). To keep SSH, first attach a firewall
-of your own that allows it.
+allows. On a server with no firewall of yours, turning the switch on also
+attaches `clp-addons-rules-<server id>`, which keeps every rule on CloudPanel's
+Firewall page open. Anything else closes, such as an SSH port no rule there
+covers, which also ends site users' SFTP. The review lists exactly what
+closes, and then you type the server's name to go ahead. Hetzner's web console
+still gives a root shell, and so does the Terminal addon while the panel
+answers, for an administrator root allows one
+(`clp-addons terminal root allow <user>`).
 
 **Sites through Cloudflare only** attaches `clp-addons-cloudflare-web`: ports
 80 and 443 answer only Cloudflare. Before it does, it lists the sites that do
@@ -174,9 +173,11 @@ If another of your firewalls still lets anyone reach those ports, the card says
 so: the addon's firewall has no effect until you change that one. The firewalls
 follow Cloudflare's list, and a rule changed in Hetzner's console is put back
 within 15 minutes. Several servers in one project share the addon's firewalls.
-Disabling Firewall turns the Panel gate off, which opens 8443 as above, and
-leaves the firewalls attached and no longer kept current; turn the switch off
-first. Removing the token leaves the open firewalls attached.
+Disabling Firewall turns the Panel gate off, which opens 8443 as above (if
+Hetzner cannot be changed then, it says so, and 8443 stays closed until you
+open it there or enable Firewall again), and leaves the firewalls attached and
+no longer kept current; turn the switch off first. Removing the token leaves
+the open firewalls attached.
 
 If the panel's domain stops working, reach the panel through an SSH tunnel:
 

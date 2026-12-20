@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +14,8 @@ import {
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 import { FakeHetzner } from "./fixtures/hetzner-api";
 import { connectHetzner, setHetznerSites, type HetznerOptions } from "../addons/firewall/hetzner";
-import { switchPanelGate } from "../addons/firewall/server-access";
+import { cleanUpServerAccess, gateClosedAtProvider, runFirewallCommand, switchPanelGate } from "../addons/firewall/server-access";
+import { log } from "../lib/log";
 import { FIREWALL_ACTIONS } from "../addons/firewall/setup";
 import { actionItems } from "../manager/setup";
 
@@ -745,8 +746,14 @@ describe("Server access", () => {
   }
   const attached = (fake: FakeHetzner) => fake.attachedTo(SERVER).map((firewall) => firewall.name).sort();
 
+  const accessOf = (b: Box, hetzner: HetznerOptions) => ({
+    gate: b.options, hetzner, netcup: { paths: { tokenFile: join(b.dir, "hetzner", "state", "netcup-token.json"), syncFile: join(b.dir, "hetzner", "state", "netcup.json"), rootUid: uid } },
+  });
+  const failing = (fake: FakeHetzner): HetznerOptions["fetch"] => async (url, init) => url.startsWith("http://169.254.169.254/") ? fake.fetchAs(SERVER)(url, init)
+    : new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });
+
   async function confirmed(enabled: boolean, b: Box, hetzner: HetznerOptions) {
-    const options = { gate: b.options, hetzner, netcup: { paths: { tokenFile: join(b.dir, "hetzner", "state", "netcup-token.json"), rootUid: uid } } };
+    const options = accessOf(b, hetzner);
     const first = await switchPanelGate(enabled, undefined, options);
     if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
     return switchPanelGate(enabled, first.review.digest, options);
@@ -768,13 +775,61 @@ describe("Server access", () => {
     const b = box();
     const { fake, options } = await onHetzner(b);
     await confirmed(true, b, options);
-    options.fetch = async (url, init) => url.startsWith("http://169.254.169.254/") ? fake.fetchAs(SERVER)(url, init)
-      : new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });
+    options.fetch = failing(fake);
     const off = await confirmed(false, b, options);
     expect("notice" in off && off.notice).toStartWith("The Panel gate is off. Port 8443 at Hetzner does not follow it yet: Could not read this server's firewalls");
     expect("notice" in off && off.notice).toEndWith("; repair tries again.");
     expect(readGateState(b.options).on).toBe(false);
     expect(panelVhost(b)).toBe(PANEL);
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+  });
+
+  test("disabling Firewall opens 8443 at Hetzner first, then empties Cloudflare", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    const access = accessOf(b, options);
+    await confirmed(true, b, options);
+    expect(gateClosedAtProvider(access)).toBe(true);
+    expect(withdrawPanelGate(b.options)).toBe(true);
+    expect(await cleanUpServerAccess(access)).toEqual({
+      notice: "The Panel gate left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.",
+    });
+    expect(attached(fake)).toContain("clp-addons-open-panel");
+    expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size).toBe(0);
+    expect(gateClosedAtProvider(access)).toBe(false);
+  });
+
+  test("disabling Firewall after Hetzner missed the gate turning off still opens 8443, and a failure there says so without promising a repair", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    const access = accessOf(b, options);
+    await confirmed(true, b, options);
+    const api = options.fetch;
+    options.fetch = failing(fake);
+    await confirmed(false, b, options);
+    expect(withdrawPanelGate(b.options)).toBe(false);
+    expect(gateClosedAtProvider(access)).toBe(true);
+    const failure = await cleanUpServerAccess(access).then(() => "", (error: Error) => error.message);
+    expect(failure).toStartWith("Port 8443 at Hetzner may still be closed: Could not read this server's firewalls");
+    expect(failure).toEndWith("; open it there, or enable Firewall again to retry.");
+    expect(failure).not.toContain("repair");
+    options.fetch = api;
+    expect(await cleanUpServerAccess(access)).toEqual({
+      notice: "The Panel gate left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.",
+    });
+    expect(gateClosedAtProvider(access)).toBe(false);
+  });
+
+  test("the root command takes the gate off and opens 8443 at Hetzner again", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    await confirmed(true, b, options);
+    const said: string[] = [];
+    const plain = spyOn(log, "plain").mockImplementation((line = "") => { said.push(line); });
+    try { await runFirewallCommand(["panel-gate", "off"], accessOf(b, options)); } finally { plain.mockRestore(); }
+    expect(said[0]).toStartWith("The Panel gate is off on this server");
+    expect(said.slice(1)).toEqual(["Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate."]);
+    expect(readGateState(b.options).on).toBe(false);
+    expect(attached(fake)).toContain("clp-addons-open-panel");
   });
 });

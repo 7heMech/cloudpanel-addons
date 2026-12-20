@@ -79,9 +79,11 @@ export class HetznerApi {
     private readonly token: string,
     fetcher: ApiFetch = fetch,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms),
-    timeoutMs?: number,
+    /** No request starts after it, and none waits past it. */
+    private readonly deadline?: number,
+    private readonly now: () => number = Date.now,
   ) {
-    this.http = new ProviderHttp("Hetzner", HETZNER_API, { Authorization: `Bearer ${token}` }, fetcher, { until: 0 }, timeoutMs);
+    this.http = new ProviderHttp("Hetzner", HETZNER_API, { Authorization: `Bearer ${token}` }, fetcher, { until: 0 });
   }
 
   clean(text: string): string {
@@ -89,7 +91,9 @@ export class HetznerApi {
   }
 
   private async call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-    const { status, json } = await this.http.request(path, method, body);
+    const left = this.deadline === undefined ? undefined : this.deadline - this.now();
+    if (left !== undefined && left <= 0) throw new HetznerError("the request timed out", 0, "timeout");
+    const { status, json } = await this.http.request(path, method, body, left === undefined ? undefined : Math.min(15_000, left));
     if (status >= 200 && status < 300) return json as T;
     const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
     const code = typeof error?.code === "string" ? error.code : "";

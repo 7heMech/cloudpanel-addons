@@ -21,7 +21,7 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
   formatSyncSummary, gateClosedAfter, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, switchNotice, withoutPanelSwitch,
+  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -107,8 +107,13 @@ const TERMINAL_OAUTH_ERRORS = new Set([
   "access_denied", "expired_token", "invalid_grant", "invalid_client", "unauthorized_client", "invalid_request",
 ]);
 
-function readCloudflareRanges(options: NetcupOptions): CloudflareRanges {
-  return readCloudflareRangesFrom(pathsOf(options), "the netcup policies");
+function readCloudflareRanges(options: NetcupOptions, unchanged = "the netcup policies"): CloudflareRanges {
+  return readCloudflareRangesFrom(pathsOf(options), unchanged);
+}
+
+/** Whether only the gate keeps 8443 closed here, as last recorded. */
+export function netcupGateClosed(options: NetcupOptions = {}): boolean {
+  return readSync(pathsOf(options)).gateClosed === true;
 }
 
 // --- Rules ------------------------------------------------------------------
@@ -746,10 +751,13 @@ export async function pollNetcup(options: NetcupOptions = {}): Promise<{ pending
       const previous = await withFileLock(paths.tokenLockFile, 15, "another netcup sign-in is being refreshed", async () => {
         const current = readToken(paths);
         if (current && !found) failAction(unmatched(options));
+        const before = readSyncOrNull(paths);
+        // The same account and server: what the addon recorded about them, such as `gateClosed`, still holds.
+        const same = found && before?.userId === userId && before.serverId === found.serverId && before.mac === found.mac ? before : {};
         writeState(paths.tokenFile, { refreshToken }, paths.rootUid);
         try {
           replaceSync(paths, found
-            ? { userId, serverId: found.serverId, mac: found.mac, serverName: found.serverName }
+            ? { ...same, userId, serverId: found.serverId, mac: found.mac, serverName: found.serverName }
             : { userId, unmatchedAt: nowOf(options) });
         } catch (syncError) {
           try {
@@ -1177,7 +1185,10 @@ async function followGate(ctx: Context, options: NetcupOptions): Promise<string 
   const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), ctx.paths, false);
   const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
   const follow = gateFollow(planning, ctx.paths, options);
-  if (!follow) return null;
+  if (!follow) {
+    if (staleGateClosed(planning)) writeSync(ctx.paths, { gateClosed: undefined });
+    return null;
+  }
   if (follow.held.length) failAction(heldText(follow.held));
   const done = "Port 8443 follows Panel gate";
   await apply(ctx, follow.plan, list, { refresh: null, doing: "make port 8443 follow Panel gate", done, gateClosed: gateClosedAfter(planning, follow.plan) });
@@ -1270,13 +1281,18 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
     const dropped = withoutPanelSwitch(readSyncOrNull(paths) ?? {});
     if (dropped) writeSync(paths, dropped);
     if (mode === "rules") return syncNetcupRules(paths, options);
-    const list = readCloudflareRanges(options);
+    const failures: string[] = [];
+    let list: CloudflareRanges | null = null;
+    // Repair still keeps the rest without the list; only the Cloudflare policy's rules need it.
+    try { list = readCloudflareRanges(options, mode === "repair" ? `the rules of ${CLOUD_ROLES.web.name}` : undefined); } catch (error) {
+      if (mode !== "repair") throw error;
+      failures.push(`netcup policies: ${errorMessage(error)}`);
+    }
     const stored = readSyncOrNull(paths) ?? {};
-    if (mode === "ranges" && stored.rangesHash === list.hash) return null;
+    if (mode === "ranges" && stored.rangesHash === list!.hash) return null;
     let clean = (text: string) => text;
     let rewritten = 0, reopened = 0, newer = 0, stale = 0;
     let missing = "";
-    const failures: string[] = [];
     let rulesLine: string | null = null;
     let followed: string | null = null;
     try {
@@ -1293,7 +1309,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           continue;
         }
         // 8443 follows the Panel gate, so the panel's Cloudflare policy is only taken off.
-        if (owner.role === "panel") continue;
+        if (owner.role === "panel" || !list) continue;
         const result = await bringCurrent(api, userId, owner.role, policy, list, nowOf(options));
         if (result === "rewritten") rewritten++;
         if (result === "newer") newer++;
@@ -1341,7 +1357,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
     }
     const lines = formatSyncSummary("netcup policy", "netcup policies", { rewritten, reopened, stale, newer }, [rulesLine, followed, missing, timeSync]);
     if (failures.length) throw new Error(failures.join("; "));
-    if (stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
+    if (list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
     return lines.join("; ") || null;
   });
 }

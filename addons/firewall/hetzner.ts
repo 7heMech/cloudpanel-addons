@@ -19,7 +19,7 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, followLine, formatSyncSummary,
   gateClosedAfter, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
   readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules, SITES_SWITCH,
-  sshMissing, sshPorts, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
+  sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -82,8 +82,8 @@ function pathsOf(options: HetznerOptions): HetznerPaths {
   return { ...DEFAULT_HETZNER_PATHS, ...options.paths };
 }
 
-export function readCloudflareRanges(options: HetznerOptions = {}): CloudflareRanges {
-  return readCloudflareRangesFrom(pathsOf(options), "the Hetzner firewalls");
+export function readCloudflareRanges(options: HetznerOptions = {}, unchanged = "the Hetzner firewalls"): CloudflareRanges {
+  return readCloudflareRangesFrom(pathsOf(options), unchanged);
 }
 
 // --- Rules ------------------------------------------------------------------
@@ -209,8 +209,13 @@ async function withHetznerLock<T>(paths: HetznerPaths, body: () => Promise<T>, t
   return withFileLock(paths.lockFile, timeoutSeconds, "another Hetzner firewall change is running", body);
 }
 
-function apiFor(token: string, options: HetznerOptions): HetznerApi {
-  return new HetznerApi(token, options.fetch, options.sleep);
+function apiFor(token: string, options: HetznerOptions, deadline?: number): HetznerApi {
+  return new HetznerApi(token, options.fetch, options.sleep, deadline, options.now);
+}
+
+/** Whether only the gate keeps 8443 closed here, as last recorded. */
+export function hetznerGateClosed(options: HetznerOptions = {}): boolean {
+  return readSync(pathsOf(options)).gateClosed === true;
 }
 
 // --- What the page shows ----------------------------------------------------
@@ -251,6 +256,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     const current = !on || !ranges || rulesSignature(on.rules) === rulesSignature(desiredRules("web", ranges.ranges));
     const web = roleView("web", Boolean(on), (on ?? owned(firewalls, "web")[0])?.name ?? null, ctx.open.web?.name ?? null, current, ctx.others.map(guardOf), ranges, WORDS.noun);
     const planning = planContext(ctx, ranges?.ranges ?? [], panel, panelGateOn(options.gate));
+    const follow = gateFollow(planning, paths, options);
     // Only while no change holds the lock, which records what it sees itself; only while the token is still
     // saved, so a read racing its removal does not bring hetzner.json back; and only when nothing recorded
     // since this read began, whose view would be newer.
@@ -260,7 +266,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     const mirror = ctx.rules;
     return {
       state: "connected", serverId, serverName: server.name, roles: { web },
-      panel: panelPortView(planning, gateFollow(planning, paths, options)),
+      panel: panelPortView(planning, follow, follow && follow.plan.after.length > MAX_FIREWALLS ? tooMany(follow.plan) : null),
       others: ctx.others.map((firewall) => firewall.name),
       rules: mirror ? {
         name: mirror.name,
@@ -373,12 +379,12 @@ function contextOf(paths: HetznerPaths, serverId: number, api: HetznerApi, serve
 type Context = ReturnType<typeof contextOf>;
 
 /** Everything a change decides from, read once. */
-async function context(options: HetznerOptions): Promise<Context> {
+async function context(options: HetznerOptions, deadline?: number): Promise<Context> {
   const paths = pathsOf(options);
   const serverId = await requireServer(options);
   const token = readToken(paths);
   if (!token) failAction("Connect a Hetzner token first");
-  const api = apiFor(token, options);
+  const api = apiFor(token, options, deadline);
   let server: HetznerServer;
   let firewalls: HetznerFirewall[];
   try {
@@ -648,7 +654,10 @@ async function followGate(ctx: Context, options: HetznerOptions): Promise<string
   const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), ctx.paths, false);
   const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
   const follow = gateFollow(planning, ctx.paths, options);
-  if (!follow) return null;
+  if (!follow) {
+    if (staleGateClosed(planning)) writeSync(ctx.paths, { gateClosed: undefined });
+    return null;
+  }
   if (follow.held.length) failAction(heldText(follow.held));
   if (follow.plan.after.length > MAX_FIREWALLS) failAction(tooMany(follow.plan));
   await apply(ctx, follow.plan, list);
@@ -657,10 +666,10 @@ async function followGate(ctx: Context, options: HetznerOptions): Promise<string
 }
 
 /** After the Panel gate turns on or off: 8443 here follows it, while one of the addon's firewalls is attached. */
-export async function followGateHetzner(options: HetznerOptions = {}): Promise<string | null> {
+export async function followGateHetzner(options: HetznerOptions = {}, deadline?: number): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
-  return withHetznerLock(paths, async () => readToken(paths) ? followGate(await context(options), options) : null, 30);
+  return withHetznerLock(paths, async () => readToken(paths) ? followGate(await context(options, deadline), options) : null, 30);
 }
 
 /**
@@ -713,13 +722,18 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
     const dropped = withoutPanelSwitch(stored);
     if (dropped) writeSync(paths, dropped);
     if (mode === "rules") return syncRules(paths, token, stored, options);
-    const list = readCloudflareRanges(options);
-    if (mode === "ranges" && stored.rangesHash === list.hash) return null;
+    const problems: string[] = [];
+    let list: CloudflareRanges | null = null;
+    // Repair still keeps the rest without the list; only the Cloudflare firewall's rules need it.
+    try { list = readCloudflareRanges(options, mode === "repair" ? `the rules of ${HETZNER_ROLES.web.name}` : undefined); } catch (error) {
+      if (mode !== "repair") throw error;
+      problems.push(errorMessage(error));
+    }
+    if (mode === "ranges" && stored.rangesHash === list!.hash) return null;
     const api = apiFor(token, options);
     let rewritten = 0, reopened = 0, newer = 0, deleted = 0, stale = 0;
     let rulesLine: string | null = null;
     let followed: string | null = null;
-    const problems: string[] = [];
     try {
       const firewalls = await api.firewalls(OWNER_SELECTOR);
       for (const firewall of firewalls) {
@@ -737,7 +751,7 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
           continue;
         }
         // 8443 follows the Panel gate, so the panel's Cloudflare firewall is only taken off.
-        if (role === "panel") continue;
+        if (role === "panel" || !list) continue;
         const result = await bringCurrent(api, role, firewall, list, (options.now ?? Date.now)());
         if (result === "rewritten") rewritten++;
         if (result === "newer") newer++;
@@ -771,7 +785,7 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
     } catch (error) {
       throw new Error(`Hetzner firewalls: ${api.clean(errorMessage(error))}`);
     }
-    if (stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
+    if (list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
     const lines = formatSyncSummary("Hetzner firewall", "Hetzner firewalls", { rewritten, reopened, deleted, stale, newer }, [rulesLine, followed]);
     if (problems.length) throw new Error([...problems.map((problem) => `Hetzner firewalls: ${problem}`), ...lines].join("; "));
     return lines.join("; ") || null;

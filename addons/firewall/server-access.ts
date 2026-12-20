@@ -9,8 +9,8 @@
 import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { errorMessage } from "../../lib/errors";
-import { followGateHetzner, hetznerSetupState, type HetznerOptions } from "./hetzner";
-import { followGateNetcup, netcupSetupState, type NetcupOptions } from "./netcup";
+import { followGateHetzner, hetznerGateClosed, hetznerSetupState, type HetznerOptions } from "./hetzner";
+import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOptions } from "./netcup";
 import { cleanUpPanelGate, panelGateOffLocally, setPanelGate, type GateOptions, type GateReply } from "./panel-gate";
 
 export interface ServerAccessOptions {
@@ -29,59 +29,77 @@ const PROVIDER_MIN_MS = 60_000;
 
 const sentence = (line: string) => /[.]$/.test(line) ? line : `${line}.`;
 
-/** Brings 8443 at each connected provider in line with the gate as it is now; one line for each that changed or failed. */
-export async function followPanelGate(options: ServerAccessOptions = {}, deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS): Promise<string[]> {
+/** A provider 8443 does not follow yet: `error` is why, or null when time ran out before it was tried. */
+export interface Unfollowed { name: string; error: string | null }
+
+/** Brings 8443 at each connected provider in line with the gate as it is now: a line for each that changed, and those it could not. */
+export async function followPanelGate(
+  options: ServerAccessOptions = {},
+  deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS,
+): Promise<{ lines: string[]; unfollowed: Unfollowed[] }> {
   const now = options.now ?? Date.now;
   const lines: string[] = [];
+  const unfollowed: Unfollowed[] = [];
   const hetzner = { ...options.hetzner, gate: options.gate };
   const netcup = { ...options.netcup, gate: options.gate };
   const providers: [string, () => boolean, () => Promise<string | null>][] = [
-    ["Hetzner", () => hetznerSetupState(hetzner).token, () => followGateHetzner(hetzner)],
+    ["Hetzner", () => hetznerSetupState(hetzner).token, () => followGateHetzner(hetzner, deadline)],
     ["netcup", () => netcupSetupState(netcup).token, () => followGateNetcup(netcup, deadline)],
   ];
   for (const [name, connected, follow] of providers) {
     try { if (!connected()) continue; } catch { /* follow says what is wrong */ }
     if (deadline - now() < PROVIDER_MIN_MS) {
-      lines.push(`Port 8443 at ${name} follows it at the next repair.`);
+      unfollowed.push({ name, error: null });
       continue;
     }
     try {
       const line = await follow();
       if (line) lines.push(sentence(line));
     } catch (error) {
-      lines.push(`Port 8443 at ${name} does not follow it yet: ${errorMessage(error).replace(/\.$/, "")}; repair tries again.`);
+      unfollowed.push({ name, error: errorMessage(error).replace(/\.$/, "") });
     }
   }
-  return lines;
+  return { lines, unfollowed };
 }
+
+const repairLine = ({ name, error }: Unfollowed) => error === null
+  ? `Port 8443 at ${name} follows it at the next repair.`
+  : `Port 8443 at ${name} does not follow it yet: ${error}; repair tries again.`;
 
 /** The Panel gate switch, with 8443 at the providers following a change. */
 export async function switchPanelGate(enabled: boolean, confirm: unknown, options: ServerAccessOptions = {}): Promise<GateReply> {
   const deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS;
   const reply = await setPanelGate(enabled, confirm, options.gate);
   if ("review" in reply) return reply;
-  const lines = await followPanelGate(options, deadline);
-  return { notice: [reply.notice, ...lines].join(" ") };
+  const { lines, unfollowed } = await followPanelGate(options, deadline);
+  return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };
+}
+
+/** Whether Hetzner or netcup may still keep 8443 closed for a gate that is off now, which disabling Firewall then opens. */
+export function gateClosedAtProvider(options: ServerAccessOptions = {}): boolean {
+  try { return hetznerGateClosed(options.hetzner) || netcupGateClosed(options.netcup); } catch { return true; }
 }
 
 /**
- * Run by disabling Firewall, which turns the gate off: deletes what Cloudflare
- * still has of it, and opens 8443 at the providers again as the gate being off
- * calls for.
+ * Run by disabling Firewall, which turns the gate off: opens 8443 at the
+ * providers again as the gate being off calls for, then deletes what
+ * Cloudflare still has of it. No repair follows, so what is left fails.
  */
 export async function cleanUpServerAccess(options: ServerAccessOptions = {}): Promise<{ notice: string }> {
   const deadline = (options.now ?? Date.now)() + CLEANUP_BUDGET_MS;
+  const { lines, unfollowed } = await followPanelGate(options, deadline);
+  const problems = unfollowed.map(({ name, error }) =>
+    `Port 8443 at ${name} may still be closed${error ? `: ${error}` : ", as time ran out"}; open it there, or enable Firewall again to retry.`);
   let notice = "";
-  let failure: unknown = null;
-  try { notice = (await cleanUpPanelGate(options.gate)).notice; } catch (error) { failure = error; }
-  const lines = await followPanelGate(options, deadline);
-  if (failure) failAction([errorMessage(failure), ...lines].join(" "));
+  try { notice = (await cleanUpPanelGate(options.gate)).notice; } catch (error) { problems.unshift(errorMessage(error)); }
+  if (problems.length) failAction([...problems, ...lines].join(" "));
   return { notice: [notice, ...lines].join(" ") };
 }
 
 /** `clp-addons firewall panel-gate off`: the way back in when Cloudflare is the problem. */
-export async function runFirewallCommand(argv: string[]): Promise<void> {
+export async function runFirewallCommand(argv: string[], options: ServerAccessOptions = {}): Promise<void> {
   if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
-  log.plain(await panelGateOffLocally());
-  for (const line of await followPanelGate()) log.plain(line);
+  log.plain(await panelGateOffLocally(options.gate));
+  const { lines, unfollowed } = await followPanelGate(options);
+  for (const line of [...lines, ...unfollowed.map(repairLine)]) log.plain(line);
 }
