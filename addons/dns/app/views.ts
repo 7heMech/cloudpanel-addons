@@ -285,10 +285,10 @@ function connectionsCard(state: DnsState): string {
 
 function syncModeCard(state: DnsState): string {
   const onlyCf = state.connections.length > 0 && state.connections.every((connection) => connection.provider === "cloudflare");
-  return `<div class="card split-card" id="dns-mode"><div><h2>Write records automatically</h2>
+  return `<div class="card split-card" id="dns-mode"><div><h2>Sync records to ${onlyCf ? "Cloudflare" : "your DNS provider"}</h2>
       <p class="hint">${state.automatic
-        ? "On. Each assigned site gets the records its profiles define, kept that way, and missing zones are created where enabled."
-        : `Ask first. DNS shows what it would change, but writes nothing to ${onlyCf ? "Cloudflare" : "your DNS provider"} or Mailcow until this is on.`}</p></div>
+        ? `On. One way, from your profiles to ${onlyCf ? "Cloudflare" : "your DNS provider"} and Mailcow: each assigned site's records are written there and kept matching.`
+        : `Ask first. DNS compares your profiles with ${onlyCf ? "Cloudflare" : "your DNS provider"} and Mailcow and shows what would change, but writes nothing until this is on.`}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="dnsSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 

@@ -132,10 +132,10 @@ function redirectsCard(state: RedirectsState, now: number): string {
 }
 
 function syncModeCard(state: RedirectsState): string {
-  return `<div class="card split-card" id="redir-mode"><div><h2>Apply redirects automatically</h2>
+  return `<div class="card split-card" id="redir-mode"><div><h2>Sync redirects to Cloudflare</h2>
       <p class="hint">${state.automatic
-        ? "On. After a review, each redirect is written to Cloudflare or served by a stand-in site here, and kept that way."
-        : "Ask first. Redirects you add are saved, but nothing is written to Cloudflare and no stand-in site is created until this is on."}</p></div>
+        ? "On. One way, from this page: each redirect becomes a Cloudflare redirect rule, or a stand-in site here without a zone. Edits in Cloudflare are put back."
+        : "Ask first. Nothing goes to Cloudflare or this server until this is on. Rules made in Cloudflare come in only through Find redirects in Cloudflare."}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="redirSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
