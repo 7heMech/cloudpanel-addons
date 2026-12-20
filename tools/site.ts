@@ -43,7 +43,7 @@ const addonRows = ADDON_NAMES.map((name) => {
 }).join("\n");
 
 const figures: { file: string; width: number; height: number; caption: string }[] = [
-  { file: "hardening.png", width: 1200, height: 910, caption: "System Tweaks: each fix to CloudPanel has a switch and says whether it holds on this server." },
+  { file: "hardening.png", width: 1200, height: 910, caption: "System Tweaks: each hardening option has a switch and shows its status on this server." },
   { file: "firewall.png", width: 1280, height: 870, caption: "Firewall: Cloudflare only for every site, and for each new one." },
   { file: "netcup.png", width: 1200, height: 450, caption: "Firewall on a netcup server: netcup's own firewall admits only Cloudflare." },
   { file: "addons.png", width: 1280, height: 900, caption: "The Addons tab: switch each addon on or off." },
@@ -60,7 +60,7 @@ const html = `<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Addons for CloudPanel | 7he.dev</title>
-<meta name="description" content="Unofficial, open-source security fixes and extra features for CloudPanel ${esc(describeRange(CLOUDPANEL_RANGE))}, installed with one command.">
+<meta name="description" content="Unofficial, open-source addons for CloudPanel ${esc(describeRange(CLOUDPANEL_RANGE))} with extra features and security fixes, installed with one command.">
 <link rel="canonical" href="https://clp.7he.dev/">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#141110">
@@ -94,7 +94,7 @@ const html = `<!DOCTYPE html>
   h2 { font-size: clamp(1.7rem, 4vw, 2.3rem); margin: 72px 0 20px; }
   p + p { margin-top: 12px; }
   .lead { font-size: 1.2rem; max-width: 40em; }
-  .lead + .lead { margin-top: 16px; }
+  .lead + h2 { margin-top: 40px; }
   .muted, small, figcaption { color: var(--muted); }
   .install { display: flex; gap: 8px; align-items: stretch; margin: 16px 0 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
   .install code { flex: 1; padding: 14px 16px; overflow-wrap: anywhere; font: 0.95rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -124,8 +124,7 @@ const html = `<!DOCTYPE html>
 
   <main>
     <h1>Addons for CloudPanel</h1>
-    <p class="lead">CloudPanel lets a panel account or a site's own Unix user reach root in more than one way. The System Tweaks addon fixes 13 security and privacy issues in CloudPanel by default, Firewall locks the server to Cloudflare, and ${ADDON_NAMES.length - 2} more addons add what the panel leaves out. They are unofficial and open source.</p>
-    <p class="lead">I now also work with CloudPanel's security team to fix all of these issues in CloudPanel itself.</p>
+    <p class="lead">${ADDON_NAMES.length} unofficial, open-source addons for CloudPanel. They add extra features and also fix security issues.</p>
 
     <h2>Install</h2>
     <p>Log in to a CloudPanel ${esc(describeRange(CLOUDPANEL_RANGE))} server as root and run:</p>
