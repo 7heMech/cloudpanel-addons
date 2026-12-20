@@ -168,7 +168,9 @@ gate is on, none of the addon's firewalls let anyone reach it. Once it is off,
 `clp-addons-open-panel` opens it again where it was open before. If Hetzner
 cannot be changed when the gate turns on or off, the gate still changes, and
 repair tries again every 15 minutes. The card says what keeps 8443 from
-following, such as another port the change would close.
+following, such as another port the change would close or Hetzner's limit of
+five firewalls per server. Clear it there, for example by detaching one of your
+own firewalls, and the next repair finishes the change.
 
 If another of your firewalls still lets anyone reach those ports, the card says
 so: the addon's firewall has no effect until you change that one. The firewalls
