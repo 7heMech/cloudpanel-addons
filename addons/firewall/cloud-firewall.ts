@@ -844,11 +844,11 @@ function opening<F>(ctx: PlanContext<F>, plan: Plan<F>, except?: CloudRole): str
   return `${open}${rules}`;
 }
 
-/** Whether HTTP/3 straight to this server, UDP 443, reached it before the change and no longer does. */
-function http3Closes<F>(ctx: PlanContext<F>, plan: Plan<F>): boolean {
+/** Whether HTTP/3 straight to this server, UDP 443, reached it over one of the families before the change and no longer does. */
+function http3Closes<F>(ctx: PlanContext<F>, plan: Plan<F>, families = [false, true]): boolean {
   const before = ctx.attached.map(ctx.guard);
   const after = plan.after.map(ctx.guard);
-  return [false, true].some((v6) => lostOn(before, ctx.fallsOpenNow, after, ctx.fallsOpenAfter(plan.after), "udp", 443, v6));
+  return families.some((v6) => lostOn(before, ctx.fallsOpenNow, after, ctx.fallsOpenAfter(plan.after), "udp", 443, v6));
 }
 
 /** When ports close: what introduces them, what the operator must type, and the way back to a shell. */
@@ -990,38 +990,35 @@ export function roleView(
 
 // --- Port 8443 follows the Panel gate ---------------------------------------
 
-/** The sources that reach every port of the protocol from `sport` through these guards. */
-function reachEverywhere(guards: Guard[], fallsOpen: boolean, protocol: string, sport: number, v6: boolean, leanOpen: boolean, ports: [number, number][]): IpInterval[] {
-  let all: IpInterval[] = [[0n, v6 ? MAX_V6 : MAX_V4]];
-  for (const [port] of ports) all = intersectIntervals(all, acceptedOnSlice(guards, fallsOpen, protocol, port, sport, v6, leanOpen));
-  return all;
-}
-
-/** Whether a source let in before the change is no longer let in after it. */
+/** Whether, on some port, a source let in before the change is no longer let in after it. */
 function keptLost<F>(ctx: PlanContext<F>, plan: Plan<F>, kept: Kept): boolean {
   const before = ctx.attached.map(ctx.guard);
   const after = plan.after.map(ctx.guard);
+  const afterOpen = ctx.fallsOpenAfter(plan.after);
   const sport = kept.sourcePort ?? CLIENT_SOURCE_PORTS[0];
   const ports = portSlices(...ALL_PORTS, rangesOf([...before, ...after], kept.protocol, (rule) => rule.port));
-  return kept.families.some((v6) => subtractIntervals(
-    reachEverywhere(before, ctx.fallsOpenNow, kept.protocol, sport, v6, true, ports),
-    reachEverywhere(after, ctx.fallsOpenAfter(plan.after), kept.protocol, sport, v6, false, ports),
-  ).length > 0);
+  return kept.families.some((v6) => ports.some(([port]) => subtractIntervals(
+    acceptedOnSlice(before, ctx.fallsOpenNow, kept.protocol, port, sport, v6, true),
+    acceptedOnSlice(after, afterOpen, kept.protocol, port, sport, v6, false),
+  ).length > 0));
 }
 
 /** What an automatic change would close besides 8443, which it never does without a review. */
 function closesUnreviewed<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, options: HostOptions): string[] {
   const watched = watchedPorts(paths, options, ctx.gateOn);
   const { lines } = closingLines(ctx, plan, watched.list);
-  // UDP 443 that CloudPanel's Firewall page lists is among the lines already.
-  const listed = watched.list.some((item) => item.protocol === "udp" && item.from <= 443 && 443 <= item.to);
+  // UDP 443 that CloudPanel's Firewall page lists for a family is among the lines already.
+  const unlisted = [false, true].filter((v6) => !watched.list.some((item) => item.protocol === "udp" && item.from <= 443 && 443 <= item.to && item.families.includes(v6)));
   return [
     ...lines,
-    ...http3Closes(ctx, plan) && !listed ? ["HTTP/3 straight to this server (UDP 443)"] : [],
+    ...http3Closes(ctx, plan, unlisted) ? ["HTTP/3 straight to this server (UDP 443)"] : [],
     ...(ctx.keeps ?? []).filter((kept) => keptLost(ctx, plan, kept)).map((kept) => kept.what),
     ...watched.unread && ctx.rules && !plan.rules && !ctx.fallsOpenAfter(plan.after) ? ["what CloudPanel's Firewall page opens, whose rules could not be read"] : [],
   ];
 }
+
+/** Said on disconnecting while `gateClosed` is recorded, as nothing opens 8443 there after. */
+export const GATE_KEPT_CLOSED = (provider: string) => `Port 8443 stays closed at ${provider}, where the Panel gate closed it, and nothing opens it there again once the gate is off.`;
 
 /** Whether any of the addon's firewalls is on this server; `gateClosed` means nothing without one. */
 const addonAttached = <F>(ctx: PlanContext<F>) =>

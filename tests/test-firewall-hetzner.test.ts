@@ -877,6 +877,32 @@ describe("port 8443 follows the Panel gate", () => {
     expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
   });
 
+  test("an IPv4 row for UDP 443 on CloudPanel's Firewall page does not let the gate close HTTP/3 over IPv6", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("office", [ssh(), { direction: "in", protocol: "udp", port: "443", source_ips: ["0.0.0.0/0"] }], [SERVER]);
+    fake.firewall("clp-addons-open-panel", openRules("panel"), [SERVER], OPEN_PANEL);
+    fake.firewall(MIRROR, [ssh(), { direction: "in", protocol: "udp", port: "443", source_ips: ["0.0.0.0/0", "::/0"] }], [SERVER], RULES_LABELS);
+    const server = await connected(fake);
+    writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "443 0.0.0.0/0": "both" } }), { mode: 0o600 });
+    gate(server, true);
+    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel gate here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
+    expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
+  });
+
+  test("removing the token says 8443 stays closed where the gate closed it", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    fake.firewall("office", [ssh()], [SERVER]);
+    gate(server, true);
+    await followGateHetzner(server.options);
+    await turn(server, false);
+    expect(attachedNames(fake)).toEqual(["clp-addons-open-web", MIRROR, "office"]);
+    expect(hetznerGateClosed(server.options)).toBe(true);
+    const { notice } = await disconnectHetzner(server.options);
+    expect(notice).toEndWith(" Port 8443 stays closed at Hetzner, where the Panel gate closed it, and nothing opens it there again once the gate is off.");
+  });
+
   test("CloudPanel's rules that cannot be read do not hold a change that leaves nothing attached", async () => {
     const fake = new FakeHetzner(TOKEN);
     fake.firewall("clp-addons-open-panel", openRules("panel"), [SERVER], OPEN_PANEL);

@@ -282,7 +282,10 @@ SSH tunneling to `127.0.0.1:8443` always reaches the panel, and root
 `clp-addons firewall panel-gate off` strips both Nginx edits offline without
 calling Cloudflare, leaving remote cleanup to repair. Disabling Firewall strips
 Nginx edits first, then runs `action firewall panel-gate-cleanup` as a child
-while Cloudflare has objects of the gate or a provider has `gateClosed`.
+while Cloudflare has objects of the gate or, with the gate off even when
+stripping failed, a provider has `gateClosed`. Removing the Hetzner token or
+the netcup sign-in drops `gateClosed`, so its notice says 8443 stays closed
+there.
 
 Port 8443 at Hetzner and netcup follows the gate; see
 [Port 8443 at the provider](#port-8443-at-the-provider).

@@ -8,7 +8,7 @@ import { syncHetzner } from "./hetzner";
 import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
-import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { keepPanelGateNginx, panelGateOn, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
@@ -148,9 +148,13 @@ export const FIREWALL_ADDON = defineAddon({
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
     try { syncFirewall("withdraw"); }
     catch (error) { log.warn(`ufw still has UDP rules from Firewall: ${errorMessage(error)}`); }
+    let leftover = false;
+    try { leftover = withdrawPanelGate(); }
+    catch (error) { log.warn(`the Panel gate's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+    // Even when the Nginx lines could not be taken off, a gate already off has 8443 at the provider opened again.
     try {
-      if (withdrawPanelGate() || gateClosedAtProvider()) cleanUpPanelGateNow();
-    } catch (error) { log.warn(`the Panel gate's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+      if (leftover || (!panelGateOn() && gateClosedAtProvider())) cleanUpPanelGateNow();
+    } catch (error) { log.warn(`Port 8443 at Hetzner or netcup may still be closed: ${errorMessage(error)}`); }
   },
   activate: () => {
     try { restoreVisitorIp(); }

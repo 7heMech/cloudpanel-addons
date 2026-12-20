@@ -1442,6 +1442,32 @@ describe("port 8443 follows the Panel gate", () => {
     expect(fake.userPolicies()).toEqual(["office"]);
   });
 
+  test("an operator policy that drops one UDP port does not hide the NTP replies the gate would close", async () => {
+    const fake = new FakeNetcup();
+    const dns: NetcupRule = { direction: "INGRESS", protocol: "UDP", action: "DROP", sources: [], destinationPorts: "53" };
+    fake.policy("office", [ssh(), dns, ...netcupOpenRules("panel").slice(1, 3)], [SERVER]);
+    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons; open to anyone");
+    const server = await connected(fake);
+    gate(server, true);
+    expect(await refusal(followGateNetcup(server.options))).toBe(
+      "Port 8443 does not follow Panel gate here yet, as that would also close NTP replies from the pinned time servers.");
+    expect(fake.userPolicies()).toEqual(["office", "clp-addons-open-panel"]);
+  });
+
+  test("disconnecting says 8443 stays closed where the gate closed it", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    fake.policy("office", [ssh(), ...netcupOpenRules("panel").slice(1)], [SERVER]);
+    gate(server, true);
+    await followGateNetcup(server.options);
+    await turn(server, false);
+    expect(fake.userPolicies()).toEqual(["office", "clp-addons-rules-512345", "clp-addons-open-web"]);
+    expect(netcupGateClosed(server.options)).toBe(true);
+    const { notice } = await disconnectNetcup(server.options);
+    expect(notice).toContain(" Port 8443 stays closed at netcup, where the Panel gate closed it, and nothing opens it there again once the gate is off.");
+  });
+
   test("a gate change netcup may still carry out keeps what it closed recorded, so 8443 opens once the gate is off", async () => {
     const fake = new FakeNetcup();
     const server = await connected(fake);
