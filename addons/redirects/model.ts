@@ -51,12 +51,16 @@ export function emptyPolicy(): Policy {
   return { version: 1, automatic: false, redirects: [], held: [], zoneChoices: {} };
 }
 
-/** An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash. */
+/**
+ * An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash.
+ * A target without a scheme, such as example.com/page, is taken as https.
+ */
 function redirectTarget(value: unknown, keepPath: boolean): string {
   if (typeof value !== "string") failAction("The target must be a URL, such as https://example.com");
+  const raw = value.trim();
   let url: URL;
   try {
-    url = new URL(value.trim());
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
   } catch {
     failAction("The target must be a URL, such as https://example.com");
   }
