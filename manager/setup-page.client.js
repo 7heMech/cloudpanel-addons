@@ -358,7 +358,7 @@ async function setupRefresh(body, fresh) {
   if (ticket !== clpSetupRefreshTicket) return data;
   const before = setupSnapshotDom();
   repaintView(root, data.html);
-  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention);
+  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
   setupInitPage(before);
   return data;
 }
@@ -661,8 +661,12 @@ async function setupHandleClick(event) {
   if (!body) return;
   pref.disabled = true;
   try {
-    await setupRefresh(body, false);
-    if (body.hidden) notify('Setup link hidden from header. Reopen it anytime from the Addons page.', 'ok');
+    const data = await setupRefresh(body, false);
+    if (body.hidden) {
+      notify(data && data.show
+        ? 'Suggestions hidden. Setup stays in the header while Action needed items remain.'
+        : 'Setup link hidden from header. Reopen it anytime from the Addons page.', 'ok');
+    }
   } catch (error) {
     pref.disabled = false;
     notify(error.message, 'error');

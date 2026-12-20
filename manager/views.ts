@@ -3,7 +3,7 @@
 import { ADDONS, addonHandler, addonNews } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, renderLayout, type SetupNavState } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
@@ -11,7 +11,7 @@ import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
-import { setupPanelHtml } from "./setup-view";
+import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -231,6 +231,7 @@ export function setupPage(
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     activeNav: "setup",
+    setupNav: { show: setupShows(view), attention: view.actions.length > 0 },
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });
@@ -298,13 +299,14 @@ function managerPage(
   title: string,
   content: string,
   update: UpdateNotice | null | undefined,
-  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; extraCss?: string; extraScript?: string; status?: number },
+  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; setupNav?: SetupNavState; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
     activeNav: options.activeNav,
+    setupNav: options.setupNav,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');

@@ -462,8 +462,10 @@ unblocks Passkeys, and leaves Panel gate open with a reminder to protect direct
 port 8443. Refocusing the tab refreshes the checklist after a throttle.
 
 Root verbs `manager setup` and `setup-pref` back the page and the guide. Every addon page
-calls `/addons/api/setup?header=1` after paint and caches visibility in
-`sessionStorage` to prevent header jumps. Checks read local files, SQLite, and
+calls `/addons/api/setup?header=1` after paint and caches visibility, hidden
+included, in `sessionStorage` to prevent header jumps; what appears only after
+the answer fades in. `/addons/setup` renders the link's real state, and hiding
+it there takes effect at once. Checks read local files, SQLite, and
 local services only, never external networks or DNS, with a 10-second limit per
 check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. `clp-addons setup off` writes `/etc/clp-addons/setup-off` to disable
@@ -503,7 +505,8 @@ pages lacks.
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
   card holding the Custom Domain or Remote Backup field, or Account → Security's
   card; a missing target leaves only the bar. Back to Setup or close clears it.
-  While Setup is off the guide shows no bar.
+  While Setup is off the guide shows no bar. The loader holds the bar's height
+  as page padding from the first paint and the bar fades in, so nothing jumps.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server

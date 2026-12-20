@@ -28,7 +28,8 @@ import {
 } from "../manager/setup";
 import { SETUP_GUIDES } from "../manager/setup-guides";
 import { compactJson, INLINE_ACTIONS, setupPanelHtml, setupShows, setupSuggests } from "../manager/setup-view";
-import { setupErrorPage } from "../manager/views";
+import { setupErrorPage, setupPage } from "../manager/views";
+import type { SetupView } from "../manager/setup";
 
 const uid = process.getuid!();
 let dir: string;
@@ -671,6 +672,17 @@ describe("Setup client and route contracts", () => {
     const html = await res.text();
     expect(html).toContain("gateway offline");
     expect(html).not.toContain("No setup steps apply to this server");
+  });
+
+  test("the Setup page renders its header link as it stands, hidden included", async () => {
+    const base = { off: false, hidden: false, actions: [], steps: [], groups: [] } as unknown as SetupView;
+    const chip = async (view: SetupView) => /<a class="([^"]*)" id="clp-setup-chip"[^>]*?( hidden)?>/.exec(await setupPage(view).text());
+    const shown = await chip({ ...base, steps: [{ id: "a", level: "secure", title: "A", href: "/a", state: "todo", reason: "r" }] } as SetupView);
+    expect(shown?.[2]).toBeUndefined();
+    expect((await chip({ ...base, hidden: true }))?.[2]).toBe(" hidden");
+    const attention = await chip({ ...base, hidden: true, actions: [{ id: "x", title: "X", reason: "r", href: "/x" }] } as unknown as SetupView);
+    expect(attention?.[2]).toBeUndefined();
+    expect(attention?.[1]).toContain("clp-setup-attention");
   });
 
   test("every INLINE_ACTIONS endpoint matches a real addon route and payload contract", () => {

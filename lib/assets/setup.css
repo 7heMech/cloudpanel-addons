@@ -23,3 +23,6 @@
     border-left: 1px solid var(--border); background: var(--header-bg); color: var(--text); font-weight: 600; text-decoration: none; }
   .clp-addon-primary-nav > .clp-setup-nav:not([hidden]) + .clp-root-shell-nav { display: none; }
 }
+.clp-setup-enter { animation: clp-setup-in .18s ease-out both; }
+@keyframes clp-setup-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .clp-setup-enter { animation: none; } }

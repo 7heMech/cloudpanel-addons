@@ -67,3 +67,12 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
   .guide-bar-inner { padding: 8px 6px 8px 16px; }
   .guide-bar-note { display: none; }
 }
+
+.guide-pop.is-entering[open] { animation: guide-rise .18s cubic-bezier(.2, .8, .2, 1) both; }
+.guide-pop.is-entering[open]::backdrop { animation: guide-fade .18s ease-out both; }
+.guide-bar.is-entering { animation: guide-rise .18s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes guide-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes guide-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .guide-pop.is-entering[open], .guide-pop.is-entering[open]::backdrop, .guide-bar.is-entering { animation: none; }
+}
