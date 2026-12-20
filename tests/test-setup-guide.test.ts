@@ -93,6 +93,9 @@ describe("when the pop-up is due", () => {
     expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.2.0", seen: [], closed: true } }, "2.2.0", NOW)).toBe(false);
     expect(firstRunNeedsClosing(view({ steps: [stepItem("a")] }), "2.2.0", NOW)).toBe(false);
     expect(firstRunNeedsClosing({ ...quiet, hidden: true }, "2.2.0", NOW)).toBe(false);
+    const snoozed = { ...quiet, firstRun: { release: "2.2.0", laterUntil: NOW + 1, snoozes: 1 } };
+    expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW)).toBe(false);
+    expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW + 2)).toBe(true);
   });
 
   test("the record is the administrator's own, next to their skips", async () => {

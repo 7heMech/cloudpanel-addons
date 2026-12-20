@@ -438,7 +438,9 @@ export function firstRunPending(view: SetupView, release: string, now = Date.now
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
 export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
-  return !view.off && !view.hidden && view.firstRun?.release !== release && !firstRunPending(view, release, now);
+  const state = view.firstRun;
+  const settled = state?.release === release && (state.closed || (state.laterUntil ?? 0) > now);
+  return !view.off && !view.hidden && !settled && !firstRunPending(view, release, now);
 }
 
 /** `ids`: what the pop-up lists now, kept as seen. */
