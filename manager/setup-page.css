@@ -84,6 +84,9 @@ html.dark #setup-page-root {
 .setup-step.is-blocked:not(.is-branch)::before, .setup-step.is-blocked:not(.is-branch)::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
 .setup-step.is-open { background: var(--setup-band); box-shadow: inset 0 1px 0 var(--row-border), inset 0 -1px 0 var(--row-border); }
 .setup-step:last-child.is-open { box-shadow: inset 0 1px 0 var(--row-border); }
+/* The section's description is above, so no line squeezes it against the tabs. */
+.setup-step:first-child.is-open { box-shadow: inset 0 -1px 0 var(--row-border); }
+.setup-step:only-child.is-open { box-shadow: none; }
 
 .setup-step.has-branch::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
 .setup-step.is-branch { padding-left: calc(var(--pad) + var(--indent)); }
