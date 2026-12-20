@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../lib/command";
+import { acquireFileLock } from "../lib/file-lock";
 import {
   applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateOffLocally, panelGateSummary, panelGateView,
   repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions,
@@ -818,6 +819,53 @@ describe("Server access", () => {
       notice: "The Panel gate left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.",
     });
     expect(gateClosedAtProvider(access)).toBe(false);
+  });
+
+  test("a gate change holds the operation lock and the gate's until 8443 at Hetzner followed it", async () => {
+    const b = box();
+    const { options } = await onHetzner(b);
+    const api = options.fetch!;
+    const busy: string[] = [];
+    options.fetch = async (url, init) => {
+      if (init?.method === "POST" && url.includes("remove_from_resources")) {
+        for (const lock of ["operation.lock", "panel-gate.lock"]) {
+          const got = await acquireFileLock(join(b.dir, "locks", lock), 0, () => "busy").catch(() => null);
+          if (got) got.release(); else busy.push(lock);
+        }
+      }
+      return api(url, init);
+    };
+    await confirmed(true, b, options);
+    expect(busy).toEqual(["operation.lock", "panel-gate.lock"]);
+  });
+
+  test("a confirmed sites switch waits for a gate change, so 8443 is planned from the gate as it stays", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    const held = await acquireFileLock(join(b.dir, "locks", "panel-gate.lock"), 5, () => "busy");
+    const first = await setHetznerSites(false, undefined, options);
+    if (!("review" in first)) throw new Error("expected a review");
+    let done = false;
+    const pending = setHetznerSites(false, first.review.digest, options, first.review.typed).then(() => { done = true; });
+    await Bun.sleep(300);
+    expect(done).toBe(false);
+    held.release();
+    await pending;
+    expect(attached(fake)).toEqual([]);
+  });
+
+  test("disabling Firewall's clean-up changes nothing at Hetzner while the gate is on", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    const access = accessOf(b, options);
+    const api = options.fetch;
+    options.fetch = failing(fake);
+    await confirmed(true, b, options);
+    options.fetch = api;
+    expect(attached(fake)).toContain("clp-addons-open-panel");
+    const failure = await cleanUpServerAccess(access).then(() => "", (error: Error) => error.message);
+    expect(failure).toBe("The Panel gate is on; turn it off first");
+    expect(attached(fake)).toContain("clp-addons-open-panel");
   });
 
   test("the root command takes the gate off and opens 8443 at Hetzner again", async () => {

@@ -94,7 +94,7 @@ function box(fake: FakeHetzner, serverId: number | null = SERVER, sites: string[
         rootUid: uid,
         panelUid: uid,
       },
-      gate: { paths: { stateFile: join(dir, "state", "panel-gate.json"), rootUid: uid } },
+      gate: { paths: { stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "panel-gate.lock"), operationLockDir: join(dir, "locks"), rootUid: uid } },
       fetch: fake.fetchAs(serverId),
       sleep: async () => {},
       resolve: async (host) => dns.get(host) ?? [],
@@ -132,6 +132,20 @@ async function turn(server: Box, enabled: boolean) {
   if (!("review" in first)) return first;
   return setHetznerSites(enabled, first.review.digest, server.options, first.review.typed);
 }
+
+/** Hetzner carrying out the POSTs `match` picks, but never saying it finished. */
+function stillRunning(fake: FakeHetzner, match: (url: string, body: string) => boolean): HetznerOptions["fetch"] {
+  const api = fake.fetchAs(SERVER);
+  return async (url, init) => {
+    if (url.endsWith("/actions/77")) return new Response(JSON.stringify({ action: { id: 77, status: "running" } }));
+    const reply = await api(url, init);
+    if (init?.method !== "POST" || !match(url, String(init.body))) return reply;
+    return new Response(JSON.stringify({ ...await reply.json() as object, actions: [{ id: 77, status: "running" }] }), { status: reply.status });
+  };
+}
+
+const OPEN_PANEL = { "managed-by": "clp-addons", "clp-addons-role": "panel", "clp-addons-access": "open" };
+const RULES_LABELS = { "managed-by": "clp-addons", "clp-addons-role": "rules", "clp-addons-server": String(SERVER) };
 
 async function refusal(promise: Promise<unknown>): Promise<string> {
   try { await promise; } catch (error) { return (error as Error).message; }
@@ -367,18 +381,53 @@ describe("safeguards", () => {
     expect(fake.firewalls.map((firewall) => firewall.name)).toEqual(["clp-addons-cloudflare-web"]);
   });
 
-  test("a step that fails puts back what the earlier ones did", async () => {
+  test("a step Hetzner refuses puts back what the earlier ones did", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
     const api = server.options.fetch!;
     server.options.fetch = async (url, init) => init?.method === "POST" && url.endsWith("/firewalls") && String(init.body).includes("clp-addons-open-panel")
-      ? new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 })
+      ? new Response(JSON.stringify({ error: { code: "invalid_input", message: "invalid input" } }), { status: 422 })
       : api(url, init);
     const message = await refusal(turn(server, true));
     expect(message).toContain("Could not attach clp-addons-open-panel");
     expect(message).toContain("What the change had already done was put back.");
     expect(fake.attachedTo(SERVER)).toEqual([]);
     expect(fake.firewalls).toEqual([]);
+  });
+
+  test("a step that fails still puts back the rest when one of those fails too", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    const api = server.options.fetch!;
+    const named = (url: string) => fake.firewalls.find((firewall) => url.includes(`/firewalls/${firewall.id}/`))?.name;
+    server.options.fetch = async (url, init) => {
+      if (init?.method === "POST" && url.endsWith("/firewalls") && String(init.body).includes("clp-addons-open-panel")) {
+        return new Response(JSON.stringify({ error: { code: "invalid_input", message: "invalid input" } }), { status: 422 });
+      }
+      if (init?.method === "POST" && url.includes("remove_from_resources") && named(url) === "clp-addons-cloudflare-web") {
+        return new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });
+      }
+      return api(url, init);
+    };
+    expect(await refusal(turn(server, true))).toBe("Could not attach clp-addons-open-panel: Hetzner: invalid input (invalid_input). Putting back what the change had done failed too "
+      + "(Could not attach clp-addons-cloudflare-web: Hetzner: try again later (service_error)); attached to this server now: clp-addons-cloudflare-web.");
+    expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web"]);
+  });
+
+  test("a switch Hetzner may still carry out keeps what it attached, and what the gate closed", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    gate(server, true);
+    const first = await setHetznerSites(true, undefined, server.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    server.options.fetch = stillRunning(fake, (url, body) => url.endsWith("/firewalls") && body.includes('"clp-addons-cloudflare-web"'));
+    expect(await refusal(setHetznerSites(true, first.review.digest, server.options, first.review.typed))).toBe("Could not attach clp-addons-cloudflare-web: Hetzner: "
+      + "Hetzner is still applying the change. Hetzner may still carry it out, so what the change attached stays; reload the page in a minute to see what is attached.");
+    expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    expect(hetznerGateClosed(server.options)).toBe(true);
+    server.options.fetch = fake.fetchAs(SERVER);
+    gate(server, false);
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
   });
 
   test("SSH another firewall already closed is not the switch's doing, so nothing asks for a name", async () => {
@@ -812,8 +861,80 @@ describe("port 8443 follows the Panel gate", () => {
     expect(await refusal(followGateHetzner(server.options))).toBe(held);
     const view = await hetznerView(server.options);
     expect(view.state === "connected" && view.panel.drift).toEqual([held]);
-    await expect(syncHetzner("repair", server.options)).rejects.toThrow(held);
+    // Repair first sets the firewall to CloudPanel's rules, which keep UDP 443 open for HTTP/3.
+    await expect(syncHetzner("repair", server.options)).rejects.toThrow(`${held.slice(0, -1)}; HTTP/3 straight to this server (UDP 443).`);
     expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
+  });
+
+  test("following the gate waits rather than close HTTP/3 with the firewall for CloudPanel's rules", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("office", [ssh()], [SERVER]);
+    fake.firewall("clp-addons-open-panel", openRules("panel"), [SERVER], OPEN_PANEL);
+    fake.firewall(MIRROR, [ssh(), { direction: "in", protocol: "udp", port: "443", source_ips: ["0.0.0.0/0", "::/0"] }], [SERVER], RULES_LABELS);
+    const server = await connected(fake);
+    gate(server, true);
+    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel gate here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
+    expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
+  });
+
+  test("CloudPanel's rules that cannot be read do not hold a change that leaves nothing attached", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("clp-addons-open-panel", openRules("panel"), [SERVER], OPEN_PANEL);
+    fake.firewall(MIRROR, [ssh()], [SERVER], RULES_LABELS);
+    const server = await connected(fake);
+    mkdirSync(join(server.dir, "state"), { recursive: true });
+    writeFileSync(join(server.dir, "state", "protocols.json"), "{}", { mode: 0o666 });
+    chmodSync(join(server.dir, "state", "protocols.json"), 0o666);
+    gate(server, true);
+    expect(await followGateHetzner(server.options)).toBe(`Hetzner: clp-addons-open-panel taken off, ${MIRROR} taken off, so port 8443 follows Panel gate`);
+    expect(attachedNames(fake)).toEqual([]);
+  });
+
+  test("a gate change Hetzner may still carry out keeps what it closed recorded, so 8443 opens once the gate is off", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    server.options.fetch = stillRunning(fake, (url) => url.includes("remove_from_resources"));
+    expect(await refusal(followGateHetzner(server.options))).toBe("Could not detach clp-addons-open-panel: Hetzner: Hetzner is still applying the change. "
+      + "Hetzner may still carry it out; reload the page in a minute to see what is attached.");
+    expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", MIRROR]);
+    expect(hetznerGateClosed(server.options)).toBe(true);
+    server.options.fetch = fake.fetchAs(SERVER);
+    gate(server, false);
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+  });
+
+  test("a gate change Hetzner refused leaves what the gate closed as it was", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    const api = fake.fetchAs(SERVER);
+    server.options.fetch = async (url, init) => init?.method === "POST" && url.includes("remove_from_resources")
+      ? new Response(JSON.stringify({ error: { code: "protected", message: "the firewall is protected" } }), { status: 423 })
+      : api(url, init);
+    expect(await refusal(followGateHetzner(server.options))).toBe("Could not detach clp-addons-open-panel: Hetzner: the firewall is protected (protected). Nothing was attached or taken off.");
+    expect(hetznerGateClosed(server.options)).toBe(false);
+  });
+
+  test("a gate change stops with time left to put back what it did", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const panel = fake.firewall("clp-addons-open-panel", openRules("panel"), [SERVER], OPEN_PANEL);
+    fake.firewall(MIRROR, [ssh()], [SERVER], RULES_LABELS);
+    const server = await connected(fake);
+    gate(server, true);
+    const clock = { at: Date.now() };
+    const deadline = clock.at + 60_000;
+    server.options.now = () => clock.at;
+    const api = fake.fetchAs(SERVER);
+    server.options.fetch = async (url, init) => {
+      const reply = await api(url, init);
+      if (init?.method === "POST" && url.includes(`/firewalls/${panel.id}/actions/remove_from_resources`)) clock.at = deadline - 10_000;
+      return reply;
+    };
+    expect(await refusal(followGateHetzner(server.options, deadline))).toBe(`Could not detach ${MIRROR}: Hetzner: the request timed out. What the change had already done was put back.`);
+    expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR]);
   });
 
   test("every connected provider follows, and one that fails says so and leaves the rest", async () => {

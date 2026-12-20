@@ -23,14 +23,18 @@ import {
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
-import { HetznerApi, HetznerError, hetznerHostname, hetznerServerId, validToken, type HetznerFirewall, type HetznerRule, type HetznerServer } from "./hetzner-api";
-import { panelGateOn, type GateOptions } from "./panel-gate";
+import {
+  HetznerApi, HetznerError, hetznerHostname, hetznerServerId, refusedByHetzner, validToken, type HetznerFirewall, type HetznerRule, type HetznerServer,
+} from "./hetzner-api";
+import { panelGateOn, withPanelGateLocks, type GateOptions } from "./panel-gate";
 
 export { parseCidr, parseCloudflareRanges, sshPorts } from "./cloud-firewall";
 export type HetznerRole = CloudRole;
 export const HETZNER_ROLES = CLOUD_ROLES;
 /** Hetzner applies at most this many firewalls to one server. */
 const MAX_FIREWALLS = 5;
+/** Kept back from a gate change's deadline for putting back what a failed one did. */
+const ROLLBACK_MS = 20_000;
 const OWNER_KEY = "managed-by";
 const OWNER_VALUE = "clp-addons";
 export const OWNER_SELECTOR = `${OWNER_KEY}=${OWNER_VALUE}`;
@@ -535,37 +539,41 @@ async function deleteIfUnused(api: HetznerApi, id: number): Promise<boolean> {
   }
 }
 
-interface Step { what: string; run: () => Promise<void>; undo: () => Promise<void> }
+interface Step { what: string; run: () => Promise<void>; undo: (api: HetznerApi) => Promise<void>; attaches: boolean }
 
 /**
  * Carries out a plan one firewall at a time. The firewall for CloudPanel's own
  * rules goes on first, so the ports it keeps open never close; then a
  * Cloudflare firewall the plan adds, and open firewalls go on before any
  * comes off. At Hetzner's limit there is no room for that, so firewalls come
- * off first and a refused attach follows them. A step that fails puts back
- * what the earlier ones did, and the failure says what is attached if that
- * fails too.
+ * off first and a refused attach follows them. A step Hetzner refused puts
+ * back what the earlier ones did, with time of its own; one it may still carry
+ * out puts back only what came off, since taking off what went on could close
+ * what the plan keeps open. `gateClosed` is recorded before anything changes,
+ * and put back only once nothing did.
  */
-async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: CloudflareRanges | null): Promise<void> {
+async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: CloudflareRanges | null, gateClosed: boolean): Promise<void> {
+  const before = readSync(ctx.paths).gateClosed;
+  if (gateClosed) writeSync(ctx.paths, { gateClosed: true });
   const attached = new Set(ctx.attached.map((firewall) => firewall.name));
   const adding = (wanted: Wanted): Step => {
     let firewall: HetznerFirewall | null = null;
     return {
-      what: `attach ${wanted.name}`,
+      what: `attach ${wanted.name}`, attaches: true,
       run: async () => { firewall = await attach(wanted, ctx); attached.add(wanted.name); },
-      undo: async () => { await detach(ctx, firewall!); attached.delete(wanted.name); },
+      undo: async (api) => { await detach({ ...ctx, api }, firewall!); attached.delete(wanted.name); },
     };
   };
   const mirror = ctx.rules;
   const rewriting: Step[] = plan.rules && mirror && rulesSignature(plan.rules.rules) !== rulesSignature(mirror.rules) ? [{
-    what: `update ${mirror.name}`,
+    what: `update ${mirror.name}`, attaches: false,
     run: () => ctx.api.setRules(mirror.id, plan.rules!.rules),
-    undo: () => ctx.api.setRules(mirror.id, mirror.rules),
+    undo: (api) => api.setRules(mirror.id, mirror.rules),
   }] : [];
   const removing = (firewall: HetznerFirewall): Step => ({
-    what: `detach ${firewall.name}`,
+    what: `detach ${firewall.name}`, attaches: false,
     run: async () => { await takeOff(ctx, firewall); attached.delete(firewall.name); },
-    undo: async () => { await ctx.api.apply(firewall.id, ctx.serverId); attached.add(firewall.name); },
+    undo: async (api) => { await api.apply(firewall.id, ctx.serverId); attached.add(firewall.name); },
   });
   const adds = [
     ...(plan.rules && !mirror ? [adding(rulesWanted(ctx, plan.rules.rules))] : []),
@@ -586,16 +594,24 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
       done.push(step);
     } catch (error) {
       const failure = failureText(ctx.api, error, step.what);
+      const refused = refusedByHetzner(error) || error instanceof ActionFailure;
+      const rollback = ctx.api.extended(ROLLBACK_MS);
+      const failed: string[] = [];
       // attach() may have created or rewritten a firewall it then could not apply; repair deletes one nothing uses.
-      if (!done.length) failAction(`${failure}. Nothing was attached or taken off.`);
-      for (const back of done.reverse()) {
-        try { await back.undo(); } catch (undoError) {
-          failAction(`${failure}. Putting back what the change had done failed too (${failureText(ctx.api, undoError, back.what)}); attached to this server now: ${[...attached].join(", ") || "nothing"}.`);
-        }
+      for (const back of done.reverse().filter((each) => refused || !each.attaches)) {
+        try { await back.undo(rollback); } catch (undoError) { failed.push(failureText(rollback, undoError, back.what)); }
       }
-      failAction(`${failure}. What the change had already done was put back.`);
+      if (failed.length) {
+        failAction(`${failure}. Putting back what the change had done failed too (${failed.join("; ")}); attached to this server now: ${[...attached].join(", ") || "nothing"}.`);
+      }
+      if (!refused) {
+        failAction(`${failure}. Hetzner may still carry it out${done.some((each) => each.attaches) ? ", so what the change attached stays" : ""}; reload the page in a minute to see what is attached.`);
+      }
+      if (gateClosed) writeSync(ctx.paths, { gateClosed: before });
+      failAction(`${failure}. ${done.length ? "What the change had already done was put back." : "Nothing was attached or taken off."}`);
     }
   }
+  writeSync(ctx.paths, { gateClosed: gateClosed || undefined });
   // Kept until every step held, so a failure could put them back; repair deletes any this misses.
   for (const firewall of removed) await deleteIfUnused(ctx.api, firewall.id).catch(() => false);
 }
@@ -618,7 +634,7 @@ export async function setHetznerSites(
   typed?: unknown,
 ): Promise<{ review: HetznerReview } | { notice: string }> {
   const paths = pathsOf(options);
-  return withHetznerLock(paths, async () => {
+  const change = () => withHetznerLock(paths, async () => {
     const ctx = await context(options);
     const on = ctx.cloudflare.web;
     const stale = ctx.open.web;
@@ -638,11 +654,13 @@ export async function setHetznerSites(
     if (plan.after.length > MAX_FIREWALLS) failAction(`Refused: ${tooMany(plan)}`);
     const review = await checkSwitchConfirmation(enabled, confirm, typed, planning, plan, list, paths, options, WORDS);
     if (review) return { review };
-    await apply(ctx, plan, list);
-    writeSync(paths, { ...(enabled ? { rangesHash: list!.hash } : {}), gateClosed: gateClosedAfter(planning, plan) || undefined });
+    await apply(ctx, plan, list, gateClosedAfter(planning, plan));
+    if (enabled) writeSync(paths, { rangesHash: list!.hash });
     remember(paths, { web: plan.cloudflare.has("web") }, (options.now ?? Date.now)());
     return { notice: switchNotice(enabled, ctx.others.map(guardOf), list?.ranges ?? null, WORDS, "is attached") };
   });
+  // A confirmed change keeps the Panel gate as it read it until 8443 here is planned and carried out.
+  return typeof confirm === "string" ? withPanelGateLocks("Hetzner firewall", change, options.gate) : change();
 }
 
 /**
@@ -660,8 +678,7 @@ async function followGate(ctx: Context, options: HetznerOptions): Promise<string
   }
   if (follow.held.length) failAction(heldText(follow.held));
   if (follow.plan.after.length > MAX_FIREWALLS) failAction(tooMany(follow.plan));
-  await apply(ctx, follow.plan, list);
-  writeSync(ctx.paths, { gateClosed: gateClosedAfter(planning, follow.plan) || undefined });
+  await apply(ctx, follow.plan, list, gateClosedAfter(planning, follow.plan));
   return followLine(planning, follow.plan, "Hetzner", "attached");
 }
 
@@ -669,7 +686,7 @@ async function followGate(ctx: Context, options: HetznerOptions): Promise<string
 export async function followGateHetzner(options: HetznerOptions = {}, deadline?: number): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
-  return withHetznerLock(paths, async () => readToken(paths) ? followGate(await context(options, deadline), options) : null, 30);
+  return withHetznerLock(paths, async () => readToken(paths) ? followGate(await context(options, deadline === undefined ? undefined : deadline - ROLLBACK_MS), options) : null, 30);
 }
 
 /**

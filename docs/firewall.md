@@ -167,7 +167,8 @@ Port 8443 has no switch: it follows the [Panel gate](#panel-gate). While the
 gate is on, none of the addon's firewalls let anyone reach it. Once it is off,
 `clp-addons-open-panel` opens it again where it was open before. If Hetzner
 cannot be changed when the gate turns on or off, the gate still changes, and
-repair brings the firewalls in line within 15 minutes.
+repair tries again every 15 minutes. The card says what keeps 8443 from
+following, such as another port the change would close.
 
 If another of your firewalls still lets anyone reach those ports, the card says
 so: the addon's firewall has no effect until you change that one. The firewalls
@@ -211,8 +212,10 @@ Configure**). The switch and port 8443 work as on Hetzner, with policies named
 `clp-addons-cloudflare-web`, `clp-addons-open-web` and `clp-addons-open-panel`;
 they go after your own policies on the server. Once any policy has an inbound rule, netcup drops what
 no policy allows, and the review lists what closes. The addon's policies
-accept ICMP and ICMPv6 from anyone, for path MTU discovery and IPv6. With SSH
-closed, SCP's console still gives a root shell.
+accept ICMP and ICMPv6 from anyone, for path MTU discovery and IPv6. Port 8443
+does not follow the Panel gate when that would take the last of the addon's
+policies off and yours do not let those in, nor the NTP replies below; the card
+says so. With SSH closed, SCP's console still gives a root shell.
 
 netcup tracks only TCP, so replies to UDP the server sends are dropped unless a
 policy allows them. The addon's policies let in NTP replies only from

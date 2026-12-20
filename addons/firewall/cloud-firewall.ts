@@ -693,7 +693,12 @@ export interface PlanContext<F> {
   gateOn: boolean;
   /** Only the gate keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
   gateClosed: boolean;
+  /** What the addon's own firewalls let in besides ports, such as ICMPv6, which following the gate must not take away. */
+  keeps?: Kept[];
 }
+
+/** Traffic the addon's firewalls let in from every port's worth of a source, such as ICMP, or NTP replies from port 123. */
+export interface Kept { what: string; protocol: string; sourcePort?: number; families: boolean[] }
 
 export interface Plan<F> {
   /** The roles whose Cloudflare firewall is on this server afterwards. */
@@ -985,11 +990,37 @@ export function roleView(
 
 // --- Port 8443 follows the Panel gate ---------------------------------------
 
+/** The sources that reach every port of the protocol from `sport` through these guards. */
+function reachEverywhere(guards: Guard[], fallsOpen: boolean, protocol: string, sport: number, v6: boolean, leanOpen: boolean, ports: [number, number][]): IpInterval[] {
+  let all: IpInterval[] = [[0n, v6 ? MAX_V6 : MAX_V4]];
+  for (const [port] of ports) all = intersectIntervals(all, acceptedOnSlice(guards, fallsOpen, protocol, port, sport, v6, leanOpen));
+  return all;
+}
+
+/** Whether a source let in before the change is no longer let in after it. */
+function keptLost<F>(ctx: PlanContext<F>, plan: Plan<F>, kept: Kept): boolean {
+  const before = ctx.attached.map(ctx.guard);
+  const after = plan.after.map(ctx.guard);
+  const sport = kept.sourcePort ?? CLIENT_SOURCE_PORTS[0];
+  const ports = portSlices(...ALL_PORTS, rangesOf([...before, ...after], kept.protocol, (rule) => rule.port));
+  return kept.families.some((v6) => subtractIntervals(
+    reachEverywhere(before, ctx.fallsOpenNow, kept.protocol, sport, v6, true, ports),
+    reachEverywhere(after, ctx.fallsOpenAfter(plan.after), kept.protocol, sport, v6, false, ports),
+  ).length > 0);
+}
+
 /** What an automatic change would close besides 8443, which it never does without a review. */
 function closesUnreviewed<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, options: HostOptions): string[] {
   const watched = watchedPorts(paths, options, ctx.gateOn);
   const { lines } = closingLines(ctx, plan, watched.list);
-  return watched.unread && ctx.rules && !plan.rules ? [...lines, "what CloudPanel's Firewall page opens, whose rules could not be read"] : lines;
+  // UDP 443 that CloudPanel's Firewall page lists is among the lines already.
+  const listed = watched.list.some((item) => item.protocol === "udp" && item.from <= 443 && 443 <= item.to);
+  return [
+    ...lines,
+    ...http3Closes(ctx, plan) && !listed ? ["HTTP/3 straight to this server (UDP 443)"] : [],
+    ...(ctx.keeps ?? []).filter((kept) => keptLost(ctx, plan, kept)).map((kept) => kept.what),
+    ...watched.unread && ctx.rules && !plan.rules && !ctx.fallsOpenAfter(plan.after) ? ["what CloudPanel's Firewall page opens, whose rules could not be read"] : [],
+  ];
 }
 
 /** Whether any of the addon's firewalls is on this server; `gateClosed` means nothing without one. */

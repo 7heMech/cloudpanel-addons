@@ -426,8 +426,24 @@ function leftoverText(state: GateState): string {
 
 const WAY_BACK = "If you are shut out, an SSH tunnel to 127.0.0.1:8443 still reaches the panel, and clp-addons firewall panel-gate off, as root, takes the gate off this server.";
 
+/** The gate locks this process holds, so a change that holds one across Hetzner and netcup takes it once. */
+const gateLocksHeld = new Set<string>();
+const GATE_BUSY = "another Panel gate change is running";
+
 async function withGateLock<T>(paths: GatePaths, body: () => Promise<T>): Promise<T> {
-  return withFileLock(paths.lockFile, 300, "another Panel gate change is running", body);
+  if (gateLocksHeld.has(paths.lockFile)) return body();
+  return withFileLock(paths.lockFile, 300, GATE_BUSY, async () => {
+    gateLocksHeld.add(paths.lockFile);
+    try { return await body(); } finally { gateLocksHeld.delete(paths.lockFile); }
+  });
+}
+
+function withGateLockSync<T>(paths: GatePaths, body: () => T): T {
+  if (gateLocksHeld.has(paths.lockFile)) return body();
+  return withFileLockSync(paths.lockFile, 300, GATE_BUSY, () => {
+    gateLocksHeld.add(paths.lockFile);
+    try { return body(); } finally { gateLocksHeld.delete(paths.lockFile); }
+  });
 }
 
 /**
@@ -441,10 +457,16 @@ async function withNginxLocks<T>(paths: GatePaths, operation: string, body: () =
 }
 
 function withNginxLocksSync<T>(paths: GatePaths, operation: string, body: () => T): T {
-  return withOperationLockSync(
-    operation, () => withFileLockSync(paths.lockFile, 300, "another Panel gate change is running", body),
-    { lockDir: paths.operationLockDir, timeoutSeconds: 200 },
-  );
+  return withOperationLockSync(operation, () => withGateLockSync(paths, body), { lockDir: paths.operationLockDir, timeoutSeconds: 200 });
+}
+
+/**
+ * The operation lock and then the gate's, held by a gate change until 8443 at
+ * Hetzner and netcup follows it, and by a confirmed sites switch, so the gate
+ * stays as each read it. Hetzner's and netcup's own locks come after these.
+ */
+export function withPanelGateLocks<T>(operation: string, body: () => Promise<T>, options: GateOptions = {}): Promise<T> {
+  return withNginxLocks(pathsOf(options), operation, body);
 }
 
 /** Waits until Cloudflare presents the certificate for the hostname; Nginx must not ask for it sooner. */

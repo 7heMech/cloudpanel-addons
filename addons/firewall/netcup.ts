@@ -23,13 +23,13 @@ import {
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
   RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
-  type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
+  type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
 import {
   NETCUP_HOST, NetcupApi, NetcupAuth, NetcupError, TASK_FAILED, validRefreshToken,
   type NetcupFirewall, type NetcupInterface, type NetcupPolicy, type NetcupRule, type NetcupServer,
 } from "./netcup-api";
-import { panelGateOn, type GateOptions } from "./panel-gate";
+import { panelGateOn, withPanelGateLocks, type GateOptions } from "./panel-gate";
 
 /** Marks a policy as the addon's; a policy with one of its names but not this is never changed. */
 const OWNER_MARK = "Managed by clp-addons";
@@ -148,6 +148,12 @@ const NTP_REPLIES: NetcupRule[] = [false, true].map((v6) => ({
   sources: NTP_SOURCES.filter((source) => source.includes(":") === v6), sourcePorts: "123",
 }));
 const FIXED: NetcupRule[] = [ICMPV4, ICMPV6, ...NTP_REPLIES];
+/** What `FIXED` lets in, which following the gate must not take off with the last of the addon's policies. */
+const KEPT: Kept[] = [
+  { what: "ICMP, which path MTU discovery needs", protocol: "icmp", families: [false] },
+  { what: "ICMPv6, which IPv6 needs", protocol: "icmpv6", families: [true] },
+  { what: "NTP replies from the pinned time servers", protocol: "udp", sourcePort: 123, families: [false, true] },
+];
 const isNtpReply = (rule: NetcupRule) => rule.protocol === "UDP" && rule.sourcePorts === "123" && !rule.destinationPorts
   && !rule.destinations?.length && Boolean(rule.sources?.length) && canonicalList(rule.sources).every((source) => NTP_SOURCES.includes(source));
 /** Whether a rule admits its protocol from anyone in the family's `/0`, as an empty source list does. */
@@ -852,6 +858,9 @@ function failureText(clean: (text: string) => string, error: unknown, doing: str
   return `Could not ${doing}: ${clean(errorMessage(error))}`;
 }
 
+/** Whether netcup surely changed nothing for a write that failed: it refused it, or the write was never sent. */
+const refusedByNetcup = (error: unknown) => error instanceof ActionFailure || (error instanceof ProviderError && error.status >= 400 && error.status < 500);
+
 /** Why a write of this server's policies failed, and what it left: netcup took the change once it answered with a task, and changed nothing when it refused it. */
 function writeFailure(clean: (text: string) => string, error: unknown, doing: string): string {
   const detail = error instanceof NetcupError ? clean(error.detail).replace(/\.$/, "") : "";
@@ -859,8 +868,7 @@ function writeFailure(clean: (text: string) => string, error: unknown, doing: st
     return `Could not wait for netcup to ${doing}: netcup ${detail}. Reload the page in a minute to see what this server has.`;
   }
   if (error instanceof NetcupError && TASK_FAILED.has(error.code)) return `Could not ${doing}: netcup ${detail}. See Firewall in SCP for what this server has now.`;
-  const refused = error instanceof ActionFailure || (error instanceof ProviderError && error.status >= 400 && error.status < 500);
-  return `${failureText(clean, error, doing)}. ${refused ? "Nothing on this server was changed." : "netcup may have taken it anyway; reload the page to see what this server has."}`;
+  return `${failureText(clean, error, doing)}. ${refusedByNetcup(error) ? "Nothing on this server was changed." : "netcup may have taken it anyway; reload the page to see what this server has."}`;
 }
 
 type Attached = NetcupPolicy & { copied?: boolean };
@@ -959,6 +967,7 @@ function planContext(ctx: Scene, ranges: string[], panel: PanelRules | null, gat
       rules: netcupServerRules(serverRules(panel.rows, webCloudflare)),
     } : null,
     gateOn,
+    keeps: KEPT,
   };
 }
 
@@ -1106,9 +1115,12 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   const operators = user.filter((policy) => !ownerOf(policy) && !isRulesPolicy(policy, ctx.target.serverId)).map((policy) => policy.id);
   const addons = [...user.filter((policy) => keep.has(policy.id)).map((policy) => policy.id),
     ...[...keep].filter((id) => !user.some((policy) => policy.id === id))];
+  // Recorded first: netcup may close 8443 even when the write fails to say it did.
+  if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });
   try {
     await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], (ctx.firewall.copiedPolicies ?? []).map((policy) => policy.id));
   } catch (error) {
+    if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
     failAction(writeFailure(ctx.clean, error, words.doing));
   }
   // What the plan leaves on this server, which the time sync and the Setup checklist read.
@@ -1150,7 +1162,7 @@ export async function setNetcupSites(
 ): Promise<{ review: CloudReview } | { notice: string }> {
   const paths = pathsOf(options);
   const deadline = nowOf(options) + SWITCH_BUDGET_MS;
-  return withNetcupLock(paths, async () => {
+  const change = () => withNetcupLock(paths, async () => {
     const ctx = await context(options, deadline);
     const on = ctx.cloudflare.web;
     const stale = ctx.open.web;
@@ -1174,6 +1186,8 @@ export async function setNetcupSites(
     try { keepNetcupTimeSync(options); } catch (error) { timeSync = timeSyncFailed(error); }
     return { notice: switchNotice(enabled, ctx.others.map(ctx.guard), list?.ranges ?? null, WORDS, "is on this server", timeSync) };
   }, 60);
+  // A confirmed change keeps the Panel gate as it read it until 8443 here is planned and carried out.
+  return typeof confirm === "string" ? withPanelGateLocks("netcup firewall", change, options.gate) : change();
 }
 
 /**
@@ -1295,6 +1309,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
     let missing = "";
     let rulesLine: string | null = null;
     let followed: string | null = null;
+    let current = false;
     try {
       const { api, auth, access } = await signIn(paths, options);
       clean = (text) => auth.clean(api.clean(text));
@@ -1314,6 +1329,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
         if (result === "rewritten") rewritten++;
         if (result === "newer") newer++;
       }
+      current = true;
       if (mode === "repair") {
         const read = await readFirewall(paths, options, api, true);
         if ("missing" in read) {
@@ -1356,8 +1372,8 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
       try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
     }
     const lines = formatSyncSummary("netcup policy", "netcup policies", { rewritten, reopened, stale, newer }, [rulesLine, followed, missing, timeSync]);
-    if (failures.length) throw new Error(failures.join("; "));
-    if (list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
+    if (current && list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
+    if (failures.length) throw new Error([...failures, ...lines].join("; "));
     return lines.join("; ") || null;
   });
 }

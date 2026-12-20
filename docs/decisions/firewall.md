@@ -271,7 +271,10 @@ before deleting and keeping One-time PIN since other apps may share it.
 Unfinished Cloudflare cleanups stay recorded for repair, which strips partial
 Nginx edits first. Disable reverses the order; re-enabling refuses until prior
 leftover Cloudflare objects are cleaned. All Nginx edits lock `operation.lock`
-before `firewall-panel-gate.lock`.
+before `firewall-panel-gate.lock`, and the Hetzner or netcup lock comes last.
+A gate change, a confirmed Hetzner or netcup sites switch, `panel-gate off` and
+`panel-gate-cleanup` hold the first two across both the gate and the provider,
+so 8443 is always planned from the gate as it stays.
 
 ### Getting back in and keeping it
 
@@ -351,9 +354,13 @@ firewalls are deleted. Each change plans all addon firewalls together so a
 role without its Cloudflare firewall gets its open firewall whenever no
 operator firewall covers its ports and they would otherwise close. `clp-addons-rules-<id>` attaches first,
 open firewalls attach before removals unless Hetzner's five-firewall limit
-forces detaching first, and HTTP/3 updates after attaches. Failures roll back
-earlier steps. An open firewall stranded beside its Cloudflare role triggers a
-card warning and repair removal.
+forces detaching first, and HTTP/3 updates after attaches. A step Hetzner
+refuses rolls back the earlier ones; a gate follow stops 20 seconds before its
+deadline to leave time for that. After a timeout, network error, 5xx or an
+action still running, Hetzner may yet finish the step, so only what came off is
+put back and what went on stays, `clp-addons-rules-<id>` included. A failed
+undo does not stop the rest. An open firewall stranded beside its Cloudflare
+role triggers a card warning and repair removal.
 
 Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
 when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
@@ -405,9 +412,11 @@ gate is on, no addon firewall or policy admits TCP 8443:
 comes off. While it is off, `clp-addons-open-panel` goes where no operator
 firewall covers 8443 and it was reachable, or already there, or only the gate
 kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
-case. It counts only while an addon firewall or policy is attached, and is
-cleared once 8443 has followed the gate turning off, or once none of the
-addon's are attached; a held, failed, or inactive-firewall follow keeps it.
+case. It is written before the provider change and put back only when the
+provider refuses it, so a change the provider may still finish keeps it. It
+counts only while an addon firewall or policy is attached, and is cleared once
+8443 has followed the gate turning off, or once none of the addon's are
+attached; a held, failed, or inactive-firewall follow keeps it.
 Nothing is attached only to close 8443, and `serverRules` always cuts it from
 `clp-addons-rules-<id>`.
 
@@ -419,13 +428,16 @@ change in place: its notice says so, the card lists the difference, and
 repair, which runs the gate before the providers, retries. Repair follows the
 gate even when Cloudflare's list cannot be read, leaving only the Cloudflare
 role's rules. Following refuses, shown on the card and in repair, when it would
-close any other watched port, take `clp-addons-rules-<id>` off while
-CloudPanel's rules are unreadable, or exceed Hetzner's five firewalls. Both
+close any other watched port or HTTP/3, take `clp-addons-rules-<id>` off while
+CloudPanel's rules are unreadable and the server would still filter, exceed
+Hetzner's five firewalls, or at netcup leave an operator policy dropping the
+ICMP, ICMPv6 or pinned NTP replies the addon's policies let in. Both
 providers' API calls stop at the action's deadline, and a provider left with
 under a minute of the gateway's 240 seconds waits for repair.
 `clp-addons firewall panel-gate off` follows too. `panel-gate-cleanup`, run by
-disabling Firewall after the gate is off, follows before deleting Cloudflare's
-objects, and fails with what it could not open, since no repair runs after.
+disabling Firewall after the gate is off, refuses while the gate is on, follows
+before deleting Cloudflare's objects, and fails with what it could not open,
+since no repair runs after.
 
 ## netcup firewall
 
@@ -497,8 +509,10 @@ atomically in one call, waiting up to one minute per task and three minutes per
 switch under a one-minute lock inside the 240-second gateway limit. HTTP 202
 without a usable task ID or timed-out tasks report unknown completion rather
 than failure; policies are never deleted because SCP's behavior for in-use
-deletes is undocumented. netcup enforces 500 effective rules per interface
-counting each source and port separately.
+deletes is undocumented. Repair records the list's hash once the policies are
+current, even when attaching then fails, and its error says what it did.
+netcup enforces 500 effective rules per interface counting each source and port
+separately.
 
 ## Taking over from earlier releases
 

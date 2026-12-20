@@ -15,6 +15,7 @@ import {
 } from "./visitor-ip";
 import { CLI_BIN } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
+import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
@@ -37,11 +38,11 @@ async function protectNewSites(options?: Record<string, unknown>): Promise<strin
 /**
  * Disabling is synchronous and Cloudflare is not, so 8443 at Hetzner or
  * netcup is opened again, and the gate's Cloudflare objects deleted, by the
- * root action in a child process while the addon's config still exists. What
- * it cannot do is reported here.
+ * root action in a child process while the addon's config still exists. It
+ * runs inside disabling's operation lock. What it cannot do is reported here.
  */
 function cleanUpPanelGateNow(): void {
-  const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000);
+  const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000, { [OPERATION_LOCK_ENV]: "disable firewall" });
   let reply: { ok?: boolean; error?: string } = {};
   try { reply = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}"); } catch { /* reported below */ }
   if (!result.ok || reply.ok === false) {

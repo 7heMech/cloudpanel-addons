@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { withFileLock } from "../lib/file-lock";
 import { dirname, join } from "node:path";
@@ -87,7 +87,7 @@ function box(fake: FakeNetcup, address: string | string[] = ADDRESS, vendor = "n
         rootUid: uid,
         panelUid: uid,
       },
-      gate: { paths: { stateFile: join(dir, "state", "panel-gate.json"), rootUid: uid } },
+      gate: { paths: { stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "panel-gate.lock"), operationLockDir: join(dir, "locks"), rootUid: uid } },
       fetch: fake.fetch,
       sleep: async () => {},
       now: () => now.at,
@@ -1422,6 +1422,65 @@ describe("port 8443 follows the Panel gate", () => {
     office.rules = [ssh()];
     await syncNetcup("repair", server.options);
     expect(fake.userPolicies()).not.toContain("clp-addons-open-panel");
+  });
+
+  test("following the gate waits rather than take ICMP, ICMPv6 and NTP off with the last of the addon's policies", async () => {
+    const fake = new FakeNetcup();
+    const office = fake.policy("office", [ssh()], [SERVER]);
+    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons; open to anyone");
+    const server = await connected(fake);
+    gate(server, true);
+    const held = "Port 8443 does not follow Panel gate here yet, as that would also close ICMP, which path MTU discovery needs; "
+      + "ICMPv6, which IPv6 needs; NTP replies from the pinned time servers.";
+    expect(await refusal(followGateNetcup(server.options))).toBe(held);
+    const view = await netcupView(server.options);
+    expect(view.state === "connected" && view.panel.drift).toEqual([held]);
+    expect(fake.userPolicies()).toEqual(["office", "clp-addons-open-panel"]);
+    // Once the operator's own policy lets them in, 8443 follows.
+    office.rules = [ssh(), ...netcupOpenRules("panel").slice(1)];
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel taken off, so port 8443 follows Panel gate");
+    expect(fake.userPolicies()).toEqual(["office"]);
+  });
+
+  test("a gate change netcup may still carry out keeps what it closed recorded, so 8443 opens once the gate is off", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    fake.taskState = "RUNNING";
+    server.options.sleep = async (ms) => { server.now.at += ms; };
+    expect(await refusal(followGateNetcup(server.options))).toContain("netcup took the change and is still applying it");
+    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "clp-addons-rules-512345"]);
+    expect(netcupGateClosed(server.options)).toBe(true);
+    fake.taskState = "FINISHED";
+    gate(server, false);
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel gate");
+  });
+
+  test("a gate change netcup refused leaves what the gate closed as it was", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    fake.refuseFirewall = "A maximum of 500 firewall rules can be applied";
+    expect(await refusal(followGateNetcup(server.options))).toEndWith("Nothing on this server was changed.");
+    expect(netcupGateClosed(server.options)).toBe(false);
+  });
+
+  test("repair that fails part way still says what it did, and keeps the list it brought the policies to", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    const syncFile = join(server.dir, "state", "netcup.json");
+    const before = JSON.parse(readFileSync(syncFile, "utf8")).rangesHash;
+    writeFileSync(join(server.dir, "ips"), CLOUDPANEL_IPS.replace("allow 131.0.72.0/22;\n", ""), { mode: 0o644 });
+    writeFileSync(join(server.dir, "state", "protocols.json"), "{}", { mode: 0o666 });
+    chmodSync(join(server.dir, "state", "protocols.json"), 0o666);
+    const failure = await refusal(syncNetcup("repair", server.options));
+    expect(failure).toContain("clp-addons-rules-512345 was not changed");
+    expect(failure).toContain("1 netcup policy set to Cloudflare's list");
+    const after = JSON.parse(readFileSync(syncFile, "utf8")).rangesHash;
+    expect(after).not.toBe(before);
   });
 
   test("repair without Cloudflare's list still follows the gate, and says what it left", async () => {

@@ -2,16 +2,19 @@
  * Server access: the Panel gate, and port 8443 at Hetzner and netcup, which
  * follows it. The gate changes first and the providers after, either way, so
  * 8443 never closes at the provider while the gate is off and never opens
- * there while it is on. A provider that fails leaves the gate as it is; repair
- * brings 8443 in line later. See "Port 8443 at the provider" in
- * docs/decisions/firewall.md.
+ * there while it is on; the operation lock and the gate's are held throughout,
+ * so no other gate change comes in between. A provider that fails leaves the
+ * gate as it is; repair brings 8443 in line later. See "Port 8443 at the
+ * provider" in docs/decisions/firewall.md.
  */
 import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { errorMessage } from "../../lib/errors";
 import { followGateHetzner, hetznerGateClosed, hetznerSetupState, type HetznerOptions } from "./hetzner";
 import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOptions } from "./netcup";
-import { cleanUpPanelGate, panelGateOffLocally, setPanelGate, type GateOptions, type GateReply } from "./panel-gate";
+import {
+  cleanUpPanelGate, panelGateOffLocally, panelGateOn, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply,
+} from "./panel-gate";
 
 export interface ServerAccessOptions {
   gate?: GateOptions;
@@ -66,13 +69,16 @@ const repairLine = ({ name, error }: Unfollowed) => error === null
   ? `Port 8443 at ${name} follows it at the next repair.`
   : `Port 8443 at ${name} does not follow it yet: ${error}; repair tries again.`;
 
-/** The Panel gate switch, with 8443 at the providers following a change. */
+/** The Panel gate switch, with 8443 at the providers following a confirmed change. */
 export async function switchPanelGate(enabled: boolean, confirm: unknown, options: ServerAccessOptions = {}): Promise<GateReply> {
+  if (typeof confirm !== "string") return setPanelGate(enabled, confirm, options.gate);
   const deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS;
-  const reply = await setPanelGate(enabled, confirm, options.gate);
-  if ("review" in reply) return reply;
-  const { lines, unfollowed } = await followPanelGate(options, deadline);
-  return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };
+  return withPanelGateLocks("panel gate", async () => {
+    const reply = await setPanelGate(enabled, confirm, options.gate);
+    if ("review" in reply) return reply;
+    const { lines, unfollowed } = await followPanelGate(options, deadline);
+    return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };
+  }, options.gate);
 }
 
 /** Whether Hetzner or netcup may still keep 8443 closed for a gate that is off now, which disabling Firewall then opens. */
@@ -87,19 +93,24 @@ export function gateClosedAtProvider(options: ServerAccessOptions = {}): boolean
  */
 export async function cleanUpServerAccess(options: ServerAccessOptions = {}): Promise<{ notice: string }> {
   const deadline = (options.now ?? Date.now)() + CLEANUP_BUDGET_MS;
-  const { lines, unfollowed } = await followPanelGate(options, deadline);
-  const problems = unfollowed.map(({ name, error }) =>
-    `Port 8443 at ${name} may still be closed${error ? `: ${error}` : ", as time ran out"}; open it there, or enable Firewall again to retry.`);
-  let notice = "";
-  try { notice = (await cleanUpPanelGate(options.gate)).notice; } catch (error) { problems.unshift(errorMessage(error)); }
-  if (problems.length) failAction([...problems, ...lines].join(" "));
-  return { notice: [notice, ...lines].join(" ") };
+  return withPanelGateLocks("panel-gate-cleanup", async () => {
+    if (panelGateOn(options.gate)) failAction("The Panel gate is on; turn it off first");
+    const { lines, unfollowed } = await followPanelGate(options, deadline);
+    const problems = unfollowed.map(({ name, error }) =>
+      `Port 8443 at ${name} may still be closed${error ? `: ${error}` : ", as time ran out"}; open it there, or enable Firewall again to retry.`);
+    let notice = "";
+    try { notice = (await cleanUpPanelGate(options.gate)).notice; } catch (error) { problems.unshift(errorMessage(error)); }
+    if (problems.length) failAction([...problems, ...lines].join(" "));
+    return { notice: [notice, ...lines].join(" ") };
+  }, options.gate);
 }
 
 /** `clp-addons firewall panel-gate off`: the way back in when Cloudflare is the problem. */
 export async function runFirewallCommand(argv: string[], options: ServerAccessOptions = {}): Promise<void> {
   if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
-  log.plain(await panelGateOffLocally(options.gate));
-  const { lines, unfollowed } = await followPanelGate(options);
-  for (const line of [...lines, ...unfollowed.map(repairLine)]) log.plain(line);
+  await withPanelGateLocks("firewall panel-gate off", async () => {
+    log.plain(await panelGateOffLocally(options.gate));
+    const { lines, unfollowed } = await followPanelGate(options);
+    for (const line of [...lines, ...unfollowed.map(repairLine)]) log.plain(line);
+  }, options.gate);
 }
