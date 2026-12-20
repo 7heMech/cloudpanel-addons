@@ -126,7 +126,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         key: "memory-mysql",
         title: "Size MySQL to this server",
         description: [
-          "Sets MySQL's buffer pool, connection limit and per-connection buffers from the profile. CloudPanel's fixed values let 512 connections of up to 34 MB each, more than a small server has.",
+          "Sizes MySQL's buffers and connection limit to the profile. CloudPanel's fixed values allow 512 connections of up to 34 MB each, too many for a small server.",
           "Takes effect when MySQL restarts; a Restart MySQL button appears below while a change waits. Connections over the limit get a Too many connections error.",
         ],
         checked: state.settings.mysql,

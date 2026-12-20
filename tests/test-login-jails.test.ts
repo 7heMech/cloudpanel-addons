@@ -219,15 +219,15 @@ test("the page reads the bans of both jails and what sshd accepts", () => {
     { jail: "clp-addons-panel", ip: "203.0.113.7", until: "2026-11-04 12:18:24" },
     { jail: "clp-addons-panel", ip: "2001:db8::7", until: "2026-11-04 12:18:24" },
   ]);
-  expect(status.sshd).toEqual({ password: true, rootLogin: "yes" });
+  expect(status.sshd).toEqual({ password: true, keyboard: false, rootLogin: "yes" });
 });
 
 test("parseBans and sshLogin read only what they recognise", () => {
   expect(parseBans("sshd", "not-an-ip \t2026 + 1 = 2026\n\n")).toEqual([]);
   expect(sshLogin(new Map())).toBeNull();
   expect(sshLogin(new Map([["passwordauthentication", "no"], ["usepam", "yes"], ["kbdinteractiveauthentication", "yes"], ["permitrootlogin", "prohibit-password"]])))
-    .toEqual({ password: true, rootLogin: "prohibit-password" });
-  expect(sshLogin(new Map([["passwordauthentication", "no"], ["permitrootlogin", "no"]]))).toEqual({ password: false, rootLogin: "no" });
+    .toEqual({ password: false, keyboard: true, rootLogin: "prohibit-password" });
+  expect(sshLogin(new Map([["passwordauthentication", "no"], ["permitrootlogin", "no"]]))).toEqual({ password: false, keyboard: false, rootLogin: "no" });
 });
 
 test("unban takes only these jails and an address", () => {

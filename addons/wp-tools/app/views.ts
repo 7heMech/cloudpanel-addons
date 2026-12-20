@@ -280,7 +280,7 @@ function newSitesCard(data: WpDashboard): string {
   return `
     <div class="card card-table">
       <div class="card-header wp-new-site-header"><h2>Plugins on new sites</h2><a class="btn" href="/site/new/wordpress">New WordPress site</a></div>
-      <p class="hint wp-card-note">Choose plugins from WordPress.org, or upload them as zips, on CloudPanel's New WordPress Site form. Each is installed as the site's own user once WordPress is set up, and the page the new site lands on says how it went.</p>${
+      <p class="hint wp-card-note">Choose WordPress.org plugins or upload zips on CloudPanel's New WordPress Site form. Each is installed as the site's user; the page after creation says how it went.</p>${
   running.length ? `
       <div class="wp-jobs">${running.map((job) => `
         ${jobProgressHtml(job, `Plugins for ${job.domains[0] ?? ""}`)}`).join("")}
@@ -391,13 +391,13 @@ function panelPagesCard(data: WpDashboard): string {
     <div class="card">
       <div class="card-header"><h2>CloudPanel's pages</h2></div>
       ${switchSection("Sign in from the domain", "domain-link", data.domainLink.signIn, "setDomainLink",
-    "On a WordPress site's pages in CloudPanel, the domain at the top signs in to WordPress instead of opening the site; Ctrl-click still opens it. Off, a WP Login link sits beside the domain instead.",
+    "The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site. Off, a WP Login link sits beside it.",
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    "Site managers get the Plugins row on the New WordPress Site form too, with WordPress.org plugins only, and can save their own default there. Uploading a zip stays with administrators.",
+    "Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default. Zip uploads stay with administrators.",
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
-    "The New WordPress Site form offers to install the Two Factor plugin and turn on authenticator codes for the admin user. The page the site lands on shows the code to scan. WP Login still signs in without one.",
+    "The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation. WP Login works without it.",
     data.newSiteAccessError ?? "")}
       ${passwordManagerSection(data)}
     </div>`;

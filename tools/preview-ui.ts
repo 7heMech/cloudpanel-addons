@@ -1156,7 +1156,7 @@ function systemTweaksPreviewState(url: URL): SystemTweaksState {
         { jail: "clp-addons-panel", ip: "203.0.113.45", until: "2026-10-24 07:41:09" },
         { jail: "clp-addons-domain", ip: "2001:db8:4::17", until: "2026-10-24 07:52:30" },
       ],
-      sshd: { password: true, rootLogin: "yes" },
+      sshd: { password: true, keyboard: false, rootLogin: "yes" },
     },
     backupCompression: {
       enabled: url.searchParams.get("compression") === "zstd", active: url.searchParams.get("compression") === "zstd",
