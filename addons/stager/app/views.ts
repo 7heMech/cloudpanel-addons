@@ -77,11 +77,11 @@ export function jobsView(
           <td class="wide-cell" data-label="From">${esc(j.source)}</td>
           <td class="type-cell">${esc(j.result ? typeLabel(j.result.siteType) : "—")}</td>
           <td class="state-cell" data-label="State">
-            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">deleted</span>' : ""}
+            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">Deleted</span>' : ""}
             ${active && j.step ? `<div class="hint">${esc(j.step)}</div>` : ""}
           </td>
           <td class="step started-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
-          <td class="action-cell">${canPromote(j, missing) ? `<a href="${promoteHref(j)}">Promote</a>` : ""}</td>
+          <td class="action-cell">${canPromote(j, missing) ? `<a class="btn" href="${promoteHref(j)}">Promote</a>` : ""}</td>
         </tr>`;
     })
     .join("");
@@ -91,7 +91,7 @@ export function jobsView(
     <div class="card card-table">
       ${
         jobs.length === 0
-          ? `<div class="empty">No clones yet. Start one with the button above, or from a site's Staging tab.</div>`
+          ? `<div class="empty">No staging sites yet. Start one with New staging site, or from a site's Staging tab.</div>`
           : `<div class="table-scroll"><table class="fleet-table stager-jobs">
         <thead><tr><th scope="col">Site</th><th scope="col">From</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Started</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
         <tbody>${rows}</tbody>
@@ -132,12 +132,12 @@ export function siteStagingView(
       ? ""
       : preview
         ? `<button class="btn" type="button" disabled>Promote</button>`
-        : `<a href="${promoteHref(j)}">Promote</a>`;
+        : `<a class="btn" href="${promoteHref(j)}">Promote</a>`;
     return `
         <tr>
           <td class="site-cell wide-cell">${jobLink}</td>
           <td data-label="State">
-            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">deleted</span>' : ""}
+            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">Deleted</span>' : ""}
             ${j.state === "queued" || j.state === "running" ? `<div class="hint">${esc(j.step)}</div>` : ""}
           </td>
           <td class="step wide-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
@@ -196,8 +196,8 @@ export function siteStagingView(
       ? ""
       : `<div class="card card-table"><div class="empty">${
           clonable
-            ? `No staging copies of ${esc(domain)} yet.`
-            : `A ${esc(domain)} site cannot be cloned, so it has no staging copies.`
+            ? `No staging sites for ${esc(domain)} yet.`
+            : `${esc(domain)} cannot be cloned, so it has no staging sites.`
         }</div></div>`;
 
   return heading + promote + clones;
@@ -231,7 +231,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
         <td class="site-cell"><a href="${BASE}/new?source=${encodeURIComponent(s.domain)}">${esc(s.domain)}</a></td>
         <td class="type-cell">${esc(typeLabel(s.siteType))}${s.phpVersion ? ` ${esc(s.phpVersion)}` : ""}</td>
         <td data-label="Application">${esc(s.application || "Generic")}</td>
-        <td class="action-cell"><a href="${BASE}/new?source=${encodeURIComponent(s.domain)}">Clone</a></td></tr>`)
+        <td class="action-cell"><a class="btn" href="${BASE}/new?source=${encodeURIComponent(s.domain)}">Clone</a></td></tr>`)
       .join("");
     return `
       <div class="page-heading"><div><h1>New staging site</h1><p>Choose the site you want to clone.</p></div>
@@ -382,7 +382,7 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
       <div class="card-header"><h2>${esc(staging)} → ${esc(live)}</h2></div>
       <ul class="notes">${whatMoves}</ul>
       <p class="hint danger-note">The live database is not overwritten. Everything created on ${esc(live)} since
-        this clone was taken — orders, form submissions, comments, accounts — stays exactly as it is, and any
+        this clone was taken (orders, form submissions, comments, accounts) stays exactly as it is, and any
         content edited on ${esc(staging)} that lives in the database does not move.</p>
       <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}">
       ${credentialFields}
@@ -458,7 +458,7 @@ export function jobView(
           <dt>Template</dt><dd>${esc(result.vhostTemplate)}</dd>
           <dt>Vhost</dt><dd>${vhostNote}</dd>
         </dl>
-        ${missing ? "" : `<p class="hint">The site user's password was generated and not kept. Set one in Site → SSH/FTP if you need SFTP access.</p>`}
+        ${missing ? "" : `<p class="hint">The site user's password was generated and not kept. Set one under <a href="/site/${encodeURIComponent(job.target)}/users">SSH/FTP</a> if you need SFTP access.</p>`}
       </div>`
     : "";
 
@@ -477,8 +477,8 @@ export function jobView(
           <dt>Owner</dt><dd>${esc(result.instatic.email)}</dd>
           <dt>Password</dt><dd>${result.instatic.password ? esc(result.instatic.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
         </dl>
-        <p class="hint">A new owner on a new instance with a secret key of its own — the source's users and
-          secrets are deliberately not part of a site bundle. This record is deleted after 14 days.</p>
+        <p class="hint">A new owner on a new instance with a secret key of its own: the source's users and
+          secrets are not part of a site bundle. This record is deleted after 14 days.</p>
       </div>`
     : "";
 

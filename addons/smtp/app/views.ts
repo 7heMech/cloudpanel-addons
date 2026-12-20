@@ -112,7 +112,7 @@ export function dashboardContent(state: SmtpState): string {
     ? `<div class="notice">New sites start on <strong>Discard</strong>: their mail is never delivered until you choose where it goes.</div>` : "";
   return `<script type="application/json" id="smtp-state">${data}</script>
     <div class="page-heading"><div><h1>SMTP Relay</h1>
-      <p>Send each site's mail through its profile's SMTP account. Postfix lets a site send only as its own domains, so never through another profile.</p></div></div>
+      <p>Send each site's mail through an SMTP account you choose. A site sends only as its own domains, and only through its own profile.</p></div></div>
     ${setupCard(state)}${discardDefault}
     <div class="card card-table">
     ${total ? `<div class="card-header toolbar">

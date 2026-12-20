@@ -18,7 +18,7 @@ export const DNS_TARGETS: AddonTarget[] = [
   {
     // Shares the Git, Maintenance and Staging tabs' anchor. anchorAfter
     // snippets insert in reverse addon order, giving Logs, DNS, Git,
-    // Maintenance, Staging — matching ADDON_SITE_TABS.
+    // Maintenance, Staging, matching ADDON_SITE_TABS.
     slug: "site-tab",
     template: TEMPLATES.siteTabs,
     anchorAfter: ANCHORS.siteLogsTab,

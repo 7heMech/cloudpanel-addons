@@ -313,7 +313,7 @@ describe("the TLS certificate option", () => {
 
   test("a failed certificate request is a warning, not a requested certificate", () => {
     const html = jobView(created({ certificate: "failed" }), "");
-    expect(html).toInclude("No certificate yet. Point DNS at this server and issue one under Site → SSL/TLS.");
+    expect(html).toInclude('No certificate yet. Point DNS at this server, then issue one under <a href="/site/pages.example.com/certificates">SSL/TLS</a>.');
     expect(html).not.toInclude("certificate requested");
     expect(jobView(created({ certificate: "issued" }), "")).toInclude("Encrypt certificate issued");
   });

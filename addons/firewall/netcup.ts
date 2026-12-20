@@ -679,9 +679,10 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
 
 // --- Signing in -------------------------------------------------------------
 
-export interface NetcupSignIn { userCode: string; verificationUri: string; interval: number; expiresIn: number }
+/** `enterCode` when the link lacks the code, so netcup asks for it. */
+export interface NetcupSignIn { userCode: string; verificationUri: string; enterCode: boolean; interval: number; expiresIn: number }
 
-/** Starts netcup's device sign-in: the page shows the code and the link, and polls until the operator has granted access. */
+/** Starts netcup's device sign-in: the page shows the link, and polls until the operator has granted access. */
 export async function connectNetcup(options: NetcupOptions = {}): Promise<NetcupSignIn> {
   const paths = pathsOf(options);
   const auth = new NetcupAuth(options.fetch);
@@ -700,7 +701,7 @@ export async function connectNetcup(options: NetcupOptions = {}): Promise<Netcup
   writeState(paths.deviceFile, {
     deviceCode: device.device_code, userCode: device.user_code, verificationUri: link, interval, expiresAt: nowOf(options) + expiresIn * 1000,
   } satisfies DeviceState, paths.rootUid);
-  return { userCode: device.user_code, verificationUri: link, interval, expiresIn };
+  return { userCode: device.user_code, verificationUri: link, enterCode: link !== device.verification_uri_complete, interval, expiresIn };
 }
 
 /** Asks netcup whether the operator granted access; once they have, keeps the refresh token and finds this server. */

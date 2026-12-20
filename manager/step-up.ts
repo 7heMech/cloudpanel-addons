@@ -66,7 +66,7 @@ export class UntrustedLedger extends Error {
 
 /** No ledger, or one of another version: nothing counts until root rebuilds it. */
 export class MissingLedger extends Error {
-  constructor() { super("Step-up has no record of administrators' 2FA"); }
+  constructor() { super("This server has no record of administrators' 2FA"); }
 }
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
@@ -345,7 +345,7 @@ export function stepUpRefusal(user: string, session: Pick<StepUpSession, "bindin
     return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
   } catch (error) {
     if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
-    return { error: `Step-up could not be checked: ${errorMessage(error)}` };
+    return { error: `Your 2FA could not be checked: ${errorMessage(error)}` };
   }
 }
 
@@ -414,28 +414,65 @@ export function rootCommandFor(addon: string, verb: string, args: readonly strin
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;
 }
 
+/** A Setup notice about one administrator's account, which that administrator reads in their own words. */
+export interface StepUpNotice extends ActionNeeded {
+  account?: string;
+  /** The same notice as the account's own administrator reads it. */
+  own?: ActionNeeded;
+}
+
+const WHAT_2FA_CONFIRMS = "switching a protection off or raising delegated access";
+
 /**
  * Setup's notice to every administrator while an account or its 2FA is under
  * a day old, so the owner sees a change they did not make, or while nothing
  * counts until root acts.
  */
-export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): ActionNeeded[] {
+export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpNotice[] {
   let ledger: Ledger;
   try {
     ledger = updateLedger(paths, now);
   } catch (error) {
     if (!ledgerError(error)) throw error;
-    return [{ title: "Step-up needs root", reason: ledgerProblem(error, null), href: "/addons/" }];
+    const fix = error instanceof UntrustedLedger && error.parent
+      ? "In a root shell, chown it root:root and chmod go-w it"
+      : "In a root shell, run clp-addons step-up reset, which counts every administrator's current 2FA as new. To skip the 24-hour wait for one, check its 2FA with clp-addons step-up, then run clp-addons step-up trust <user>";
+    return [{ title: "Turning protections off is blocked", reason: `${error.message}, so the panel cannot confirm ${WHAT_2FA_CONFIRMS}. ${fix}.` }];
   }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
-  return Object.entries(ledger).flatMap(([user, seen]): ActionNeeded[] => {
-    const trust = `If that was expected, root can run clp-addons step-up trust ${user}; otherwise remove the account or its 2FA.`;
+  const users = { href: "/admin/users", label: "Open Users" };
+  const security = { href: "/security", label: "Open Account → Security" };
+  return Object.entries(ledger).flatMap(([user, seen]): StepUpNotice[] => {
     if (recent(seen.since)) {
-      return [{ title: `New admin ${user}`, reason: `First seen ${time(seen.since)}; it cannot switch protections off or raise delegated access for 24 hours. ${trust}`, href: "/admin/users" }];
+      const from = time(seen.since + NEW_FACTOR_MS);
+      return [{
+        account: user,
+        title: `New admin ${user}`,
+        reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
+        ...users,
+        own: {
+          title: `Your 2FA counts from ${from}`,
+          reason: `Your account became an administrator less than a day ago, so until then your 2FA cannot confirm ${WHAT_2FA_CONFIRMS}. Root can check your 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}.`,
+        },
+      }];
     }
     const changed = [seen.totp?.since ?? 0, ...Object.values(seen.keys)].filter(recent);
     if (!changed.length) return [];
-    return [{ title: `2FA changed for ${user}`, reason: `Changed ${time(Math.max(...changed))}; the new 2FA cannot switch protections off or raise delegated access for 24 hours. ${trust}`, href: "/admin/users" }];
+    const at = Math.max(...changed);
+    const from = time(at + NEW_FACTOR_MS);
+    const keysOn = existsSync(paths.factors.securityKeys);
+    const older = (seen.totp !== null && !recent(seen.totp.since)) || (keysOn && Object.values(seen.keys).some((since) => !recent(since)));
+    return [{
+      account: user,
+      title: `2FA changed for ${user}`,
+      reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
+      ...users,
+      own: {
+        title: `Your new 2FA counts from ${from}`,
+        reason: `Until then it cannot confirm ${WHAT_2FA_CONFIRMS}${older ? "; your older 2FA still can" : ""}. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}. If you did not, remove it in Account → Security.`,
+        ...security,
+      },
+    }];
   });
 }
 
@@ -446,11 +483,17 @@ export function personalStepUpNotice(user: string, paths = DEFAULT_STEP_UP_PATHS
   if (found.keysOff) {
     return {
       title: "Enable Security Keys or set up a 2FA code",
-      reason: "Switching a protection off or raising delegated access from the panel needs your 2FA code or a passkey, and your passkeys count only while Security Keys is enabled.",
-      href: "/addons/",
+      reason: `Your 2FA code or a passkey confirms ${WHAT_2FA_CONFIRMS}, and your passkeys count only while Security Keys is enabled. A 2FA code you add now counts after 24 hours.`,
+      href: "/addons/#addon-security-keys",
+      label: "Open Addons",
     };
   }
-  return { title: "Set up 2FA", reason: "Switching a protection off or raising delegated access from the panel needs your 2FA code or a passkey, and your account has neither.", href: "/security" };
+  return {
+    title: "Set up 2FA",
+    reason: `Your 2FA code or a passkey confirms ${WHAT_2FA_CONFIRMS}, and your account has neither. 2FA you add counts after 24 hours.`,
+    href: "/security",
+    label: "Open Account → Security",
+  };
 }
 
 /** A passkey as root knows it: its name and when it was registered. */

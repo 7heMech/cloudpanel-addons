@@ -51,6 +51,9 @@ export interface SetupItem {
 export interface ActionItem extends ActionNeeded {
   id: string;
   addon: { name: string; title: string } | null;
+  /** The administrator a notice is about, who reads it as `own` instead. */
+  account?: string;
+  own?: ActionNeeded;
 }
 
 /** Local server facts that let /addons/setup render guided inline flows without calling external APIs. */
@@ -325,7 +328,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 /**
@@ -387,13 +390,20 @@ export async function setupView(
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
+  const actions = checked.actions.map((item) => forViewer(item, user));
   return {
-    off: false, hidden, actions: personal ? [personal, ...checked.actions] : checked.actions, steps,
+    off: false, hidden, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
   };
+}
+
+/** A notice about the viewer's own account in their words; anyone else's without them. */
+function forViewer(item: ActionItem, user: string): ActionItem {
+  const { account, own, ...shared } = item;
+  return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
 }
 
 /** This administrator's own: 2FA to set up before step-up can be confirmed. Outside the shared cache, since it is theirs. */

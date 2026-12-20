@@ -44,7 +44,7 @@ async function renderSite(domain: string, req: Request, access: { canWrite: bool
   const [page, template] = await Promise.all([maintenanceService.site(domain), maintenanceService.template(domain)]);
   if (!template.ok || !template.data) throw new Error(template.error ?? "maintenance template unavailable");
   return {
-    title: `Maintenance — ${domain}`,
+    title: `Maintenance: ${domain}`,
     content: siteView(page.site, template.data, clientIp(req), page.site.globalEnabled === true, access),
     context: page.context,
   };

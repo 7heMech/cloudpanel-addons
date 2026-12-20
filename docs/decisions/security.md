@@ -353,7 +353,9 @@ command that makes the same change from a root shell. Setup's Action needed
 asks that administrator to set up 2FA, or to enable Security Keys or set up a
 2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
 administrator or 2FA first seen in the last day, so the real owner notices one
-they did not add.
+they did not add. The administrator it is about reads when their new 2FA
+counts and that Account → Security removes it; the others are pointed at
+Admin Area → Users.
 
 ## CloudPanel authentication
 

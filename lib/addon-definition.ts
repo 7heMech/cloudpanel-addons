@@ -132,8 +132,10 @@ export interface ActionNeeded {
   title: string;
   /** One line: what is wrong and what it stops. */
   reason: string;
-  /** The page, and card, that fixes it. */
-  href: string;
+  /** The page, and card, that fixes it; none when only a root shell can. */
+  href?: string;
+  /** The button's words when Fix would not say what it opens, such as a guide. */
+  label?: string;
 }
 
 /**

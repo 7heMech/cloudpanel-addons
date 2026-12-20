@@ -46,7 +46,7 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
       ${toggle}`
     : toggle;
   // Opening the addon from this row reads its notice for every administrator.
-  return `<article class="addon-row" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
+  return `<article class="addon-row" id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
   <div class="addon-about">
     <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
       : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>

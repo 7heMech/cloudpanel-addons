@@ -498,18 +498,16 @@ function setupPostUsageSharing(enabled) {
   return setupFetch('/addons/api/usage-sharing', { enabled: enabled });
 }
 
-async function setupSaveUsageSharing(event) {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const button = form.querySelector('button[type="submit"]');
-  const enabled = form.elements.namedItem('enabled').checked;
-  if (button) button.disabled = true;
+async function setupAnswerUsageSharing(button) {
+  const enabled = button.dataset.setupShare === 'on';
+  const buttons = Array.from(button.parentNode.querySelectorAll('[data-setup-share]'));
+  buttons.forEach(function (each) { each.disabled = true; });
   try {
     await setupPostUsageSharing(enabled);
     notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
     await setupRefresh(null, false);
   } catch (error) {
-    if (button) button.disabled = false;
+    buttons.forEach(function (each) { each.disabled = false; });
     notify(error.message, 'error');
   }
 }
@@ -605,6 +603,11 @@ async function setupHandleClick(event) {
   const inline = event.target.closest && event.target.closest('[data-setup-inline-url]');
   if (inline) {
     setupRunInline(inline);
+    return;
+  }
+  const share = event.target.closest && event.target.closest('[data-setup-share]');
+  if (share) {
+    setupAnswerUsageSharing(share);
     return;
   }
   const enable = event.target.closest && event.target.closest('[data-setup-enable]');

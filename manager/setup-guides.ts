@@ -75,11 +75,11 @@ export const SETUP_GUIDES: SetupGuide[] = [
         linkLabel: "Go to Automatic DNS records",
       },
       {
-        title: "Enable Certificate at site creation",
+        title: "Turn on SSL after site creation",
         detail: "Request a Let's Encrypt certificate right after each new site finishes creating.",
         stepId: "auto-ssl",
         href: "/addons/panel-tweaks/#pt-sites",
-        linkLabel: "Go to Certificate at site creation",
+        linkLabel: "Go to SSL after site creation",
       },
       {
         title: "Configure new-site WordPress defaults",
