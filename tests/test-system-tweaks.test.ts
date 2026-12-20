@@ -1598,10 +1598,10 @@ test("a loaded block the kernel does not enforce is not called blocked, and one 
   // A unit that never ran proves nothing, even when its error reads like the filter's.
   b.agent.probe = "unit-failed";
   expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("could not be checked") });
-  // Refused inside and outside the filter: something else refuses it.
+  // Refused outside the filter too: something else refuses it.
   b.agent.probe = "refused";
   b.agent.control = "refused";
-  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("also refuses the test send") });
+  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("even outside the block") });
 
   b.agent.control = "sent";
   b.options.telemetry!.run = (command, args) => args[0] === "daemon-reload" ? { ok: false, stdout: "", stderr: "Access denied" } : { ok: true, stdout: "", stderr: "" };
@@ -2713,4 +2713,20 @@ test("System Tweaks already on under root's lock keeps its switches when activat
   writeFileSync(b.locks.file, JSON.stringify({ addons: ["system-tweaks"] }), { mode: 0o644 });
   restoreSystemTweaks(b.options, true);
   expect(readSettings(b.options.paths as SystemTweaksPaths)).toMatchObject({ confineFileManager: false, isolatePhpPools: false });
+});
+
+test("on an IPv6-only server the block is checked with an IPv6 send", async () => {
+  const b = box();
+  await act(b, ["set-telemetry"], { enabled: true });
+  const unreachable = "clp-addons-probe:refused:/bin/bash: connect: Network is unreachable\n";
+  const sent = "clp-addons-probe:sent\n";
+  const refused = "clp-addons-probe:refused:/bin/bash: line 1: echo: write error: Operation not permitted\n";
+  const agentRun = b.options.telemetry!.run!;
+  b.options.telemetry!.run = (command, args) => {
+    const ipv6 = args.at(-1)!.includes("2001:db8::1");
+    if (command === "/bin/bash") return { ok: true, stdout: ipv6 ? sent : unreachable, stderr: "" };
+    if (command === "systemd-run") return { ok: true, stdout: ipv6 ? refused : unreachable, stderr: "" };
+    return agentRun(command, args);
+  };
+  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: true, problem: "" });
 });

@@ -599,7 +599,7 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const description = "Runs CloudPanel, phpMyAdmin and the File Manager. CloudPanel has not tested newer versions, so a change is undone if the panel stops answering.";
+  const description = "Runs CloudPanel, phpMyAdmin and the File Manager. A change is undone if the panel stops answering.";
   if ("error" in status) {
     return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
       extra: `<div class="alert st-alert" role="alert">${esc(status.error)}</div>` });
