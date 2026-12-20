@@ -99,16 +99,16 @@ export interface ManagerJobView {
   event?: string;
 }
 
-/**
- * The web side passes `--addon=stager`; the transient unit `startJobUnit`
- * builds passes `--job <id>`. Both arrive here.
- */
 /** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
 async function setupAsSeen(user: string, proxyHost: string | undefined, setupFile?: string) {
   const view = await setupView(user, setupFile);
   return proxyHost && validProxyHost(proxyHost) ? applyRequestOrigin(view, proxyHost) : view;
 }
 
+/**
+ * The web side passes `--addon=stager`; the transient unit `startJobUnit`
+ * builds passes `--job <id>`. Both arrive here.
+ */
 export function parseManagerFlags(argv: string[]): Record<string, string> {
   const flags: Record<string, string> = {};
   for (let index = 0; index < argv.length; index++) {

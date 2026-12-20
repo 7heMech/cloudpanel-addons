@@ -426,26 +426,27 @@ export function firstRunIds(view: SetupView): string[] {
   return [...view.actions.map((item) => actionKey(item.id)), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
 }
 
+/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask me later. */
+function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
+  return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
+}
+
 /** Whether a release's pop-up is due: unanswered usage sharing, or something open it has not listed before. */
 export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
-  if (view.off || view.hidden) return false;
-  const state = view.firstRun;
-  if (state?.release === release && (state.closed || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now)) return false;
+  if (view.off || view.hidden || firstRunSettled(view.firstRun, release, now)) return false;
   if (view.usageSharing && !view.usageSharing.answered) return true;
-  const seen = new Set(state?.seen ?? []);
+  const seen = new Set(view.firstRun?.seen ?? []);
   return firstRunIds(view).some((id) => !seen.has(id));
 }
 
-/** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
 /** Whether the pop-up would list anything if it opened now, whatever this administrator answered before. */
 export function firstRunHasItems(view: SetupView): boolean {
   return !view.off && !view.hidden && (view.usageSharing?.answered === false || firstRunIds(view).length > 0);
 }
 
+/** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
 export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
-  const state = view.firstRun;
-  const settled = state?.release === release && (state.closed || (state.laterUntil ?? 0) > now);
-  return !view.off && !view.hidden && !settled && !firstRunPending(view, release, now);
+  return !view.off && !view.hidden && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
 }
 
 /** `ids`: what the pop-up lists now, kept as seen. */
@@ -483,16 +484,16 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
 
 const FQDN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
-/**
- * Extracts a standard-port HTTPS hostname from a request arriving through an
- * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access
- * on port 8443, IP literals, localhost and plain HTTP return null.
- */
 /** A hostname `proxyHostFromRequest` could have returned, for the web server to hand root. */
 export function validProxyHost(host: string): boolean {
   return FQDN_RE.test(host) && !/^\d+(?:\.\d+){3}$/.test(host) && host !== "localhost";
 }
 
+/**
+ * Extracts a standard-port HTTPS hostname from a request arriving through an
+ * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access
+ * on port 8443, IP literals, localhost and plain HTTP return null.
+ */
 export function proxyHostFromRequest(req: Request): string | null {
   const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").split(",")[0]!.trim().toLowerCase();
   const host = rawHost.endsWith(":443") ? rawHost.slice(0, -4) : rawHost;

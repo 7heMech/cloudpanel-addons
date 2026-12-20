@@ -2,6 +2,7 @@ let clpSetupPath = '';
 let clpSetupOpen = {};
 let clpSetupLastFocusCheck = 0;
 let clpSetupRefreshTicket = 0;
+let clpSetupGuideBusy = false;
 
 const SETUP_MARK_TODO = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>';
 const SETUP_MARK_HERE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>';
@@ -270,21 +271,36 @@ function setupAnimateDiff(before) {
   }
 }
 
-/** The pop-up's link to an Action needed item: its Fix button, pulsed once in view. */
-function setupShowAction() {
-  let id = '';
-  try { id = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { return; }
-  if (id.indexOf('action:') !== 0) return;
-  const row = CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id.slice(7)) + '"]');
-  if (!row) return;
+/**
+ * The step or Action needed item a pop-up link named, in view, with an Action
+ * needed item's Fix button pulsed. `moved`: the address changed under the
+ * page, so focus follows it.
+ */
+function setupShowTarget(id, moved) {
+  const action = id.indexOf('action:') === 0;
+  const row = action
+    ? CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id.slice(7)) + '"]')
+    : CLP_ROOT.querySelector('[data-setup-step="' + CSS.escape(id) + '"]');
+  // A locked step's prerequisite has already been brought forward.
+  if (!row || row.dataset.setupState === 'blocked') return;
+  const control = row.querySelector(action ? '.setup-action-cta .btn' : '[data-setup-toggle]');
   row.scrollIntoView({ block: 'nearest' });
-  setupFlash(row.querySelector('.setup-action-cta .btn'), 'is-pulse', 800);
+  if (moved && control) control.focus({ preventScroll: true });
+  if (action) setupFlash(control, 'is-pulse', 800);
 }
 
-function setupInitPage(before) {
+function setupInitPage(before, moved) {
   const state = setupReadState();
-  if (state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
-  if (!before) setupShowAction();
+  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
+  let fromHash = '';
+  if (!before) {
+    try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
+  }
+  setupInitWorkspace(before, fromHash);
+  if (fromHash) setupShowTarget(fromHash, moved);
+}
+
+function setupInitWorkspace(before, fromHash) {
   const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
   if (!workspace) return;
   // Seed each path's default open step from the server-rendered markup.
@@ -316,8 +332,6 @@ function setupInitPage(before) {
     setupAnimateDiff(before);
   } else {
     clpSetupOpen = defaults;
-    let fromHash = '';
-    try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
     if (fromHash.startsWith('path:')) {
       setupSwitchPath(workspace, fromHash.slice(5), false);
     } else if (fromHash && setupPathOf(workspace, fromHash)) {
@@ -525,15 +539,19 @@ async function setupAnswerUsageSharing(button) {
   }
 }
 
+/** Left enabled while it works, so focus stays on it and the pop-up hands it back when it closes. */
 async function setupGuideAgain(button) {
-  button.disabled = true;
+  if (clpSetupGuideBusy) return;
+  clpSetupGuideBusy = true;
+  button.setAttribute('aria-disabled', 'true');
   try {
     await setupFetch('/addons/api/setup', { firstRun: 'reset' });
-    clpGuide.again();
+    await clpGuide.again();
   } catch (error) {
     notify(error.message, 'error');
   }
-  button.disabled = false;
+  button.removeAttribute('aria-disabled');
+  clpSetupGuideBusy = false;
 }
 
 async function setupToggleUsageSharing(input) {
@@ -695,7 +713,13 @@ function setupHandleKeydown(event) {
   if (!root) return;
   root.addEventListener('click', setupHandleClick);
   root.addEventListener('keydown', setupHandleKeydown);
-  window.addEventListener('hashchange', function () { setupInitPage(); });
+  window.addEventListener('hashchange', function () { setupInitPage(null, true); });
+  // An answer in the pop-up shows here once it has closed, before its link moves the page.
+  window.addEventListener('clp-setup-guide-closed', function (event) {
+    if (!event.detail || !event.detail.changed) return;
+    event.preventDefault();
+    setupRefresh(null, false).catch(function () {}).then(function () { event.detail.go(); });
+  });
   window.addEventListener('focus', function () {
     if (Date.now() - clpSetupLastFocusCheck < 4000) return;
     clpSetupLastFocusCheck = Date.now();

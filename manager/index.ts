@@ -38,10 +38,10 @@ function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now
   return due;
 }
 
-/** Opening Setup deals with the release's pop-up. */
+/** Opening Setup, or showing its suggestions there, deals with the release's pop-up, which never shows while they are hidden. */
 export function setupOpened(user: string, view: SetupView, req: Request): void {
   quietUntil.set(user, Date.now() + QUIET_MS);
-  if (!view.off && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
+  if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
     void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   }
 }
@@ -88,6 +88,7 @@ export async function handleManagerRoute(
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
     if (change[0] === "--first-run=reset") quietUntil.delete(user);
     else if (change[0]?.startsWith("--first-run=")) quietUntil.set(user, Date.now() + QUIET_MS);
+    else if (change[0] === "--hidden=false") setupOpened(user, view, req);
     return jsonResponse({
       ok: true,
       data: {

@@ -223,7 +223,7 @@ html.dark #setup-page-root {
 .setup-share-line + .setup-again-line { margin-top: 10px; }
 .setup-linkbtn { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .setup-linkbtn:hover { color: var(--accent); }
-.setup-linkbtn:disabled { cursor: default; opacity: .6; }
+.setup-linkbtn[aria-disabled="true"] { cursor: default; opacity: .6; }
 
 /* Cross-addon Guides directory below the Setup card. */
 .setup-guides { margin-top: 32px; }

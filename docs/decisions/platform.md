@@ -487,12 +487,16 @@ pages lacks.
   Its answers name the release they were shown for, and one from before an
   update is refused with a reload hint; it closes only once root has kept the
   answer. "Show the update pop-up again" at the bottom of Setup, shown while
-  the pop-up would list something, clears the record and opens it on Setup,
-  where its links jump to the step instead of reloading.
-  Opening Setup, a row or "I'll check it out in Setup" closes the release;
-  Ask me later, the close button or Esc waits a day, and a second time waits for
-  the next release. A release with nothing due is closed at once, or when its
-  wait ends, so what turns up later in it waits. Never while Setup is hidden or off. The record is
+  the pop-up would list something, clears the record and opens it on Setup.
+  There its links jump to the step instead of reloading, once the pop-up has
+  closed: the page first refreshes if usage sharing was answered in it, then
+  scrolls to the step and focuses it. Modified clicks open a new tab as usual.
+  Opening Setup with its suggestions showing, showing them there, a row or
+  "I'll check it out in Setup" closes the release; Ask me later, the close
+  button or Esc waits a day, and a second time waits for the next release,
+  which still lists what was snoozed. A release with nothing due is closed at
+  once, or when its first wait ends, so what turns up later in it waits.
+  Never while Setup is hidden or off. The record is
   `firstRun` in `setup.json`, updated under its lock so a second tab cannot
   reopen or snooze it again, with Action needed ids kept as `action:<id>` since
   some match a step's. Root records what was listed through the same tunnel or

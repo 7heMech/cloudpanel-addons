@@ -570,5 +570,5 @@ ${usageShareAskHtml(view.usageSharing)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${guidesHtml(view, stepIds)}
 ${usageShareLineHtml(view.usageSharing)}
-${firstRunHasItems(view) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+${firstRunHasItems(view) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

@@ -64,6 +64,8 @@ describe("when the pop-up is due", () => {
     const twice = view({ ...open, firstRun: nextFirstRun(once.firstRun, "later", [], "2.2.0", NOW + FIRST_RUN_LATER_MS) });
     expect(twice.firstRun?.snoozes).toBe(2);
     expect(firstRunPending(twice, "2.2.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(false);
+    // Nor is the wait ending: closing would keep what it lists as seen.
+    expect(firstRunNeedsClosing(twice, "2.2.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(false);
     // Snoozing is not seeing: the next release still lists it.
     expect(firstRunPending(twice, "2.3.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(true);
     expect(nextFirstRun(twice.firstRun, "later", [], "2.3.0", NOW).snoozes).toBe(1);

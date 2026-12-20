@@ -630,6 +630,23 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   expect(reset!.reached).toContain("gateway manager setup-pref --user=ops --first-run=reset");
 });
 
+test("opening Setup closes the release's pop-up only while its suggestions show", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const seen = "gateway manager setup-pref --user=ops --first-run=seen";
+  const shown = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const hidden = { ok: true, data: { ...shown.data, hidden: true } };
+  const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/setup" }], false, { "manager:setup": shown });
+  expect(page!.reached).toContain(seen);
+  const [hiddenPage, unhide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/setup" },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ hidden: false }) },
+  ], false, { "manager:setup": hidden, "manager:setup-pref": shown });
+  expect(hiddenPage!.status).toBe(200);
+  expect(hiddenPage!.reached).not.toContain(seen);
+  expect(unhide!.reached).toContain("gateway manager setup-pref --user=ops --hidden=false");
+  expect(unhide!.reached).toContain(seen);
+});
+
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const status = { ok: true, data: { answered: true, enabled: false } };
