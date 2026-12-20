@@ -54,7 +54,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
     check: () => panelCertCheck(panelCertStatus()),
   },
   {
-    id: "login-jails", level: "secure", title: "Failed logins", href: `${PAGE}#st-failed-logins`,
+    id: "login-jails", level: "secure", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
     why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
     check: () => loginJailsCheck(loginJailsStatus({ run: quick })),
   },
