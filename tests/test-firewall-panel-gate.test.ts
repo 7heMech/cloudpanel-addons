@@ -12,6 +12,9 @@ import {
   hasPanelGate, hasSitesGate, panelGateMisfit, sitesGateMisfit, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "../addons/firewall/panel-gate-nginx";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
+import { FakeHetzner } from "./fixtures/hetzner-api";
+import { connectHetzner, setHetznerSites, type HetznerOptions } from "../addons/firewall/hetzner";
+import { switchPanelGate } from "../addons/firewall/server-access";
 import { FIREWALL_ACTIONS } from "../addons/firewall/setup";
 import { actionItems } from "../manager/setup";
 
@@ -697,5 +700,81 @@ describe("final review fixes", () => {
     const { reply } = await turnOn(b);
     expect(reply).toMatchObject({ notice: expect.stringContaining("The Panel gate is on") });
     expect(readGateState(b.options).connectionId).toBe("cf-gate");
+  });
+});
+
+describe("Server access", () => {
+  const HETZNER_TOKEN = "hz0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const SERVER = 166224552;
+  const IPS = "allow 104.16.0.0/13;\nallow 2606:4700::/32;\ndeny all;\n";
+
+  /** This box on Hetzner Cloud with the sites switch on and nothing of the operator's attached. */
+  async function onHetzner(b: Box): Promise<{ fake: FakeHetzner; options: HetznerOptions }> {
+    const dir = join(b.dir, "hetzner");
+    mkdirSync(join(dir, "sites"), { recursive: true });
+    writeFileSync(join(dir, "ips"), IPS, { mode: 0o644 });
+    const db = new Database(join(dir, "panel.db"));
+    db.exec("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT)");
+    db.exec("CREATE TABLE firewall_rule (id INTEGER PRIMARY KEY, port_range TEXT, source TEXT)");
+    for (const port of ["22", "80", "443", "8443"]) {
+      for (const source of ["0.0.0.0/0", "::/0"]) db.query("INSERT INTO firewall_rule (port_range, source) VALUES (?, ?)").run(port, source);
+    }
+    db.close();
+    const fake = new FakeHetzner(HETZNER_TOKEN);
+    const options: HetznerOptions = {
+      paths: {
+        tokenFile: join(dir, "state", "hetzner-token.json"), syncFile: join(dir, "state", "hetzner.json"), lockFile: join(dir, "locks", "hetzner.lock"),
+        ranges: join(dir, "ips"), panelDb: join(dir, "panel.db"), nginxSitesDir: join(dir, "sites"),
+        customDomain: join(b.dir, "custom-domain"), customDomainVhost: join(b.dir, "sites", "custom-domain.conf"),
+        protocolsFile: join(dir, "state", "protocols.json"), terminalConfig: join(dir, "terminal.conf"), vendor: join(dir, "sys_vendor"),
+        rootUid: uid, panelUid: uid,
+      },
+      gate: b.options,
+      fetch: fake.fetchAs(SERVER),
+      sleep: async () => {},
+      resolve: async () => ["104.16.1.1", "2606:4700::1"],
+      run: (command) => command === "ss"
+        ? { ok: true, stdout: `LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1003,fd=3))\n`, stderr: "" }
+        : { ok: false, stdout: "", stderr: "" },
+    };
+    await connectHetzner({ token: HETZNER_TOKEN }, options);
+    const first = await setHetznerSites(true, undefined, options);
+    if (!("review" in first)) throw new Error("expected a review");
+    await setHetznerSites(true, first.review.digest, options, first.review.typed);
+    return { fake, options };
+  }
+  const attached = (fake: FakeHetzner) => fake.attachedTo(SERVER).map((firewall) => firewall.name).sort();
+
+  async function confirmed(enabled: boolean, b: Box, hetzner: HetznerOptions) {
+    const options = { gate: b.options, hetzner, netcup: { paths: { tokenFile: join(b.dir, "hetzner", "state", "netcup-token.json"), rootUid: uid } } };
+    const first = await switchPanelGate(enabled, undefined, options);
+    if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
+    return switchPanelGate(enabled, first.review.digest, options);
+  }
+
+  test("the gate changes first and port 8443 at Hetzner follows it, either way", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
+    const on = await confirmed(true, b, options);
+    expect("notice" in on && on.notice).toBe(`The Panel gate is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in. Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel gate.`);
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    const off = await confirmed(false, b, options);
+    expect("notice" in off && off.notice).toBe("The Panel gate is off. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.");
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
+  });
+
+  test("Hetzner failing leaves the gate changed, says so, and leaves 8443 to repair", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    await confirmed(true, b, options);
+    options.fetch = async (url, init) => url.startsWith("http://169.254.169.254/") ? fake.fetchAs(SERVER)(url, init)
+      : new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });
+    const off = await confirmed(false, b, options);
+    expect("notice" in off && off.notice).toStartWith("The Panel gate is off. Port 8443 at Hetzner does not follow it yet: Could not read this server's firewalls");
+    expect("notice" in off && off.notice).toEndWith("; repair tries again.");
+    expect(readGateState(b.options).on).toBe(false);
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
   });
 });

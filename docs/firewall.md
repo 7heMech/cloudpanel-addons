@@ -111,6 +111,10 @@ again. Disabling Firewall turns the gate off; enabling Firewall again leaves it
 off. The card shows anything changed since: the Access application, origin
 pulls, the token's permissions, or the Nginx edits.
 
+The gate shares the **Server access** tab with the Hetzner or netcup card. Where
+one of their firewalls is on the server, port 8443 follows the gate there too:
+closed at the provider while the gate is on, open again once it is off.
+
 If you are shut out, reach the panel through an SSH tunnel:
 
 ```sh
@@ -141,9 +145,10 @@ Choose **Connect Hetzner** on the card:
    **Replace token** and **Remove token** are on the card.
 
 Once any firewall is attached, Hetzner drops whatever no attached firewall
-allows. On a server with no firewall yet, the first switch you turn on
-therefore closes SSH, and the ports CloudPanel's Firewall page opens that the
-addon's firewalls do not; 80, 443 and 8443 stay reachable. Site users lose
+allows. On a server with no firewall yet, turning the switch on therefore
+closes SSH, and the ports CloudPanel's Firewall page opens that the addon's
+firewalls do not; 80 and 443 stay reachable, and 8443 unless the Panel gate is
+on. Site users lose
 SFTP. The review lists exactly what closes, and you type the server's name to
 go ahead. Hetzner's web console still gives a root shell, and so does the
 Terminal addon while the panel answers, for an administrator root allows one
@@ -154,25 +159,24 @@ of your own that allows it.
 80 and 443 answer only Cloudflare. Before it does, it lists the sites that do
 not resolve to Cloudflare; they stop answering.
 
-**Panel through Cloudflare only** attaches `clp-addons-cloudflare-panel`: port
-8443 answers only Cloudflare, so `https://<server IP>:8443` stops answering.
-It needs a custom domain for CloudPanel (**Admin → Settings**) proxied through
-Cloudflare (the orange cloud), and Cloudflare must reach port 443, through the
-sites switch or a firewall of yours. The panel then answers only at that
-domain.
-
-Both are off by default. Off means anyone can reach those ports: turning a
-switch off, or turning the other one on, attaches `clp-addons-open-web` or
-`clp-addons-open-panel` where no firewall of yours allows the ports. A port
-your own firewall closed on purpose stays closed. With both switches off and no
+It is off by default. Off means anyone can reach 80 and 443: turning it off
+attaches `clp-addons-open-web` where no firewall of yours allows them. A port
+your own firewall closed on purpose stays closed. With the switch off and no
 firewall of yours, the addon takes all of its firewalls off.
+
+Port 8443 has no switch: it follows the [Panel gate](#panel-gate). While the
+gate is on, none of the addon's firewalls let anyone reach it. Once it is off,
+`clp-addons-open-panel` opens it again where it was open before. If Hetzner
+cannot be changed when the gate turns on or off, the gate still changes, and
+repair brings the firewalls in line within 15 minutes.
 
 If another of your firewalls still lets anyone reach those ports, the card says
 so: the addon's firewall has no effect until you change that one. The firewalls
 follow Cloudflare's list, and a rule changed in Hetzner's console is put back
 within 15 minutes. Several servers in one project share the addon's firewalls.
-Disabling Firewall leaves them attached and no longer kept current; turn the
-switches off first. Removing the token leaves the open firewalls attached.
+Disabling Firewall turns the Panel gate off, which opens 8443 as above, and
+leaves the firewalls attached and no longer kept current; turn the switch off
+first. Removing the token leaves the open firewalls attached.
 
 If the panel's domain stops working, reach the panel through an SSH tunnel:
 
@@ -184,7 +188,7 @@ then open `https://127.0.0.1:8443`. With SSH closed too, use the server's web
 console in Hetzner's console, or remove the firewalls from the server under
 **Firewalls** there.
 
-Setup suggests turning the switches on, and shows **Action needed** when
+Setup suggests turning the switch on, and shows **Action needed** when
 Firewall has not been able to read Hetzner with the saved token for an hour.
 
 ## netcup firewall
@@ -202,10 +206,9 @@ or IPv6), and says so when no server there has it. **Connect again** and
 sign-in.
 
 The firewall must be set up and on for the server in SCP (**Firewall →
-Configure**). The switches work as on Hetzner, with policies named
-`clp-addons-cloudflare-web`, `clp-addons-cloudflare-panel`,
-`clp-addons-open-web` and `clp-addons-open-panel`; they go after your own
-policies on the server. Once any policy has an inbound rule, netcup drops what
+Configure**). The switch and port 8443 work as on Hetzner, with policies named
+`clp-addons-cloudflare-web`, `clp-addons-open-web` and `clp-addons-open-panel`;
+they go after your own policies on the server. Once any policy has an inbound rule, netcup drops what
 no policy allows, and the review lists what closes. The addon's policies
 accept ICMP and ICMPv6 from anyone, for path MTU discovery and IPv6. With SSH
 closed, SCP's console still gives a root shell.

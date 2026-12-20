@@ -632,17 +632,17 @@ server {
 });
 
 describe("Hetzner", () => {
-  test("the step, from the switches Firewall last saw", () => {
+  test("the step, from the switch Firewall last saw", () => {
     expect(hetznerCheck({ cloud: false, token: false, seen: {}, seenAt: null }).state).toBe("na");
     expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }).reason).toBe("No Hetzner token is saved");
-    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }).state).toBe("todo");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true, panel: false }, seenAt: 1 }).reason).toBe("Anyone can reach the panel without Cloudflare");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true, panel: true }, seenAt: 1 }).state).toBe("done");
+    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }).reason).toBe("Open Firewall to read Hetzner's switch");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }).reason).toBe("Anyone can reach the sites without Cloudflare");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 })).toEqual({ state: "done", reason: "Only Cloudflare reaches the sites" });
   });
 
   test("Action needed once repair has not read Hetzner with the saved token for an hour", () => {
     const now = 10 * HETZNER_QUIET_MS;
-    const state = (seenAt: number | null, token = true) => ({ cloud: true, token, seen: { web: true, panel: true }, seenAt });
+    const state = (seenAt: number | null, token = true) => ({ cloud: true, token, seen: { web: true }, seenAt });
     expect(hetznerActions(state(null), now)).toEqual([]);
     expect(hetznerActions(state(now - 20 * 60_000), now)).toEqual([]);
     expect(hetznerActions(state(now - 3 * HETZNER_QUIET_MS, false), now)).toEqual([]);
@@ -657,7 +657,7 @@ describe("Hetzner", () => {
     writeFileSync(paths.vendor, "Hetzner\n");
     privateFile(paths.tokenFile, { token: "a".repeat(64) });
     privateFile(paths.syncFile, { seen: { web: true, panel: false }, seenAt: 1234 });
-    expect(hetznerSetupState({ paths })).toEqual({ cloud: true, token: true, seen: { web: true, panel: false }, seenAt: 1234 });
+    expect(hetznerSetupState({ paths })).toEqual({ cloud: true, token: true, seen: { web: true }, seenAt: 1234 });
   });
 });
 

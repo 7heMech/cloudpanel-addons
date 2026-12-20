@@ -100,13 +100,12 @@ export async function handle(
   if (switched) {
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
-    const { role, enabled, confirm, typed } = body;
-    if ((role !== "web" && role !== "panel") || typeof enabled !== "boolean" || (confirm !== undefined && typeof confirm !== "string")
-      || (typed !== undefined && typeof typed !== "string")) {
-      return jsonResponse({ ok: false, error: "role must be web or panel, and enabled boolean" }, 400);
+    const { enabled, confirm, typed } = body;
+    if (typeof enabled !== "boolean" || (confirm !== undefined && typeof confirm !== "string") || (typed !== undefined && typeof typed !== "string")) {
+      return jsonResponse({ ok: false, error: "enabled must be boolean" }, 400);
     }
     const set = switched[1] === "netcup" ? firewallService.setNetcup : firewallService.setHetzner;
-    return actionReply(await set(role, enabled, confirm as string | undefined, typed as string | undefined));
+    return actionReply(await set(enabled, confirm as string | undefined, typed as string | undefined));
   }
 
   if (path === "/api/panel-gate") {

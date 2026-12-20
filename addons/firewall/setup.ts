@@ -18,10 +18,9 @@ interface ProviderText { absent: string; noCredential: string; provider: string 
 function providerCheck(state: CloudSetupState, text: ProviderText): SetupCheck {
   if (!state.cloud) return { state: "na", reason: text.absent };
   if (!state.token) return { state: "todo", reason: text.noCredential };
-  if (state.seen.web === undefined && state.seen.panel === undefined) return { state: "todo", reason: `Open Firewall to read ${text.provider}'s switches` };
-  const off = [!state.seen.web && "the sites", !state.seen.panel && "the panel"].filter(Boolean);
-  if (!off.length) return { state: "done", reason: "Only Cloudflare reaches the sites and the panel" };
-  return { state: "todo", reason: `Anyone can reach ${off.join(" and ")} without Cloudflare` };
+  if (state.seen.web === undefined) return { state: "todo", reason: `Open Firewall to read ${text.provider}'s switch` };
+  if (state.seen.web) return { state: "done", reason: "Only Cloudflare reaches the sites" };
+  return { state: "todo", reason: "Anyone can reach the sites without Cloudflare" };
 }
 
 /** Hours since the provider was last read, once that is an hour or more while a credential is saved. */
@@ -69,12 +68,12 @@ export function panelGateCheck(summary: Pick<PanelGateView, "on" | "hostname">, 
 export const FIREWALL_SETUP: SetupStep[] = [
   {
     id: "hetzner-firewall", level: "secure", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80, 443 and 8443 at Hetzner before packets reach this server.",
+    why: "Drops direct traffic to ports 80 and 443 at Hetzner before packets reach this server, and to 8443 while Panel gate is on.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
     id: "netcup-firewall", level: "secure", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80, 443 and 8443 at netcup before packets reach this server.",
+    why: "Drops direct traffic to ports 80 and 443 at netcup before packets reach this server, and to 8443 while Panel gate is on.",
     check: () => netcupCheck(netcupSetupState()),
   },
   {

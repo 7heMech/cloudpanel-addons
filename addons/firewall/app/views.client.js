@@ -456,8 +456,8 @@ async function reviewedSwitch(input, path, body, accept) {
   replyNotice(state);
 }
 
-function setCloud(input, provider, role) {
-  return reviewedSwitch(input, '/api/' + provider + '/switch', { role: role }, async function (review) {
+function setCloud(input, provider) {
+  return reviewedSwitch(input, '/api/' + provider + '/switch', {}, async function (review) {
     if (!await showHetznerReview(review)) return null;
     return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
   });

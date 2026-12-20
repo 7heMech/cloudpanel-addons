@@ -2,7 +2,7 @@ import { callGatewayAction, type ActionResult } from "../../../lib/gateway-clien
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import type { FirewallStatus } from "../protocols";
 import type { FirewallCloudflareView } from "../action";
-import type { HetznerReview, HetznerRole, HetznerView } from "../hetzner";
+import type { HetznerReview, HetznerView } from "../hetzner";
 import type { NetcupSignIn, NetcupView } from "../netcup";
 import type { GateReply, PanelGateView } from "../panel-gate";
 import type { EdgePageView, EdgeReply } from "../edge";
@@ -93,8 +93,8 @@ export const firewallService = {
     return call<HetznerReply>("netcup-disconnect");
   },
 
-  setNetcup(role: HetznerRole, enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
-    return call<HetznerReply>("netcup-switch", ["--role", role, "--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
+  setNetcup(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
+    return call<HetznerReply>("netcup-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
   },
 
   panelGate(): Promise<ActionResult<PanelGateView>> {
@@ -105,8 +105,8 @@ export const firewallService = {
     return call<GateReply>("panel-gate-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm }));
   },
 
-  setHetzner(role: HetznerRole, enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
-    return call<HetznerReply>("hetzner-switch", ["--role", role, "--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
+  setHetzner(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
+    return call<HetznerReply>("hetzner-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
   },
 
   checkEdge(): Promise<ActionResult<{ notice: string; applied: number; held: number; conflicts: number; errors: number }>> {

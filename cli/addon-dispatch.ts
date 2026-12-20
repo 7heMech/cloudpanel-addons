@@ -75,7 +75,7 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
     addon: "firewall",
     usage: "firewall panel-gate off",
     root: true,
-    load: () => import("../addons/firewall/panel-gate").then((m) => m.runFirewallCommand),
+    load: () => import("../addons/firewall/server-access").then((m) => m.runFirewallCommand),
   },
   "sync-memory": {
     addon: "resource-limits",

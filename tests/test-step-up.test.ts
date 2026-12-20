@@ -142,8 +142,8 @@ test("only switching off needs step-up", () => {
   expect(weakens("system-tweaks", "set-updates", [], '{"enabled":true}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"schedule":"daily"}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"reboot":false,"rebootTime":"03:00"}')).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "yes"], "{}")).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "no"], "{}")).toBe("yes");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "yes"], "{}")).toBe("no");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "no"], "{}")).toBe("yes");
   expect(weakens("firewall", "panel-gate-switch", ["--enabled", "yes", "--enabled", "no"], "{}")).toBe("yes");
   expect(weakens("firewall", "panel-gate-switch", ["--enabled=yes"], "{}")).toBe("yes");
   expect(weakens("firewall", "set", ["--enabled", "no"], '{"domains":["a.example"]}')).toBe("yes");

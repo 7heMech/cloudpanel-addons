@@ -772,11 +772,12 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
   .map((domain, index) => ({ domain, enabled: index % 2 === 0 }));
 
 /**
- * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules: the Hetzner card's states; connected with the sites
- * switch on by default. `alone` has no other firewall, so the panel's port stays open through the addon's own,
- * and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules out of date.
+ * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
+ * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
+ * Panel gate is off, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
+ * out of date; `drift` has 8443 not yet following the gate.
  */
-function hetznerPreviewState(mode: string | null): HetznerView {
+function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView {
   if (mode === "absent") return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", serverId: 166224552, serverName: "cp-fra-1" };
   if (mode === "error") return { state: "error", connected: true, error: "Hetzner could not be read: Hetzner: unable to authenticate (unauthorized)" };
@@ -791,7 +792,10 @@ function hetznerPreviewState(mode: string | null): HetznerView {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,
         stillOpen: mode === "open" ? ["443 is still open to anyone through firewall ssh-from-office."] : [],
       },
-      panel: { on: false, firewall: null, open: alone ? "clp-addons-open-panel" : null, current: true, stillOpen: [] },
+    },
+    panel: {
+      open: alone && !gateOn ? "clp-addons-open-panel" : null,
+      drift: mode === "drift" ? ["clp-addons-cloudflare-panel still lets Cloudflare reach 8443; the next repair takes it off."] : [],
     },
     sshClosed: mode === "ssh" ? [2222] : [],
     rangesProblem: null,
@@ -802,7 +806,7 @@ function hetznerPreviewState(mode: string | null): HetznerView {
  * ?netcup=disconnected|error|unmatched|off|on|blocked|ssh: the netcup card's states, which take the Hetzner
  * card's place while Hetzner is absent; no card by default. `on` has the sites switch on.
  */
-function netcupPreviewState(mode: string | null): NetcupView {
+function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView {
   if (!mode) return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", address: "203.0.113.24" };
   if (mode === "error") return { state: "error", connected: true, error: "netcup no longer accepts the saved sign-in; connect again." };
@@ -816,8 +820,8 @@ function netcupPreviewState(mode: string | null): NetcupView {
     rules: mode === "ssh" ? { name: "clp-addons-rules-512345", current: true } : null,
     roles: {
       web: { on, firewall: "clp-addons-cloudflare-web", open: null, current: true, stillOpen: [] },
-      panel: { on: false, firewall: "clp-addons-cloudflare-panel", open: on && mode === "ssh" ? "clp-addons-open-panel" : null, current: true, stillOpen: [] },
     },
+    panel: { open: on && mode === "ssh" && !gateOn ? "clp-addons-open-panel" : null, drift: [] },
     sshClosed: mode === "ssh" ? [22] : [],
     rangesProblem: null,
     blocked: mode === "blocked" ? "netcup's firewall is off for this server, so no policy has any effect. Turn it on under Firewall in SCP." : null,
@@ -924,6 +928,7 @@ function firewallPreviewState(url: URL) {
   const noCf = url.searchParams.get("cf") === "none";
   const dnsEnabled = !url.searchParams.has("nodns");
   const previewEdge = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+  const gateOn = ["on", "drift"].includes(url.searchParams.get("gate") ?? "");
   return {
     autoEnableNewSites: url.searchParams.get("auto") !== "off",
     sites: url.searchParams.has("empty") ? [] : sites,
@@ -932,8 +937,8 @@ function firewallPreviewState(url: URL) {
       available: true, enabled: url.searchParams.get("protocols") !== "off",
       protocols: { 9: "udp" as const, 10: "udp" as const, 11: "both" as const }, udpPorts: url.searchParams.has("noudp") ? [] : ["53", "51820"],
     },
-    hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner")),
-    netcup: netcupPreviewState(url.searchParams.get("netcup")),
+    hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner"), gateOn),
+    netcup: netcupPreviewState(url.searchParams.get("netcup"), gateOn),
     panelGate: panelGatePreviewState(url.searchParams.get("gate")),
     cloudflareEdge: cloudflareEdgePreviewState(url, !noCf),
     cloudflare: {
@@ -2475,7 +2480,7 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
-  "hetzner-firewall": "Only Cloudflare reaches the sites and the panel", "panel-gate": "Port 8443 is gated to Cloudflare",
+  "hetzner-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
   "smtp-new-sites": "New sites join Example Mail",

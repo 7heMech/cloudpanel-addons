@@ -21,7 +21,7 @@ export const FIREWALL_VERBS = {
   "netcup-switch": { web: "admin", stepUp: "enabled-no" },
   "panel-gate": { web: "admin" },
   "panel-gate-switch": { web: "admin", stepUp: "enabled-no" },
-  "panel-gate-cleanup": { web: false, why: "run by disable for what Cloudflare still has of the gate; repair does the same in-process" },
+  "panel-gate-cleanup": { web: false, why: "run by disable for what Cloudflare still has of the gate and to reopen 8443 at Hetzner or netcup; repair does the same in-process" },
   "edge-check": { web: "admin" },
   "edge-save": { web: "admin" },
   "edge-confirm": { web: "admin" },

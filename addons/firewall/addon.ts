@@ -8,7 +8,8 @@ import { syncHetzner } from "./hetzner";
 import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
-import { keepPanelGateNginx, repairPanelGate, runFirewallCommand, withdrawPanelGate } from "./panel-gate";
+import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
@@ -35,9 +36,9 @@ async function protectNewSites(options?: Record<string, unknown>): Promise<strin
 
 /**
  * Disabling is synchronous and Cloudflare is not, so the gate's Cloudflare
- * objects are deleted by the root action in a child process while the addon's
- * config still exists. What it cannot delete waits for a repair after
- * Firewall is enabled again.
+ * objects are deleted, and 8443 at Hetzner or netcup opened again, by the root
+ * action in a child process while the addon's config still exists. What it
+ * cannot do waits for a repair after Firewall is enabled again.
  */
 function cleanUpPanelGateNow(): void {
   const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000);
@@ -106,12 +107,12 @@ export const FIREWALL_ADDON = defineAddon({
   description: "Cloudflare-only access, visitor IPs, and zone-wide edge defaults for every site, a Cloudflare Access gate in front of the panel, Hetzner Cloud or netcup firewalls that admit only Cloudflare, and TCP, UDP or both for each rule on CloudPanel's Firewall page.",
   docs: "docs/firewall.md",
   changed: [
-    { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Panel gate, Protocols and Cloud firewall tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
-    { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites, the Panel gate or a Hetzner or netcup switch off, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
+    { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Server access and Protocols tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
+    { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites, the Panel gate or Sites through Cloudflare only at Hetzner or netcup off, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare visitor IPs moved here from System Tweaks and are on by default. Enabling Firewall points Nginx's access logs and PHP's REMOTE_ADDR (FastCGI) at the visitor's IP. Where System Tweaks applied visitor IPs, the upgrade enables Firewall to keep them with Enable on new sites off, and carries a System Tweaks root lock to Firewall so visitor IPs stays locked." },
     { in: "2.2.0", note: "Cloudflare zone-wide edge defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved here from DNS profiles under the Cloudflare edge tab. Approve defaults once so new Cloudflare zones inherit them automatically without per-site review holds; destructive changes and rule conflicts still ask first. Existing DNS profile options migrate automatically, waiting for approval if old profiles disagreed (including on WAF skip IPs)." },
-    { in: "2.2.0", note: "Panel gate, off by default: CloudPanel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in for each active panel user, and no longer at the server's IP on port 8443. Disabling Firewall turns the gate off." },
-    { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn switches on to let only Cloudflare reach the sites (80, 443) and the panel (8443). While a switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
+    { in: "2.2.0", note: "Panel gate, off by default: CloudPanel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in for each active panel user, and no longer at the server's IP on port 8443, which Hetzner and netcup then close too. Disabling Firewall turns the gate off." },
+    { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn on Sites through Cloudflare only to let only Cloudflare reach the sites (80, 443); port 8443 follows the Panel gate. While the switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
   ],
   targets: FIREWALL_TARGETS,
   setup: FIREWALL_SETUP,

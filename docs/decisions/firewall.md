@@ -23,9 +23,11 @@ back the database.
 
 ## Dashboard
 
-The page uses `.section-shell` to split Cloudflare only, Cloudflare edge, Panel
-gate, Protocols, and Cloud firewall, omitting host-specific provider cards and
-Cloud firewall when absent and unconfigured. Unconnected Cloudflare edge shows
+The page uses `.section-shell` to split Cloudflare only, Cloudflare edge,
+Server access, and Protocols. Server access holds the Panel gate and the
+Hetzner or netcup card, omitting a provider card when the provider is absent
+and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
+`#netcup-card` links open it. Unconnected Cloudflare edge shows
 a focused first-run connect card. Bulk selection confirms changed-site counts
 and warns when enabling on unproxied sites, while per-site switches apply
 immediately. Controls stay disabled until a fresh server repaint returns;
@@ -278,6 +280,9 @@ SSH tunneling to `127.0.0.1:8443` always reaches the panel, and root
 calling Cloudflare, leaving remote cleanup to repair. Disabling Firewall strips
 Nginx edits first, then runs `action firewall panel-gate-cleanup` as a child.
 
+Port 8443 at Hetzner and netcup follows the gate; see
+[Port 8443 at the provider](#port-8443-at-the-provider).
+
 Anchor repair and 15-minute repair restore both Nginx edits after CloudPanel
 rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`. If CloudPanel's
 custom domain changes, the new hostname is not gated and is refused by port
@@ -298,7 +303,7 @@ with a 1.5-second deadline; non-numeric replies hide the card when no token is
 saved, caching silence for 10 minutes off Hetzner. Once connected, the ID
 persists in `hetzner.json`.
 
-### Four firewalls per project
+### Firewalls per project
 
 Project-shared firewalls are located exclusively by labels
 `managed-by=clp-addons`, `clp-addons-role=web|panel`, and
@@ -306,8 +311,9 @@ Project-shared firewalls are located exclusively by labels
 refuses the switch:
 
 - `clp-addons-cloudflare-web` and `clp-addons-open-web`: inbound TCP 80 and
-  443.
-- `clp-addons-cloudflare-panel` and `clp-addons-open-panel`: inbound TCP 8443.
+  443, chosen by the sites switch.
+- `clp-addons-open-panel`: inbound TCP 8443 from anyone, chosen by the Panel
+  gate.
 
 Cloudflare ranges come from `/etc/nginx/cloudflare/ips`, accepted only as a
 root- or panel-owned non-world- and non-group-writable regular file containing
@@ -340,9 +346,9 @@ every 15 minutes.
 
 Role firewalls attach by server ID, never label selectors. First attachment
 creates with `apply_to`; duplicate-name races look up by label; unused detached
-firewalls are deleted. Each change plans all addon firewalls together so an
-inactive role gets its open firewall whenever no operator firewall covers its
-ports and they would otherwise close. `clp-addons-rules-<id>` attaches first,
+firewalls are deleted. Each change plans all addon firewalls together so a
+role without its Cloudflare firewall gets its open firewall whenever no
+operator firewall covers its ports and they would otherwise close. `clp-addons-rules-<id>` attaches first,
 open firewalls attach before removals unless Hetzner's five-firewall limit
 forces detaching first, and HTTP/3 updates after attaches. Failures roll back
 earlier steps. An open firewall stranded beside its Cloudflare role triggers a
@@ -350,7 +356,8 @@ card warning and repair removal.
 
 Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
 when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
-Hetzner firewalls intact so ports are not unexpectedly closed or opened.
+Hetzner firewalls intact so ports are not unexpectedly closed or opened, except
+that 8443 follows the gate turning off.
 
 ### Safeguards
 
@@ -360,14 +367,12 @@ Root computes a digested review on preview and re-verifies on confirmation:
   ports from `ss`, `sshd -T`, or fallback 22, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
-  root. Unreadable CloudPanel rules refuse turning switches on.
-- **Panel.** Requires `/etc/.clp_custom_domain` and its vhost to resolve solely
-  to Cloudflare ranges and Cloudflare to reach port 443 after the change.
+  root. TCP 8443 closing behind the Panel gate does not count. Unreadable
+  CloudPanel rules refuse turning the switch on.
 - **Sites and no-effect warnings.** Lists site and custom-domain hostnames
   resolving outside Cloudflare, never claiming full coverage when any fails to
   resolve, and names any other attached firewall leaving ports open past
-  Cloudflare. Turning sites off is refused while the panel switch relies on
-  Cloudflare reaching 443.
+  Cloudflare.
 
 ### The token and Setup state
 
@@ -390,6 +395,29 @@ safeguards, card views, and Setup state. Each provider maps firewalls to a
 `Guard` evaluated first-match-wins over port subranges, source-port ranges
 where client connections span 1024 to 65535 and port 0 matches nothing, and
 address intervals, erring safe on unreadable rules.
+
+### Port 8443 at the provider
+
+Port 8443 has no switch; `planFor` derives it from the Panel gate. While the
+gate is on, no addon firewall or policy admits TCP 8443:
+`clp-addons-cloudflare-panel` is never planned and `clp-addons-open-panel`
+comes off. While it is off, `clp-addons-open-panel` goes where no operator
+firewall covers 8443 and it was reachable, or already there, or only the gate
+kept it off, which `gateClosed` in `hetzner.json` or `netcup.json` records
+while an addon firewall stays. Nothing is attached only to close 8443, and
+`serverRules` always cuts it from `clp-addons-rules-<id>`.
+
+`server-access.ts` changes the gate first and then each connected provider,
+both ways, so a provider never closes 8443 while the gate is off or opens it
+while the gate is on; closing needs no review because the gate already drops
+every non-loopback connection to 8443. A provider failure leaves the gate
+change in place: its notice says so, the card lists the difference, and
+repair, which runs the gate before the providers, retries. Following refuses,
+shown on the card and in repair, when it would close any other watched port or
+take `clp-addons-rules-<id>` off while CloudPanel's rules are unreadable. A
+provider left with under a minute of the gateway's 240 seconds waits for
+repair. `clp-addons firewall panel-gate off` follows too, and so does
+`panel-gate-cleanup`, which disabling Firewall runs after turning the gate off.
 
 ## netcup firewall
 
@@ -423,11 +451,12 @@ public IPv4 and global IPv6 addresses with prefix containment accepted only for
 `/servers` and skips disabled servers and non-401 4xx interface replies.
 Unmatched lookups cache for 15 minutes and page reads cap at 25 seconds.
 Missing servers or unset SCP firewalls record non-fatal `seenAt` so Setup stays
-quiet; an inactive SCP firewall refuses switches.
+quiet; an inactive SCP firewall refuses the switch, and 8443 does not follow
+the gate until it is on.
 
 ### Policies
 
-The four role policies mirror Hetzner's names and TCP rules plus inbound ICMP
+The role policies mirror Hetzner's names and TCP rules plus inbound ICMP
 and ICMPv6 from anyone for path MTU discovery and IPv6 neighbour discovery.
 Because netcup tracks TCP only, each policy also accepts inbound UDP from
 source port 123 solely from pinned `time.cloudflare.com` addresses
@@ -469,3 +498,10 @@ Install and repair migrate legacy `cloudflare-ips` to `firewall` via
 locks, enabling Firewall with `autoEnableNewSites` off when System Tweaks was
 actively applying protocols and preserving withdrawn state as switch-off.
 Corrupt or empty files are removed; failed updates revert both moves.
+
+2.2.0's release candidates had a switch for 8443 at Hetzner and netcup. Repair
+takes their `clp-addons-cloudflare-panel` off this server, found by label on
+Hetzner and by name and mark on netcup, and never rewrites it; Hetzner deletes
+it once no server uses it, netcup keeps it as it keeps every policy. 8443 then
+follows the gate. Repair also drops `seen.panel` from `hetzner.json` and
+`netcup.json`.
