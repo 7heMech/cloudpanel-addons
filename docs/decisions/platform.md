@@ -484,7 +484,9 @@ pages lacks.
   dealt with it: consent first, then the open items, each opening Setup at it.
   Its answers name the release they were shown for, and one from before an
   update is refused with a reload hint; it closes only once root has kept the
-  answer.
+  answer. "Show the update pop-up again" at the bottom of Setup, shown while
+  the pop-up would list something, clears the record and opens it on Setup,
+  where its links jump to the step instead of reloading.
   Opening Setup, a row or "I'll check it out in Setup" closes the release;
   Ask me later, the close button or Esc waits a day, and a second time waits for
   the next release. A release with nothing due is closed at once, or when its

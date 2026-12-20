@@ -623,6 +623,11 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   expect(junk!.reached).not.toContain("gateway");
   expect(stale!.status).toBe(409);
   expect(stale!.reached).not.toContain("gateway");
+
+  const [reset] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "reset" }) },
+  ], false, { "manager:setup-pref": view });
+  expect(reset!.reached).toContain("gateway manager setup-pref --user=ops --first-run=reset");
 });
 
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {

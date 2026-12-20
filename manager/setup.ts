@@ -437,6 +437,11 @@ export function firstRunPending(view: SetupView, release: string, now = Date.now
 }
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
+/** Whether the pop-up would list anything if it opened now, whatever this administrator answered before. */
+export function firstRunHasItems(view: SetupView): boolean {
+  return !view.off && !view.hidden && (view.usageSharing?.answered === false || firstRunIds(view).length > 0);
+}
+
 export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
   const state = view.firstRun;
   const settled = state?.release === release && (state.closed || (state.laterUntil ?? 0) > now);
@@ -546,7 +551,7 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
 }
 
 export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
-  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number };
+  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number } | { firstRun: "reset" };
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
@@ -555,7 +560,10 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
     const skipped = new Set(mine.skipped ?? []);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
-    else if ("firstRun" in change) mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
+    else if ("firstRun" in change) {
+      if (change.firstRun === "reset") delete mine.firstRun;
+      else mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
+    }
     else if (change.hidden) mine.hidden = true;
     else delete mine.hidden;
     if (skipped.size) mine.skipped = [...skipped].sort();

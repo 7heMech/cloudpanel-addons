@@ -627,10 +627,11 @@ export async function runManagerAction(
           const change: SetupChange | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
+            : firstRun === "reset" ? { firstRun }
             : firstRun === "seen" || firstRun === "later"
               ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options.setupFile)) : [], release: options.version ?? CLI_VERSION }
             : null;
-          if (!change) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later", undefined, options.emitReply !== false);
+          if (!change) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later|reset", undefined, options.emitReply !== false);
           changeSetupPrefs(user, change, options.setupFile);
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);

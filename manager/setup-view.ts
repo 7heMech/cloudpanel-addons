@@ -1,6 +1,6 @@
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { actionKey, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, firstRunHasItems, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
 
 export const MARK: Record<SetupItem["state"] | "here", string> = {
@@ -569,5 +569,6 @@ ${usageShareAskHtml(view.usageSharing)}
 </section>
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${guidesHtml(view, stepIds)}
-${usageShareLineHtml(view.usageSharing)}`;
+${usageShareLineHtml(view.usageSharing)}
+${firstRunHasItems(view) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

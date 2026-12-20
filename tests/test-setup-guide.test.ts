@@ -110,6 +110,8 @@ describe("when the pop-up is due", () => {
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"], firstRun: { release: "2.2.0", seen: ["one"], closed: true } });
       expect((await setupView("admin", file, source)).firstRun).toEqual({ release: "2.2.0", seen: ["one"], closed: true });
       expect((await setupView("ops", file, source)).firstRun).toBeUndefined();
+      changeSetupPrefs("admin", { firstRun: "reset" }, file);
+      expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -182,4 +184,12 @@ describe("a link out of Setup", () => {
   test("the loader is safe inside CloudPanel's Twig templates", () => {
     for (const delimiter of ["{{", "{%", "{#"]) expect(SETUP_GUIDE_LOADER).not.toInclude(delimiter);
   });
+});
+
+test("Setup offers the pop-up again only while it would list something", () => {
+  const again = "data-setup-guide-again";
+  expect(setupPanelHtml(view({ usageSharing: sharing(true), steps: [stepItem("a")] }))).toInclude(again);
+  expect(setupPanelHtml(view({ usageSharing: sharing(false), steps: [stepItem("a", "done")] }))).toInclude(again);
+  expect(setupPanelHtml(view({ usageSharing: sharing(true), steps: [stepItem("a", "done")] }))).not.toInclude(again);
+  expect(setupPanelHtml(view({ usageSharing: sharing(true), steps: [stepItem("a")], hidden: true }))).not.toInclude(again);
 });

@@ -2518,7 +2518,8 @@ const setupPreviewPrefs: {
   usageSharingParam: string | null;
   /** `?firstrun` shows the release's pop-up until it is answered. */
   firstRunDone: boolean;
-} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false };
+  firstRunAgain: boolean;
+} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
@@ -2646,7 +2647,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = url.searchParams.get("bar") ?? "";
-    const popup = page.has("firstrun") && !setupPreviewPrefs.firstRunDone ? firstRunHtml(view, "2.2.0") : "";
+    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone ? firstRunHtml(view, "2.2.0") : "";
     if (!popup && !bar) return Response.json({ ok: true });
     return Response.json({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
   }
@@ -2656,7 +2657,10 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
     if (typeof body.hidden === "boolean") setupPreviewPrefs.hidden = body.hidden;
-    if (typeof body.firstRun === "string") setupPreviewPrefs.firstRunDone = true;
+    if (typeof body.firstRun === "string") {
+      setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
+      setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
+    }
   }
   const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
   const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";

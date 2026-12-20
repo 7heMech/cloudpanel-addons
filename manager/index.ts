@@ -24,7 +24,7 @@ const quietUntil = new Map<string, number>();
 const QUIET_MS = 5 * 60_000;
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
-function firstRunArgs(outcome: "seen" | "later", req: Request): string[] {
+function firstRunArgs(outcome: "seen" | "later" | "reset", req: Request): string[] {
   const host = proxyHostFromRequest(req);
   return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
 }
@@ -74,10 +74,10 @@ export async function handleManagerRoute(
       change = typeof body?.skip === "string" ? [`--skip=${body.skip}`]
         : typeof body?.unskip === "string" ? [`--unskip=${body.unskip}`]
         : typeof body?.hidden === "boolean" ? [`--hidden=${body.hidden}`]
-        : body?.firstRun === "seen" || body?.firstRun === "later" ? firstRunArgs(body.firstRun, req)
+        : body?.firstRun === "seen" || body?.firstRun === "later" || body?.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
         : [];
       if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
-      if (body?.firstRun && body.release !== CLI_VERSION) {
+      if (body?.firstRun && body.firstRun !== "reset" && body.release !== CLI_VERSION) {
         return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
       }
     }
@@ -86,7 +86,8 @@ export async function handleManagerRoute(
     const result = await setupAction(user, change, req.method === "GET" && url.searchParams.get("fresh") === "1");
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    if (change[0]?.startsWith("--first-run=")) quietUntil.set(user, Date.now() + QUIET_MS);
+    if (change[0] === "--first-run=reset") quietUntil.delete(user);
+    else if (change[0]?.startsWith("--first-run=")) quietUntil.set(user, Date.now() + QUIET_MS);
     return jsonResponse({
       ok: true,
       data: {

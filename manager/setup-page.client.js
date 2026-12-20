@@ -525,6 +525,17 @@ async function setupAnswerUsageSharing(button) {
   }
 }
 
+async function setupGuideAgain(button) {
+  button.disabled = true;
+  try {
+    await setupFetch('/addons/api/setup', { firstRun: 'reset' });
+    clpGuide.again();
+  } catch (error) {
+    notify(error.message, 'error');
+  }
+  button.disabled = false;
+}
+
 async function setupToggleUsageSharing(input) {
   input.disabled = true;
   try {
@@ -626,6 +637,11 @@ async function setupHandleClick(event) {
   const enable = event.target.closest && event.target.closest('[data-setup-enable]');
   if (enable) {
     setupEnableAddon(enable.dataset.setupEnable, enable);
+    return;
+  }
+  const again = event.target.closest && event.target.closest('[data-setup-guide-again]');
+  if (again) {
+    setupGuideAgain(again);
     return;
   }
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
