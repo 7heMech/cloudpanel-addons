@@ -65,6 +65,14 @@ test("the server's default is WordPress.org plugins, kept in root-only storage a
   const saved = await act<{ pluginDefaults: { server: unknown[]; automatic: string[] } }>(["new-site-defaults"], { plugins: [yoast, { ...forms, name: "  Contact\nForm 7 " }] });
   expect(saved.pluginDefaults).toEqual({ server: [yoast, forms], automatic: [] });
   expect(statSync(join(root, "plugin-defaults.json")).mode & 0o777).toBe(0o600);
+  // An icon is kept only on WordPress.org's asset host, for that plugin.
+  const icon = "https://ps.w.org/wordpress-seo/assets/icon-128x128.gif?rev=3419908";
+  const woo = { slug: "woocommerce", name: "WooCommerce", activate: true };
+  const iconed = await act<{ pluginDefaults: { server: unknown[] } }>(["new-site-defaults"], { plugins: [
+    { ...yoast, icon }, { ...forms, icon: "https://ps.w.org/wordpress-seo/assets/icon.svg" }, { ...woo, icon: "https://evil.example/woocommerce/assets/icon.svg" },
+  ] });
+  expect(iconed.pluginDefaults.server).toEqual([{ ...yoast, icon }, forms, woo]);
+  await act(["new-site-defaults"], { plugins: [yoast, forms] });
   expect(await act(["sites"])).toMatchObject({ pluginDefaults: { server: [yoast, forms], automatic: [] }, pluginDefaultsError: "" });
 
   const refused: [unknown, string][] = [
@@ -193,15 +201,21 @@ test("the WordPress Tools page draws the server's default, escaped, with a plugi
   const data = {
     sites: [], varnish: { enabled: true, sites: {} }, varnishError: "", mainwp: emptyMainwpState() as never, mainwpError: "",
     domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null },
-    pluginDefaults: { server: [{ slug: "clp-varnish-cache", name: "CLP Varnish Cache", activate: true }, { slug: "evil", name: "<img src=x onerror=alert(1)>", activate: false }], automatic: ["clp-varnish-cache"] },
+    pluginDefaults: { server: [{ slug: "clp-varnish-cache", name: "CLP Varnish Cache", activate: true }, { slug: "evil", name: "<img src=x onerror=alert(1)>", activate: false },
+      { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: "https://ps.w.org/wordpress-seo/assets/icon.svg" }], automatic: ["clp-varnish-cache"] },
     pluginDefaultsError: "",
   } as unknown as WpDashboard;
   const html = dashboardBody(data);
   const rows = [...html.matchAll(/<li data-slug="([^"]+)"[\s\S]*?<\/li>/g)].map((match) => match[0]);
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   expect(rows[0]).toContain(">Automatic</span>");
   expect(rows[0]).not.toContain('type="checkbox"');
   expect(rows[1]).toContain('type="checkbox" onchange="setDefaultActivate(this)"');
+  expect(rows[1]).toContain('aria-label="Remove &lt;img src=x onerror=alert(1)&gt;"');
+  expect(rows[1]).toContain('<span class="wp-plugin-icon"></span>');
+  expect(rows[2]).toContain('data-icon="https://ps.w.org/wordpress-seo/assets/icon.svg"');
+  expect(rows[2]).toContain('<img src="https://ps.w.org/wordpress-seo/assets/icon.svg" alt="" loading="lazy" referrerpolicy="no-referrer"');
+  expect(rows[2]).toContain('type="checkbox" checked onchange="setDefaultActivate(this)" aria-label="Activate Yoast SEO"');
   expect(html).not.toContain("<img src=x");
   expect(html).toContain('id="wp-default-plugins"');
   expect(html).toContain('data-automatic="clp-varnish-cache"');
@@ -316,7 +330,8 @@ function formScript(stored: Record<string, string>, respond: Respond, options: {
   };
   const source = readFileSync(join(import.meta.dir, "../addons/wp-tools/inject/new-site.client.js"), "utf8");
   new Function("document", "sessionStorage", "fetch", source)(document, sessionStorage, fetch);
-  const rows = () => chosen.children.map((row: FakeNode) => row.children[0].textContent + ((row.children.some((child: FakeNode) => child.className === "clp-wp-plugin-automatic") ? " (automatic)" : "")));
+  const name = (row: FakeNode) => row.children[1].children[0].textContent;
+  const rows = () => chosen.children.map((row: FakeNode) => name(row) + ((row.children.some((child: FakeNode) => child.className === "clp-wp-plugin-automatic") ? " (automatic)" : "")));
   const submit = () => {
     let stopped = false;
     const event = { target: form, preventDefault() { stopped = true; }, stopImmediatePropagation() {} };
@@ -324,12 +339,13 @@ function formScript(stored: Record<string, string>, respond: Respond, options: {
     return stopped;
   };
   const click = (id: string) => nodes[id]!.listeners.click[0]();
-  const remove = (name: string) => {
-    const row = chosen.children.find((entry: FakeNode) => entry.children[0].textContent === name);
+  const remove = (plugin: string) => {
+    const row = chosen.children.find((entry: FakeNode) => name(entry) === plugin);
     row.children[row.children.length - 1].listeners.click[0]();
   };
   const shown = (id: string) => !nodes[id]!.hidden;
-  return { nodes, storage, sent, rows, submit, click, remove, shown, resubmitted: () => resubmitted };
+  const icons = () => chosen.children.map((row: FakeNode) => row.children[0].children[0]?.src ?? "");
+  return { nodes, storage, sent, rows, icons, submit, click, remove, shown, resubmitted: () => resubmitted };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -341,9 +357,11 @@ const defaultsOf = (defaults: unknown, saved?: (body: any) => unknown): Respond 
   path === "/api/my-new-site-defaults" ? (body && saved ? saved(body) : defaults) : path === "/api/new-site" ? { job: null } : undefined;
 
 test("the form starts from the account's own default, else the server's, and a form sent back keeps its own choice once", async () => {
-  const server = formScript({}, defaultsOf({ server: [yoast, forms], account: null, automatic: [] }));
+  const icon = "https://ps.w.org/wordpress-seo/assets/icon.svg";
+  const server = formScript({}, defaultsOf({ server: [{ ...yoast, icon }, { ...forms, icon: "javascript:alert(1)" }], account: null, automatic: [] }));
   await settle();
   expect(server.rows()).toEqual(["Yoast SEO", "Contact Form 7"]);
+  expect(server.icons()).toEqual([icon, ""]);
   expect([server.nodes["clp-wp-plugins-origin"]!.textContent, server.shown("clp-wp-plugins-save"), server.shown("clp-wp-plugins-reset")]).toEqual(["Server default", false, false]);
 
   const own = formScript({}, defaultsOf({ server: [yoast], account: [mine], automatic: [] }));

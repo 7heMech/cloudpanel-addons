@@ -262,10 +262,13 @@ function defaultsCard(data: WpDashboard): string {
   const rows = defaults.server.map((plugin) => {
     const automatic = defaults.automatic.includes(plugin.slug);
     const name = esc(plugin.name);
+    const icon = plugin.icon ? `<img src="${esc(plugin.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+    const control = automatic ? `<span class="wp-note" title="${AUTOMATIC_TITLE}">Automatic</span>`
+      : `<label class="wp-chosen-activate">Activate<span class="switch"><input type="checkbox"${plugin.activate ? " checked" : ""} onchange="setDefaultActivate(this)" aria-label="Activate ${name}"><span></span></span></label>`;
     return `
-          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
-            <span class="wp-plugin-name">${name}</span><span class="wp-note">WordPress.org</span>
-            <span class="wp-default-controls">${automatic ? `<span class="wp-note" title="${AUTOMATIC_TITLE}">Automatic</span>` : `<label class="wp-default-activate"><input type="checkbox"${plugin.activate ? " checked" : ""} onchange="setDefaultActivate(this)">Activate</label>`}<button class="wp-link wp-default-remove" type="button" aria-label="Remove ${name}" onclick="removeDefault(this)">Remove</button></span>
+          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.icon ? ` data-icon="${esc(plugin.icon)}"` : ""}${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
+            <span class="wp-plugin-icon">${icon}</span><span class="wp-chosen-text"><span class="wp-plugin-title">${name}</span><span class="wp-plugin-meta">WordPress.org</span></span>
+            ${control}<button class="wp-icon-button wp-default-remove" type="button" aria-label="Remove ${name}" title="Remove" onclick="removeDefault(this)"></button>
           </li>`;
   }).join("");
   return `

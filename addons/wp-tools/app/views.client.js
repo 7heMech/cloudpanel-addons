@@ -222,20 +222,21 @@ function defaultPlugins() {
       return {
         slug: plugin.slug,
         name: plugin.name,
+        icon: plugin.icon,
         activate: Boolean(plugin.activate),
         automatic: automatic.indexOf(plugin.slug) !== -1,
       };
     });
   }
   return Array.prototype.map.call(CLP_ROOT.querySelectorAll('#wp-default-list > li[data-slug]'), function (row) {
-    return { slug: row.dataset.slug, name: row.dataset.name, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
+    return { slug: row.dataset.slug, name: row.dataset.name, icon: row.dataset.icon, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
   });
 }
 
 // A plugin automation now installs on every new site cannot be a default, so it goes with the next save.
 async function saveDefaults(plugins, text) {
   const kept = plugins.filter(function (plugin) { return !plugin.automatic; }).map(function (plugin) {
-    return { slug: plugin.slug, name: plugin.name, activate: plugin.activate };
+    return { slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate };
   });
   defaultSaving = true;
   paintDefaultResults();
@@ -276,7 +277,7 @@ function addDefault(plugin) {
     notify('A new site takes at most ' + MAX_DEFAULTS + ' plugins.', 'error');
     return;
   }
-  saveDefaults(plugins.concat([{ slug: plugin.slug, name: plugin.name, activate: true }]), plugin.name + ' is a default plugin now.').then(function () {
+  saveDefaults(plugins.concat([{ slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true }]), plugin.name + ' is a default plugin now.').then(function () {
     // The Add that was pressed is gone; the search is where the next one starts.
     const search = CLP_ROOT.getElementById('wp-default-search');
     if (search && focusLost()) search.focus({ preventScroll: true });

@@ -10,7 +10,7 @@
 import { errorMessage } from "../../../lib/errors";
 import { readBoundedText } from "../../../lib/app-http";
 import { decodeEntities, type Fetch } from "../new-site-plugins";
-import { DIRECTORY_SLUG_RE, cleanLabel } from "../plugin-zip";
+import { DIRECTORY_SLUG_RE, cleanLabel, directoryIcon } from "../plugin-zip";
 
 const DIRECTORY_API = "https://api.wordpress.org/plugins/info/1.2/";
 const RESULTS = 12;
@@ -37,9 +37,8 @@ function text(value: unknown, max: number): string {
 
 function icon(slug: string, icons: unknown): string {
   if (!icons || typeof icons !== "object") return "";
-  const asset = new RegExp(`^https://ps\\.w\\.org/${slug}/assets/icon(?:-\\d{2,4}x\\d{2,4})?\\.(?:png|jpe?g|gif|svg)(?:\\?rev=\\d{1,12})?$`);
   const { "1x": small, svg, "2x": large } = icons as Record<string, unknown>;
-  return [small, svg, large].find((url): url is string => typeof url === "string" && asset.test(url)) ?? "";
+  return [small, svg, large].map((url) => directoryIcon(slug, url)).find(Boolean) ?? "";
 }
 
 export async function searchDirectory(term: string, fetchImpl: Fetch = fetch): Promise<DirectoryPlugin[]> {

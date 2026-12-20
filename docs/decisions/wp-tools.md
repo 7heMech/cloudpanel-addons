@@ -322,7 +322,9 @@ directly, with `no-referrer`: the WP Tools page's CSP adds `img-src
 https://ps.w.org` and nothing else, and CloudPanel's form page sets no CSP.
 The viewer's IP reaches WordPress.org's asset host. A manager-side proxy would
 avoid that but fails on IPv6-only servers, because `ps.w.org` has no AAAA
-record. A missing or failed icon shows a placeholder.
+record. A default plugin keeps the icon it was added with, checked the same
+way when saved and read; one saved without, and an uploaded zip, show a
+placeholder, as does an icon that fails to load.
 
 ### Uploads
 

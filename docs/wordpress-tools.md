@@ -20,9 +20,10 @@ helper, and the MainWP guard below, are one must-use plugin, **Hosting Tools**
 
 On CloudPanel's **New WordPress Site** form, the **Plugins** row chooses plugins
 to install on the site being created. Search WordPress.org and choose **Add** on
-a result, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Untick
-**Activate** to leave one installed but inactive. Then create the site as usual.
-Results show each plugin's icon, which your browser loads from WordPress.org.
+a result, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Turn off
+**Activate** to leave one installed but inactive, or remove it with **×**. Then
+create the site as usual. Plugins show their icon, which your browser loads from
+WordPress.org.
 
 The row is for administrators. To offer it to site managers too, turn on **Site
 managers choose plugins for new sites** under **CloudPanel's pages**. They get
@@ -30,13 +31,13 @@ WordPress.org plugins only, with no **Upload .zip**, and see only how their own
 choices went. Panel users never get it.
 
 The row starts with default plugins. Set the server's in **Default plugins** on
-the **New sites** tab of WordPress Tools: search WordPress.org to add one, untick
-**Activate** to install it inactive, or **Remove** it. To start your own forms
-differently, change the row and choose **Save as my default**; **Reset to
-server default** goes back to the server's. Defaults are WordPress.org plugins
-only, and each site can still add or remove plugins. While automation installs
-CLP Varnish Cache or MainWP Child, neither can be a default. A site created
-without the form, such as with `clpctl`, gets no default plugins.
+the **New sites** tab of WordPress Tools: search WordPress.org to add one, turn
+off **Activate** to install it inactive, or remove it with **×**. To start your
+own forms differently, change the row and choose **Save as my default**; **Reset
+to server default** goes back to the server's. Defaults are WordPress.org
+plugins only, and each site can still add or remove plugins. While automation
+installs CLP Varnish Cache or MainWP Child, neither can be a default. A site
+created without the form, such as with `clpctl`, gets no default plugins.
 
 WordPress.org plugins are installed first, then uploads, as the site's own user
 once CloudPanel has set up WordPress. The page the new site lands on says how

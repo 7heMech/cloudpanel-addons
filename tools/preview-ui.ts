@@ -1496,8 +1496,8 @@ function panelNewSiteStub(url: URL, dark: boolean): string {
   // would, in place of the defaults; ?q=woo searches as the page loads. A
   // screenshot wants WAIT=3000.
   const seed = url.searchParams.has("chosen") ? `<script>sessionStorage.setItem("clp-addons-new-site-plugins", ${JSON.stringify(JSON.stringify([
-    { source: "wordpress.org", slug: "woocommerce", name: "WooCommerce", activate: true },
-    { source: "wordpress.org", slug: "wordpress-seo", name: "Yoast SEO", activate: true },
+    { source: "wordpress.org", slug: "woocommerce", name: "WooCommerce", activate: true, icon: `${PS}/woocommerce/assets/icon.svg?rev=3640790` },
+    { source: "wordpress.org", slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
     { source: "upload", slug: "acme-payments", name: "Acme Payments 2.4.1", activate: false, id: "0123456789abcdef0123456789abcdef" },
   ]))});</script>` : "";
   const term = url.searchParams.get("q");
@@ -1894,9 +1894,10 @@ let wpNewSiteJobs: PreviewJob[] = [];
 /** WP Tools' new-site settings: site managers' Plugins row, two-factor sign-in and the password manager. */
 let wpNewSiteSettings: WpNewSiteAccess = { siteManagers: false, twoFactor: true, passwordManager: "bitwarden" };
 /** The server's default plugins, and the previewing account's own (null follows the server's). */
+const PS = "https://ps.w.org";
 let wpServerDefaults: DefaultPlugin[] = [
-  { slug: "wordpress-seo", name: "Yoast SEO", activate: true },
-  { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true },
+  { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
+  { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true, icon: `${PS}/wp-mail-smtp/assets/icon-128x128.png?rev=1755440` },
   { slug: "contact-form-7", name: "Contact Form 7", activate: false },
 ];
 let wpAccountDefault: DefaultPlugin[] | null = null;
@@ -1965,7 +1966,6 @@ function wpNewSiteSamples(): PreviewJob[] {
 }
 // Real WordPress.org icon URLs, so the search shows icons when the browser can
 // reach ps.w.org; Jeg Kit has none, for the placeholder.
-const PS = "https://ps.w.org";
 const PREVIEW_DIRECTORY = [
   { slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Everything you need to launch an online store in days and keep it growing for years.", icon: `${PS}/woocommerce/assets/icon.svg?rev=3640790` },
   { slug: "wordpress-seo", name: "Yoast SEO", version: "23.7", author: "Team Yoast", activeInstalls: 10000000, summary: "Improve your WordPress SEO: Write better content and have a fully optimized WordPress site using the Yoast SEO plugin.", icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },

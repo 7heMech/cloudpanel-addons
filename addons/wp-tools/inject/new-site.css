@@ -36,13 +36,18 @@
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M3.5 8.4l3 3 6-6.2'/%3E%3C/svg%3E") center / 14px no-repeat; }
 .clp-wp-plugin-status { padding: 14px; color: #9bacb6; font-size: 14px; }
 .clp-wp-plugin-status.is-error { color: #bc3636; overflow-wrap: anywhere; }
-.clp-wp-plugin-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 0; }
+/* A chosen plugin: its icon, name and source, then Activate and Remove, on one centred line. */
+.clp-wp-plugin-item { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 32px; align-items: center; gap: 14px; min-height: 54px; padding: 8px 0; }
 .clp-wp-plugin-item + .clp-wp-plugin-item { border-top: 1px solid #eaeaea; }
-.clp-wp-plugin-name { font-weight: 600; overflow-wrap: anywhere; }
-.clp-wp-plugin-activate { display: inline-flex; align-items: center; gap: 6px; min-height: 0; margin: 0 0 0 auto; padding: 0; font-size: 14px; }
+.clp-wp-plugin-item .clp-wp-plugin-icon { width: 32px; height: 32px; background-size: 18px; }
+.clp-wp-plugin-item-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.clp-wp-plugin-name { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.clp-wp-plugin-item-text .clp-wp-plugin-source { flex: none; }
+.clp-wp-plugin-activate { display: inline-flex; align-items: center; gap: 10px; min-height: 0; margin: 0; padding: 0; color: #9bacb6; font-size: 14px; cursor: pointer; }
 .clp-wp-plugin-activate .form-check-input { float: none; margin: 0; }
-.clp-wp-plugin-remove { flex: 0 0 auto; }
-.clp-wp-plugin-automatic { margin-left: auto; color: #9bacb6; font-size: 14px; }
+.clp-wp-plugin-remove { justify-self: center; width: 12px; height: 12px; padding: 10px; border-radius: 4px; background-size: 12px; }
+.clp-wp-plugin-remove:hover { background-color: rgba(0, 0, 0, .06); }
+.clp-wp-plugin-automatic { color: #9bacb6; font-size: 14px; }
 /* Where the list came from, and Save and Reset, on the heading's line. */
 .clp-wp-plugins-head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 18px; }
 .clp-wp-plugins-head > .col-form-label { margin-right: auto; }
@@ -66,7 +71,8 @@ html.dark .clp-wp-plugin-remove { filter: invert(1) grayscale(100%) brightness(2
   .clp-wp-plugins-bar { flex-wrap: wrap; }
   .clp-wp-plugins-upload { flex: 1 1 100%; justify-content: center; }
   .clp-wp-plugin-result { gap: 10px; padding-left: 12px; }
-  .clp-wp-plugin-source { flex: 1 1 auto; }
+  .clp-wp-plugin-item { gap: 10px; }
+  .clp-wp-plugin-item-text { display: grid; gap: 0; line-height: 1.35; }
 }
 /* The landing page's status, beside CloudPanel's own flash messages. */
 .clp-wp-plugins-outcome { margin: 8px 0 8px; padding-left: 20px; }

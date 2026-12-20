@@ -33,7 +33,7 @@
   var domainInput = form.querySelector('input[id$="_domainName"]');
   var adminInput = form.querySelector('input[id$="_adminUserName"]');
   var twoFactorBox = document.getElementById('clp-wp-two-factor');
-  // { source: 'wordpress.org' | 'upload', slug, name, activate, id?, pending? }
+  // { source: 'wordpress.org' | 'upload', slug, name, icon?, activate, id?, pending? }
   var chosen = [];
   var saved = false;
   var timer = null;
@@ -130,8 +130,12 @@
     chosen.forEach(function (item) {
       var auto = isAutomatic(item);
       var row = element('li', 'clp-wp-plugin-item');
-      row.appendChild(element('span', 'clp-wp-plugin-name', item.name));
-      row.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'upload' ? 'Uploaded zip' : 'WordPress.org'));
+      row.appendChild(icon(item.icon));
+      var text = element('span', 'clp-wp-plugin-item-text');
+      text.title = item.name;
+      text.appendChild(element('span', 'clp-wp-plugin-name', item.name));
+      text.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'upload' ? 'Uploaded zip' : 'WordPress.org'));
+      row.appendChild(text);
       if (!item.pending) {
         // Automation installs it on every new site, so the form leaves it out and has nothing to activate.
         if (auto) {
@@ -139,17 +143,19 @@
           automatic.title = AUTOMATIC_TITLE;
           row.appendChild(automatic);
         } else {
-          var label = element('label', 'form-check clp-wp-plugin-activate');
+          var label = element('label', 'form-switch clp-wp-plugin-activate', 'Activate');
           var check = element('input', 'form-check-input');
           check.type = 'checkbox';
+          check.setAttribute('role', 'switch');
+          check.setAttribute('aria-label', 'Activate ' + item.name);
           check.checked = item.activate;
           check.addEventListener('change', function () { touched(); item.activate = check.checked; paintDefaults(); });
           label.appendChild(check);
-          label.appendChild(element('span', 'form-check-label', 'Activate'));
           row.appendChild(label);
         }
         var remove = element('button', 'btn-close clp-wp-plugin-remove');
         remove.type = 'button';
+        remove.title = 'Remove';
         remove.setAttribute('aria-label', 'Remove ' + item.name);
         remove.addEventListener('click', function () { drop(item); });
         row.appendChild(remove);
@@ -184,7 +190,7 @@
   // The icon sits over a placeholder, which shows when a plugin has none or it fails to load.
   function icon(url) {
     var holder = element('span', 'clp-wp-plugin-icon');
-    if (url) {
+    if (typeof url === 'string' && url.indexOf('https://ps.w.org/') === 0) {
       var image = element('img');
       image.alt = '';
       image.loading = 'lazy';
@@ -218,7 +224,7 @@
           if (has(plugin.slug) || full()) return;
           showError('');
           touched();
-          chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: true });
+          chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true });
           paint();
           paintResults();
           // The Add that was pressed is gone; the search is where the next one starts.
@@ -315,7 +321,7 @@
   // --- defaults --------------------------------------------------------------
 
   function fromDefault(plugins) {
-    return plugins.map(function (plugin) { return { source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: plugin.activate }; });
+    return plugins.map(function (plugin) { return { source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate }; });
   }
 
   // The WordPress.org plugins on the form: what a default holds, since an uploaded zip is for one site.
@@ -326,7 +332,7 @@
   // What saving sends: automation installs the others, so a default cannot hold them.
   function savable() {
     return directory().filter(function (item) { return !isAutomatic(item); })
-      .map(function (item) { return { slug: item.slug, name: item.name, activate: item.activate }; });
+      .map(function (item) { return { slug: item.slug, name: item.name, icon: item.icon, activate: item.activate }; });
   }
 
   function same(plugins, other) {
