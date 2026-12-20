@@ -1534,7 +1534,9 @@ class Action {
    */
   private async verificationRun(domain: string, policy: Policy, delegated: boolean): Promise<{ run: DnsRun; plan: SitePlan | undefined }> {
     if (!policy.automatic) {
-      failAction("DNS is set to Ask first; ask an administrator to change DNS records");
+      failAction(delegated
+        ? "DNS is set to Ask first; ask an administrator to change DNS records"
+        : "DNS is set to Ask first; turn on Automatic to change TXT records here, or change them at your DNS provider");
     }
     const run = this.run(policy);
     await run.discover(false);

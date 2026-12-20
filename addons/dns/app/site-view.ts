@@ -198,7 +198,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       <button class="btn btn-primary" type="submit"${disabled}>Add TXT record</button>
     </form>`
     : canWrite
-      ? '<p class="hint">DNS is set to Ask first, so an administrator adds and removes TXT records for now.</p>'
+      ? '<p class="hint">DNS is set to Ask first, so TXT records cannot be changed here until an administrator turns on Automatic.</p>'
       : "";
 
   const txtCard = detail.zone

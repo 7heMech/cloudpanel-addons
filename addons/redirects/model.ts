@@ -52,7 +52,7 @@ export function emptyPolicy(): Policy {
 }
 
 /** A domain name ending in a letter label, an optional port, then a path, query or nothing: what may stand without https://. */
-const BARE_TARGET = /^(?:[\p{L}\p{N}-]+\.)+\p{L}[\p{L}\p{N}-]*(?::\d{1,5})?(?:[/?#]|$)/u;
+const BARE_TARGET = /^(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}[\p{L}\p{M}\p{N}-]*(?::\d{1,5})?(?:[/?#]|$)/u;
 
 /**
  * An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash.
@@ -62,9 +62,11 @@ function redirectTarget(value: unknown, keepPath: boolean): string {
   if (typeof value !== "string") failAction("The target must be a URL, such as https://example.com");
   const raw = value.trim();
   if (/[\u0000-\u001f\u007f\\\s]/.test(raw)) failAction("The target has characters a redirect cannot carry");
+  const explicit = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
+  if (!explicit && !BARE_TARGET.test(raw)) failAction("The target must be a domain or a URL, such as example.com or https://example.com/page");
   let url: URL;
   try {
-    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || !BARE_TARGET.test(raw) ? raw : `https://${raw}`);
+    url = new URL(explicit ? raw : `https://${raw}`);
   } catch {
     failAction("The target must be a URL, such as https://example.com");
   }
