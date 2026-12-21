@@ -339,11 +339,16 @@ function removeCertificate(paths: GatePaths): void {
   rmSync(certPath(paths), { force: true });
 }
 
+/** Whether the custom-domain vhost may still ask Cloudflare for the certificate, so neither copy of it can go. */
+function asksForCertificate(paths: GatePaths): boolean {
+  try {
+    return existsSync(paths.customDomainVhost) && trustedVhost(paths.customDomainVhost, paths.rootUid).content.includes(certPath(paths));
+  } catch { return true; }
+}
+
 /** The certificate removed once the custom-domain vhost no longer asks for it, as after a rollback that could not take Access's lines out. */
 function removeUnusedCertificate(paths: GatePaths): void {
-  if (!existsSync(certPath(paths))) return;
-  if (existsSync(paths.customDomainVhost) && trustedVhost(paths.customDomainVhost, paths.rootUid).content.includes(certPath(paths))) return;
-  removeCertificate(paths);
+  if (existsSync(certPath(paths)) && !asksForCertificate(paths)) removeCertificate(paths);
 }
 
 /** A new RSA key and self-signed client certificate, root-only. Cloudflare takes a leaf certificate, which Nginx then trusts as itself. */
@@ -825,7 +830,9 @@ async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: Ga
   }
   if (state.appId) await step("Access application", () => api.deleteAccessApp(state.accountId!, state.appId!), () => { delete state.appId; });
   if (state.policyId && !state.appId) await step("Access policy", () => api.deleteAccessPolicy(state.accountId!, state.policyId!), () => { delete state.policyId; });
-  if (state.certId && state.hostname) {
+  if (state.certId && state.hostname && asksForCertificate(paths)) {
+    failures.push("origin pulls: kept, as the custom domain's vhost still asks for the certificate");
+  } else if (state.certId && state.hostname) {
     await step("origin pulls", async () => {
       const auth = await api.hostnameAuth(state.zoneId!, state.hostname!);
       if (auth?.certId === state.certId) await api.setHostnameAuth(state.zoneId!, state.hostname!, state.certId!, null);
@@ -837,11 +844,34 @@ async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: Ga
   return failures;
 }
 
-/** Takes every Nginx part out, panel first, without asking Cloudflare anything; `mark` as for `applyCustomDomain`. */
-function nginxOff(paths: GatePaths, options: GateOptions, mark = true): void {
+/** Takes every Nginx part out, panel first, without asking Cloudflare anything. */
+function nginxOff(paths: GatePaths, options: GateOptions): void {
   applyPanelGate(false, null, options);
-  applyCustomDomain(null, options, mark);
+  applyCustomDomain(null, options);
   removeCertificate(paths);
+}
+
+const openState = (state: GateState): GateState =>
+  ({ ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined });
+
+/**
+ * The way back in: 8443 opened and the custom-domain vhost's lines taken out,
+ * each whatever the other does. Open is written once 8443 answers again; the
+ * certificate stays while the vhost may still ask for it. `mark` as for
+ * `applyCustomDomain`.
+ */
+function openLocally(paths: GatePaths, state: GateState, options: GateOptions, mark: boolean): { opened: boolean; changed: boolean; failures: string[] } {
+  const failures: string[] = [];
+  let opened = true;
+  let cleared = true;
+  let changed = false;
+  try { changed = applyPanelGate(false, null, options); }
+  catch (error) { opened = false; failures.push(`the panel's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
+  try { changed = applyCustomDomain(null, options, mark) || changed; }
+  catch (error) { cleared = false; failures.push(`the custom domain's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
+  if (opened && (state.on || leftIn(state))) writeGate(paths, openState(state));
+  if (cleared) removeCertificate(paths);
+  return { opened, changed, failures };
 }
 
 export type GateReply = { review: GateReview } | { notice: string };
@@ -1049,9 +1079,21 @@ async function switchOpen(paths: GatePaths, state: GateState, confirm: string | 
   refuseWithoutStepUp(options);
   const review = openReview(state, followers);
   if (confirm !== review.digest) return { review };
-  nginxOff(paths, options);
-  const next: GateState = { ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined };
+  applyPanelGate(false, null, options);
+  try {
+    applyCustomDomain(null, options);
+  } catch (error) {
+    const reason = errorMessage(error).replace(/\.$/, "");
+    try { applyPanelFor(state, options); } catch (undoError) {
+      // 8443 answers again, so Open is in force; the vhost keeps its lines, and they their certificate, until repair.
+      writeGate(paths, openState(state));
+      failAction(`Panel access is Open on this server, but the custom domain's vhost keeps its lines: ${reason}. Repair takes them out. Putting port 8443 back did not finish either: ${errorMessage(undoError)}`);
+    }
+    failAction(`Panel access could not be set to Open: ${reason}. Port 8443 is locked again.`);
+  }
+  const next = openState(state);
   writeGate(paths, next);
+  removeCertificate(paths);
   const failures = next.leftover ? await cleanUpCloudflare(paths, next, options) : [];
   return {
     notice: failures.length
@@ -1087,8 +1129,8 @@ async function switchDomain(
     try { applyPanelFor(state, options); } catch (undoError) { failures.push(`the panel's vhost: ${errorMessage(undoError)}`); }
     failAction(`Only through its domain could not be turned on: ${errorMessage(error).replace(/\.$/, "")}.${failures.length ? ` Putting port 8443 back did not finish: ${failures.join("; ")}. clp-addons firewall panel-gate off sets Panel access to Open.` : ""}`);
   }
-  if (current === "access") removeCertificate(paths);
   writeGate(paths, next);
+  if (current === "access") removeCertificate(paths);
   const failures = current === "access" && next.leftover ? await cleanUpCloudflare(paths, next, options) : [];
   return {
     notice: [
@@ -1105,17 +1147,15 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
   const paths = pathsOf(options);
   return withNginxLocks(paths, "firewall panel-gate off", async () => {
     const state = readGate(paths);
-    const panel = applyPanelGate(false, null, options);
-    const sites = applyCustomDomain(null, options);
-    removeCertificate(paths);
-    const left = leftIn(state);
-    if (state.on || left) writeGate(paths, { ...withoutDomain(state), on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
-    const cloudflare = left ? ` ${leftoverText(state)} ${LEFTOVER_BY_HAND(state.hostname)}` : "";
+    const { opened, changed, failures } = openLocally(paths, state, options, true);
+    if (!opened) failAction(`Port 8443 could not be opened, so Panel access is unchanged: ${failures.join("; ")}`);
+    const cloudflare = leftIn(state) ? ` ${leftoverText(state)} ${LEFTOVER_BY_HAND(state.hostname)}` : "";
+    const kept = failures.length ? ` Its lines could not be taken out of ${failures.join("; ")}; repair tries again.` : "";
     if (state.on) {
       const domain = state.level === "domain" ? state.domain : state.hostname;
-      return `Panel access is Open on this server: port 8443 answers any address again${domain ? `, and ${domain} admits anyone again` : ""}.${cloudflare}`;
+      return `Panel access is Open on this server: port 8443 answers any address again${domain && !failures.length ? `, and ${domain} admits anyone again` : ""}.${kept}${cloudflare}`;
     }
-    return `Panel access was already Open.${panel || sites ? " Nginx lines it had left were removed." : ""}${cloudflare}`;
+    return `Panel access was already Open.${changed ? " Nginx lines it had left were removed." : ""}${kept}${cloudflare}`;
   });
 }
 
@@ -1243,17 +1283,17 @@ export async function repairPanelGate(options: GateOptions = {}): Promise<string
 /**
  * Disabling Firewall sets Panel access to Open: the Nginx parts now, the
  * custom-domain vhost's mark included, and what Cloudflare has of Cloudflare
- * Access recorded for `cleanUpPanelGate`.
+ * Access recorded for `cleanUpPanelGate`: `left` when it has some. Throws
+ * when 8443 stays locked; `problem` names a vhost whose lines stay.
  * Enabling Firewall again leaves it Open until the operator chooses again.
  */
-export function withdrawPanelGate(options: GateOptions = {}): boolean {
+export function withdrawPanelGate(options: GateOptions = {}): { left: boolean; problem: string | null } {
   const paths = pathsOf(options);
   return withNginxLocksSync(paths, "disable firewall", () => {
     const state = readGate(paths);
-    nginxOff(paths, options, false);
-    const left = leftIn(state);
-    if (state.on || left) writeGate(paths, { ...withoutDomain(state), on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
-    return left;
+    const { opened, failures } = openLocally(paths, state, options, false);
+    if (!opened) throw new Error(failures.join("; "));
+    return { left: leftIn(state), problem: failures.length ? failures.join("; ") : null };
   });
 }
 

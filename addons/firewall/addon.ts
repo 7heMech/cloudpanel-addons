@@ -149,8 +149,11 @@ export const FIREWALL_ADDON = defineAddon({
     try { syncFirewall("withdraw"); }
     catch (error) { log.warn(`ufw still has UDP rules from Firewall: ${errorMessage(error)}`); }
     let leftover = false;
-    try { leftover = withdrawPanelGate(); }
-    catch (error) { log.warn(`Panel access's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+    try {
+      const withdrawn = withdrawPanelGate();
+      leftover = withdrawn.left;
+      if (withdrawn.problem) log.warn(`Panel access is Open, but its lines stay in ${withdrawn.problem}; run clp-addons firewall panel-gate off.`);
+    } catch (error) { log.warn(`Panel access's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
     // Even when the Nginx lines could not be taken off, Panel access already Open has 8443 at the provider opened again.
     try {
       if (leftover || (!panelGateOn() && gateClosedAtProvider())) cleanUpPanelGateNow();

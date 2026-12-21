@@ -682,7 +682,7 @@ describe("Only through its domain", () => {
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
     expect(existsSync(geoFile(b))).toBe(false);
     expect(readGateState(b.options)).toEqual({ on: false });
-    expect(withdrawPanelGate(b.options)).toBe(false);
+    expect(withdrawPanelGate(b.options)).toEqual({ left: false, problem: null });
   });
 
   test("a map clp-addons did not write is refused and never removed", async () => {
@@ -1007,7 +1007,7 @@ describe("keeping it and turning it off", () => {
   test("disabling Firewall turns the gate off; enabling leaves it off; the clean-up verb empties Cloudflare", async () => {
     const b = box();
     await turnOn(b);
-    expect(withdrawPanelGate(b.options)).toBe(true);
+    expect(withdrawPanelGate(b.options)).toEqual({ left: true, problem: null });
     // The mark goes with Firewall, and comes back with it; the level stays Open.
     expect(sitesVhost(b)).toBe(CLOUDPANEL_DOMAIN);
     expect(panelVhost(b)).toBe(PANEL);
@@ -1018,6 +1018,60 @@ describe("keeping it and turning it off", () => {
     expect(await cleanUpPanelGate(b.options)).toEqual({ notice: "Cloudflare Access left nothing in Cloudflare." });
     expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size + b.cf.originHosts.size).toBe(0);
     expect(readGateState(b.options).leftover).toBeUndefined();
+  });
+});
+
+describe("partial failures", () => {
+  test("Open that cannot change the custom domain's vhost locks port 8443 again, as the state still has it", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    b.failing.add("nginx -t");
+    const failed = (await refusal(choose(b, "open")))?.message;
+    expect(failed).toStartWith("Panel access could not be set to Open: Nginx validation failed");
+    expect(failed).toEndWith("Port 8443 is locked again.");
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied" });
+  });
+
+  test("disabling Firewall records Open once 8443 answers, keeps the certificate the vhost asks for, and keeps Cloudflare presenting it", async () => {
+    const b = box();
+    await turnOn(b);
+    b.failing.add("nginx -t");
+    const withdrawn = withdrawPanelGate(b.options);
+    expect(withdrawn.left).toBe(true);
+    expect(withdrawn.problem).toStartWith("the custom domain's vhost: Nginx validation failed");
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    expect(existsSync(certFile(b))).toBe(true);
+    // The clean-up disabling runs deletes Access, but not the certificate the vhost still asks Cloudflare for.
+    await expect(cleanUpPanelGate(b.options)).rejects.toThrow("origin pulls: kept, as the custom domain's vhost still asks for the certificate");
+    expect(b.cf.accessApps.size + b.cf.accessPolicies.size).toBe(0);
+    expect(b.cf.originCerts.size).toBe(1);
+    expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+  });
+
+  test("8443 that cannot be opened leaves the level as it is, for the way back in to say so", async () => {
+    const b = box();
+    await choose(b, "domain", TUNNEL);
+    b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
+    expect((await refusal(panelGateOffLocally(b.options)))?.message).toStartWith("Port 8443 could not be opened, so Panel access is unchanged: the panel's vhost: Nginx validation failed");
+    expect(() => withdrawPanelGate(b.options)).toThrow("the panel's vhost: Nginx validation failed");
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain" });
+  });
+
+  test("a state that cannot be written keeps the certificate, so the level still recorded can be put back", async () => {
+    const b = box();
+    await turnOn(b);
+    chmodSync(join(b.dir, "state"), 0o500);
+    try {
+      expect(await refusal(choose(b, "domain", TUNNEL))).not.toBeNull();
+      expect(existsSync(certFile(b))).toBe(true);
+      expect(await refusal(choose(b, "open"))).not.toBeNull();
+      expect(existsSync(certFile(b))).toBe(true);
+    } finally { chmodSync(join(b.dir, "state"), 0o700); }
+    expect(readGateState(b.options)).toMatchObject({ on: true });
+    expect(keepPanelGateNginx(b.options)).toContain(`${HOST} asks for Cloudflare's certificate`);
+    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
   });
 });
 
@@ -1370,7 +1424,7 @@ describe("Server access", () => {
     const access = accessOf(b, options);
     await confirmed(true, b, options);
     expect(gateClosedAtProvider(access)).toBe(true);
-    expect(withdrawPanelGate(b.options)).toBe(true);
+    expect(withdrawPanelGate(b.options)).toEqual({ left: true, problem: null });
     expect(await cleanUpServerAccess(access)).toEqual({
       notice: "Cloudflare Access left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.",
     });
@@ -1387,7 +1441,7 @@ describe("Server access", () => {
     const api = options.fetch;
     options.fetch = failing(fake);
     await confirmed(false, b, options);
-    expect(withdrawPanelGate(b.options)).toBe(false);
+    expect(withdrawPanelGate(b.options)).toEqual({ left: false, problem: null });
     expect(gateClosedAtProvider(access)).toBe(true);
     const failure = await cleanUpServerAccess(access).then(() => "", (error: Error) => error.message);
     expect(failure).toStartWith("Port 8443 at Hetzner may still be closed: Could not read this server's firewalls");
@@ -1445,6 +1499,28 @@ describe("Server access", () => {
     const failure = await cleanUpServerAccess(access).then(() => "", (error: Error) => error.message);
     expect(failure).toBe("Panel access is not Open; set it to Open first");
     expect(attached(fake)).toContain("clp-addons-open-panel");
+  });
+
+  test("the root command opens 8443 here and at Hetzner even when the custom domain's vhost cannot be changed, and keeps the certificate it asks for", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    await confirmed(true, b, options);
+    b.failing.add("nginx -t");
+    const said: string[] = [];
+    const plain = spyOn(log, "plain").mockImplementation((line = "") => { said.push(line); });
+    try { await runFirewallCommand(["panel-gate", "off"], accessOf(b, options)); } finally { plain.mockRestore(); }
+    expect(said[0]).toStartWith("Panel access is Open on this server: port 8443 answers any address again. Its lines could not be taken out of the custom domain's vhost: Nginx validation failed");
+    expect(said).toContain("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.");
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
+    expect(existsSync(certFile(b))).toBe(true);
+    expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    expect(attached(fake)).toContain("clp-addons-open-panel");
+    // Repair takes the lines out first, and only then the certificate and what Cloudflare has.
+    b.failing.clear();
+    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(existsSync(certFile(b))).toBe(false);
   });
 
   test("the root command takes the gate off and opens 8443 at Hetzner again", async () => {
