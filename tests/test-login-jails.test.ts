@@ -7,6 +7,7 @@ import {
   anySpelling, applyLoginJails, customDomainName, jailFiles, loginJailsStatus, missingPackages, parseBans, releaseLoginJails, sshLogin, unban,
   withDomainLog, withLoginLog, withoutDomainLog, withoutLoginLog, type LoginJailOptions,
 } from "../addons/system-tweaks/login-jails";
+import { withDomainLock, withSitesGate, withoutSitesGate } from "../addons/firewall/panel-gate-nginx";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -279,6 +280,23 @@ test("the custom domain's vhost logs failures from the sites' nginx, and comes b
   expect(withoutDomainLog(added)).toBe(DOMAIN_VHOST);
   expect(customDomainName(added)).toBe("cp.example.com");
   expect(withDomainLog(`${DOMAIN_VHOST}${DOMAIN_VHOST}`)).toBeNull();
+});
+
+test("the failed-login log goes after Firewall's Panel access lines, so neither addon moves the other's", () => {
+  const firewall = [
+    (content: string) => withDomainLock(content, "cp.example.com", "proxied"),
+    (content: string) => withDomainLock(content, "cp.example.com", "tunnel"),
+    (content: string) => withSitesGate(content, "cp.example.com", "/etc/clp-addons/panel-gate/origin-pull.crt"),
+  ];
+  for (const lock of firewall) {
+    const settled = withDomainLog(lock(DOMAIN_VHOST)!)!;
+    expect(settled.indexOf("# clp-addons:login-log\n")).toBeGreaterThan(settled.lastIndexOf("# clp-addons:panel-"));
+    expect(lock(withDomainLog(DOMAIN_VHOST)!)).toBe(settled);
+    expect(lock(settled)).toBe(settled);
+    expect(withDomainLog(settled)).toBe(settled);
+    expect(withoutDomainLog(settled)).toBe(lock(DOMAIN_VHOST)!);
+    expect(withoutSitesGate(settled)).toBe(withDomainLog(DOMAIN_VHOST)!);
+  }
 });
 
 test("the custom domain gets its own jail on 443, matched on the sites' nginx workers' uid", () => {

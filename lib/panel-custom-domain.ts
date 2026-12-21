@@ -31,6 +31,17 @@ export function panelCustomDomain(
   }
 }
 
+const PANEL_ACCESS_LINES_RE = /^(?:[^\n]*# clp-addons:panel-gate\n|[ \t]*# clp-addons:panel-access:start\n(?:.*\n)*?[ \t]*# clp-addons:panel-access:end\n)*/;
+
+/**
+ * Where Firewall's Panel access lines, which come first after the custom
+ * domain's `server_name`, end when they start at `at`; other addons' lines go
+ * there, so neither moves the other's.
+ */
+export function afterPanelAccessLines(content: string, at: number): number {
+  return at + PANEL_ACCESS_LINES_RE.exec(content.slice(at))![0].length;
+}
+
 export const PANEL_CUSTOM_DOMAIN_CERT = "/etc/nginx/ssl-certificates/custom-domain.crt";
 
 /**
