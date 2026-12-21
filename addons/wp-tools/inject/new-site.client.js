@@ -196,7 +196,7 @@
       image.loading = 'lazy';
       image.referrerPolicy = 'no-referrer';
       image.addEventListener('error', function () { holder.removeChild(image); });
-      image.src = url;
+      image.src = encodeURI(url);
       holder.appendChild(image);
     }
     return holder;
