@@ -225,6 +225,17 @@ test("the WordPress Tools page draws the server's default, escaped, with a plugi
   expect(broken).toMatch(/data-section-tab="new-sites"[^>]*>New sites<span class="section-dot tone-bad"/);
 });
 
+test("a finished new site's row is no row of the Sites table, whose search and phone cut hide every tr[data-domain]", () => {
+  const html = dashboardBody({
+    sites: [], varnish: { enabled: true, sites: {} }, varnishError: "", mainwp: emptyMainwpState() as never, mainwpError: "",
+    domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null }, pluginDefaults: { server: [], automatic: [] }, pluginDefaultsError: "",
+    newSites: [{ id: "20261028T141200Z-0a0b0c", state: "done", domains: ["shop.example.com"], plugins: [], chosenBy: "", error: "", finishedAt: "2026-10-28T14:12:00.000Z", result: null }],
+  } as unknown as WpDashboard);
+  const table = html.slice(html.indexOf("wp-new-site-table"));
+  expect(table).toContain("shop.example.com");
+  expect(table.slice(0, table.indexOf("</table>"))).not.toContain("data-domain");
+});
+
 // --- the manager's routes -------------------------------------------------
 
 const originals = { ...wpToolsService };

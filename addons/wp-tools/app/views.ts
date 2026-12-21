@@ -244,7 +244,7 @@ function newSiteRow(job: WpJobView): string {
     ? `<span class="badge state-failed">Failed</span><div class="wp-error">${esc(job.error)}</div>`
     : `<span class="hint">${when(job.finishedAt)}</span>`;
   return `
-              <tr data-domain="${esc(job.domains[0] ?? "")}">
+              <tr>
                 <td class="site-cell">${esc(job.domains[0] ?? "")}${job.chosenBy ? `<div class="hint">chosen by ${esc(job.chosenBy)}</div>` : ""}</td>
                 <td data-label="Plugins">${plugins}</td>
                 <td data-label="Finished">${state}</td>
