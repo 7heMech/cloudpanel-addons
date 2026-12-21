@@ -79,8 +79,8 @@ Administrators can delegate per-site access to five site addons (`dns`, `git`,
 `maintenance`, `instatic`, and `stager`) for CloudPanel Site Managers
 (`ROLE_SITE_MANAGER`) and Users (`ROLE_USER`), each set to `Off`, `Read`, or
 `Site Write`. Server-wide addons (System Tweaks, Firewall, Resource Limits,
-SMTP Relay, Terminal, Manager), Redirects, Panel Tweaks, Security Keys, WP
-Tools administration, shared DNS profiles, API credentials, whole-zone
+SMTP Relay, Terminal, Manager), Redirects, the administration of Panel Tweaks,
+Security Keys and WP Tools, shared DNS profiles, API credentials, whole-zone
 Cloudflare or WAF settings, DNS-only domains, and the panel hostname remain
 strictly administrator-only and cannot be stored in the delegated policy.
 Stager is restricted to Site Managers; CloudPanel Users cannot be granted

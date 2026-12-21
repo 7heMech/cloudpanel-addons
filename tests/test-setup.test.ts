@@ -28,7 +28,8 @@ import {
 } from "../manager/setup";
 import { SETUP_GUIDES } from "../manager/setup-guides";
 import { compactJson, INLINE_ACTIONS, setupPanelHtml, setupShows, setupSuggests } from "../manager/setup-view";
-import { setupErrorPage } from "../manager/views";
+import { setupErrorPage, setupPage } from "../manager/views";
+import type { SetupView } from "../manager/setup";
 
 const uid = process.getuid!();
 let dir: string;
@@ -288,7 +289,7 @@ describe("collecting the checklist", () => {
     tokenHolds = false;
     const fallen = await setupView("admin", file, source);
     expect(setupShows(fallen)).toBe(true);
-    expect(setupPanelHtml(fallen)).toContain('href="/dns-connection"');
+    expect(setupPanelHtml(fallen)).toContain('href="/dns-connection?clp-setup=dns-connection"');
     changeSetupPrefs("admin", { hidden: true }, file);
     expect(setupShows(await setupView("admin", file, source))).toBe(false);
     changeSetupPrefs("ops", { skip: "dns-connection" }, file);
@@ -402,7 +403,7 @@ describe("collecting the checklist", () => {
     const panelStart = guidedHtml.indexOf('data-setup-panel="panel-hostname"');
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
-    expect(panelCard).toContain('href="/admin/settings"');
+    expect(panelCard).toContain('href="/admin/settings?clp-setup=panel-hostname"');
     expect(panelCard).toContain('id="setup-panel-host-name" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");
@@ -672,6 +673,17 @@ describe("Setup client and route contracts", () => {
     const html = await res.text();
     expect(html).toContain("gateway offline");
     expect(html).not.toContain("No setup steps apply to this server");
+  });
+
+  test("the Setup page renders its header link as it stands, hidden included", async () => {
+    const base = { off: false, hidden: false, actions: [], steps: [], groups: [] } as unknown as SetupView;
+    const chip = async (view: SetupView) => /<a class="([^"]*)" id="clp-setup-chip"[^>]*?( hidden)?>/.exec(await setupPage(view).text());
+    const shown = await chip({ ...base, steps: [{ id: "a", level: "secure", title: "A", href: "/a", state: "todo", reason: "r" }] } as SetupView);
+    expect(shown?.[2]).toBeUndefined();
+    expect((await chip({ ...base, hidden: true }))?.[2]).toBe(" hidden");
+    const attention = await chip({ ...base, hidden: true, actions: [{ id: "x", title: "X", reason: "r", href: "/x" }] } as unknown as SetupView);
+    expect(attention?.[2]).toBeUndefined();
+    expect(attention?.[1]).toContain("clp-setup-attention");
   });
 
   test("every INLINE_ACTIONS endpoint matches a real addon route and payload contract", () => {
@@ -1017,10 +1029,10 @@ describe("Setup client and route contracts", () => {
     const parentNode = { querySelectorAll: () => answerButtons };
     answerButtons.push({ disabled: false, dataset: { setupShare: "on" } }, { disabled: false, dataset: { setupShare: "off" } });
     await client.setupAnswerUsageSharing({ dataset: answerButtons[0]!.dataset, parentNode });
-    expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true }, csrf: "tok" });
+    expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true, first: true }, csrf: "tok" });
     expect(notices[0]).toEqual({ msg: "The daily update check now shares addon usage.", kind: "ok" });
     await client.setupAnswerUsageSharing({ dataset: answerButtons[1]!.dataset, parentNode });
-    expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false });
+    expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false, first: true });
 
     shouldFail = true;
     const toggle = { checked: false, disabled: false };

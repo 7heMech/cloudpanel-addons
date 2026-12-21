@@ -26,7 +26,7 @@ const newSiteEvent = (event: WpNewSiteEvent) => async (options?: Record<string, 
 export const WP_TOOLS_ADDON = defineAddon({
   name: "wp-tools",
   title: "WordPress Tools",
-  description: "One-click WordPress sign-in, plugins chosen while creating a site, optional automatic installation of CLP Varnish Cache and MainWP Child on eligible sites, and WP-Cron run from the server.",
+  description: "One-click WordPress sign-in, plugins on new sites, automatic CLP Varnish Cache and MainWP Child installs, and WP-Cron run from the server.",
   docs: "docs/wordpress-tools.md",
   changed: [
     { in: "2.2.0", note: "The New WordPress Site form starts with default plugins: the server's, set on the New sites tab of WordPress Tools, or an account's own, saved from the form by an administrator or, while allowed, a site manager." },

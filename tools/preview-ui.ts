@@ -86,6 +86,9 @@ import type { InstanceView, InstaticJobView } from "../addons/instatic/app/servi
 import type { JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
 import { setupPanelHtml, setupShows } from "../manager/setup-view";
+import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
+import { SETUP_GUIDE } from "../lib/app-ui";
+import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { applyRequestOrigin, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
@@ -1195,7 +1198,7 @@ function systemTweaksPreviewState(url: URL): SystemTweaksState {
         { jail: "clp-addons-panel", ip: "203.0.113.45", until: "2026-10-24 07:41:09" },
         { jail: "clp-addons-domain", ip: "2001:db8:4::17", until: "2026-10-24 07:52:30" },
       ],
-      sshd: { password: true, rootLogin: "yes" },
+      sshd: { password: true, keyboard: false, rootLogin: "yes" },
     },
     backupCompression: {
       enabled: url.searchParams.get("compression") === "zstd", active: url.searchParams.get("compression") === "zstd",
@@ -1637,6 +1640,28 @@ function panelSecurityStub(dark: boolean): string {
     </div>
   </div>
 </div></div></main>`, dark);
+}
+
+/** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
+function withPanelGuide(html: string): string {
+  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
+}
+
+/** Admin → Settings, down to the Custom Domain card a Setup link points at. */
+function panelSettingsStub(dark: boolean): string {
+  return panelPageStub("Settings", "", [], `<main class="main-container"><div class="container-fluid container-limited-width">
+  <div class="page-header"><div class="page-title"><h1>Settings</h1></div></div>
+  <div class="page-content">
+    <div class="card card-table">
+      <div class="card-header d-flex justify-content-between">CloudPanel Custom Domain</div>
+      <div class="card-body card-body-no-padding"><div class="card-form"><div class="row"><div class="col-12">
+        <label class="col-form-label" for="custom_domain_domainName">Domain Name</label>
+        <div class="input-group"><input type="text" id="custom_domain_domainName" name="custom_domain[domainName]" class="form-control" placeholder="cloudpanel.domain.com"></div>
+      </div></div></div></div>
+      <div class="card-footer"><button type="submit" class="btn btn-blue">Save</button></div>
+    </div>
+  </div>
+</div></main>`, dark);
 }
 
 /**
@@ -2530,7 +2555,10 @@ const setupPreviewPrefs: {
   hidden: boolean | null;
   usageSharing: { answered: boolean; enabled: boolean } | null;
   usageSharingParam: string | null;
-} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null };
+  /** `?firstrun` shows the release's pop-up until it is answered. */
+  firstRunDone: boolean;
+  firstRunAgain: boolean;
+} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
@@ -2539,6 +2567,8 @@ const setupPreviewPrefs: {
  * switch off. ?action=mixed adds Action needed, ?action=only with every
  * suggestion done, ?action=hidden with Setup hidden. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
+ * ?firstrun opens the pop-up a release opens with on any page, and a link out of
+ * Setup, or ?clp-setup=<step> by hand, the bar back to it.
  */
 function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupView {
   const action = page.get("action");
@@ -2632,15 +2662,33 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
   return scenario === "tunnel" ? applyRequestOrigin(base, "clp-stg.example.dev") : base;
 }
 
+/**
+ * The switches of the page last opened. Addon pages send no Referer, so the
+ * Setup guide's requests from one read the page's switches from here.
+ */
+let lastPageParams: URLSearchParams | null = null;
+const guidePageParams = (req: Request): URLSearchParams => {
+  const ref = req.headers.get("referer");
+  return ref ? new URL(ref).searchParams : lastPageParams ?? new URLSearchParams();
+};
+
 async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/usage-sharing" && req.method === "POST") {
     const body = await req.json().catch(() => null) as Record<string, unknown> | null;
     if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
     const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
     setupPreviewPrefs.usageSharingParam = page.get("share");
-    setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
+    if (!(body.first === true && setupPreviewPrefs.usageSharing)) setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
     const view = setupPreviewView(page);
     return Response.json({ ok: true, data: view.usageSharing });
+  }
+  if (url.pathname === "/addons/api/setup/guide") {
+    const page = guidePageParams(req);
+    const view = setupPreviewView(page, false);
+    const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
+    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, "2.2.0") : "";
+    if (!popup && !bar) return Response.json({ ok: true });
+    return Response.json({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
   }
   if (url.pathname !== "/addons/api/setup") return null;
   if (req.method === "POST") {
@@ -2648,6 +2696,10 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
     if (typeof body.hidden === "boolean") setupPreviewPrefs.hidden = body.hidden;
+    if (typeof body.firstRun === "string") {
+      setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
+      setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
+    }
   }
   const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
   const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
@@ -2657,7 +2709,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     data: {
       show: setupShows(view),
       attention: view.actions.length > 0,
-      ...(headerOnly ? {} : { html: setupPanelHtml(view) }),
+      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view) }),
     },
   });
 }
@@ -2784,6 +2836,7 @@ const server = Bun.serve({
   async fetch(req, server) {
     const url = new URL(req.url);
     const path = url.pathname;
+    if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
     const terminalReply = terminalPreview(req, url);
     if (terminalReply) return terminalReply;
     // ?gate=pending draws the card first and then reads it here, as the real page does.
@@ -2844,7 +2897,8 @@ const server = Bun.serve({
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
       return terminalHandle(req, path.slice("/addons/terminal".length));
     }
-    if (path === "/sites") return htmlReply(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark")));
+    if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"))));
+    if (path === "/admin/settings") return htmlReply(withPanelGuide(panelSettingsStub(url.searchParams.has("dark"))));
     if (path === "/site/new/wordpress" || path === "/site/new/wordpress/installed") {
       const dark = url.searchParams.has("dark");
       const page = path.endsWith("/installed")
@@ -2854,7 +2908,7 @@ const server = Bun.serve({
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return htmlReply(path === "/login" ? panelLoginStub(dark) : panelSecurityStub(dark));
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelGuide(panelSecurityStub(dark)));
     }
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);

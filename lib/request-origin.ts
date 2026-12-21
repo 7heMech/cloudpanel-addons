@@ -1,6 +1,11 @@
 // What a request shows of how it reached the panel; read by Setup and Firewall's Panel access.
 const FQDN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
+/** A hostname `proxyHostFromRequest` could have returned, for the web server to hand root. */
+export function validProxyHost(host: string): boolean {
+  return FQDN_RE.test(host) && !/^\d+(?:\.\d+){3}$/.test(host) && host !== "localhost";
+}
+
 /**
  * Extracts a standard-port HTTPS hostname from a request arriving through an
  * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access

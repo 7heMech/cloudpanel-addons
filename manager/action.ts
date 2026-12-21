@@ -50,7 +50,7 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -97,6 +97,18 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
+}
+
+/** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
+async function setupAsSeen(user: string, proxyHost: string | undefined, setupFile?: string) {
+  const view = await setupView(user, setupFile);
+  return proxyHost && validProxyHost(proxyHost) ? applyRequestOrigin(view, proxyHost) : view;
+}
+
+/** The web server's close of a release with nothing due, checked again here so a reset made since it looked stays. */
+async function closingChange(user: string, proxyHost: string | undefined, release: string, setupFile?: string): Promise<SetupChange | false> {
+  const view = await setupAsSeen(user, proxyHost, setupFile);
+  return firstRunNeedsClosing(view, release) && { firstRun: "seen", ids: firstRunIds(view), release, ifUnchanged: view.firstRun ?? null };
 }
 
 /**
@@ -615,12 +627,19 @@ export async function runManagerAction(
         if (verb === "setup-pref") {
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
-          const change: SetupChange | null = flags.skip !== undefined ? { skip: flags.skip }
+          const firstRun = flags["first-run"];
+          // Off, Setup lists nothing, and "seen" would forget what it listed before.
+          if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
+          const change: SetupChange | false | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
+            : firstRun === "reset" ? { firstRun }
+            : firstRun === "seen" || firstRun === "later"
+              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options.setupFile)) : [], release: options.version ?? CLI_VERSION }
+            : firstRun === "close" ? await closingChange(user, flags["proxy-host"], options.version ?? CLI_VERSION, options.setupFile)
             : null;
-          if (!change) return failReply("'setup-pref' needs --skip, --unskip or --hidden=true|false", undefined, options.emitReply !== false);
-          changeSetupPrefs(user, change, options.setupFile);
+          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later|close|reset", undefined, options.emitReply !== false);
+          if (change) changeSetupPrefs(user, change, options.setupFile);
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);
       }
@@ -664,7 +683,7 @@ export async function runManagerAction(
       case "usage-sharing": {
         if (flags.enabled !== undefined) {
           if (flags.enabled !== "true" && flags.enabled !== "false") return failReply("'usage-sharing' takes --enabled=true|false", undefined, options.emitReply !== false);
-          saveUsageSharing(flags.enabled === "true");
+          saveUsageSharing(flags.enabled === "true", {}, flags.first === "true");
         }
         return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
       }

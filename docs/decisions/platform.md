@@ -461,19 +461,64 @@ standard-port HTTPS hostname, marks Panel hostname done for the session,
 unblocks Passkeys, and leaves Panel access Open with a reminder to protect direct
 port 8443. Refocusing the tab refreshes the checklist after a throttle.
 
-Root verbs `manager setup` and `setup-pref` back the page. Every addon page
-calls `/addons/api/setup?header=1` after paint and caches visibility in
-`sessionStorage` to prevent header jumps. Checks read local files, SQLite, and
+Root verbs `manager setup` and `setup-pref` back the page and the guide. Every addon page
+calls `/addons/api/setup?header=1` after paint and caches visibility, hidden
+included, in `sessionStorage` to prevent header jumps; what appears only after
+the answer fades in. `/addons/setup` renders the link's real state, and hiding
+it there takes effect at once. Checks read local files, SQLite, and
 local services only, never external networks or DNS, with a 10-second limit per
 check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. `clp-addons setup off` writes `/etc/clp-addons/setup-off` to disable
 checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
-never show Setup.
+show no Setup link, only the guide below.
+
+The Setup guide is a shadow root mounted on addon pages and, through the header
+snippets, on CloudPanel's own pages. Its loader, inline in both, asks
+`GET /addons/api/setup/guide` on each of CloudPanel's pages, and on an addon
+page only when the header check says the pop-up is due or a Setup link opened
+it. It mounts what comes back only when the reply carries the guide, so neither
+stylesheet reaches the other and normal loads carry only the loader. That reply
+sets the CSRF cookie, which an administrator who has opened only CloudPanel's
+pages lacks.
+
+- **After an install or update** it pops up once per administrator while usage
+  sharing is unanswered or Action needed or an open step is new since they last
+  dealt with it: consent first, then the open items, each opening Setup at it.
+  Its answers, consent included, name the release and administrator they were
+  shown for, and one from before an update or another account's sign-in is
+  refused with a reload hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
+  the pop-up would list something, clears the record and opens it on Setup.
+  There its links jump to the step instead of reloading, once the pop-up has
+  closed: the page first refreshes if usage sharing was answered in it, then
+  scrolls to the step and focuses it. Modified clicks open a new tab as usual.
+  Opening Setup with its suggestions showing, showing them there, a row or
+  "I'll check it out in Setup" closes the release; Ask me later, the close
+  button or Esc waits a day, and a second time waits for the next release,
+  which still lists what was snoozed. A release with nothing due is closed at
+  once, or when its first wait ends, so what turns up later in it waits; root
+  checks that again before keeping it, so a reset made meanwhile stays.
+  Never while Setup is hidden or off. The record is
+  `firstRun` in `setup.json`, updated under its lock so a second tab cannot
+  reopen or snooze it again, with Action needed ids kept as `action:<id>` since
+  some match a step's. Root records what was listed through the same tunnel or
+  proxy the request came through. The web server remembers for five minutes who
+  has nothing due, so CloudPanel's pages ask without running Setup's checks each
+  load.
+- **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
+  keeps the step in `sessionStorage` for that tab and path, so the bar back to
+  Setup survives CloudPanel's reload after a save and new tabs work too. On
+  arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
+  card holding the Custom Domain or Remote Backup field, or Account → Security's
+  card; a missing target leaves only the bar. Back to Setup or close clears it.
+  While Setup is off the guide shows no bar. The loader holds the bar's height
+  as page padding from the first paint and the bar fades in, so nothing jumps.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server
 behind a disclosure, and equal Share usage and Don't share buttons posting to
-`POST /addons/api/usage-sharing`. Once
+`POST /addons/api/usage-sharing` with `first: true`, which root saves only
+while still unanswered: a prompt another administrator already answered says
+so instead of reversing them. Once
 answered, it collapses to a footer switch with a payload disclosure; see
 [Opt-in addon usage sharing](releases.md#opt-in-addon-usage-sharing).
 

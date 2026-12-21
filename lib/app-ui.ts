@@ -210,6 +210,9 @@ export { JOB_PROGRESS_JS };
 
 import SETUP_STYLE from "./assets/setup.css" with { type: "text" };
 import SETUP_JS from "./assets/setup.client.js" with { type: "text" };
+import SETUP_GUIDE_LOADER from "./assets/setup-guide-loader.client.js" with { type: "text" };
+import SETUP_GUIDE_STYLE from "./assets/setup-guide.css" with { type: "text" };
+import SETUP_GUIDE_JS from "./assets/setup-guide.client.js" with { type: "text" };
 
 import SECOND_FACTOR_STYLE from "./assets/second-factor.css" with { type: "text" };
 import SECOND_FACTOR_SOURCE from "./assets/second-factor.client.js" with { type: "text" };
@@ -245,11 +248,13 @@ const STEP_UP_HTML = `<dialog class="factor-dialog" id="clp-step-up" aria-labell
 
 export const SETUP_PATH = "/addons/setup";
 
-function setupLinkHtml(kind: "chip" | "nav", active: boolean): string {
-  const attrs = active ? ' aria-current="page"' : " hidden";
-  const cls = kind === "chip"
-    ? `clp-addon-tool${active ? " is-active" : ""}`
-    : `clp-addon-primary-link clp-setup-nav${active ? " is-active" : ""}`;
+/** Whether the header shows the Setup link, and with Action needed; only the Setup page knows it before the page loads. */
+export interface SetupNavState { show: boolean; attention: boolean }
+
+function setupLinkHtml(kind: "chip" | "nav", active: boolean, state?: SetupNavState): string {
+  const attrs = `${active ? ' aria-current="page"' : ""}${(state ? state.show : active) ? "" : " hidden"}`;
+  const flags = `${active ? " is-active" : ""}${state?.attention ? " clp-setup-attention" : ""}`;
+  const cls = kind === "chip" ? `clp-addon-tool${flags}` : `clp-addon-primary-link clp-setup-nav${flags}`;
   const id = kind === "chip" ? "clp-setup-chip" : "clp-setup-nav";
   return `<a class="${cls}" id="${id}" href="${SETUP_PATH}"${attrs}>Setup<span class="clp-setup-dot" aria-hidden="true"></span><span class="clp-setup-badge" aria-hidden="true">!</span><span class="visually-hidden clp-setup-badge-text">: action needed</span></a>`;
 }
@@ -359,6 +364,7 @@ interface Chrome extends AddonChrome {
   admin?: boolean;
   /** Highlights the Setup header link instead of Addons on /addons/setup. */
   activeNav?: "addons" | "setup";
+  setupNav?: SetupNavState;
   site?: SiteContext & { activeSlug: string };
 }
 
@@ -390,18 +396,17 @@ const CONFIRM_HTML = `<dialog id="clp-confirm" aria-labelledby="clp-confirm-titl
 </dialog>`;
 
 const BASE_SHADOW_STYLE = shadowStyle(BASE_STYLE);
+/** The Setup guide's shadow root, fetched by its loader only when it has something to show. */
+export const SETUP_GUIDE = { css: `${BASE_SHADOW_STYLE}${shadowStyle(SETUP_GUIDE_STYLE)}`, script: SETUP_GUIDE_JS };
 const NON_ADMIN_LAYOUT_CSS = `${BASE_STYLE}${SITE_CONTEXT_STYLE}${UPDATE_STYLE}`;
 const ADMIN_LAYOUT_CSS = `${NON_ADMIN_LAYOUT_CSS}${SETUP_STYLE}${SECOND_FACTOR_STYLE}`;
 const TERMINAL_MOUNT = mountPath("terminal");
-const ADMIN_SETUP_NAV_ACTIVE = setupLinkHtml("nav", true) + rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', "Root");
-const ADMIN_SETUP_NAV_INACTIVE = setupLinkHtml("nav", false) + rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', "Root");
-const ADMIN_SETUP_CHIP_ACTIVE = setupLinkHtml("chip", true);
-const ADMIN_SETUP_CHIP_INACTIVE = setupLinkHtml("chip", false);
+const ADMIN_ROOT_SHELL_NAV = rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', "Root");
 const ADMIN_HEADER_EXTRA_TOOLS = `<a class="clp-addon-tool" id="clp-admin-area" href="${PANEL_ADMIN_URL}" title="Admin Area">
         <svg viewBox="0 0 640 512" aria-hidden="true"><path fill="currentColor" d="M315.3 255.5c6.8-19 16.4-36.5 28.4-52.2-7.4 3-15.4 4.7-23.8 4.7-35.3 0-64-28.7-64-64s28.7-64 64-64 64 28.7 64 64c0 8.4-1.7 16.4-4.7 23.8 15.7-12 33.2-21.7 52.2-28.4C429 79.7 380.3 32 320 32c-61.9 0-112 50.1-112 112 0 60.3 47.7 109 107.3 111.5zM96 224c44.2 0 80-35.8 80-80s-35.8-80-80-80-80 35.8-80 80 35.8 80 80 80zm0-112c17.6 0 32 14.4 32 32s-14.4 32-32 32-32-14.4-32-32 14.4-32 32-32zm244.3 320H176v-44.8c0-36.4 29.2-66.2 65.4-67.2 20.6 8.6 41.9 13.6 63.4 15.2-.7-9.3-2-24 2.3-48.6-16.8-1.5-33.1-4.9-48-11.2-5.1-2.1-10.4-3.4-15.9-3.4-63.6 0-115.2 51.6-115.2 115.2V432c0 26.5 21.5 48 48 48h214c-19.4-12.9-36.2-29.2-49.7-48zM154.8 270.3c-13.4-9-29.5-14.3-46.8-14.3H84c-46.3 0-84 37.7-84 84 0 13.2 10.8 24 24 24s24-10.8 24-24c0-19.8 16.2-36 36-36h24c4.4 0 8.5 1.1 12.3 2.5 9.3-14 21.1-26.1 34.5-36.2zm455.7 71c2.6-14.1 2.6-28.5 0-42.6l25.8-14.9c3-1.7 4.3-5.2 3.3-8.5-6.7-21.6-18.2-41.2-33.2-57.4-2.3-2.5-6-3.1-9-1.4l-25.8 14.9c-10.9-9.3-23.4-16.5-36.9-21.3v-29.8c0-3.4-2.4-6.4-5.7-7.1-22.3-5-45-4.8-66.2 0-3.3.7-5.7 3.7-5.7 7.1v29.8c-13.5 4.8-26 12-36.9 21.3l-25.8-14.9c-2.9-1.7-6.7-1.1-9 1.4-15 16.2-26.5 35.8-33.2 57.4-1 3.3.4 6.8 3.3 8.5l25.8 14.9c-2.6 14.1-2.6 28.5 0 42.6l-25.8 14.9c-3 1.7-4.3 5.2-3.3 8.5 6.7 21.6 18.2 41.1 33.2 57.4 2.3 2.5 6 3.1 9 1.4l25.8-14.9c10.9 9.3 23.4 16.5 36.9 21.3v29.8c0 3.4 2.4 6.4 5.7 7.1 22.3 5 45 4.8 66.2 0 3.3-.7 5.7-3.7 5.7-7.1v-29.8c13.5-4.8 26-12 36.9-21.3l25.8 14.9c2.9 1.7 6.7 1.1 9-1.4 15-16.2 26.5-35.8 33.2-57.4 1-3.3-.4-6.8-3.3-8.5l-25.8-14.9zM496 368.5c-26.8 0-48.5-21.8-48.5-48.5s21.8-48.5 48.5-48.5 48.5 21.8 48.5 48.5-21.7 48.5-48.5 48.5z"></path></svg><span class="clp-addon-tool-label"> Admin Area</span>
       </a>
       ${rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-tool" id="clp-root-shell" data-clp-root-shell hidden', '<span class="clp-addon-tool-label">Root terminal</span>')}`;
-const ADMIN_BASE_SCRIPT = `${BASE_CLIENT_JS}${rootShellScript(TERMINAL_MOUNT)}${SETUP_JS}${SECOND_FACTOR_JS}${STEP_UP_SOURCE}`;
+const ADMIN_BASE_SCRIPT = `${BASE_CLIENT_JS}${rootShellScript(TERMINAL_MOUNT)}${SETUP_GUIDE_LOADER}${SETUP_JS}${SECOND_FACTOR_JS}${STEP_UP_SOURCE}`;
 
 /**
  * For mounting into CloudPanel's own site page, which already draws the
@@ -508,11 +513,11 @@ ${logosHtml(logos)}
     </a>
     <nav class="clp-addon-primary-nav" aria-label="CloudPanel navigation">
 ${primaryNav}
-      ${isAdmin ? (isSetupRoute ? ADMIN_SETUP_NAV_ACTIVE : ADMIN_SETUP_NAV_INACTIVE) : ""}
+      ${isAdmin ? setupLinkHtml("nav", isSetupRoute, chrome.setupNav) + ADMIN_ROOT_SHELL_NAV : ""}
     </nav>
     ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest, undefined, chrome.updateNotice.urgent === true) : ""}
     <div class="clp-addon-header-tools">
-      ${isAdmin ? (isSetupRoute ? ADMIN_SETUP_CHIP_ACTIVE : ADMIN_SETUP_CHIP_INACTIVE) : ""}
+      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav) : ""}
       <button class="clp-addon-tool" id="theme-switch" type="button" onclick="toggleTheme()" aria-label="Switch to dark mode" aria-pressed="false">
         ${THEME_SWITCH_ICONS}
       </button>

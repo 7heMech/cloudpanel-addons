@@ -556,6 +556,21 @@ test("Don't send is the one discard choice: built in, and not a profile to edit"
   expect(html).not.toContain("Set up SMTP Relay");
 });
 
+test("with no sites and no default the page is the setup checklist alone, which still offers Discard for new sites", async () => {
+  const empty = dashboardContent(await act(box([]), "list") as SmtpState);
+  expect(empty).toContain("Set up SMTP Relay");
+  expect(empty).not.toContain("section-shell");
+  expect(empty).toContain('id="smtp-profile-dialog"');
+  expect(empty.match(/id="smtp-default"/g)).toHaveLength(1);
+  expect(empty).toContain('<option value="dont-send"');
+  // Sites can be discarded before any relay exists, so they bring the tabs.
+  const fresh = dashboardContent(await act(box(SITES), "list") as SmtpState);
+  expect(fresh).toContain("Set up SMTP Relay");
+  expect(fresh).toContain('data-section-tab="sites"');
+  expect(fresh).toContain('data-section-tab="profiles"');
+  expect(fresh.match(/id="smtp-default"/g)).toHaveLength(1);
+});
+
 test("1.5.x discard profiles fold into Don't send, and its sites keep being discarded", async () => {
   const b = box(SITES);
   // As 1.5.2 wrote it: the seeded Don't send, a discard profile of the operator's own, and a relay.

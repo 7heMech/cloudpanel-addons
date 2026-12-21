@@ -224,7 +224,7 @@ describe("the snippet injected into CloudPanel's header", () => {
     const end = snip.indexOf("{% endif %}");
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit"]) {
+    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit", "clpGuide.start(true)"]) {
       const at = snip.indexOf(needle);
       expect(at > start && at < end, needle).toBe(true);
     }

@@ -1,9 +1,9 @@
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, firstRunHasItems, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
 
-const MARK: Record<SetupItem["state"] | "here", string> = {
+export const MARK: Record<SetupItem["state"] | "here", string> = {
   done: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="var(--ok)"/><path d="M4.5 8.2l2.3 2.3 4.7-4.9" fill="none" stroke="var(--panel)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   todo: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>',
   here: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>',
@@ -12,7 +12,7 @@ const MARK: Record<SetupItem["state"] | "here", string> = {
   blocked: '<svg viewBox="0 0 18 18"><circle class="setup-lock-ring" cx="9" cy="9" r="8.5" pathLength="56"/><g class="setup-lock-glyph"><rect x="5.9" y="8.4" width="6.2" height="4.6" rx="1"/><path d="M7.1 8.4V7.1a1.9 1.9 0 0 1 3.8 0v1.3"/></g></svg>',
 };
 
-const WARN_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.5l7 12.5H1z" fill="var(--warn)"/><path d="M8 6v3.6" stroke="var(--panel)" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="var(--panel)"/></svg>';
+export const WARN_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.5l7 12.5H1z" fill="var(--warn)"/><path d="M8 6v3.6" stroke="var(--panel)" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="var(--panel)"/></svg>';
 const GO_UP = '<svg class="setup-go is-up" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10.5V1.8M2.6 5.2L6 1.8l3.4 3.4"/></svg>';
 const GO_OUT = '<svg class="setup-go is-out" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9l6-6M4.2 3H9v4.8"/></svg>';
 
@@ -254,7 +254,7 @@ function stepRowHtml(
           <p class="setup-body-note" data-setup-passkey-note></p>
           <div class="setup-controls">${step.addon && !step.addon.enabled
             ? `<button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>`
-            : `<a class="btn btn-primary" href="${esc(step.href)}">Add a security key</a>`}</div>
+            : `<a class="btn btn-primary" href="${esc(returnHref(step.href, step.id))}">Add a security key</a>`}</div>
         </div>`
       : "";
     return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="blocked"${branchParent ? ` data-setup-branch-of="${esc(branchParent)}"` : ""}>${arm}
@@ -290,9 +290,28 @@ function stepRowHtml(
     <div class="setup-step-body" id="setup-body-${esc(step.id)}"${isOpen ? "" : " hidden"}>
       ${step.why ? `<p class="setup-why">${esc(step.why)}</p>` : ""}
       ${showFinding ? `<p class="setup-finding-line">${esc(step.reason)}</p>` : ""}
-      ${stepControlsHtml(step, ctx, skipBtn, unlocksHint)}
+      ${returnLinks(stepControlsHtml(step, ctx, skipBtn, unlocksHint), step.id)}
     </div>
   </li>`;
+}
+
+/** Names the step on a link out of Setup, so the page it opens offers the way back to it. */
+export const SETUP_RETURN_PARAM = "clp-setup";
+
+export function returnHref(href: string, id: string): string {
+  if (!href.startsWith("/") || href.startsWith("//") || /^\/addons\/setup(?:[/?#]|$)/.test(href)) return href;
+  const at = href.indexOf("#");
+  const path = at === -1 ? href : href.slice(0, at);
+  const fragment = at === -1 ? "" : href.slice(at);
+  return `${path}${path.includes("?") ? "&" : "?"}${SETUP_RETURN_PARAM}=${encodeURIComponent(id)}${fragment}`;
+}
+
+function returnLinks(html: string, id: string): string {
+  return html.replace(/ (href|data-setup-open-url)="([^"]*)"/g, (link, name: string, href: string) => {
+    const raw = href.replaceAll("&amp;", "&");
+    const tagged = returnHref(raw, id);
+    return tagged === raw ? link : ` ${name}="${esc(tagged)}"`;
+  });
 }
 
 /** A reason with the root commands it names set as code. */
@@ -316,7 +335,7 @@ function actionBandHtml(actions: ActionItem[]): string {
         <p class="setup-action-reason">${reasonHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
-        <a class="btn btn-primary" href="${esc(item.href)}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
+        <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
       </div>` : ""}
     </li>`;
   }).join("");
@@ -377,7 +396,8 @@ function guidesHtml(view: SetupView, stepIds: Set<string>): string {
 
 type UsageSharing = NonNullable<SetupView["usageSharing"]>;
 
-const USAGE_PRIVACY = "No domains, site names, user names or addresses are in it, and it is never shared with third parties.";
+export const USAGE_ASK_HTML = "Once a day this server asks clp.7he.dev for updates. If you opt in, that check also carries <code>usage</code>: the CloudPanel version, the enabled addons and how many times they ran since the last check.";
+export const USAGE_PRIVACY = "No domains, site names, user names or addresses are in it, and it is never shared with third parties.";
 
 /** Indented JSON with lists of names and per-addon counts on one line each. */
 export function compactJson(value: unknown): string {
@@ -386,7 +406,7 @@ export function compactJson(value: unknown): string {
     .replace(/\{\s+((?:"[^"\n]+": \d+,\s+)*"[^"\n]+": \d+)\s+\}/g, (_all, items: string) => `{ ${items.replace(/,\s+/g, ", ")} }`);
 }
 
-function usagePayloadHtml(sharing: UsageSharing, withUsage = true): string {
+export function usagePayloadHtml(sharing: UsageSharing, withUsage = true): string {
   const { usage: _usage, ...required } = sharing.payload;
   return `<pre class="setup-share-payload">${esc(compactJson(withUsage ? sharing.payload : required))}</pre>`;
 }
@@ -397,7 +417,7 @@ function usageShareAskHtml(sharing: UsageSharing | undefined): string {
   return `<section class="card setup-share" aria-labelledby="setup-share-heading">
     <div class="setup-share-text">
       <h2 id="setup-share-heading">Help decide which addons get maintained</h2>
-      <p>Once a day this server asks clp.7he.dev for updates. If you opt in, that check also carries <code>usage</code>: the CloudPanel version, the enabled addons and how many times they ran since the last check.</p>
+      <p>${USAGE_ASK_HTML}</p>
       <p>${esc(USAGE_PRIVACY)} You can change your answer at the bottom of this page.</p>
       <details class="setup-share-details"><summary>Show exactly what is sent</summary>${usagePayloadHtml(sharing)}</details>
     </div>
@@ -549,5 +569,6 @@ ${usageShareAskHtml(view.usageSharing)}
 </section>
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${guidesHtml(view, stepIds)}
-${usageShareLineHtml(view.usageSharing)}`;
+${usageShareLineHtml(view.usageSharing)}
+${firstRunHasItems(view) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

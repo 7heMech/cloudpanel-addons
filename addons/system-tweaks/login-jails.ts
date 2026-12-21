@@ -77,6 +77,8 @@ export interface Ban {
 
 export interface SshLogin {
   password: boolean;
+  /** Keyboard-interactive through PAM, which asks for the password too. */
+  keyboard: boolean;
   /** sshd's PermitRootLogin. */
   rootLogin: string;
 }
@@ -513,8 +515,11 @@ export function parseBans(jail: string, text: string): Ban[] {
 
 export function sshLogin(config: Map<string, string>): SshLogin | null {
   if (!config.size) return null;
-  const pam = config.get("usepam") === "yes" && config.get("kbdinteractiveauthentication") === "yes";
-  return { password: config.get("passwordauthentication") === "yes" || pam, rootLogin: config.get("permitrootlogin") ?? "" };
+  return {
+    password: config.get("passwordauthentication") === "yes",
+    keyboard: config.get("usepam") === "yes" && config.get("kbdinteractiveauthentication") === "yes",
+    rootLogin: config.get("permitrootlogin") ?? "",
+  };
 }
 
 export function loginJailsStatus(options: LoginJailOptions = {}): LoginJailsStatus {

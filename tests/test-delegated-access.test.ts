@@ -453,6 +453,49 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
     expect(client).toMatch(/function openAccessPreview\(event\)[\s\S]*event\.preventDefault\(\)[\s\S]*window\.location\.assign\('\/addons\/access\/preview\?user='/);
   });
+
+  test("role defaults markup keeps every role control, action disclosure, and admin-only boundary", async () => {
+    const dir = tempDir("mgr-access-roles-view-");
+    const access = {
+      file: join(dir, "manager/access.json"),
+      lockFile: join(dir, "access.lock"),
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: makePanelDb(dir),
+      enabledAddons: ["dns", "git", "maintenance", "instatic"],
+    };
+    const got = await runManager(["access-get"], access);
+    expect(got.body.ok).toBe(true);
+    const html = accessContent(got.body.data as AccessAdminView);
+
+    for (const addon of ["dns", "git", "maintenance", "instatic", "stager"]) {
+      expect(html).toContain(`data-role-grant="ROLE_SITE_MANAGER" data-addon="${addon}"`);
+      expect(html).toContain(`id="access-actions-${addon}"`);
+    }
+    for (const addon of ["dns", "git", "maintenance", "instatic"]) {
+      expect(html).toContain(`data-role-grant="ROLE_USER" data-addon="${addon}"`);
+    }
+    expect(html).not.toContain('data-role-grant="ROLE_USER" data-addon="stager"');
+    expect(html).toContain('<span class="badge tone-ok">Enabled</span>');
+    expect(html).toContain('<span class="badge">Disabled</span>');
+    expect(html).toContain('onclick="toggleAllAccessDetails()"');
+    expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');
+    expect(html).toContain("Always administrator-only");
+    expect(html).toContain("Firewall (including per-site Cloudflare switches)");
+    for (const area of ["API credentials", "Shared DNS profiles", "Panel hostname", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
+      expect(html).toContain(`<li>${area}</li>`);
+    }
+    expect(html).toContain("/addons/instatic/");
+    expect(html).toContain('Read and Site Write actions<span class="visually-hidden"> for Git Deploy</span>');
+    expect(html).toContain("Set a post-deploy shell command, run as the site user");
+    expect(html).toContain("Instatic sites also need Instatic CMS Site Write");
+    expect(html).toContain("Site Manager only. Stager creates new CloudPanel sites");
+    expect(html).not.toMatch(/<div class="access-unavailable"[^>]*aria-label/);
+
+    const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
+    expect(client).toContain("function toggleAllAccessDetails()");
+    expect(client).toContain("function syncAccessDetailsToggle()");
+  });
 });
 
 describe("auth-action gateway delegated enforcement", () => {

@@ -78,7 +78,7 @@ function settingsCard(settings: Settings, users: UserKeysView[]): string {
       <div class="sk-setting">
         <div class="sk-switch-row">
           <h3>Accept synced passkeys</h3>
-          <p class="hint">Passkeys a password manager or your devices copy between them, such as Bitwarden, iCloud Keychain or Google Password Manager. Off, only hardware keys and passkeys that stay on one device are accepted.</p>
+          <p class="hint">Passkeys synced by Bitwarden, iCloud Keychain, Google Password Manager and the like. Off, only hardware keys and single-device passkeys work.</p>
           <label class="switch"><input id="synced-passkeys" type="checkbox" aria-label="Accept synced passkeys" ${settings.syncedPasskeys ? "checked" : ""} onchange="saveSettings(this)"><span></span></label>
         </div>${refused}
       </div>

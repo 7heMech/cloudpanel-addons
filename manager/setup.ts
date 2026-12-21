@@ -20,9 +20,9 @@ import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-access";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
-import { proxyHostFromRequest } from "../lib/request-origin";
+import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
-export { proxyHostFromRequest };
+export { proxyHostFromRequest, validProxyHost };
 
 const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
@@ -84,9 +84,26 @@ export interface SetupView {
   skippedIds?: string[];
   /** Root's usage-sharing answer and the daily check's body as this server would send it. */
   usageSharing?: { answered: boolean; enabled: boolean; lastSentAt: string | null; payload: CheckRequest };
+  /** Where this administrator left the pop-up a release opens with. */
+  firstRun?: FirstRunState;
 }
 
-interface UserPrefs { hidden?: true; skipped?: string[] }
+/** The pop-up after an install or update, per administrator. */
+export interface FirstRunState {
+  release: string;
+  /** What it listed when they last dealt with it, so a later release pops up only for something new. */
+  seen?: string[];
+  /** Dealt with for this release: they went to Setup, or there was nothing new. */
+  closed?: true;
+  /** Ask me later: not before this, and not again in this release after the second time. */
+  laterUntil?: number;
+  snoozes?: number;
+}
+
+export type FirstRunOutcome = "seen" | "later";
+export const FIRST_RUN_LATER_MS = 24 * 60 * 60 * 1000;
+
+interface UserPrefs { hidden?: true; skipped?: string[]; firstRun?: FirstRunState }
 type Prefs = Record<string, UserPrefs>;
 
 /** CloudPanel's own Remote Backups, which no addon sets up. */
@@ -400,7 +417,48 @@ export async function setupView(
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
+    ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
   };
+}
+
+/** An Action needed item's id where it sits beside step ids, which some share. */
+export const actionKey = (id: string): string => `action:${id}`;
+
+/** What the pop-up lists: Action needed, then the open steps. */
+export function firstRunIds(view: SetupView): string[] {
+  return [...view.actions.map((item) => actionKey(item.id)), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
+}
+
+/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask me later. */
+function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
+  return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
+}
+
+/** Whether a release's pop-up is due: unanswered usage sharing, or something open it has not listed before. */
+export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
+  if (view.off || view.hidden || firstRunSettled(view.firstRun, release, now)) return false;
+  if (view.usageSharing && !view.usageSharing.answered) return true;
+  const seen = new Set(view.firstRun?.seen ?? []);
+  return firstRunIds(view).some((id) => !seen.has(id));
+}
+
+/** Whether the pop-up would list anything if it opened now, whatever this administrator answered before. */
+export function firstRunHasItems(view: SetupView): boolean {
+  return !view.off && !view.hidden && (view.usageSharing?.answered === false || firstRunIds(view).length > 0);
+}
+
+/** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
+export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
+  return !view.off && !view.hidden && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
+}
+
+/** `ids`: what the pop-up lists now, kept as seen. */
+export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
+  if (outcome === "seen") return { release, seen: ids, closed: true };
+  const same = state?.release === release;
+  // Another tab's Ask me later, after this release was dealt with or while it waits, changes nothing.
+  if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
+  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
 }
 
 /** A notice about the viewer's own account in their words; anyone else's without them. */
@@ -471,15 +529,22 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
   return { ...view, steps, context };
 }
 
-export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean };
+export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
+  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number; ifUnchanged?: FirstRunState | null } | { firstRun: "reset" };
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
     const prefs = readSetupPrefs(file);
     const mine: UserPrefs = { ...prefs[user] };
+    // An automatic close read the record before taking the lock; a reset or answer since then wins.
+    if ("ifUnchanged" in change && JSON.stringify(mine.firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
     const skipped = new Set(mine.skipped ?? []);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
+    else if ("firstRun" in change) {
+      if (change.firstRun === "reset") delete mine.firstRun;
+      else mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
+    }
     else if (change.hidden) mine.hidden = true;
     else delete mine.hidden;
     if (skipped.size) mine.skipped = [...skipped].sort();

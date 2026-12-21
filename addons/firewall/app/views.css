@@ -101,8 +101,6 @@ p.nc-connect-status { margin: 16px 0 0; }
 @media (max-width: 940px) {
   .dns-access-cols:not(.dns-access-section) { display: none; }
 }
-.fw-edge-setup h2 { margin: 0 0 8px; }
-.fw-edge-setup .hint { margin: 0 0 16px; max-width: 68ch; }
 .fw-edge-banner { align-items: center; gap: 16px 24px; }
 .fw-edge-banner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 6px; }
 .fw-edge-banner-head h2 { margin: 0; }

@@ -132,10 +132,14 @@ function redirectsCard(state: RedirectsState, now: number): string {
 }
 
 function syncModeCard(state: RedirectsState): string {
-  return `<div class="card split-card" id="redir-mode"><div><h2>Automatic sync</h2>
-      <p class="hint">${state.automatic
-        ? "On. Redirects keeps Cloudflare Single Redirect rules and local stand-in sites in sync."
-        : "Ask first. Redirects previews changes without writing to Cloudflare or creating stand-in sites."}</p></div>
+  const cloudflare = state.connections.length > 0;
+  const text = state.automatic
+    ? cloudflare
+      ? "On. One way, from this page: each redirect becomes a Cloudflare redirect rule or a stand-in site here. Edits made in Cloudflare are put back."
+      : "On. One way, from this page: each redirect is served by a stand-in site on this server."
+    : `Ask first. New and changed redirects wait for this; deletions still apply after review.${cloudflare ? " Import Cloudflare's rules with Find redirects in Cloudflare." : ""}`;
+  return `<div class="card split-card" id="redir-mode"><div><h2>Sync redirects to ${cloudflare ? "Cloudflare" : "this server"}</h2>
+      <p class="hint">${text}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="redirSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
@@ -218,7 +222,7 @@ function dialogsHtml(state: RedirectsState): string {
     <div class="dialog-header"><h2 id="redir-edit-heading">Add redirect</h2></div>
     <div class="form-grid">
       ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
-      ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" type="url" required autocomplete="off" spellcheck="false" placeholder="https://example.com">')}
+      ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com">', "A domain or a full address. Without http:// or https://, https is used.")}
       ${field("redir-status", "Status", `<select id="redir-status" name="status">${Object.entries(REDIRECT_STATUS_LABELS).map(([code, label]) => `<option value="${code}">${label}</option>`).join("")}</select>`)}
       <div class="form-field" id="redir-mode-field"><label for="redir-mode-select">Serve through</label>
         <select id="redir-mode-select" name="mode" onchange="redirSyncWhere()">

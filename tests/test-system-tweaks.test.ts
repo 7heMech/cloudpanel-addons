@@ -2483,15 +2483,17 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
     panel: true, ssh: false, missing: [], service: "active" as const, running: ["clp-addons-panel", "clp-addons-domain"], panelLog: true, problem: "",
     customDomain: null as { name: string; logged: boolean; supported: boolean } | null,
     bans: [{ jail: "clp-addons-panel", ip: "203.0.113.7", until: "2026-11-04 12:18:24" }],
-    sshd: { password: true, rootLogin: "yes" },
+    sshd: { password: true, keyboard: false, rootLogin: "yes" },
   };
   const html = dashboardView({ ...base, loginJails: jails });
   expect(html).toContain(`data-jail="clp-addons-panel" data-ip="203.0.113.7" onclick="unban(this)">Unblock</button>`);
   expect(html).toContain("Panel, until 2026-11-04 12:18:24");
   expect(html).toContain(`<details class="st-fold" id="st-bans">`);
-  expect(html).toContain("SSH accepts passwords, and root can log in with a password.");
+  expect(html).toContain("SSH accepts passwords, root's too. Once your key logs in, put <code>PasswordAuthentication no</code> and <code>PermitRootLogin prohibit-password</code> in");
+  const keyboard = dashboardView({ ...base, loginJails: { ...jails, sshd: { password: false, keyboard: true, rootLogin: "prohibit-password" } } });
+  expect(keyboard).toContain("SSH accepts passwords. Once your key logs in, put <code>KbdInteractiveAuthentication no</code> in");
   expect(html).toContain("fail2ban is watching.");
-  const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, rootLogin: "prohibit-password" } } });
+  const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
   expect(quiet).toContain("Blocked addresses: none");
   expect(quiet).not.toContain("SSH accepts");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("no separate panel nginx");

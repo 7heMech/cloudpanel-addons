@@ -47,7 +47,7 @@ function protocolsCard(status: FirewallPageState["protocols"]): string {
   return `
     <div class="card split-card cf-policy">
       <div><h2>Protocols</h2>
-        <p class="hint">Lets rules on CloudPanel's ${link} page open UDP too: each rule there gets a Protocol of TCP, UDP or both. Off, every rule is TCP only again, and the choices are kept for next time.</p>${detail}</div>
+        <p class="hint">Adds a Protocol choice to each rule on CloudPanel's ${link} page: TCP, UDP or both.</p>${detail}</div>
       <label class="switch"><input id="protocols-switch" type="checkbox" aria-label="Protocols on CloudPanel's Firewall page" ${on ? "checked" : ""} ${"error" in status ? "disabled" : ""} onchange="setProtocols(this)"><span></span></label>
     </div>`;
 }
@@ -369,8 +369,8 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
   return `
     <div class="card split-card cf-policy" id="visitor-ip-card">
       <div><h2>Cloudflare visitor IPs</h2>
-        <p class="hint">Site access logs and PHP read the visitor's IP from Cloudflare when a request arrives through Cloudflare's proxy or a Cloudflare Tunnel on this server, and ignore untrusted headers from other clients.</p>
-        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules still see the connecting address. In a vhost's port 8080 server that is 127.0.0.1, so keep rules you add by IP in its first server.</p>
+        <p class="hint">Site access logs and PHP take the visitor's IP from Cloudflare's proxy or a Cloudflare Tunnel on this server, never from other remote clients.</p>
+        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules still see the connecting address, so put a vhost's IP rules in its first server, not port 8080.</p>
         <p class="fw-status">${line}</p>${lockHint}</div>
       <label class="switch"><input id="visitor-ip-switch" type="checkbox" aria-label="Cloudflare visitor IPs" ${state.enabled ? "checked" : ""} ${locked ? "disabled" : ""} onchange="setVisitorIp(this)"><span></span></label>
     </div>`;
@@ -470,10 +470,11 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   // Unconfigured state: focused first-run card without empty tables or forms.
   if (!edge.connected) {
     return `
-      <div class="card fw-edge-setup" id="fw-edge-card">
-        <h2>Cloudflare edge defaults</h2>
-        <p class="hint">Set your zone-wide Cloudflare defaults once: SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs. Once approved, new Cloudflare zones inherit them automatically while destructive changes and rule conflicts still ask first.</p>
-        <div class="actions"><button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button></div>
+      <div class="card split-card" id="fw-edge-card">
+        <div><h2>Cloudflare edge defaults</h2>
+          <p class="hint">Set SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs once for all your zones.</p>
+          <p class="hint">Once you approve them, new zones inherit them. Destructive changes and rule conflicts still ask first.</p></div>
+        <button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>
       </div>`;
   }
 
