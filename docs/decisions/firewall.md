@@ -562,8 +562,10 @@ counts only while an addon firewall or policy is attached, and is cleared once
 8443 has followed Panel access to Open, or once none of the addon's are
 attached; a held, failed, or inactive-firewall follow keeps it. A change the
 provider took without saying it was carried out records `pendingAt`, and for
-15 minutes after it, or until a change succeeds, a read that does not show it
-yet never clears `gateClosed`.
+15 minutes after it a read that does not show it yet never clears `gateClosed`.
+At Hetzner, whose changes land one firewall at a time, a later change that
+succeeds keeps both for that window; netcup's write sets the whole policy
+list, so a later success there clears them.
 Nothing is attached only to close 8443, and `serverRules` always cuts it from
 `clp-addons-rules-<id>`.
 
