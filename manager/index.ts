@@ -46,6 +46,13 @@ export function setupOpened(user: string, view: SetupView, req: Request): void {
   }
 }
 
+/** An answer from the pop-up names the release and administrator it was shown for; one from before an update or a sign-in as someone else is refused. */
+function staleGuide(body: Record<string, unknown>, user: string): Response | null {
+  if (body.release !== CLI_VERSION) return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
+  if (body.user !== user) return jsonResponse({ ok: false, error: "This page opened for another administrator. Reload it." }, 409);
+  return null;
+}
+
 const RETURN_ID_RE = /^[A-Za-z0-9:_-]{1,80}$/;
 
 /**
@@ -77,12 +84,8 @@ export async function handleManagerRoute(
         : body?.firstRun === "seen" || body?.firstRun === "later" || body?.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
         : [];
       if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
-      if (body?.firstRun && body.firstRun !== "reset" && body.release !== CLI_VERSION) {
-        return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
-      }
-      if (body?.firstRun && body.firstRun !== "reset" && body.user !== user) {
-        return jsonResponse({ ok: false, error: "This page opened for another administrator. Reload it." }, 409);
-      }
+      const stale = body?.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
+      if (stale) return stale;
     }
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
@@ -175,6 +178,8 @@ export async function handleManagerRoute(
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
     if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
+    const stale = "release" in body ? staleGuide(body, auth?.user ?? "") : null;
+    if (stale) return stale;
     const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
     return jsonResponse(result, result.ok ? 200 : 400);
   }

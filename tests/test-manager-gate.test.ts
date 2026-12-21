@@ -654,10 +654,15 @@ test("opening Setup closes the release's pop-up only while its suggestions show"
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const status = { ok: true, data: { answered: true, enabled: false } };
-  const [first, change] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+  const [first, change, guide, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true }) },
     { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true }) },
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true, release: CLI_VERSION, user: "ops" }) },
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true, release: CLI_VERSION, user: "previous" }) },
   ], false, { "manager:usage-sharing": status });
+  expect(guide!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
+  expect(switched!.status).toBe(409);
+  expect(switched!.reached).not.toContain("gateway");
   expect(first!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
   expect(change!.reached).toContain("gateway manager usage-sharing --enabled=true");
   expect(change!.reached).not.toContain("gateway manager usage-sharing --enabled=true --first=true");

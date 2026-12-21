@@ -484,9 +484,9 @@ pages lacks.
 - **After an install or update** it pops up once per administrator while usage
   sharing is unanswered or Action needed or an open step is new since they last
   dealt with it: consent first, then the open items, each opening Setup at it.
-  Its answers name the release and administrator they were shown for, and one
-  from before an update or another account's sign-in is refused with a reload
-  hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
+  Its answers, consent included, name the release and administrator they were
+  shown for, and one from before an update or another account's sign-in is
+  refused with a reload hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
   the pop-up would list something, clears the record and opens it on Setup.
   There its links jump to the step instead of reloading, once the pop-up has
   closed: the page first refreshes if usage sharing was answered in it, then
