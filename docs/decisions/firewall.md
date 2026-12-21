@@ -246,9 +246,12 @@ non-Cloudflare panel domain works too.
   `cli/inject.ts` sets `X-Clp-Addons-Peer` to `clp-nginx`'s
   `$realip_remote_addr`, the TCP peer of 8443. While Firewall is enabled, at
   every level, each `proxy_pass` location in CloudPanel's custom-domain vhost
-  sets `X-Clp-Addons-Hop` to its own `$realip_remote_addr`, tagged
-  `# clp-addons:panel-hop`; it sits in the location because a location's own
-  `proxy_set_header` lines replace the server's. `seenFromRequest` reads both,
+  sets `X-Clp-Addons-Hop` to a key and its own `$realip_remote_addr`, tagged
+  `# clp-addons:panel-hop`. The key is 32 random bytes made once in root-only
+  `panel-hop.json` beside `panel-gate.json`. The line sits in the location
+  because a location's own `proxy_set_header` lines replace the server's; a
+  location with none of its own refuses, as one line would drop the headers it
+  inherits. `seenFromRequest` reads both,
   the host from `proxyHostFromRequest` in `lib/request-origin.ts` (a
   standard-port HTTPS name, never an IP, `localhost` or 8443) and whether
   `CF-Ray` is present. The page posts them; root checks their shape with
@@ -256,10 +259,11 @@ non-Cloudflare panel domain works too.
   - no host refuses, as only a request through the domain shows it reaches
     this panel;
   - no peer refuses until repair has put the header in; a peer other than
-    `127.0.0.1` or `::1` came straight to 8443, which the lock closes, and
-    refuses;
-  - while the custom-domain vhost exists it must hold the hop lines, or it
-    refuses;
+    `127.0.0.1` or `::1`, an IPv4-mapped one read as IPv4, came straight to
+    8443, which the lock closes, and refuses;
+  - while the custom-domain vhost exists it must hold the hop lines with the
+    key, or it refuses; a hop without the key, compared in constant time,
+    counts as none;
   - at another name, a hop refuses, as the custom-domain vhost answered a name
     it does not serve; otherwise `CF-Ray` reads as a tunnel, none as direct;
   - at the custom domain, no hop or a loopback hop is a tunnel when `CF-Ray`
@@ -275,15 +279,13 @@ non-Cloudflare panel domain works too.
   `/etc/nginx`, 8443's peer is loopback exactly when a forwarder on this server
   made the connection.
 - **Proof.** The domain is the request's own host, which shows it reaches this
-  panel. No self-probe runs and no secret marks the hop: a probe still could
-  not tell a tunnel straight to 8443 from the custom-domain vhost without the
-  same mark, and would misread split DNS, `/etc/hosts`, or Cloudflare rules
-  that block it. `proxy_set_header` replaces what a client sends, so a forged
-  hop arrives only straight to 8443 from a forwarder on this server, and there
-  every forged reading gives the same lock or a looser one. The panel's vhost
-  and, when it changes, the custom-domain vhost and Cloudflare's list must fit
-  first, or it refuses with each reason. The review's digest covers the plan,
-  so a confirmation applies the way in that was reviewed.
+  panel. No self-probe runs, as it would misread split DNS, `/etc/hosts`, or
+  Cloudflare rules that block it. `proxy_set_header` replaces what a client
+  sends, and a hop from anything but the custom-domain vhost lacks the key, so
+  nothing sent through a tunnel straight to 8443 passes as that vhost. The
+  panel's vhost and, when it changes, the custom-domain vhost and Cloudflare's
+  list must fit first, or it refuses with each reason. The review's digest
+  covers the plan, so a confirmation applies the way in that was reviewed.
 - **Port 8443** locks to the domain as above. The domain is CloudPanel's custom
   domain or a name another tunnel or proxy on this server forwards.
 - **The custom-domain vhost** takes a rule only at the custom domain through
@@ -299,8 +301,9 @@ non-Cloudflare panel domain works too.
   and refuses the proxy. Directly, only the hop lines change. A name chosen
   while it was not the custom domain gets the tunnel rule once CloudPanel's
   custom domain becomes that name, since how visitors reach it there was never
-  read; the row offers to apply the way in it now reads. System Tweaks' login
-  log goes after these lines, so neither addon moves the other's.
+  read; the row offers to apply the way in it now reads, with step-up when that
+  is looser than the rule in force. System Tweaks' login log goes after these
+  lines, so neither addon moves the other's.
 - **Order.** 8443 locks first, so no other name gets in while the custom-domain
   vhost changes; if that fails, 8443 goes back as the previous level had it.
   From Cloudflare Access, the state is written, then the certificate goes, then
@@ -312,8 +315,9 @@ non-Cloudflare panel domain works too.
   `custom-domain.conf` itself as CloudPanel rewrites it in place, put back the
   stored level and way in, never a detected one. They regenerate the geo when
   CloudPanel rewrites its Cloudflare list, keep the geo they wrote while that
-  list cannot be used, and leave a custom-domain vhost alone once CloudPanel's
-  custom domain moved elsewhere.
+  list cannot be used, and take every line but the hop lines out of a
+  custom-domain vhost whose own `server_name` is another name, as 8443 refuses
+  it and nothing there may keep asking for the certificate.
 
 Limits:
 
@@ -328,6 +332,9 @@ Limits:
   can send; it only labels the row, as both lock the same way.
 - **Detection reads the admin's own way in.** Split DNS or `/etc/hosts` can
   make it differ from visitors'; the review names the way it read.
+- **The key is only as private as the custom-domain vhost**, which local
+  accounts can read, and the panel's PHP gets it as a request header. Both can
+  already reach 8443 on loopback.
 - **Right after CloudPanel rewrites the custom-domain vhost**, until the anchor
   watcher puts the hop lines back and reloads, a request that passed the
   unmarked vhost while the file already holds them reads as a tunnel. The
@@ -405,9 +412,9 @@ calling Cloudflare, leaving remote cleanup to repair. Choosing Open opens 8443
 first; if the custom-domain vhost then cannot change, 8443 locks again and the
 level stays, or, when it cannot lock again either, the state records Open with
 the vhost's lines left for repair. `panel-gate off` and disabling Firewall
-take out 8443's and the custom-domain vhost's lines each on its own, record
-Open once 8443 answers, and refuse only when it does not. Every way to Open
-writes the state before the certificate goes, and keeps the certificate and
+open 8443 first and refuse, changing nothing else, when it stays locked; then
+they take out the custom-domain vhost's lines and record Open. Every way to
+Open writes the state before the certificate goes, and keeps the certificate and
 its origin pulls while the custom-domain vhost still asks for it. Disabling
 Firewall also takes the hop lines out, then runs
 `action firewall panel-gate-cleanup` as a child while Cloudflare has objects

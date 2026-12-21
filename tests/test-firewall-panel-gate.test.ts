@@ -61,8 +61,10 @@ server {
  }
 }
 `;
+/** The per-install key this box's custom-domain vhost sends with its hop. */
+const KEY = "5f".repeat(32);
 /** As Firewall keeps it while enabled, telling the panel who connected to it. */
-const CUSTOM_DOMAIN = withHopMark(CLOUDPANEL_DOMAIN)!;
+const CUSTOM_DOMAIN = withHopMark(CLOUDPANEL_DOMAIN, KEY)!;
 
 // The panel's vhost on the staging box, shortened.
 const PANEL = `server {
@@ -124,6 +126,7 @@ function box(): Box {
   writeFileSync(join(dir, "panel", "cloudpanel.conf"), PANEL, { mode: 0o640 });
   writeFileSync(join(dir, "panel", "nginx.conf"), "", { mode: 0o640 });
   writeFileSync(join(dir, "cf-ips"), CF_IPS, { mode: 0o644 });
+  writeFileSync(join(dir, "state", "panel-hop.json"), JSON.stringify({ key: KEY }), { mode: 0o600 });
   const db = new Database(join(dir, "panel.db"));
   db.exec("CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, email TEXT, role TEXT, status INTEGER)");
   const users: [string, string, string, number][] = [
@@ -189,6 +192,14 @@ async function turnOn(b: Box) {
 }
 
 describe("Nginx edits", () => {
+  test("the hop line goes first in each location that passes requests on, with the key, and comes back out byte for byte", () => {
+    expect(CUSTOM_DOMAIN).toContain(`  location / {\n    proxy_set_header X-Clp-Addons-Hop "${KEY} $realip_remote_addr"; # clp-addons:panel-hop\n    proxy_set_header Host $http_host;\n`);
+    expect(withoutHopMark(CUSTOM_DOMAIN)).toBe(CLOUDPANEL_DOMAIN);
+    expect(withHopMark(CUSTOM_DOMAIN, KEY)).toBe(CUSTOM_DOMAIN);
+    expect(withHopMark(CLOUDPANEL_DOMAIN, "a; b")).toBeNull();
+    expect(withHopMark(CUSTOM_DOMAIN, "6a".repeat(32))).toBe(withHopMark(CLOUDPANEL_DOMAIN, "6a".repeat(32)));
+  });
+
   test("the custom domain asks for the client certificate after its server_name, and comes back byte for byte", () => {
     const gated = withSitesGate(CUSTOM_DOMAIN, HOST, "/etc/clp-addons/panel-gate/origin-pull.crt")!;
     expect(gated).toContain(`  server_name ${HOST};\n  ssl_client_certificate /etc/clp-addons/panel-gate/origin-pull.crt; # clp-addons:panel-gate\n  ssl_verify_client on; # clp-addons:panel-gate\n  access_log`);
@@ -244,7 +255,8 @@ describe("Nginx edits", () => {
 // --- Only through its domain ----------------------------------------------
 
 /** What the page's request carried: the address that reached 8443, the one that reached the custom-domain vhost, and CF-Ray. */
-const seenAt = (peer: string | null, hop: string | null, ray: boolean, host: string | null = HOST): PanelSeen => ({ host, peer, hop, ray });
+/** `hop` is the address the custom-domain vhost saw, sent with its key. */
+const seenAt = (peer: string | null, hop: string | null, ray: boolean, host: string | null = HOST): PanelSeen => ({ host, peer, hop: hop && `${KEY} ${hop}`, ray });
 /** Staging's Cloudflare Tunnel, pointed straight at 8443: cloudflared connects over IPv6 loopback, past the custom-domain vhost. */
 const TUNNEL = seenAt("::1", null, true);
 /** A Cloudflare Tunnel pointed at 443, through the custom-domain vhost. */
@@ -284,10 +296,15 @@ describe("how the page came in", () => {
 
   test("the page passes on only the addresses Nginx set and whether CF-Ray came; X-Real-IP and X-Forwarded-For count for nothing", () => {
     const seen = request({
-      ...at, "x-clp-addons-peer": "::1", "x-clp-addons-hop": "173.245.48.7", "cf-ray": "8f1e2d3c4b5a6978-FRA",
+      ...at, "x-clp-addons-peer": "::1", "x-clp-addons-hop": `${KEY} 173.245.48.7`, "cf-ray": "8f1e2d3c4b5a6978-FRA",
       "x-real-ip": "127.0.0.1", "x-forwarded-for": "127.0.0.1",
     });
-    expect(seen).toEqual({ host: HOST, peer: "::1", hop: "173.245.48.7", ray: true });
+    expect(seen).toEqual({ host: HOST, peer: "::1", hop: `${KEY} 173.245.48.7`, ray: true });
+    // An address alone, as an older vhost or a client sends it, is no hop.
+    expect(request({ ...at, "x-clp-addons-hop": "173.245.48.7" }).hop).toBeNull();
+    // IPv4-mapped addresses read as the IPv4 they are.
+    expect(request({ ...at, "x-clp-addons-peer": "::ffff:127.0.0.1", "x-clp-addons-hop": `${KEY} ::ffff:173.245.48.7` }))
+      .toEqual({ host: HOST, peer: "127.0.0.1", hop: `${KEY} 173.245.48.7`, ray: false });
     expect(request({ ...at, "x-real-ip": "127.0.0.1", "x-forwarded-for": "127.0.0.1", "x-clp-addons-peer": "127.0.0.1, 10.0.0.1" }))
       .toEqual({ host: HOST, peer: null, hop: null, ray: false });
   });
@@ -303,7 +320,8 @@ describe("how the page came in", () => {
     expect(readSeen(TUNNEL)).toEqual(TUNNEL);
     expect(readSeen(BY_IP)).toEqual(BY_IP);
     for (const bad of [null, "x", { ...TUNNEL, host: `${HOST}:443` }, { ...TUNNEL, host: "203.0.113.10" }, { ...TUNNEL, host: "a b.example.com" },
-      { ...TUNNEL, ray: "yes" }, { host: HOST }, { ...TUNNEL, host: `${"a".repeat(250)}.com` }, { ...TUNNEL, peer: "localhost" }, { ...TUNNEL, hop: 1 }]) {
+      { ...TUNNEL, ray: "yes" }, { host: HOST }, { ...TUNNEL, host: `${"a".repeat(250)}.com` }, { ...TUNNEL, peer: "localhost" }, { ...TUNNEL, hop: 1 },
+      { ...TUNNEL, hop: "173.245.48.7" }, { ...TUNNEL, hop: `${KEY} 173.245.48.7 x` }]) {
       expect(readSeen(bad)).toBeNull();
     }
   });
@@ -342,7 +360,7 @@ describe("how the page came in", () => {
   test("on the shared Nginx layout, Cloudflare's proxy reads as the proxy whatever X-Real-IP the panel's Nginx set", async () => {
     const b = box();
     const shared = { ...b.options, paths: { ...b.options.paths, panelConf: null } };
-    const seen = request({ ...at, "x-real-ip": "127.0.0.1", "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-clp-addons-peer": "127.0.0.1", "x-clp-addons-hop": "173.245.48.7" });
+    const seen = request({ ...at, "x-real-ip": "127.0.0.1", "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-clp-addons-peer": "127.0.0.1", "x-clp-addons-hop": `${KEY} 173.245.48.7` });
     expect((await panelGateView(shared, seen)).here).toEqual({ plan: { domain: HOST, route: "proxied", custom: true } });
     await choose({ ...b, options: shared }, "domain", seen);
     expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
@@ -369,6 +387,60 @@ describe("how the page came in", () => {
     expect(await read(b, seenAt("127.0.0.1", "127.0.0.1", false))).toEqual(other);
     // Another name forwarded straight to 8443 without CF-Ray locks as any other name does.
     expect(await read(b, seenAt("127.0.0.1", null, false, "panel.example.net"))).toEqual({ plan: { domain: "panel.example.net", route: "direct", custom: false } });
+  });
+
+  test("a hop forged through a tunnel straight to 8443 counts for nothing without the vhost's key, so it never loosens the lock", async () => {
+    const b = box();
+    const other = "0".repeat(64);
+    const forged = (hop: string, ray = true): PanelSeen => ({ host: HOST, peer: "::1", hop: `${other} ${hop}`, ray });
+    const tunnel = { plan: { domain: HOST, route: "tunnel" as const, custom: true } };
+    expect(await read(b, forged("198.51.100.4"))).toEqual(tunnel);
+    expect(await read(b, forged("173.245.48.7"))).toEqual(tunnel);
+    expect(await read(b, { ...forged("198.51.100.4"), host: "tunnel.example.net" })).toEqual({ plan: { domain: "tunnel.example.net", route: "tunnel", custom: false } });
+    // A forwarder on this server cannot pass as the custom domain's vhost either.
+    expect(await read(b, forged("198.51.100.4", false))).toEqual(refused("This page came through something on this server other than CloudPanel's custom domain or a Cloudflare Tunnel, which Only through its domain cannot tell apart."));
+    // A session without step-up raising from Open gets the tunnel's lock, never a vhost open to anyone.
+    await choose(b, "domain", forged("198.51.100.4"), HELD);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!);
+  });
+
+  test("the key is made once in root-only state, and a vhost marked with another key is read only once repair marks it again", async () => {
+    const b = box();
+    const file = join(b.dir, "state", "panel-hop.json");
+    rmSync(file);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CLOUDPANEL_DOMAIN);
+    expect(keepPanelGateNginx(b.options)).toBe("Panel access put back: the custom domain's vhost as Open has it");
+    const key = JSON.parse(readFileSync(file, "utf8")).key as string;
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(sitesVhost(b)).toBe(withHopMark(CLOUDPANEL_DOMAIN, key)!);
+    expect(keepPanelGateNginx(b.options)).toBeNull();
+    expect(JSON.parse(readFileSync(file, "utf8")).key).toBe(key);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN);
+    expect(await read(b, PROXIED)).toEqual(refused(UNMARKED));
+    keepPanelGateNginx(b.options);
+    expect(await read(b, { ...PROXIED, hop: `${key} 173.245.48.7` })).toEqual({ plan: { domain: HOST, route: "proxied", custom: true } });
+  });
+
+  test("an IPv4-mapped hop reads as its IPv4 address, and one no range can hold is refused rather than thrown", async () => {
+    const b = box();
+    expect(await read(b, seenAt("127.0.0.1", "::ffff:173.245.48.7", true))).toEqual({ plan: { domain: HOST, route: "proxied", custom: true } });
+    expect(await read(b, seenAt("::ffff:127.0.0.1", null, true))).toEqual({ plan: { domain: HOST, route: "tunnel", custom: true } });
+    expect(await read(b, seenAt("127.0.0.1", "::173.245.48.7", true))).toEqual(refused("This page came through ::173.245.48.7, an address Only through its domain cannot read."));
+  });
+
+  test("a location that inherits its headers is left unmarked, since a line of its own would take them away", async () => {
+    const b = box();
+    const inherited = CLOUDPANEL_DOMAIN.replace("  location / {\n    proxy_set_header Host $http_host;\n    proxy_set_header X-Forwarded-For $remote_addr;\n",
+      "  proxy_set_header Host $http_host;\n  proxy_set_header X-Forwarded-For $remote_addr;\n  location / {\n");
+    expect(inherited).not.toBe(CLOUDPANEL_DOMAIN);
+    const why = "CloudPanel's custom-domain vhost has a location that passes requests on without proxy_set_header lines of its own";
+    expect(hopMarkMisfit(inherited)).toBe(why);
+    expect(withHopMark(inherited, KEY)).toBeNull();
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), inherited);
+    keepPanelGateNginx(b.options);
+    expect(sitesVhost(b)).toBe(inherited);
+    expect(await read(b, PROXIED)).toEqual(refused(`${why}, so Only through its domain cannot tell how this page came in.`));
   });
 
   test("Cloudflare's ranges are read as strictly as the provider firewalls read them", async () => {
@@ -1061,6 +1133,79 @@ describe("keeping it and turning it off", () => {
   });
 });
 
+describe("a custom domain that moved or came later", () => {
+  const NEW = "new.example.com";
+  /** CloudPanel's custom domain, moved to `name`, as CloudPanel writes its vhost. */
+  const moveTo = (b: Box, name: string, vhost = CLOUDPANEL_DOMAIN.replace(`server_name ${HOST};`, `server_name ${name};`)) => {
+    writeFileSync(join(b.dir, "custom-domain"), `${name}\n`);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), vhost);
+    return vhost;
+  };
+
+  test("a name CloudPanel came to serve after it was chosen keeps its tunnel lock until step-up lowers it", async () => {
+    const b = box();
+    moveTo(b, "other.example.com");
+    keepPanelGateNginx(b.options);
+    await choose(b, "domain", TUNNEL);
+    expect(readGateState(b.options)).toMatchObject({ domain: HOST, route: "tunnel", custom: false });
+    moveTo(b, HOST, CLOUDPANEL_DOMAIN);
+    keepPanelGateNginx(b.options);
+    const locked = sitesVhost(b);
+    expect(locked).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!);
+    for (const seen of [PROXIED, DIRECT]) {
+      expect((await refusal(setPanelGate("domain", undefined, { ...b.options, env: HELD }, seen)))?.data).toEqual({ stepUp: true });
+    }
+    expect(sitesVhost(b)).toBe(locked);
+    await choose(b, "domain", PROXIED);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+  });
+
+  test("a failed Cloudflare Access on a moved custom domain takes its lines back out of that vhost, so nothing stays asking for the certificate", async () => {
+    const b = box();
+    await choose(b, "domain", TUNNEL);
+    b.cf.record("example.com", { type: "A", name: NEW, content: "203.0.113.10", proxied: true });
+    const moved = moveTo(b, NEW);
+    keepPanelGateNginx(b.options);
+    const marked = sitesVhost(b);
+    expect(marked).toBe(withHopMark(moved, KEY)!);
+    b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
+    expect((await refusal(choose(b, "access")))?.message).toEndWith("Everything it had done is undone.");
+    expect(sitesVhost(b)).toBe(marked);
+    expect(existsSync(certFile(b))).toBe(false);
+    expect(b.cf.originCerts.size + b.cf.accessApps.size + b.cf.accessPolicies.size).toBe(0);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", domain: HOST });
+    expect(readGateState(b.options).leftover).toBeUndefined();
+  });
+
+  test("repair takes an earlier run's certificate check out of a vhost CloudPanel moved, then the certificate goes", async () => {
+    const b = box();
+    await choose(b, "domain", TUNNEL);
+    const moved = moveTo(b, NEW);
+    keepPanelGateNginx(b.options);
+    mkdirSync(join(b.dir, "certs"), { recursive: true });
+    writeFileSync(certFile(b), "certificate", { mode: 0o600 });
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), withSitesGate(withHopMark(moved, KEY)!, NEW, certFile(b))!);
+    expect(await repairPanelGate(b.options)).toBe(`Panel access put back: ${NEW}'s vhost has none of Panel access's lines`);
+    expect(sitesVhost(b)).toBe(withHopMark(moved, KEY)!);
+    expect(existsSync(certFile(b))).toBe(false);
+  });
+
+  test("Cloudflare Access again after the custom domain moved clears what level 2 left from the new vhost, not the old name's rule", async () => {
+    const b = box();
+    await turnOn(b);
+    b.cf.failOn = (method, path) => method === "DELETE" && path.includes("/access/apps/");
+    await choose(b, "domain", TUNNEL);
+    b.cf.failOn = null;
+    expect(readGateState(b.options).leftover).toBe(true);
+    b.cf.record("example.com", { type: "A", name: NEW, content: "203.0.113.10", proxied: true });
+    const moved = moveTo(b, NEW);
+    keepPanelGateNginx(b.options);
+    const { reply } = await choose(b, "access");
+    expect(reply).toMatchObject({ notice: `Cloudflare Access is on. CloudPanel answers only at https://${NEW}, after a Cloudflare Access sign-in.` });
+    expect(sitesVhost(b)).toBe(withSitesGate(withHopMark(moved, KEY)!, NEW, certFile(b))!);
+  });
+});
+
 describe("partial failures", () => {
   test("Open that cannot change the custom domain's vhost locks port 8443 again, as the state still has it", async () => {
     const b = box();
@@ -1090,17 +1235,19 @@ describe("partial failures", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
   });
 
-  test("8443 that cannot be opened leaves the level as it is, with the certificate repair needs to put it back", async () => {
+  test("8443 that cannot be opened leaves the level as it is, the custom domain's vhost and its certificate included", async () => {
     const b = box();
     await turnOn(b);
+    const gated = withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!;
     b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
-    expect((await refusal(panelGateOffLocally(b.options)))?.message).toStartWith("Port 8443 could not be opened, so Panel access stays as it was, and repair puts back any of its lines taken out: the panel's vhost: Nginx validation failed");
+    expect((await refusal(panelGateOffLocally(b.options)))?.message).toStartWith("Port 8443 could not be opened, so Panel access stays as it was: the panel's vhost: Nginx validation failed");
+    expect(sitesVhost(b)).toBe(gated);
     expect(() => withdrawPanelGate(b.options)).toThrow("the panel's vhost: Nginx validation failed");
+    // Disabling Firewall leaves no repair behind, so what guards 443 must stay.
+    expect(sitesVhost(b)).toBe(gated);
     expect(readGateState(b.options)).toMatchObject({ on: true, hostname: HOST });
     expect(existsSync(certFile(b))).toBe(true);
     b.failing.clear();
-    keepPanelGateNginx(b.options);
-    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
     expect(panelGateActionNeeded(b.options)).toEqual([]);
   });
 

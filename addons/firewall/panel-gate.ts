@@ -7,9 +7,11 @@
  * custom domain alone (per-hostname origin pulls), after an Access sign-in.
  * See "Panel access" in docs/decisions/firewall.md.
  */
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { failAction } from "../../lib/action";
+import { normalizeMappedIpv4 } from "../../lib/ip-address";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
@@ -29,10 +31,10 @@ import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { contains, parseCidr, readCloudflareRangesFrom } from "./cloud-firewall";
 import {
-  domainLockMisfit, hasDomainLock, hasHopMark, hasPanelGate, hasSitesGate, hopMarkMisfit, panelGateMisfit, peerGeo, PEER_GEO_MARKER,
-  sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
+  domainLockMisfit, hasDomainLock, hasHopMark, hasPanelGate, hasSitesGate, HOP_KEY_RE, hopMarkMisfit, panelGateMisfit, peerGeo, PEER_GEO_MARKER,
+  servedName, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
-import { isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
+import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
 const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "accessIdentity"];
@@ -190,18 +192,54 @@ function cloudflareList(paths: GatePaths): string[] {
   return readCloudflareRangesFrom({ ranges: paths.cloudflareIps, rootUid: paths.rootUid, panelUid: paths.panelUid }, "Panel access's Nginx rules").ranges;
 }
 
+/** The name CloudPanel's custom-domain vhost serves, from the vhost itself; undefined when it is missing or names no single one. */
+function servedBy(paths: GatePaths): string | undefined {
+  try { return existsSync(paths.customDomainVhost) ? servedName(trustedVhost(paths.customDomainVhost, paths.rootUid).content) : undefined; }
+  catch { return undefined; }
+}
+
 /**
  * What the level in force puts in the custom-domain vhost while it serves
- * `current`. A domain chosen while CloudPanel served another name came
- * straight to 8443 from this server, so once CloudPanel serves it too, its
- * vhost admits only this server.
+ * `served`: nothing once CloudPanel moved it to another name. A domain chosen
+ * while CloudPanel served another name came straight to 8443 from this
+ * server, so once CloudPanel serves it too, its vhost admits only this server.
  */
-function customDomainEdit(state: GateState, current: string | undefined): CustomDomainEdit {
+function customDomainEdit(state: GateState, served: string | undefined): CustomDomainEdit {
   if (!state.on) return null;
-  if (state.level !== "domain") return { kind: "access", hostname: state.hostname ?? "" };
-  const hostname = state.domain ?? "";
+  const hostname = lockedHost(state);
+  if (served !== undefined && served !== hostname) return null;
+  if (state.level !== "domain") return { kind: "access", hostname };
   if (state.custom) return state.route && state.route !== "direct" ? { kind: "domain", hostname, route: state.route } : null;
-  return current === hostname ? { kind: "domain", hostname, route: "tunnel" } : null;
+  return served === hostname ? { kind: "domain", hostname, route: "tunnel" } : null;
+}
+
+const hopKeyPath = (paths: GatePaths) => join(dirname(paths.stateFile), "panel-hop.json");
+
+/** The key the custom-domain vhost sends with who connected to it, or null before one was made. */
+function readHopKey(paths: GatePaths): string | null {
+  try {
+    const stored = readState<{ key?: unknown } | null>(hopKeyPath(paths), paths.rootUid, () => null);
+    return typeof stored?.key === "string" && HOP_KEY_RE.test(stored.key) ? stored.key : null;
+  } catch { return null; }
+}
+
+/** The key, made once in root-only state; a client cannot read the vhost that sends it, so cannot send it. */
+function hopKey(paths: GatePaths): string {
+  const existing = readHopKey(paths);
+  if (existing) return existing;
+  rmSync(hopKeyPath(paths), { force: true });
+  const key = randomBytes(32).toString("hex");
+  writeState(hopKeyPath(paths), { key }, paths.rootUid);
+  return key;
+}
+
+/** The address a hop names when it carries the key; any other hop counts as none. */
+function trustedHop(hop: string | null, key: string | null): string | null {
+  const parts = hopParts(hop);
+  if (!parts || !key) return null;
+  const sent = Buffer.from(parts.key);
+  const ours = Buffer.from(key);
+  return sent.length === ours.length && timingSafeEqual(sent, ours) ? parts.address : null;
 }
 
 /**
@@ -241,7 +279,7 @@ export function applyCustomDomain(edit: CustomDomainEdit, options: GateOptions =
       next = withDomainLock(content, edit.hostname, edit.route)
         ?? failAction(domainLockMisfit(content, edit.hostname) ?? "CloudPanel's custom-domain vhost cannot take Only through its domain");
     }
-    change.content = mark ? withHopMark(next) ?? next : withoutHopMark(next);
+    change.content = mark ? withHopMark(next, hopKey(paths)) ?? next : withoutHopMark(next);
     changes.push(change);
   }).changed;
 }
@@ -305,7 +343,7 @@ function nginxDrift(paths: GatePaths, state: GateState, domain: string | undefin
 function domainDrift(paths: GatePaths, state: GateState, current: string | undefined): string[] {
   const drift: string[] = [];
   const domain = state.domain ?? "";
-  const edit = customDomainEdit(state, current);
+  const edit = customDomainEdit(state, servedBy(paths));
   if (state.custom && current !== domain) {
     drift.push(current
       ? `CloudPanel's custom domain is now ${current}, which Panel access refuses: the panel answers only at ${domain} and through an SSH tunnel to 127.0.0.1:8443. Choose Open, through that tunnel if need be, then Only through its domain again from ${current} to move it there.`
@@ -787,7 +825,7 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
       label: `${hostname}'s vhost`,
       // Until the earlier level's lines are back, Access's check stays, never no rule, so nothing after may delete what it asks for.
       stops: true,
-      run: () => applyCustomDomain(customDomainEdit(base, customDomain(paths)), options),
+      run: () => applyCustomDomain(customDomainEdit(base, servedBy(paths)), options),
     });
     applySitesGate(true, hostname, options);
     undo.push({ label: "the panel's vhost", run: () => applyPanelFor(base, options) });
@@ -850,10 +888,10 @@ const openState = (state: GateState): GateState =>
   ({ ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined });
 
 /**
- * The way back in: 8443 opened and the custom-domain vhost's lines taken out,
- * each whatever the other does. Open is written once 8443 answers again; the
- * certificate stays while the vhost may still ask for it. `mark` as for
- * `applyCustomDomain`.
+ * The way back in: 8443 opened, then the custom-domain vhost's lines taken
+ * out, which stay while 8443 stays locked. Open is written once 8443 answers
+ * again; the certificate stays while the vhost may still ask for it. `mark` as
+ * for `applyCustomDomain`.
  */
 function openLocally(paths: GatePaths, state: GateState, options: GateOptions, mark: boolean): { opened: boolean; changed: boolean; failures: string[] } {
   const failures: string[] = [];
@@ -862,9 +900,9 @@ function openLocally(paths: GatePaths, state: GateState, options: GateOptions, m
   let changed = false;
   try { changed = applyPanelGate(false, null, options); }
   catch (error) { opened = false; failures.push(`the panel's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
+  if (!opened) return { opened, changed, failures };
   try { changed = applyCustomDomain(null, options, mark) || changed; }
   catch (error) { cleared = false; failures.push(`the custom domain's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
-  if (!opened) return { opened, changed, failures };
   if (state.on || leftIn(state)) writeGate(paths, openState(state));
   if (cleared) removeCertificate(paths);
   return { opened, changed, failures };
@@ -892,27 +930,31 @@ export interface DomainPlan { domain: string; route: PanelRoute; custom: boolean
 function readPlan(paths: GatePaths, seen: PanelSeen | null): DomainPlan | string {
   if (!seen?.host) return NOT_THROUGH_DOMAIN;
   if (!seen.peer) return NOT_MARKED;
-  if (!LOOPBACK.has(seen.peer)) return STRAIGHT_TO_8443;
+  if (!LOOPBACK.has(normalizeMappedIpv4(seen.peer))) return STRAIGHT_TO_8443;
   const domain = seen.host;
   const custom = customDomain(paths) === domain;
+  const key = readHopKey(paths);
   if (existsSync(paths.customDomainVhost)) {
     let content: string;
     try { content = trustedVhost(paths.customDomainVhost, paths.rootUid).content; }
     catch (error) { return `CloudPanel's custom-domain vhost cannot be read: ${errorMessage(error)}`; }
-    if (!hasHopMark(content)) {
+    if (!key || !hasHopMark(content, key)) {
       const misfit = hopMarkMisfit(content);
       return misfit ? `${misfit}, so Only through its domain cannot tell how this page came in.` : NOT_MARKED;
     }
   }
+  // Only the vhost knows the key, so a hop sent through anything else, a tunnel straight to 8443 included, counts for nothing.
+  const hop = trustedHop(seen.hop, key);
   if (!custom) {
-    if (seen.hop) return `This page came through CloudPanel's custom-domain vhost at ${domain}, which is not the name it serves.`;
+    if (hop) return `This page came through CloudPanel's custom-domain vhost at ${domain}, which is not the name it serves.`;
     return { domain, route: seen.ray ? "tunnel" : "direct", custom };
   }
-  if (!seen.hop || LOOPBACK.has(seen.hop)) return seen.ray ? { domain, route: "tunnel", custom } : OTHER_FORWARDER;
+  if (!hop || LOOPBACK.has(hop)) return seen.ray ? { domain, route: "tunnel", custom } : OTHER_FORWARDER;
+  const from = parseCidr(hop);
+  if (!from) return `This page came through ${hop}, an address Only through its domain cannot read.`;
   let ranges: string[];
   try { ranges = cloudflareList(paths); } catch (error) { return `${errorMessage(error)}.`; }
-  const hop = parseCidr(seen.hop)!;
-  const cloudflare = ranges.some((range) => contains(parseCidr(range)!, hop));
+  const cloudflare = ranges.some((range) => contains(parseCidr(range)!, from));
   return { domain, route: cloudflare ? "proxied" : "direct", custom };
 }
 
@@ -1059,7 +1101,7 @@ async function switchGate(
   if (state.leftover) {
     // Open has nothing that asks for a certificate; level 2 is put back as it is, without Access's lines.
     if (current === "open") nginxOff(paths, options);
-    else applyCustomDomain(customDomainEdit(state, customDomain(paths)), options);
+    else applyCustomDomain(customDomainEdit(state, servedBy(paths)), options);
     // Turning on starts a new record, so what an earlier gate left must be gone from Cloudflare first.
     const failures = await cleanUpCloudflare(paths, state, options, found.found!);
     if (failures.length) {
@@ -1109,7 +1151,10 @@ async function switchDomain(
   }
   // Moving the locked name shuts out whoever used the old one, so it needs step-up as admitting more does.
   const moved = state.on && lockedHost(state) !== plan.domain;
-  const weaker = strength("domain", plan.route, plan.custom) < strength(current, state.route ?? null, Boolean(state.custom));
+  // The lock in force, which may be stricter than the one chosen once CloudPanel serves its name.
+  const enforced = customDomainEdit(state, servedBy(paths));
+  const held = Math.max(strength(current, state.route ?? null, Boolean(state.custom)), enforced?.kind === "domain" ? strength("domain", enforced.route, true) : 0);
+  const weaker = strength("domain", plan.route, plan.custom) < held;
   if (weaker || moved) refuseWithoutStepUp(options);
   const review = domainReview(state, plan, customDomain(paths), followers, weaker && !moved);
   if (confirm !== review.digest) return { review };
@@ -1120,7 +1165,7 @@ async function switchDomain(
   // 8443 first, so no name but the domain gets in while the custom domain's vhost changes.
   applyPanelGate(true, plan.domain, options);
   try {
-    applyCustomDomain(customDomainEdit(next, customDomain(paths)), options);
+    applyCustomDomain(customDomainEdit(next, servedBy(paths)), options);
   } catch (error) {
     const failures: string[] = [];
     try { applyPanelFor(state, options); } catch (undoError) { failures.push(`the panel's vhost: ${errorMessage(undoError)}`); }
@@ -1145,7 +1190,7 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
   return withNginxLocks(paths, "firewall panel-gate off", async () => {
     const state = readGate(paths);
     const { opened, changed, failures } = openLocally(paths, state, options, true);
-    if (!opened) failAction(`Port 8443 could not be opened, so Panel access stays as it was, and repair puts back any of its lines taken out: ${failures.join("; ")}`);
+    if (!opened) failAction(`Port 8443 could not be opened, so Panel access stays as it was: ${failures.join("; ")}`);
     const cloudflare = leftIn(state) ? ` ${leftoverText(state)} ${LEFTOVER_BY_HAND(state.hostname)}` : "";
     const kept = failures.length ? ` Its lines could not be taken out of ${failures.join("; ")}; repair tries again.` : "";
     if (state.on) {
@@ -1169,22 +1214,23 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
   const paths = pathsOf(options);
   return withNginxLocksSync(paths, "repair --anchors-only", () => {
     const state = readGate(paths);
-    const current = customDomain(paths);
     const changed: string[] = [];
+    const vhost = existsSync(paths.customDomainVhost);
     if (!state.on) {
-      if (existsSync(paths.customDomainVhost) && applyCustomDomain(null, options)) changed.push("the custom domain's vhost as Open has it");
+      if (vhost && applyCustomDomain(null, options)) changed.push("the custom domain's vhost as Open has it");
     } else {
       if (applyPanelGate(true, lockedHost(state), options)) changed.push("port 8443 loopback only");
-      const edit = customDomainEdit(state, current);
-      if (edit?.kind === "domain") {
-        if (current === state.domain && applyCustomDomain(edit, options)) {
-          changed.push(`${state.domain} admits only ${edit.route === "tunnel" ? "this server" : "Cloudflare"}`);
-        }
-      } else if (state.level === "domain") {
-        // Nothing of either level belongs in the custom domain's vhost now.
-        if ((!state.custom || current === state.domain) && applyCustomDomain(null, options)) changed.push("the custom domain's vhost has no earlier level's lines");
-      } else if (current === state.hostname && existsSync(certPath(paths)) && applySitesGate(true, state.hostname!, options)) {
-        changed.push(`${state.hostname} asks for Cloudflare's certificate`);
+      const served = servedBy(paths);
+      const edit = vhost ? customDomainEdit(state, served) : null;
+      if (!vhost) {
+        // CloudPanel has no custom domain for the level's lines.
+      } else if (edit?.kind === "domain") {
+        if (applyCustomDomain(edit, options)) changed.push(`${edit.hostname} admits only ${edit.route === "tunnel" ? "this server" : "Cloudflare"}`);
+      } else if (edit) {
+        if (existsSync(certPath(paths)) && applySitesGate(true, edit.hostname, options)) changed.push(`${edit.hostname} asks for Cloudflare's certificate`);
+      } else if (applyCustomDomain(null, options)) {
+        // Nothing of either level belongs there now, nor in a vhost CloudPanel moved to another name, which 8443 refuses.
+        changed.push(served && served !== lockedHost(state) ? `${served}'s vhost has none of Panel access's lines` : "the custom domain's vhost has no earlier level's lines");
       }
     }
     return changed.length ? `Panel access put back: ${changed.join(", ")}` : null;

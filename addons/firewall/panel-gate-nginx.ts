@@ -129,7 +129,8 @@ export function hasDomainLock(content: string, hostname: string, route: Exclude<
 }
 
 const HOP_TAG = "# clp-addons:panel-hop";
-const HOP_LINE_RE = /^[ \t]*proxy_set_header X-Clp-Addons-Hop \$realip_remote_addr; # clp-addons:panel-hop\n/gm;
+const HOP_LINE_RE = /^[ \t]*proxy_set_header X-Clp-Addons-Hop [^\n]*# clp-addons:panel-hop\n/gm;
+export const HOP_KEY_RE = /^[0-9a-f]{64}$/;
 
 export function withoutHopMark(content: string): string {
   return content.replace(HOP_LINE_RE, "");
@@ -144,6 +145,10 @@ function proxyLocations(content: string): NginxBlock[] | string {
   if (found.some((location) => !/^[ \t]*\n/.test(content.slice(location.open)))) {
     return "CloudPanel's custom-domain vhost has a location on one line";
   }
+  // One line of its own would keep it from inheriting the headers it now sends.
+  if (found.some((location) => !directive(location, "proxy_set_header").length)) {
+    return "CloudPanel's custom-domain vhost has a location that passes requests on without proxy_set_header lines of its own";
+  }
   return found;
 }
 
@@ -154,11 +159,13 @@ export function hopMarkMisfit(content: string): string | null {
 
 /**
  * Each location that passes requests to the panel, first telling it who
- * connected to this vhost. `proxy_set_header` replaces whatever the client
- * sent under that name, and a location's own `proxy_set_header` lines keep a
- * server-level one from applying, so it goes in the location.
+ * connected to this vhost, after `key`, which no client can read here.
+ * `proxy_set_header` replaces whatever the client sent under that name, and a
+ * location's own `proxy_set_header` lines keep a server-level one from
+ * applying, so it goes in the location.
  */
-export function withHopMark(content: string): string | null {
+export function withHopMark(content: string, key: string): string | null {
+  if (!HOP_KEY_RE.test(key)) return null;
   const upstream = withoutHopMark(content);
   const found = proxyLocations(upstream);
   if (typeof found === "string") return null;
@@ -167,13 +174,21 @@ export function withHopMark(content: string): string | null {
     const at = marked.indexOf("\n", location.open) + 1;
     const first = location.directives[0];
     const indent = first ? /^[ \t]*/.exec(marked.slice(marked.lastIndexOf("\n", first.start) + 1))![0] : "    ";
-    marked = `${marked.slice(0, at)}${indent}proxy_set_header X-Clp-Addons-Hop $realip_remote_addr; ${HOP_TAG}\n${marked.slice(at)}`;
+    marked = `${marked.slice(0, at)}${indent}proxy_set_header X-Clp-Addons-Hop "${key} $realip_remote_addr"; ${HOP_TAG}\n${marked.slice(at)}`;
   }
   return marked;
 }
 
-export function hasHopMark(content: string): boolean {
-  return withHopMark(content) === content;
+export function hasHopMark(content: string, key: string): boolean {
+  return withHopMark(content, key) === content;
+}
+
+/** The one name the custom-domain vhost serves, from its own `server_name`; undefined when it has no single one. */
+export function servedName(content: string): string | undefined {
+  const blocks = servers(content);
+  const names = blocks?.length === 1 ? directive(blocks[0]!, "server_name") : [];
+  const name = names.length === 1 && names[0]!.words.length === 2 ? names[0]!.words[1]!.toLowerCase() : undefined;
+  return name && HOSTNAME_RE.test(name) ? name : undefined;
 }
 
 /** The http-level map from the connection's address to local, cloudflare or direct, from CloudPanel's own list of Cloudflare's ranges. */
