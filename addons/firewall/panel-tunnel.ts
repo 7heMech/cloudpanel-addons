@@ -36,8 +36,18 @@ const MIN_CLOUDFLARED = [2025, 4, 0];
 const BUDGET_MS = 215_000;
 /** Kept of that for everything after the package is installed. */
 const AFTER_INSTALL_MS = 120_000;
+/** What installing the package needs, dpkg's lock included. */
+const INSTALL_MS = 60_000;
+const APT_LOCK_S = 30;
+/** What removing it takes: the DNS, stopping it, and Cloudflare letting go of it. */
+const REMOVE_MS = 90_000;
+/** Kept of the budget to undo a set-up that fails late. */
+const UNDO_MS = 45_000;
 /** `cloudflared` tells systemd it is up once Cloudflare answered it. */
 const START_S = 60;
+/** It waits this long for open requests when stopped, even when there are none; its default, 30, outlasts the guard on `systemctl`. */
+const GRACE_S = 5;
+const STOP_S = 15;
 const POLL_MS = 3_000;
 const POLLS = 10;
 const APT_KEY_URL = "https://pkg.cloudflare.com/cloudflare-main.gpg";
@@ -136,7 +146,7 @@ async function installCloudflared(paths: TunnelPaths, run: Run, options: TunnelO
       writeFileAtomic(paths.aptSource, `deb [signed-by=${paths.aptKey}] https://pkg.cloudflare.com/cloudflared any main\n`, { mode: 0o644, createParent: true });
       wrote.push(paths.aptSource);
     }
-    aptInstall(run, ["cloudflared"]);
+    aptInstall(run, ["cloudflared"], APT_LOCK_S);
     if (!binaryOf(paths)) failAction("cloudflared was installed, but it is not where its package puts it");
   } catch (error) {
     for (const path of wrote) rmSync(path, { force: true });
@@ -144,7 +154,11 @@ async function installCloudflared(paths: TunnelPaths, run: Run, options: TunnelO
   }
 }
 
-/** Runs as a user made for it with no privileges; systemd hands it the token. `auto` lets it use IPv6 where there is no IPv4. */
+/**
+ * Runs as a user made for it with no privileges; systemd hands it the token.
+ * `auto` lets it use IPv6 where there is no IPv4. The empty config keeps an
+ * operator's own /etc/cloudflared/config.yml out of it.
+ */
 function unitText(paths: TunnelPaths, binary: string): string {
   return `[Unit]
 Description=Cloudflare Tunnel to CloudPanel (clp-addons)
@@ -154,10 +168,11 @@ Wants=network-online.target
 [Service]
 Type=notify
 TimeoutStartSec=${START_S}
+TimeoutStopSec=${STOP_S}
 DynamicUser=yes
 LoadCredential=token:${paths.tokenFile}
-Environment=TUNNEL_EDGE_IP_VERSION=auto
-ExecStart=${binary} --no-autoupdate tunnel run --token-file \${CREDENTIALS_DIRECTORY}/token
+Environment=TUNNEL_EDGE_IP_VERSION=auto TUNNEL_GRACE_PERIOD=${GRACE_S}s
+ExecStart=${binary} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
@@ -191,18 +206,18 @@ function systemctl(run: Run, args: string[], timeoutMs?: number): void {
 
 const active = (run: Run) => run("systemctl", ["is-active", PANEL_TUNNEL_UNIT]).stdout.trim() === "active";
 
-function startConnector(paths: TunnelPaths, run: Run): void {
+function startConnector(run: Run, timeoutMs = Infinity): void {
   systemctl(run, ["daemon-reload"]);
   systemctl(run, ["enable", PANEL_TUNNEL_UNIT]);
-  systemctl(run, ["restart", PANEL_TUNNEL_UNIT], (START_S + 10) * 1000);
+  systemctl(run, ["restart", PANEL_TUNNEL_UNIT], Math.min((STOP_S + START_S + 5) * 1000, timeoutMs));
 }
 
-function installConnector(paths: TunnelPaths, token: string, run: Run): void {
+function installConnector(paths: TunnelPaths, token: string, run: Run, timeoutMs: number): void {
   const binary = binaryOf(paths) ?? failAction("cloudflared is not installed");
   mkdirSync(dirname(paths.tokenFile), { recursive: true, mode: 0o700 });
   writeFileAtomic(paths.tokenFile, token, { mode: 0o600 });
   writeFileAtomic(paths.unitFile, unitText(paths, binary), { mode: 0o644, createParent: true });
-  startConnector(paths, run);
+  startConnector(run, timeoutMs);
 }
 
 function removeConnector(paths: TunnelPaths, run: Run): void {
@@ -215,10 +230,16 @@ function removeConnector(paths: TunnelPaths, run: Run): void {
 // --- Cloudflare --------------------------------------------------------------
 
 /** Waits until Cloudflare itself sees the tunnel connected: before that the domain must not point at it. */
-async function waitConnected(api: CloudflareApi, state: TunnelState, options: TunnelOptions): Promise<void> {
-  for (let poll = 0; poll < POLLS; poll++) {
-    const tunnel = await api.tunnelById(state.accountId, state.tunnelId!);
-    if (tunnel?.status === "healthy" || tunnel?.status === "degraded") return;
+async function waitConnected(api: CloudflareApi, state: TunnelState, options: TunnelOptions, deadline: number): Promise<void> {
+  const now = options.now ?? Date.now;
+  for (let poll = 0; poll < POLLS && now() < deadline; poll++) {
+    try {
+      const tunnel = await api.tunnelById(state.accountId, state.tunnelId!);
+      if (tunnel?.status === "healthy" || tunnel?.status === "degraded") return;
+    } catch (error) {
+      // A rate limit, a 5xx or a dropped connection is asked again.
+      if (!(error instanceof ProviderError) || (error.status !== 0 && error.status !== 429 && error.status < 500)) throw error;
+    }
     await sleepOf(options)(POLL_MS);
   }
   failAction("cloudflared runs, but Cloudflare does not see it connected. Something may block outgoing port 7844");
@@ -343,13 +364,14 @@ export function removeReview(state: Pick<TunnelState, "hostname" | "records" | "
         "The tunnel is deleted from Cloudflare and stops running here. cloudflared stays installed.",
       ],
     }],
-    warnings: [], wayBack: "", confirmLabel: "Remove", danger: true,
+    warnings: [], wayBack: "If the panel then answers neither there nor at the server's IP on port 8443, tunnel to 127.0.0.1:8443 over SSH.", confirmLabel: "Remove", danger: true,
   }, state.tunnelId);
 }
 
 async function setUp(hostname: string, found: Found, records: CfRecord[], options: TunnelOptions, deadline: number): Promise<void> {
   const paths = pathsOf(options);
   const run = options.run ?? systemRun;
+  const now = options.now ?? Date.now;
   const { api, zone, connection } = found;
   const accountId = zone.account.id;
   const state: TunnelState = {
@@ -357,9 +379,13 @@ async function setUp(hostname: string, found: Found, records: CfRecord[], option
     name: `CloudPanel ${hostname} (clp-addons ${randomBytes(3).toString("hex")})`, records: records.map(savedRecord),
   };
   const undo: Undo[] = [];
+  let installed = false;
   // Each undo is registered before its call, so a change Cloudflare made but whose reply was lost is still undone.
   try {
-    if (!binaryOf(paths)) await installCloudflared(paths, withDeadline(run, deadline - AFTER_INSTALL_MS, options.now, "cloudflared"), options);
+    if (!binaryOf(paths)) {
+      await installCloudflared(paths, withDeadline(run, deadline - AFTER_INSTALL_MS, options.now, "cloudflared"), options);
+      installed = true;
+    }
     const old = versionProblem(binaryOf(paths)!, run);
     if (old) failAction(old);
     saveTunnel(paths, state);
@@ -369,8 +395,8 @@ async function setUp(hostname: string, found: Found, records: CfRecord[], option
     await api.setTunnelRoute(accountId, state.tunnelId, hostname, PANEL_SERVICE);
     const token = await api.tunnelToken(accountId, state.tunnelId);
     undo.push({ label: PANEL_TUNNEL_UNIT, run: () => removeConnector(paths, run) });
-    installConnector(paths, token, run);
-    await waitConnected(api, state, options);
+    installConnector(paths, token, run, Math.max(1_000, deadline - UNDO_MS - now()));
+    await waitConnected(api, state, options, deadline - UNDO_MS);
     undo.push({ label: `${hostname}'s DNS record`, run: () => restoreRecords(api, state), stops: `${hostname} may still point at the tunnel` });
     await api.swapRecords(zone.id, records.map((record) => record.id), [{
       type: "CNAME", name: hostname, content: `${state.tunnelId}${TUNNEL_DOMAIN}`, proxied: true, ttl: 1, priority: null, comment: "Managed by clp-addons (Firewall)",
@@ -382,7 +408,7 @@ async function setUp(hostname: string, found: Found, records: CfRecord[], option
     const reason = errorMessage(error).replace(/\.$/, "");
     failAction(failures.length
       ? `The tunnel could not be set up: ${reason}. Undoing it did not finish, so this is left: ${failures.join("; ")}. Remove it to try again.`
-      : `The tunnel could not be set up: ${reason}. Everything it had done is undone.`);
+      : `The tunnel could not be set up: ${reason}. ${installed ? "cloudflared stays installed; everything else" : "Everything"} it had done is undone.`);
   }
 }
 
@@ -399,14 +425,20 @@ async function takeDown(state: TunnelState, options: TunnelOptions): Promise<voi
 
 /** The switch: the review first, then, with its digest, the change. */
 export async function setPanelTunnel(enabled: boolean, confirm: unknown, options: TunnelOptions = {}): Promise<GateReply> {
-  if (typeof confirm !== "string") return switchTunnel(enabled, null, options);
+  // From before the locks: the gateway counts the wait for them too.
+  const deadline = (options.now ?? Date.now)() + BUDGET_MS;
+  if (typeof confirm !== "string") return switchTunnel(enabled, null, options, deadline);
   // Panel access's own locks, so no level changes while the way in does.
-  return withPanelGateLocks("panel tunnel", () => switchTunnel(enabled, confirm, options), options.gate);
+  return withPanelGateLocks("panel tunnel", () => switchTunnel(enabled, confirm, options, deadline), options.gate);
 }
 
-async function switchTunnel(enabled: boolean, confirm: string | null, options: TunnelOptions): Promise<GateReply> {
+/** Before anything changes: a change the gateway cuts off half way is worse than one asked for again. */
+function requireTime(needed: number, deadline: number, options: TunnelOptions): void {
+  if (deadline - (options.now ?? Date.now)() < needed) failAction("Another change on this server took too long. Try again; nothing was changed.");
+}
+
+async function switchTunnel(enabled: boolean, confirm: string | null, options: TunnelOptions, deadline: number): Promise<GateReply> {
   const paths = pathsOf(options);
-  const deadline = (options.now ?? Date.now)() + BUDGET_MS;
   const state = readTunnel(paths);
   if (!enabled) {
     if (!state) return { notice: "Firewall runs no Cloudflare Tunnel." };
@@ -415,6 +447,7 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
     }
     const review = removeReview(state);
     if (confirm !== review.digest) return { review };
+    requireTime(REMOVE_MS, deadline, options);
     await takeDown(state, options);
     return { notice: "The Cloudflare Tunnel is removed." };
   }
@@ -426,6 +459,7 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
   if (problems.length) failAction(`The tunnel cannot be set up yet. ${problems.join(" ")}`);
   const review = setUpReview(hostname, found!.zone.account.name || found!.zone.account.id, records, !binaryOf(paths), warnings);
   if (confirm !== review.digest) return { review };
+  requireTime(AFTER_INSTALL_MS + (binaryOf(paths) ? 0 : INSTALL_MS), deadline, options);
   await setUp(hostname, found!, records, options, deadline);
   return { notice: `The Cloudflare Tunnel is set up. Open the panel at https://${hostname} to lock Panel access to it.` };
 }
@@ -434,7 +468,9 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
 export function keepPanelTunnel(options: TunnelOptions = {}): string | null {
   const paths = pathsOf(options);
   const run = options.run ?? systemRun;
-  if (!readTunnel(paths)?.ready) return null;
+  const state = readTunnel(paths);
+  // An unfinished one with its unit in place may be what the domain points at, so it is kept too.
+  if (!state?.ready && !(state && existsSync(paths.unitFile))) return null;
   const binary = binaryOf(paths);
   if (!binary) throw new Error("Cloudflare Tunnel: cloudflared is not installed any more; install the cloudflared package again");
   if (!existsSync(paths.tokenFile)) throw new Error("Cloudflare Tunnel: its token is gone; remove the tunnel under Panel access and set it up again");
@@ -442,7 +478,7 @@ export function keepPanelTunnel(options: TunnelOptions = {}): string | null {
   const same = existsSync(paths.unitFile) && readFileSync(paths.unitFile, "utf8") === unit;
   if (same && active(run)) return null;
   if (!same) writeFileAtomic(paths.unitFile, unit, { mode: 0o644, createParent: true });
-  try { startConnector(paths, run); }
+  try { startConnector(run); }
   catch (error) { throw new Error(`Cloudflare Tunnel: ${errorMessage(error)}`); }
   return "Cloudflare Tunnel: started again";
 }

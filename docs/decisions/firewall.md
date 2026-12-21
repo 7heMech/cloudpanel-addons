@@ -439,13 +439,13 @@ for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
 
 ### Port 8443 in ufw
 
-At either locked level `planFirewall` deletes every ufw rule for exactly `8443`
-or `8433:8443`, the range CloudPanel's installer opens until its first rebuild.
+At either locked level `planFirewall` deletes the ufw rules CloudPanel made for 8443,
+and `8433:8443`, the range its installer opens until its first rebuild.
 Nginx refuses those connections already, so this only stops ufw, and the page
 that lists its rules, from saying the port is open. It runs in every protocol
 mode, the Protocol switch off included. CloudPanel's `firewall_rule` rows stay,
-so Open restores ufw from them. A wider range of the operator's that happens to
-hold 8443 is left alone, and the level still guards it in Nginx.
+so Open restores ufw from them. A rule the operator added in ufw alone stays, as
+nothing could bring it back, and the level still guards it in Nginx.
 
 A level change applies ufw before the providers, under the same locks, and a ufw
 that refuses is reported and retried like one. `clp-addons-firewall.path` closes
@@ -476,17 +476,21 @@ or the domain's record already points at one.
   DNS records in one batch, last. State is saved before the tunnel is created,
   with a random name that finds one whose creation was never answered. A failure
   unwinds in reverse. If the DNS cannot be put back, the unwinding stops and keeps
-  the tunnel, as the domain may still point at it.
+  the tunnel, as the domain may still point at it. The time budget starts before
+  the locks, and a change without enough of it left is refused before it starts.
 - **The unit** runs as a dynamic user without capabilities. The token is root-only
   in `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
   never the command line, which takes `cloudflared` 2025.4.0. An installed
-  `cloudflared` is used as it is and stays after removal.
+  `cloudflared` is used as it is and stays after removal, and `--config /dev/null`
+  keeps an operator's own config out. `TUNNEL_GRACE_PERIOD` is 5 seconds, as its
+  default of 30 outlasts the guard on stopping it.
 - **At a locked level** it can be set up too: 8443 already admits this server at the
   domain, and the card then offers to apply the new way in.
 - **Removing** restores the saved records first, unless someone has pointed the
   name elsewhere, and is refused at a locked level. It holds Panel access's locks,
   so no level locks to a tunnel that is going.
-- **Repair** rewrites and restarts the unit without calling Cloudflare. Setup shows
+- **Repair** rewrites and restarts the unit without calling Cloudflare, an
+  unfinished one's too while the unit is there. Setup shows
   a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
   it may be the only way in.

@@ -134,6 +134,8 @@ export interface RunContext {
   backoff: { cloudflare: number; mailcow: number; powerdns?: number };
   /** Whether CloudPanel serves an issued certificate for the panel hostname, so Cloudflare may proxy it. */
   panelProxied?: boolean;
+  /** CloudPanel's custom domain, whichever entry or profile row covers it. */
+  panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
   tokens?: Record<string, TokenAccess | undefined>;
   /** Plan and enforce only the panel hostname without touching other sites or their zone settings (works in Ask first too). */
@@ -762,18 +764,15 @@ export class DnsRun {
     }
     if (state.error) plan.problems.push(state.error);
     const zoneKey = `zone:${key}`;
-    // A Cloudflare Tunnel already brings the panel hostname here; addresses in its place would cut the panel off.
-    const tunneled = site.panel && state.records.some((record) => record.type === "CNAME" && record.name === site.domain && record.content.endsWith(".cfargotunnel.com"));
-    const rendered: Rendered = tunneled
-      ? { zone: resolved.ref.zone.name, records: [], claims: [], waitingDkim: [], problems: [] }
-      : render(resolved.ref.zone.name, provider);
+    const whole = render(resolved.ref.zone.name, provider);
+    const rendered = this.withoutTunneled(whole, state.records);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
     this.diffs.set(site.domain, diff);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
-    if (!tunneled) this.checkPanelAddress(site, diff, plan);
+    if (rendered === whole) this.checkPanelAddress(site, diff, plan);
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }
@@ -827,6 +826,18 @@ export class DnsRun {
   }
 
   /** Blocks panel hostname preparation when neither an explicit address nor a matching wildcard remains. */
+  /** Leaves out a name the panel answers at through a Cloudflare Tunnel: addresses in the tunnel's place would cut the panel off. */
+  private withoutTunneled(rendered: Rendered, published: DnsRecord[]): Rendered {
+    const kept = [this.panelHost, this.context.panelDomain].filter((name) => published.some((record) =>
+      record.type === "CNAME" && record.name === name && record.content.endsWith(".cfargotunnel.com")));
+    if (!kept.length) return rendered;
+    return {
+      ...rendered,
+      records: rendered.records.filter((record) => !kept.includes(record.name)),
+      claims: rendered.claims.filter((claim) => !kept.includes(claim.name)),
+    };
+  }
+
   private checkPanelAddress(site: PanelSite, diff: Diff, plan: SitePlan): void {
     if (!site.panel || plan.problems.length) return;
     const hasAddress = diff.wanted.some((record) => record.name === site.domain && ADDRESS_TYPES.has(record.type))

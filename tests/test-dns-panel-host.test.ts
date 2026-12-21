@@ -124,6 +124,16 @@ describe("the panel hostname", () => {
     expect(env.records()).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied"]);
   });
 
+  test("behind a Cloudflare Tunnel keeps its record as a DNS-only domain too", async () => {
+    const env = setup();
+    env.custom.current = { name: "panel.example.com", issued: true };
+    env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
+    await env.automatic();
+    const web = seededPolicy().profiles.find((profile) => profile.role === "http")!;
+    await env.apply("add-domain", { domain: "panel.example.com", httpProfileId: web.id, mailProfileId: null });
+    expect(env.records().filter((record) => record.includes(" panel.example.com "))).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied"]);
+  });
+
   test("asks first like any other entry, and the certificate watcher leaves it alone then", async () => {
     const env = setup();
     await env.act("save-connection", { token: TOKEN });

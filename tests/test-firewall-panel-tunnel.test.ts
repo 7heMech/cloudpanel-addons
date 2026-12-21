@@ -126,8 +126,11 @@ describe("setting it up", () => {
     expect(statSync(join(b.dir, "tunnel")).mode & 0o777).toBe(0o700);
     const unit = readFileSync(b.paths.unitFile, "utf8");
     expect(unit).toContain(`LoadCredential=token:${b.paths.tokenFile}\n`);
-    expect(unit).toContain(`ExecStart=${b.paths.binaries[0]} --no-autoupdate tunnel run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+    expect(unit).toContain(`ExecStart=${b.paths.binaries[0]} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
     expect(unit).toContain("DynamicUser=yes\n");
+    // Its own grace period, 30 s, would outlast the guard on systemctl when it is stopped.
+    expect(unit).toContain("TUNNEL_GRACE_PERIOD=5s\n");
+    expect(unit).toContain("TimeoutStopSec=15\n");
     expect(unit).not.toContain(readFileSync(b.paths.tokenFile, "utf8"));
     expect(b.commands.slice(-3)).toEqual(["systemctl daemon-reload", `systemctl enable ${UNIT}`, `systemctl restart ${UNIT}`]);
     expect(readFileSync(b.paths.aptSource, "utf8")).toBe(`deb [signed-by=${b.paths.aptKey}] https://pkg.cloudflare.com/cloudflared any main\n`);
@@ -150,7 +153,7 @@ describe("setting it up", () => {
 
   test("a failure at any step puts everything back", async () => {
     const steps: [string, (b: Box) => void][] = [
-      ["the package", (b) => { b.failing.add("apt-get install -y -o DPkg::Lock::Timeout=120 cloudflared"); }],
+      ["the package", (b) => { b.failing.add("apt-get install -y -o DPkg::Lock::Timeout=30 cloudflared"); }],
       ["creating the tunnel", (b) => { b.cf.failOn = (method, path) => method === "POST" && path.endsWith("/cfd_tunnel"); }],
       ["its route", (b) => { b.cf.failOn = (_, path) => path.endsWith("/configurations"); }],
       ["its token", (b) => { b.cf.failOn = (_, path) => path.endsWith("/token") && path.includes("cfd_tunnel"); }],
@@ -164,7 +167,9 @@ describe("setting it up", () => {
       if (!("review" in first)) throw new Error("expected a review");
       fail(b);
       const said = await refusal(setPanelTunnel(true, first.review.digest, b.options));
-      expect({ step, said }).toEqual({ step, said: expect.stringMatching(/^The tunnel could not be set up: .+ Everything it had done is undone\.$/) });
+      expect({ step, said }).toEqual({ step, said: expect.stringMatching(step === "the package"
+        ? /^The tunnel could not be set up: .+ Everything it had done is undone\.$/
+        : /^The tunnel could not be set up: .+ cloudflared stays installed; everything else it had done is undone\.$/) });
       untouched(b);
       if (step === "the package") expect([existsSync(b.paths.aptSource), existsSync(b.paths.aptKey)]).toEqual([false, false]);
     }
@@ -176,9 +181,28 @@ describe("setting it up", () => {
       const first = await setPanelTunnel(true, undefined, b.options);
       if (!("review" in first)) throw new Error("expected a review");
       b.cf.loseReplyOn = lose;
-      expect(await refusal(setPanelTunnel(true, first.review.digest, b.options))).toEndWith("Everything it had done is undone.");
+      expect(await refusal(setPanelTunnel(true, first.review.digest, b.options))).toEndWith("everything else it had done is undone.");
       untouched(b);
     }
+  });
+
+  test("a status Cloudflare does not answer once is asked for again", async () => {
+    const b = box();
+    b.cf.failOn = (method, path) => method === "GET" && /\/cfd_tunnel\/[^/]+$/.test(path);
+    await change(b, true);
+    expect(b.cf.failOn).toBeNull();
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+  });
+
+  test("a change that waited too long for the locks is refused before it changes anything", async () => {
+    const b = box();
+    const first = await setPanelTunnel(true, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    // The first reading is before the locks, every later one 100 s after them.
+    let readings = 0;
+    const late = { ...b.options, now: () => readings++ ? 100_000 : 0 };
+    expect(await refusal(setPanelTunnel(true, first.review.digest, late))).toBe("Another change on this server took too long. Try again; nothing was changed.");
+    untouched(b);
   });
 
   test("a DNS record that cannot be put back keeps the tunnel running, and removing it finishes later", async () => {
@@ -196,6 +220,9 @@ describe("setting it up", () => {
     expect(panelTunnelSummary(b.options)?.state).toBe("unfinished");
     expect(panelTunnelActionNeeded(b.options)).toHaveLength(1);
     expect(await refusal(setPanelTunnel(true, undefined, b.options))).toBe("An earlier Cloudflare Tunnel was not removed completely. Remove it first.");
+    // The domain may point at it, so repair keeps it running.
+    b.running = false;
+    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
     b.lock(true);
     expect(await refusal(setPanelTunnel(false, undefined, b.options))).toContain("Set Panel access to Open first.");
     b.lock(false);

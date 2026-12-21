@@ -27,7 +27,8 @@ export const UNMATCHED_GRACE_MS = 60 * 60_000;
 /** CloudPanel's own port: UDP alone there would close the panel to TCP. */
 const PANEL_PORT = "8443";
 /** 8443 as ufw has it: from CloudPanel's table, and the range its installer opens before the first rebuild. */
-const PANEL_UFW_PORTS = new Set([PANEL_PORT, "8433:8443"]);
+const INSTALLER_RANGE = "8433:8443";
+const PANEL_UFW_PORTS = new Set([PANEL_PORT, INSTALLER_RANGE]);
 /** ufw's files must have been left alone this long before they are read. */
 const QUIET_MS = 2_000;
 const QUIET_LIMIT_MS = 60_000;
@@ -285,7 +286,10 @@ export function planFirewall(
   }
   const wanted = new Map<string, UfwRule & { on: boolean }>();
   const close = (rule: UfwRule) => wanted.set(key(rule), { ...rule, on: false });
-  if (panelClosed) for (const { proto, port, src } of present) if (PANEL_UFW_PORTS.has(port)) close({ proto, port, src });
+  // Only what CloudPanel's table, or its installer's own range, can bring back: a rule of the operator's own stays, and Nginx refuses it.
+  if (panelClosed) {
+    for (const { proto, port, src } of present) if (port === INSTALLER_RANGE || (port === PANEL_PORT && groups.has(`${port} ${src}`))) close({ proto, port, src });
+  }
   for (const { port, src, tcp, udp } of groups.values()) {
     if (panelClosed && PANEL_UFW_PORTS.has(port)) {
       // Closed even when absent already, so it counts as managed and Open puts it back.

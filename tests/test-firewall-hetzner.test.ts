@@ -1070,7 +1070,7 @@ describe("port 8443 follows the Panel gate", () => {
     server.options.fetch = api;
     expect(await followPanelGate(options)).toEqual({ lines: ["Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access."], unfollowed: [] });
     expect(await followPanelGate(options)).toEqual({ lines: [], unfollowed: [] });
-    writeFileSync(join(server.dir, "user.rules"), "### tuple ### allow tcp 8443 0.0.0.0/0 any 0.0.0.0/0 in\n");
+    writeFileSync(join(server.dir, "user.rules"), "### tuple ### allow tcp 8433:8443 0.0.0.0/0 any 0.0.0.0/0 in\n");
     const locked = { ...options, gate: { paths: { stateFile: server.options.gate!.paths!.stateFile, rootUid: uid } } };
     const ufw = { paths: { userRules: join(server.dir, "user.rules"), user6Rules: join(server.dir, "user.rules"), panelDb: join(server.dir, "none.sq3") }, ufw: () => ({ ok: false, stdout: "", stderr: "ERROR: locked" }) };
     expect((await followPanelGate({ ...locked, protocols: ufw })).unfollowed).toEqual([{ name: "this server's ufw", error: expect.any(String) }]);

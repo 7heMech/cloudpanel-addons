@@ -470,6 +470,21 @@ test("the range CloudPanel's installer opens closes too, and comes back as the r
   expect(b.tuples.filter((rule) => rule.port.includes("8443"))).toEqual([PANEL_RULE("0.0.0.0/0")]);
 });
 
+test("a rule for 8443 the operator added in ufw alone stays, as nothing could bring it back", () => {
+  const b = box();
+  b.addRule("8443", "0.0.0.0/0");
+  b.rebuild();
+  const own: UfwRule = { proto: "tcp", port: "8443", src: "198.51.100.7" };
+  b.options.ufw!(["allow", "proto", "tcp", "from", own.src, "to", "any", "port", own.port]);
+  b.lock(true);
+  syncFirewall("apply", b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([own]);
+  b.lock(false);
+  syncFirewall("apply", b.options);
+  expect(b.has(own)).toBe(true);
+  expect(b.has(PANEL_RULE("0.0.0.0/0"))).toBe(true);
+});
+
 test("8443 stays closed with the Protocol switch off and through a withdrawal, until Panel access is Open", () => {
   const b = box();
   b.addRule("8443", "0.0.0.0/0");

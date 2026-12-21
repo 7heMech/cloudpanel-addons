@@ -571,6 +571,7 @@ class Action {
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
+      panelDomain: this.customDomain()?.name,
       tokens: Object.fromEntries(status.connections.filter((report) => report?.active).map((report) => [report.id, report.token])),
     });
     this.runs.push(run);

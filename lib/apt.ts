@@ -2,7 +2,7 @@
 import { failAction } from "./action";
 import { commandOutput, runCommand, type CommandResult } from "./command";
 
-/** A hung apt-get's guard; `DPkg::Lock::Timeout` is 120 s of it. */
+/** A hung apt-get's guard; waiting for dpkg's lock is up to 120 s of it. */
 const APT_STEP_MS = 280_000;
 /** A hung query's guard: dpkg-query, apt-cache, systemctl. */
 const COMMAND_MS = 30_000;
@@ -37,12 +37,14 @@ export function installedVersion(run: Run, name: string): string {
   return query.ok && status.endsWith(" installed") ? version.trim() : "";
 }
 
-export function aptInstall(run: Run, packages: string[]): void {
+/** `lockSeconds` must leave a shorter deadline time to unpack once dpkg's lock is free. */
+export function aptInstall(run: Run, packages: string[], lockSeconds = 120): void {
+  const lock = `DPkg::Lock::Timeout=${lockSeconds}`;
   const env = { DEBIAN_FRONTEND: "noninteractive" };
-  const install = () => run("apt-get", ["install", "-y", "-o", "DPkg::Lock::Timeout=120", ...packages], env);
+  const install = () => run("apt-get", ["install", "-y", "-o", lock, ...packages], env);
   let result = install();
   if (!result.ok) {
-    run("apt-get", ["update", "-o", "DPkg::Lock::Timeout=120"], env);
+    run("apt-get", ["update", "-o", lock], env);
     result = install();
   }
   if (!result.ok) failAction(`apt-get could not install ${packages.join(", ")}: ${commandOutput(result, 3)}`);

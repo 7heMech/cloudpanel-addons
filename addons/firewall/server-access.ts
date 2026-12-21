@@ -99,7 +99,15 @@ export async function switchPanelGate(level: PanelLevel, confirm: unknown, optio
   if (typeof confirm !== "string") return setPanelGate(level, confirm, options.gate, seen, followersOf(options));
   const deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS;
   return withPanelGateLocks("panel gate", async () => {
-    const reply = await setPanelGate(level, confirm, options.gate, seen, followersOf(options));
+    const was = panelGateOn(options.gate);
+    let reply: GateReply;
+    try {
+      reply = await setPanelGate(level, confirm, options.gate, seen, followersOf(options));
+    } catch (error) {
+      // Open can be in force although clearing the custom domain's vhost failed, and 8443 follows what is in force.
+      if (was && !panelGateOn(options.gate)) await followPanelGate(options, deadline);
+      throw error;
+    }
     if ("review" in reply) return reply;
     const { lines, unfollowed } = await followPanelGate(options, deadline);
     return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };
