@@ -591,10 +591,16 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   return `${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
 }
 
-/** One line per provider whose firewall already holds every site's 80 and 443 to Cloudflare; the switches below stay as they are. */
+/**
+ * One line per provider whose firewall already holds every site's 80 and 443
+ * to Cloudflare, as last read against a list that could be read; the switches
+ * below stay as they are.
+ */
 function providerSitesNote(state: FirewallPageState): string {
+  const holds = (view: FirewallPageState["hetzner"] | FirewallPageState["netcup"]) => view.state === "connected" && !view.blocked && !view.rangesProblem
+    && view.roles.web.on && view.roles.web.current && !view.roles.web.open && !view.roles.web.stillOpen.length;
   const lines = ([["netcup", state.netcup], ["Hetzner", state.hetzner]] as const)
-    .filter(([, view]) => view.state === "connected" && view.roles.web.on && !view.roles.web.stillOpen.length)
+    .filter(([, view]) => holds(view))
     .map(([name]) => `<p class="hint">${name}'s firewall already admits only Cloudflare on ports 80 and 443 for every site.</p>`);
   return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
 }

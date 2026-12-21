@@ -1321,6 +1321,21 @@ describe("the Server access tab", () => {
     expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });
 
+  test("the Cloudflare only tab says nothing of a provider whose own firewall is out of date, open, or read against no list", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const view = await hetznerView(server.options);
+    if (view.state !== "connected") throw new Error("expected a connected view");
+    expect(panel(page(view), "sites")).toContain("already admits only Cloudflare");
+    for (const unsure of [
+      { ...view, roles: { web: { ...view.roles.web, current: false } } },
+      { ...view, roles: { web: { ...view.roles.web, open: "clp-addons-open-web" } } },
+      { ...view, rangesProblem: "Cloudflare's ranges in /etc/nginx/cloudflare/ips are missing" },
+      { ...view, blocked: "Hetzner's firewall is off" },
+    ]) expect(panel(page(unsure), "sites")).not.toContain("already admits only Cloudflare");
+  });
+
   test("off a provider it holds Panel access alone, and the Cloudflare only tab says nothing of a provider", () => {
     const html = page({ state: "absent" });
     expect(tabs(html)).toContain("server-access:Server access");
