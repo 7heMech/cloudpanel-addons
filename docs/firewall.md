@@ -105,10 +105,9 @@ sign-in:
 
 To choose **Only through its domain**, open this page at that domain, not at
 the server's IP: the request shows that the domain reaches this panel, and how.
-Point a tunnel at port 443 rather than 8443, or the page reads it as
-Cloudflare's proxy. The row shows the way in it was chosen with. If the page
-later comes in another way, such as through a tunnel after the record was
-proxied, the row says so and offers **Apply**.
+A tunnel may point at port 443 or straight at 8443. The row shows the way in it
+was chosen with. If the page later comes in another way, such as through a
+tunnel after the record was proxied, the row says so and offers **Apply**.
 
 **Cloudflare Access** needs, and its row lists what is missing:
 
@@ -130,8 +129,8 @@ tunnel below if need be, then choose the level again from the new domain. The
 card shows anything changed since: the Nginx edits, and for Cloudflare Access
 the Access application, origin pulls and the token's permissions.
 
-Moving to a level that admits more, Open included, asks for your 2FA code or a
-passkey. Set Panel access to Open before installing an older clp-addons
+Moving to a level that admits more, Open included, or to another domain, asks
+for your 2FA code or a passkey. Set Panel access to Open before installing an older clp-addons
 release, which misreads Only through its domain. Disabling Firewall sets Panel
 access to Open; enabling Firewall again leaves it Open. Where a Hetzner or
 netcup firewall is on the server, port 8443 follows Panel access there too:
