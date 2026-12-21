@@ -205,7 +205,7 @@ for one-click adoption when unset. The UI includes a Random generator producing
 an eight-character unambiguous lowercase label starting with `a-z` and
 continuing with `a-z` and `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because
 Let's Encrypt publishes leaf names to Certificate Transparency logs, a random
-name deters casual guessing while [Panel gate](firewall.md#panel-gate) enforces
+name deters casual guessing while [Panel access](firewall.md#panel-access) enforces
 access control. Records track as orphans on removal.
 
 On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
@@ -242,7 +242,7 @@ DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
 Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
 URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, and Panel gate.
+Cloudflare edge defaults, and Panel access.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,

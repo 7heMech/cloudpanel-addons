@@ -81,9 +81,10 @@ describe("each step's verdict", () => {
     expect(passkeysCheck({ admins: ["admin"], keyed: [], allowed: true }, { name: "panel.example.com", issued: false }).reason).toContain("certificate");
   });
 
-  test("panel gate reports done once active and todo while off", () => {
-    expect(panelGateCheck({ on: true, hostname: "panel.example.com" })).toEqual({ state: "done", reason: "Cloudflare Access sits in front of panel.example.com" });
-    expect(panelGateCheck({ on: false, hostname: null }).state).toBe("todo");
+  test("Panel access is done at either locked level and todo while Open", () => {
+    expect(panelGateCheck({ level: "access", hostname: "panel.example.com", domain: null })).toEqual({ state: "done", reason: "Cloudflare Access sits in front of panel.example.com" });
+    expect(panelGateCheck({ level: "domain", hostname: null, domain: "panel.example.com" })).toEqual({ state: "done", reason: "CloudPanel answers only through panel.example.com" });
+    expect(panelGateCheck({ level: "open", hostname: null, domain: null })).toEqual({ state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" });
   });
 
   test("mail relay, and mail for new sites", () => {
@@ -633,17 +634,17 @@ server {
 });
 
 describe("Hetzner", () => {
-  test("the step, from the switches Firewall last saw", () => {
+  test("the step, from the switch Firewall last saw", () => {
     expect(hetznerCheck({ cloud: false, token: false, seen: {}, seenAt: null }).state).toBe("na");
     expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }).reason).toBe("No Hetzner token is saved");
-    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }).state).toBe("todo");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true, panel: false }, seenAt: 1 }).reason).toBe("Anyone can reach the panel without Cloudflare");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true, panel: true }, seenAt: 1 }).state).toBe("done");
+    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }).reason).toBe("Open Firewall to read Hetzner's switch");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }).reason).toBe("Anyone can reach the sites without Cloudflare");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 })).toEqual({ state: "done", reason: "Only Cloudflare reaches the sites" });
   });
 
   test("Action needed once repair has not read Hetzner with the saved token for an hour", () => {
     const now = 10 * HETZNER_QUIET_MS;
-    const state = (seenAt: number | null, token = true) => ({ cloud: true, token, seen: { web: true, panel: true }, seenAt });
+    const state = (seenAt: number | null, token = true) => ({ cloud: true, token, seen: { web: true }, seenAt });
     expect(hetznerActions(state(null), now)).toEqual([]);
     expect(hetznerActions(state(now - 20 * 60_000), now)).toEqual([]);
     expect(hetznerActions(state(now - 3 * HETZNER_QUIET_MS, false), now)).toEqual([]);
@@ -658,7 +659,7 @@ describe("Hetzner", () => {
     writeFileSync(paths.vendor, "Hetzner\n");
     privateFile(paths.tokenFile, { token: "a".repeat(64) });
     privateFile(paths.syncFile, { seen: { web: true, panel: false }, seenAt: 1234 });
-    expect(hetznerSetupState({ paths })).toEqual({ cloud: true, token: true, seen: { web: true, panel: false }, seenAt: 1234 });
+    expect(hetznerSetupState({ paths })).toEqual({ cloud: true, token: true, seen: { web: true }, seenAt: 1234 });
   });
 });
 

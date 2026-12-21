@@ -319,7 +319,7 @@ test("cloudflareAccessDetailsHtml puts dns-access-cols on headers only so narrow
     note: null,
     editUrl: "https://dash.cloudflare.com/profile/api-tokens",
     rows: [
-      { label: "SSL and Certificates: Edit", usedFor: "Panel gate", held: "yes" },
+      { label: "SSL and Certificates: Edit", usedFor: "Firewall's Cloudflare Access", held: "yes" },
       { label: "DNS: Edit", usedFor: "Records", held: "no", optional: true },
     ],
   }, "Active", "fw-cf");

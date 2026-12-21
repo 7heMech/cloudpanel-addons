@@ -401,12 +401,16 @@ export function purgeTwigCache(): void {
 // Git's push-to-deploy route gets its own location with the panel's optional
 // basic auth off: a repository cannot answer it, and the URL's token is that
 // route's credential. Everything else under /addons/ keeps basic auth.
+//
+// X-Clp-Addons-Peer is the address that connected, before any realip rewrite,
+// which Firewall's Panel access reads; this replaces whatever a client sent.
 const PROXY_DIRECTIVES = `        proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Clp-Addons-Peer $realip_remote_addr;
         proxy_buffering off;`;
 
 export const NGINX_PROXY_BLOCK = `    # clp-addons:proxy:start

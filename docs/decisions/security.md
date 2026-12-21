@@ -272,7 +272,7 @@ So on an unlocked addon, everything the lock would refuse needs a fresh second
 factor from the session that asks: a System Tweaks protection or Firewall's
 Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
-Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
+Cloudflare-only firewall, lowering Panel access, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
 packages, asks too, though no lock holds them. Raising delegated non-admin
 access via `manager:access-save` (`raise-access`) also requires step-up, while
@@ -293,10 +293,11 @@ addon included, before any prompt. The manager sends a
 step-up verb with the request's CloudPanel session (`gatewaySession` in
 `lib/gateway-client.ts`); the gateway checks it is an active administrator's
 and whether it passed step-up in the last five minutes, and refuses a request
-without one. The panel's PHP (`older`) and delegated access saves
-(`raise-access`) are the two rules the gateway cannot decide alone, so it
-passes its answer to the action in `CLP_ADDONS_STEP_UP`, and each action
-refuses a move to an older PHP version or a widened access policy without it. A
+without one. The panel's PHP (`older`), delegated access saves
+(`raise-access`) and Panel access (`lower`) are the rules the gateway cannot
+decide alone, so it passes its answer to the action in `CLP_ADDONS_STEP_UP`,
+and each action refuses a move to an older PHP version, a widened access
+policy or a lower Panel access level without it. A
 root shell is held to neither.
 
 The factor is a passkey from Security Keys, while that addon is on, or a

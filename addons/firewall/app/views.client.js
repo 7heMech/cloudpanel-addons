@@ -134,8 +134,8 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
-    const status = card.querySelector('[role="status"]');
-    if (status) status.textContent = 'The Panel gate could not be read: ' + error.message;
+    const status = card.querySelector('.pa-pending');
+    if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
   }
 }
 
@@ -384,28 +384,38 @@ async function removeNetcupSignIn() {
   if (state) replyNotice(state);
 }
 
-// The review in sections: what changes, the names that stop answering, what
-// leaves it without effect or closes, and the way back.
-function showHetznerReview(review) {
+// The review in sections: a short lead, labelled lists, what leaves it
+// without effect or closes, and the way back. A cloud firewall's list names
+// hostnames; Panel access sends its own lists of short sentences.
+function showReview(review) {
   const byId = function (id) { return CLP_ROOT.getElementById(id); };
   const dialog = byId('hz-review');
   byId('hz-review-title').textContent = review.title;
   byId('hz-review-text').textContent = review.text;
-  const list = byId('hz-review-list');
-  list.textContent = '';
-  review.details.forEach(function (line) {
-    const at = line.indexOf(' resolves to ');
-    const item = fwEl('li');
-    item.appendChild(fwEl('strong', '', at < 0 ? line : line.slice(0, at)));
-    if (at >= 0) item.appendChild(fwEl('span', 'hint', line.slice(at + 1)));
-    list.appendChild(item);
+  const lists = byId('hz-review-lists');
+  lists.textContent = '';
+  const hostnames = review.lists ? [] : [{ label: review.listLabel, items: review.details }];
+  hostnames.concat(review.lists || []).forEach(function (section) {
+    if (!section.items.length) return;
+    const list = fwEl('ul', 'hz-review-list');
+    section.items.forEach(function (line) {
+      if (review.lists) {
+        list.appendChild(fwEl('li', '', line));
+        return;
+      }
+      const at = line.indexOf(' resolves to ');
+      const item = fwEl('li');
+      item.appendChild(fwEl('strong', '', at < 0 ? line : line.slice(0, at)));
+      if (at >= 0) item.appendChild(fwEl('span', 'hint', line.slice(at + 1)));
+      list.appendChild(item);
+    });
+    lists.appendChild(fwEl('h3', 'hz-review-label', section.label));
+    lists.appendChild(list);
   });
-  byId('hz-review-label').textContent = review.listLabel;
-  byId('hz-review-list-wrap').hidden = review.details.length === 0;
   const warn = byId('hz-review-warn');
   warn.textContent = '';
   review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
-  if (review.closes.length) {
+  if (review.closes && review.closes.length) {
     const closes = fwEl('ul');
     review.closes.forEach(function (line) { closes.appendChild(fwEl('li', '', line)); });
     warn.appendChild(closes);
@@ -417,7 +427,7 @@ function showHetznerReview(review) {
   const typed = byId('hz-review-typed');
   typed.value = '';
   byId('hz-review-typed-field').hidden = !review.typed;
-  byId('hz-review-typed-word').textContent = review.typed;
+  byId('hz-review-typed-word').textContent = review.typed || '';
   const accept = byId('hz-review-accept');
   accept.textContent = review.confirmLabel;
   accept.className = review.danger ? 'btn btn-danger' : 'btn btn-primary';
@@ -434,11 +444,10 @@ function showHetznerReview(review) {
 
 // Root answers the first request with what the change would do, or refuses
 // it; only the review it sent, confirmed, makes the change. `accept` shows
-// the review and answers what to send with the confirmation, or null.
-async function reviewedSwitch(input, path, body, accept) {
-  const enabled = input.checked;
-  input.checked = !enabled;
-  const sent = await busyPost(path, Object.assign({ enabled: enabled }, body));
+// the review and answers what to send with the confirmation, or null. The
+// control stays as it was until the page repaints with what changed.
+async function reviewedSwitch(path, body, accept) {
+  const sent = await busyPost(path, body);
   if (sent.error) return notify(sent.error, 'error', fwPageLink(sent.error));
   const review = sent.reply.data && sent.reply.data.review;
   if (!review) {
@@ -447,7 +456,7 @@ async function reviewedSwitch(input, path, body, accept) {
   }
   const extra = await accept(review);
   if (!extra) return;
-  const state = await change(path, Object.assign({ enabled: enabled, confirm: review.digest }, body, extra), 'Could not switch: ');
+  const state = await change(path, Object.assign({ confirm: review.digest }, body, extra), 'Could not switch: ');
   if (!state) return;
   if (state.reply && state.reply.review) {
     notify('What this change would do has changed since you confirmed it; switch it again to see the new review.', 'warn');
@@ -456,22 +465,51 @@ async function reviewedSwitch(input, path, body, accept) {
   replyNotice(state);
 }
 
-function setCloud(input, provider, role) {
-  return reviewedSwitch(input, '/api/' + provider + '/switch', { role: role }, async function (review) {
-    if (!await showHetznerReview(review)) return null;
-    return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
+// One reviewed change at a time, at a provider or for Panel access, since they
+// share one dialog and a second must not replace the first's review.
+let reviewBusy = false;
+
+async function oneReview(run) {
+  if (reviewBusy) return notify('Another change is still being reviewed.', 'warn');
+  reviewBusy = true;
+  try {
+    await run();
+  } finally {
+    reviewBusy = false;
+  }
+}
+
+function setCloud(input, provider) {
+  const enabled = input.checked;
+  input.checked = !enabled;
+  return oneReview(function () {
+    return reviewedSwitch('/api/' + provider + '/switch', { enabled: enabled }, async function (review) {
+      if (!await showReview(review)) return null;
+      return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
+    });
   });
 }
 
-function setPanelGate(input) {
-  forgetPanelGate();
-  return reviewedSwitch(input, '/api/panel-gate', {}, async function (review) {
-    const accepted = await confirmAction({
-      title: review.title, text: review.text, details: review.details,
-      confirmLabel: review.confirmLabel, danger: review.danger,
+// Root reads how this request came in, which Only through its domain locks to.
+function choosePanelAccess(level) {
+  return oneReview(function () {
+    forgetPanelGate();
+    return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+      return await showReview(review) ? {} : null;
     });
-    return accepted ? {} : null;
   });
+}
+
+function setPanelAccess(input) {
+  const current = CLP_ROOT.querySelector('input[name="panel-access"][data-current]');
+  if (current) current.checked = true;
+  else input.checked = false;
+  return choosePanelAccess(input.value);
+}
+
+// Only through its domain again, the way this page came in now.
+function applyPanelDetection() {
+  return choosePanelAccess('domain');
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------

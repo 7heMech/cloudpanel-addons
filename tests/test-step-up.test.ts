@@ -142,10 +142,11 @@ test("only switching off needs step-up", () => {
   expect(weakens("system-tweaks", "set-updates", [], '{"enabled":true}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"schedule":"daily"}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"reboot":false,"rebootTime":"03:00"}')).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "yes"], "{}")).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "no"], "{}")).toBe("yes");
-  expect(weakens("firewall", "panel-gate-switch", ["--enabled", "yes", "--enabled", "no"], "{}")).toBe("yes");
-  expect(weakens("firewall", "panel-gate-switch", ["--enabled=yes"], "{}")).toBe("yes");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "yes"], "{}")).toBe("no");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "no"], "{}")).toBe("yes");
+  // Only root knows the level in force, so it decides whether a choice lowers Panel access.
+  expect(weakens("firewall", "panel-gate-switch", ["--level", "access"], "{}")).toBe("action");
+  expect(weakens("firewall", "panel-gate-switch", ["--level", "open"], "{}")).toBe("action");
   expect(weakens("firewall", "set", ["--enabled", "no"], '{"domains":["a.example"]}')).toBe("yes");
   expect(weakens("firewall", "set", ["--enabled", "yes"], '{"domains":["a.example"]}')).toBe("no");
   expect(weakens("firewall", "policy", ["--enabled", "no"], undefined)).toBe("yes");
@@ -190,7 +191,10 @@ test("automatic updates and Cloudflare-only sites ask only when switched off, on
 
 test("switching on never asks, with or without a session", async () => {
   expect((await ask({ ...realIpOff, input: '{"enabled":true}', sessionId: undefined })).argv).not.toBeNull();
-  expect((await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--enabled", "yes"], input: "{}" })).argv).not.toBeNull();
+  // Only root knows whether a level raises Panel access, so the gateway runs it and hands on the refusal for a lowering.
+  const panelAccess = await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" });
+  expect(panelAccess.argv).not.toBeNull();
+  expect(stepUpHeld(panelAccess.env)?.message).toBe("Switching this off needs the panel session that asks for it.");
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns"] })).argv).not.toBeNull();
   // A session on any other admin verb is still refused rather than ignored.
   expect((await ask({ kind: "action", addon: "system-tweaks", verb: "state", sessionId: "live" })).reply).toEqual({ ok: false, error: "invalid verb" });
@@ -366,6 +370,13 @@ test("a root lock still wins over a fresh step-up", async () => {
   // Disabling it, from a session that has not passed step-up, gets the lock's answer rather than a prompt.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=system-tweaks"], sessionId: "other" }, locks)).reply)
     .toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+});
+
+test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {
+  const request = { kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "open"], input: "{}", sessionId: "live" };
+  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: STEP_UP_PROMPT, data: { stepUp: true } });
+  confirm();
+  expect((await ask(request)).env.CLP_ADDONS_STEP_UP).toBe("1");
 });
 
 test("the panel's PHP is left to its action, which is told whether the session passed step-up", async () => {

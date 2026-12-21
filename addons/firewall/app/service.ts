@@ -2,9 +2,10 @@ import { callGatewayAction, type ActionResult } from "../../../lib/gateway-clien
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import type { FirewallStatus } from "../protocols";
 import type { FirewallCloudflareView } from "../action";
-import type { HetznerReview, HetznerRole, HetznerView } from "../hetzner";
+import type { HetznerReview, HetznerView } from "../hetzner";
 import type { NetcupSignIn, NetcupView } from "../netcup";
 import type { GateReply, PanelGateView } from "../panel-gate";
+import type { PanelLevel, PanelSeen } from "../panel-access";
 import type { EdgePageView, EdgeReply } from "../edge";
 import type { VisitorIpState } from "../visitor-ip";
 
@@ -93,20 +94,22 @@ export const firewallService = {
     return call<HetznerReply>("netcup-disconnect");
   },
 
-  setNetcup(role: HetznerRole, enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
-    return call<HetznerReply>("netcup-switch", ["--role", role, "--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
+  setNetcup(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
+    return call<HetznerReply>("netcup-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
   },
 
-  panelGate(): Promise<ActionResult<PanelGateView>> {
-    return call<PanelGateView>("panel-gate");
+  /** `seen` is how the asking request came in, which root reads the way in from. */
+  panelGate(seen: PanelSeen): Promise<ActionResult<PanelGateView>> {
+    return call<PanelGateView>("panel-gate", [], JSON.stringify({ seen }));
   },
 
-  setPanelGate(enabled: boolean, confirm?: string): Promise<ActionResult<GateReply>> {
-    return call<GateReply>("panel-gate-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm }));
+  /** `seen` is how the asking request came in, which level 2 locks to. */
+  setPanelGate(level: PanelLevel, seen: PanelSeen, confirm?: string): Promise<ActionResult<GateReply>> {
+    return call<GateReply>("panel-gate-switch", ["--level", level], JSON.stringify({ confirm, seen }));
   },
 
-  setHetzner(role: HetznerRole, enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
-    return call<HetznerReply>("hetzner-switch", ["--role", role, "--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
+  setHetzner(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
+    return call<HetznerReply>("hetzner-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
   },
 
   checkEdge(): Promise<ActionResult<{ notice: string; applied: number; held: number; conflicts: number; errors: number }>> {

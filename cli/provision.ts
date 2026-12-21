@@ -20,6 +20,7 @@ import { enabledAddons, templateWatchPaths } from "../addons/catalog";
 import { type AddonSpec } from "../lib/addon-definition";
 import { findMasterVhost, panelVhostWatchPath } from "./inject";
 import { panelUserUid } from "../lib/sso-auth";
+import { PANEL_CUSTOM_DOMAIN_VHOST } from "../lib/panel-custom-domain";
 import { fatal, log } from "../lib/log";
 import { run, tryRun } from "../lib/command";
 
@@ -720,7 +721,8 @@ WantedBy=paths.target
 function reconcileWatchPaths(): string[] {
   const vhost = panelVhostWatchPath();
   return [
-    ...templateWatchPaths(), ...(vhost ? [vhost] : []), DISTRO_NGINX_SITES_DIR,
+    // A directory sees files come and go; CloudPanel rewrites the custom domain's vhost in place.
+    ...templateWatchPaths(), ...(vhost ? [vhost] : []), DISTRO_NGINX_SITES_DIR, PANEL_CUSTOM_DOMAIN_VHOST,
     NGINX_GLOBAL_SETTINGS, MAINTENANCE_INCLUDE_PATH,
     CLOUDFLARE_IPS_PATH, dirname(CLOUDFLARE_IPS_PATH), UPDATE_MOTD_DIR,
   ];

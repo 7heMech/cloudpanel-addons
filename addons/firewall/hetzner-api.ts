@@ -77,11 +77,18 @@ export class HetznerApi {
 
   constructor(
     private readonly token: string,
-    fetcher: ApiFetch = fetch,
+    private readonly fetcher: ApiFetch = fetch,
     private readonly sleep: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms),
-    timeoutMs?: number,
+    /** No request starts after it, and none waits past it. */
+    private readonly deadline?: number,
+    private readonly now: () => number = Date.now,
   ) {
-    this.http = new ProviderHttp("Hetzner", HETZNER_API, { Authorization: `Bearer ${token}` }, fetcher, { until: 0 }, timeoutMs);
+    this.http = new ProviderHttp("Hetzner", HETZNER_API, { Authorization: `Bearer ${token}` }, fetcher, { until: 0 });
+  }
+
+  /** This client with its deadline `ms` later, for putting back what a change did once the change's own time ran out. */
+  extended(ms: number): HetznerApi {
+    return this.deadline === undefined ? this : new HetznerApi(this.token, this.fetcher, this.sleep, this.deadline + ms, this.now);
   }
 
   clean(text: string): string {
@@ -89,7 +96,9 @@ export class HetznerApi {
   }
 
   private async call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-    const { status, json } = await this.http.request(path, method, body);
+    const left = this.deadline === undefined ? undefined : this.deadline - this.now();
+    if (left !== undefined && left <= 0) throw new HetznerError("the request timed out", 0, "timeout");
+    const { status, json } = await this.http.request(path, method, body, left === undefined ? undefined : Math.min(15_000, left));
     if (status >= 200 && status < 300) return json as T;
     const error = (json as { error?: { code?: unknown; message?: unknown } } | null)?.error;
     const code = typeof error?.code === "string" ? error.code : "";
@@ -149,18 +158,33 @@ export class HetznerApi {
     await this.call(`/firewalls/${id}`, "DELETE");
   }
 
-  /** Waits for Hetzner to finish the actions a change started, up to half a minute. */
+  /**
+   * Waits for Hetzner to finish the actions a change started, up to half a
+   * minute. Hetzner took the change once it started them, so a read of one
+   * that fails leaves it running as far as this can tell.
+   */
   private async settle(actions: Action[] | undefined): Promise<void> {
     for (const started of actions ?? []) {
       let action = started;
       for (let tries = 0; action.status === "running" && tries < 30; tries++) {
         await this.sleep(1000);
-        action = (await this.call<{ action: Action }>(`/actions/${action.id}`)).action;
+        try { action = (await this.call<{ action: Action }>(`/actions/${action.id}`)).action; } catch { break; }
       }
       if (action.status === "error") {
         throw new HetznerError(this.clean(`${action.error?.message ?? "an action failed"} (${action.error?.code ?? "error"})`), 0, action.error?.code ?? "");
       }
-      if (action.status === "running") throw new HetznerError("Hetzner is still applying the change; reload the page in a minute", 0, "running");
+      if (action.status === "running") throw new HetznerError("Hetzner is still applying the change", 0, "running");
     }
   }
+}
+
+/**
+ * Whether Hetzner surely did not carry out a request that failed: it refused
+ * it, its action ended in an error, or the action's time ran out before it was
+ * sent. Anything else, such as a timeout, a lost reply or an action still
+ * running, may still take effect.
+ */
+export function refusedByHetzner(error: unknown): boolean {
+  if (error instanceof HetznerError && error.status === 0) return error.code !== "running";
+  return error instanceof ProviderError && error.status >= 400 && error.status < 500;
 }

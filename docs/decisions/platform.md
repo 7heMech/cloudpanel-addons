@@ -458,7 +458,7 @@ hardening toggles, panel hostname setup, and origin-aware passkey checks. When
 accessed through an external HTTPS reverse proxy or tunnel without a CloudPanel
 custom domain, `applyRequestOrigin` in `manager/setup.ts` detects the forwarded
 standard-port HTTPS hostname, marks Panel hostname done for the session,
-unblocks Passkeys, and leaves Panel gate open with a reminder to protect direct
+unblocks Passkeys, and leaves Panel access Open with a reminder to protect direct
 port 8443. Refocusing the tab refreshes the checklist after a throttle.
 
 Root verbs `manager setup` and `setup-pref` back the page and the guide. Every addon page

@@ -15,7 +15,8 @@ import {
 } from "../addons/firewall/app/views";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
-import type { PanelGateView } from "../addons/firewall/panel-gate";
+import { accessReview, domainReview, openReview, type GateState, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
+import { PANEL_LEVELS, strength, type PanelLevel, type PanelRoute } from "../addons/firewall/panel-access";
 import type { EdgePageView } from "../addons/firewall/edge";
 import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
 import {
@@ -775,11 +776,12 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
   .map((domain, index) => ({ domain, enabled: index % 2 === 0 }));
 
 /**
- * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules: the Hetzner card's states; connected with the sites
- * switch on by default. `alone` has no other firewall, so the panel's port stays open through the addon's own,
- * and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules out of date.
+ * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
+ * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
+ * Panel access is Open, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
+ * out of date; `drift` has 8443 not yet following the gate.
  */
-function hetznerPreviewState(mode: string | null): HetznerView {
+function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView {
   if (mode === "absent") return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", serverId: 166224552, serverName: "cp-fra-1" };
   if (mode === "error") return { state: "error", connected: true, error: "Hetzner could not be read: Hetzner: unable to authenticate (unauthorized)" };
@@ -794,7 +796,10 @@ function hetznerPreviewState(mode: string | null): HetznerView {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,
         stillOpen: mode === "open" ? ["443 is still open to anyone through firewall ssh-from-office."] : [],
       },
-      panel: { on: false, firewall: null, open: alone ? "clp-addons-open-panel" : null, current: true, stillOpen: [] },
+    },
+    panel: {
+      open: alone && !gateOn ? "clp-addons-open-panel" : null,
+      drift: mode === "drift" ? ["clp-addons-cloudflare-panel still lets Cloudflare reach 8443; the next repair takes it off."] : [],
     },
     sshClosed: mode === "ssh" ? [2222] : [],
     rangesProblem: null,
@@ -805,7 +810,7 @@ function hetznerPreviewState(mode: string | null): HetznerView {
  * ?netcup=disconnected|error|unmatched|off|on|blocked|ssh: the netcup card's states, which take the Hetzner
  * card's place while Hetzner is absent; no card by default. `on` has the sites switch on.
  */
-function netcupPreviewState(mode: string | null): NetcupView {
+function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView {
   if (!mode) return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", address: "203.0.113.24" };
   if (mode === "error") return { state: "error", connected: true, error: "netcup no longer accepts the saved sign-in; connect again." };
@@ -819,33 +824,110 @@ function netcupPreviewState(mode: string | null): NetcupView {
     rules: mode === "ssh" ? { name: "clp-addons-rules-512345", current: true } : null,
     roles: {
       web: { on, firewall: "clp-addons-cloudflare-web", open: null, current: true, stillOpen: [] },
-      panel: { on: false, firewall: "clp-addons-cloudflare-panel", open: on && mode === "ssh" ? "clp-addons-open-panel" : null, current: true, stillOpen: [] },
     },
+    panel: { open: on && mode === "ssh" && !gateOn ? "clp-addons-open-panel" : null, drift: [] },
     sshClosed: mode === "ssh" ? [22] : [],
     rangesProblem: null,
     blocked: mode === "blocked" ? "netcup's firewall is off for this server, so no policy has any effect. Turn it on under Firewall in SCP." : null,
   };
 }
 
-/** ?gate=ready|on|drift|leftover|pending|error: the Panel gate card's states; something missing by default. */
-function panelGatePreviewState(mode: string | null): PanelGateView | { error: string } {
-  if (mode === "error") return { error: "The Panel gate could not be read: Cloudflare: asked to wait until 2026-11-19T05:10:00.000Z" };
-  const base = { hostname: "panel.example.com", problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
+/**
+ * ?gate=ready|on|drift|leftover|pending|error: the Panel access card's states,
+ * with something missing for Cloudflare Access by default; with ?cf=none, it needs a connection.
+ * ?gate=domain|domain-drift is Only through its domain, the way in from ?route=tunnel|proxied|direct.
+ */
+function panelGatePreviewState(mode: string | null, noCf = false, route: PanelRoute = "tunnel"): PanelGateView | { error: string } {
+  if (mode === "error") return { error: "Panel access could not be read: Cloudflare: asked to wait until 2026-11-19T05:10:00.000Z" };
+  const base = {
+    level: "open" as const, on: false, hostname: "panel.example.com", domain: null, route: null, customDomain: "panel.example.com",
+    domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null,
+  };
+  const accessNeeds = noCf
+    ? { connect: true, problems: ["Needs a Cloudflare connection whose token reaches the zone of panel.example.com."] }
+    : {
+      editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+      problems: ["The token of Cloudflare connection Agency lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit. Add them to the token in Cloudflare."],
+    };
   if (mode === "on" || mode === "drift") {
     return {
-      ...base, on: true, checkedAt: "2026-11-19T04:45:12.000Z",
+      ...base, level: "access", on: true, checkedAt: "2026-11-19T04:45:12.000Z",
       drift: mode === "drift" ? [
         "The Access application for panel.example.com was changed in Cloudflare.",
         "Port 8443 answers more than loopback; the next repair puts the rule back.",
       ] : [],
     };
   }
-  if (mode === "ready" || mode === "leftover") return { ...base, on: false, leftover: mode === "leftover" };
-  if (mode === "pending") return { ...base, on: false, pending: true };
-  return {
-    ...base, on: false, editUrl: "https://dash.cloudflare.com/profile/api-tokens",
-    problems: ["The token of Cloudflare connection Agency lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit. Add them to the token in Cloudflare."],
+  if (mode === "domain" || mode === "domain-drift") {
+    return {
+      ...base, level: "domain", on: true, domain: "panel.example.com", route, ...accessNeeds,
+      drift: mode === "domain-drift" ? ["panel.example.com's vhost admits more than this server; the next repair puts the rule back."] : [],
+    };
+  }
+  if (mode === "pending") return { ...base, pending: true };
+  if (noCf) return { ...base, ...accessNeeds };
+  if (mode === "ready" || mode === "leftover") return { ...base, leftover: mode === "leftover" };
+  return { ...base, ...accessNeeds };
+}
+
+/** ?seen=tunnel|proxied|direct: how root reads the page's own request at panel.example.com; by default not through any domain, or as Only through its domain has it. */
+function panelHerePreview(url: URL): PanelHere {
+  const seen = url.searchParams.get("seen") ?? (url.searchParams.get("gate")?.startsWith("domain") ? previewRoute(url) : null);
+  if (seen === "tunnel" || seen === "proxied" || seen === "direct") return { plan: { domain: "panel.example.com", route: seen, custom: true } };
+  return { problem: "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel.", elsewhere: true };
+}
+
+/** The card's state with root's reading of the page's request, as the page's second read has it. */
+function panelGateWithHere(view: PanelGateView | { error: string }, url: URL): PanelGateView | { error: string } {
+  return "error" in view || view.pending ? view : { ...view, here: panelHerePreview(url) };
+}
+
+function previewRoute(url: URL): PanelRoute {
+  const route = url.searchParams.get("route");
+  return route === "proxied" || route === "direct" ? route : "tunnel";
+}
+
+/** What a Panel access choice on the page `page` opened would ask, as root works it out; null when it needs no review or step-up. */
+function panelAccessPreviewPlan(page: URLSearchParams, level: PanelLevel) {
+  const url = new URL(`http://preview/?${page}`);
+  const view = panelGatePreviewState(page.get("gate"), page.get("cf") === "none", previewRoute(url));
+  if ("error" in view) return null;
+  const state: GateState = {
+    on: view.on, level: view.level === "domain" ? "domain" : undefined, domain: view.domain ?? undefined, route: view.route ?? undefined,
+    custom: view.domain === view.customDomain, hostname: view.hostname ?? undefined, leftover: view.leftover,
   };
+  const here = panelHerePreview(url);
+  const plan = "plan" in here ? here.plan : null;
+  const after = level === "open" ? 0 : level === "access" ? strength("access", null, true) : plan ? strength("domain", plan.route, plan.custom) : Infinity;
+  const locked = view.level === "domain" ? view.domain : view.level === "access" ? view.hostname : null;
+  const moved = Boolean(locked) && level !== "open" && (level === "access" ? view.customDomain : plan?.domain) !== locked;
+  const weaker = after < strength(view.level, view.route, view.domain === view.customDomain);
+  return { view, state, plan, weaker: weaker && !moved, stepUp: weaker || moved };
+}
+
+/** The review the Panel access radios open, for the page's ?gate and ?seen; confirming changes nothing. */
+async function panelAccessPreviewApi(req: Request, path: string): Promise<Response | null> {
+  if (path !== "/addons/firewall/api/panel-gate" || req.method !== "POST") return null;
+  const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
+  const level = body.level as PanelLevel;
+  if (typeof body.confirm === "string" || !PANEL_LEVELS.includes(level)) return null;
+  const page = guidePageParams(req);
+  const found = panelAccessPreviewPlan(page, level);
+  if (!found) return null;
+  const { view, state, plan, weaker } = found;
+  const firewalls = firewallPreviewState(new URL(`http://preview/?${page}`));
+  const providers = [["Hetzner", firewalls.hetzner], ["netcup", firewalls.netcup]] as const;
+  const on = providers.flatMap(([name, provider]) => provider.state === "connected" && provider.roles.web.on ? [name] : []);
+  const followers: PanelFollowers = { on, closed: view.on ? on : [] };
+  const reply = (data: unknown) => Response.json({ ok: true, data });
+  if (level === "open") return reply(view.level === "open" ? { notice: "Panel access is already Open." } : { review: openReview(state, followers) });
+  if (level === "access") {
+    return reply(view.level === "access" ? { notice: "Cloudflare Access is already on." }
+      : { review: accessReview(state, view.customDomain ?? "panel.example.com", ["admin@example.com", "manager@example.org", "site@example.net"], [], followers) });
+  }
+  if (!plan) return Response.json({ ok: false, error: "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel." }, { status: 400 });
+  if (view.level === "domain" && view.domain === plan.domain && view.route === plan.route) return reply({ notice: "Only through its domain is already on." });
+  return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers, weaker) });
 }
 
 /** ?edge=unapproved|migration|error: Firewall's Cloudflare edge defaults states. */
@@ -927,6 +1009,7 @@ function firewallPreviewState(url: URL) {
   const noCf = url.searchParams.get("cf") === "none";
   const dnsEnabled = !url.searchParams.has("nodns");
   const previewEdge = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+  const gateOn = ["on", "drift", "domain", "domain-drift"].includes(url.searchParams.get("gate") ?? "");
   return {
     autoEnableNewSites: url.searchParams.get("auto") !== "off",
     sites: url.searchParams.has("empty") ? [] : sites,
@@ -935,9 +1018,9 @@ function firewallPreviewState(url: URL) {
       available: true, enabled: url.searchParams.get("protocols") !== "off",
       protocols: { 9: "udp" as const, 10: "udp" as const, 11: "both" as const }, udpPorts: url.searchParams.has("noudp") ? [] : ["53", "51820"],
     },
-    hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner")),
-    netcup: netcupPreviewState(url.searchParams.get("netcup")),
-    panelGate: panelGatePreviewState(url.searchParams.get("gate")),
+    hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner"), gateOn),
+    netcup: netcupPreviewState(url.searchParams.get("netcup"), gateOn),
+    panelGate: panelGateWithHere(panelGatePreviewState(url.searchParams.get("gate"), noCf, previewRoute(url)), url),
     cloudflareEdge: cloudflareEdgePreviewState(url, !noCf),
     cloudflare: {
       connections: noCf ? [] : [
@@ -1040,6 +1123,7 @@ async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
   if (!PREVIEW_WEAKENING.has(url.pathname) || Date.now() < previewStepUpUntil) return null;
   const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
   if (url.pathname === "/addons/system-tweaks/api/updates" ? weakens("system-tweaks", "set-updates", [], JSON.stringify(body)) === "no"
+    : url.pathname === "/addons/firewall/api/panel-gate" ? !panelAccessPreviewPlan(guidePageParams(req), body.level as PanelLevel)?.stepUp
     : !Object.values(body).includes(false)) return null;
   return Response.json({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } }, { status: 400 });
 }
@@ -2444,7 +2528,7 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
   [
     ["dns-connection", "Connect DNS", "dns", "done", "Cloudflare: Agency", "Automates DNS records, panel hostname DNS, and Cloudflare proxy protection for CloudPanel and its sites.", undefined],
     ["panel-hostname", "Panel hostname", "dns", "todo", "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel", "Gives CloudPanel a trusted HTTPS hostname so passkeys and Cloudflare proxying work without port 8443.", undefined],
-    ["panel-gate", "Panel gate", "firewall", "blocked", "Needs Panel hostname first", "Limits direct port 8443 access once the panel answers through Cloudflare on its custom hostname.", ["panel-hostname"]],
+    ["panel-gate", "Panel access", "firewall", "blocked", "Needs Panel hostname first", "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.", ["panel-hostname"]],
     ["passkeys", "Passkeys for administrators", "security-keys", "blocked", "Needs Panel hostname first", "Adds hardware security keys and passkeys for administrator sign-in.", ["panel-hostname"]],
   ],
   [
@@ -2500,7 +2584,7 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
-  "hetzner-firewall": "Only Cloudflare reaches the sites and the panel", "panel-gate": "Port 8443 is gated to Cloudflare",
+  "hetzner-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
   "smtp-new-sites": "New sites join Example Mail",
@@ -2802,7 +2886,8 @@ const server = Bun.serve({
     if (terminalReply) return terminalReply;
     // ?gate=pending draws the card first and then reads it here, as the real page does.
     if (path === "/addons/firewall/api/panel-gate" && req.method === "GET") {
-      return Response.json({ ok: true, html: firewallPanelGateCard(panelGatePreviewState(null)) });
+      const page = new URL(req.headers.get("referer") ?? req.url);
+      return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page) } as PanelGateView) });
     }
     if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
       return Response.json({
@@ -2825,6 +2910,7 @@ const server = Bun.serve({
       });
     }
     const apiReply = await stepUpPreview(req, url)
+      ?? await panelAccessPreviewApi(req, path)
       ?? await wpToolsPreviewApi(req, path)
       ?? await redirectsPreviewApi(req, path)
       ?? panelTweaksPreviewApi(req, path)

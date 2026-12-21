@@ -220,6 +220,8 @@ const NGINX_ORIGINAL = `server {\n    listen 8443 ssl;\n    server_name panel.ex
 
 test("the Nginx proxy goes in through the enabled-site link, refuses drift and comes out cleanly", () => {
   expect(NGINX_PROXY_BLOCK).toContain("proxy_set_header X-Forwarded-Host $http_host;");
+  // Panel access reads the address that connected, which no header a client sends can change.
+  expect(NGINX_PROXY_BLOCK.match(/proxy_set_header X-Clp-Addons-Peer \$realip_remote_addr;/g)).toHaveLength(2);
   // CloudPanel's vhost has a regex location for static file extensions, and
   // nginx tests regex locations before a prefix match wins. Without ^~ every
   // addon URL ending in .js or .css is served from the filesystem as a 404.

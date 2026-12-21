@@ -8,12 +8,14 @@ import { syncHetzner } from "./hetzner";
 import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
-import { keepPanelGateNginx, repairPanelGate, runFirewallCommand, withdrawPanelGate } from "./panel-gate";
+import { keepPanelGateNginx, panelGateOn, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
 import { CLI_BIN } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
+import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
@@ -34,21 +36,21 @@ async function protectNewSites(options?: Record<string, unknown>): Promise<strin
 }
 
 /**
- * Disabling is synchronous and Cloudflare is not, so the gate's Cloudflare
- * objects are deleted by the root action in a child process while the addon's
- * config still exists. What it cannot delete waits for a repair after
- * Firewall is enabled again.
+ * Disabling is synchronous and Cloudflare is not, so 8443 at Hetzner or
+ * netcup is opened again, and the gate's Cloudflare objects deleted, by the
+ * root action in a child process while the addon's config still exists. It
+ * runs inside disabling's operation lock. What it cannot do is reported here.
  */
 function cleanUpPanelGateNow(): void {
-  const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000);
+  const result = runCommand(CLI_BIN, ["action", "firewall", "panel-gate-cleanup"], 120_000, { [OPERATION_LOCK_ENV]: "disable firewall" });
   let reply: { ok?: boolean; error?: string } = {};
   try { reply = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}"); } catch { /* reported below */ }
   if (!result.ok || reply.ok === false) {
-    log.warn(`the Panel gate is off, but ${reply.error ?? (result.stderr.trim() || "its Cloudflare objects could not be deleted")}`);
+    log.warn(`Panel access is Open. ${reply.error ?? (result.stderr.trim() || "Port 8443 at Hetzner or netcup may still be closed, and Cloudflare may still have Cloudflare Access's objects.")}`);
   }
 }
 
-/** Repair: new sites, the protocols, the Panel gate, then the Hetzner firewalls and netcup policies, each whatever the others do. */
+/** Repair: new sites, the protocols, Panel access, then the Hetzner firewalls and netcup policies, each whatever the others do. */
 async function repair(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
   const failures: string[] = [];
@@ -103,15 +105,15 @@ async function firewallRules(): Promise<string | null> {
 export const FIREWALL_ADDON = defineAddon({
   name: "firewall",
   title: "Firewall",
-  description: "Cloudflare-only sites, visitor IPs and edge defaults, a Cloudflare Access gate for the panel, Hetzner or netcup firewalls, and UDP rules.",
+  description: "Cloudflare-only sites, visitor IPs and edge defaults, Panel access, Hetzner or netcup firewalls, and UDP rules.",
   docs: "docs/firewall.md",
   changed: [
-    { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Panel gate, Protocols and Cloud firewall tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
-    { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites, the Panel gate or a Hetzner or netcup switch off, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
+    { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Server access and Protocols tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
+    { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites or Sites through Cloudflare only at Hetzner or netcup off, lowering Panel access or moving it to another domain, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare visitor IPs moved here from System Tweaks and are on by default. Enabling Firewall points Nginx's access logs and PHP's REMOTE_ADDR (FastCGI) at the visitor's IP. Where System Tweaks applied visitor IPs, the upgrade enables Firewall to keep them with Enable on new sites off, and carries a System Tweaks root lock to Firewall so visitor IPs stays locked." },
     { in: "2.2.0", note: "Cloudflare zone-wide edge defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved here from DNS profiles under the Cloudflare edge tab. Approve defaults once so new Cloudflare zones inherit them automatically without per-site review holds; destructive changes and rule conflicts still ask first. Existing DNS profile options migrate automatically, waiting for approval if old profiles disagreed (including on WAF skip IPs)." },
-    { in: "2.2.0", note: "Panel gate, off by default: CloudPanel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in for each active panel user, and no longer at the server's IP on port 8443. Disabling Firewall turns the gate off." },
-    { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn switches on to let only Cloudflare reach the sites (80, 443) and the panel (8443). While a switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
+    { in: "2.2.0", note: "Panel access, Open by default, chooses who reaches CloudPanel's sign-in. Only through its domain answers only at the domain you open the page at, admitting only Cloudflare or only a Cloudflare Tunnel when that is how the page came, with no Cloudflare token needed. Cloudflare Access adds an emailed-code sign-in for each active panel user. Either closes the server's IP on port 8443, which Hetzner and netcup then close too. Disabling Firewall sets it to Open." },
+    { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn on Sites through Cloudflare only to let only Cloudflare reach the sites (80, 443); port 8443 follows Panel access. While the switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
   ],
   targets: FIREWALL_TARGETS,
   setup: FIREWALL_SETUP,
@@ -125,7 +127,7 @@ export const FIREWALL_ADDON = defineAddon({
   // The anchor watcher sees CloudPanel's daily rewrite of /etc/nginx/cloudflare/ips.
   anchors: [
     { label: "Cloudflare visitor IPs", run: () => keepVisitorIp() },
-    { label: "Panel gate", run: () => keepPanelGateNginx() },
+    { label: "Panel access", run: () => keepPanelGateNginx() },
     { label: "Hetzner firewalls", run: () => syncHetzner("ranges") },
     { label: "netcup policies", run: () => syncNetcup("ranges") },
   ],
@@ -146,18 +148,25 @@ export const FIREWALL_ADDON = defineAddon({
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
     try { syncFirewall("withdraw"); }
     catch (error) { log.warn(`ufw still has UDP rules from Firewall: ${errorMessage(error)}`); }
+    let leftover = false;
     try {
-      if (withdrawPanelGate()) cleanUpPanelGateNow();
-    } catch (error) { log.warn(`the Panel gate's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+      const withdrawn = withdrawPanelGate();
+      leftover = withdrawn.left;
+      if (withdrawn.problem) log.warn(`Panel access is Open, but its lines stay in ${withdrawn.problem}; run clp-addons firewall panel-gate off.`);
+    } catch (error) { log.warn(`Panel access's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+    // Even when the Nginx lines could not be taken off, Panel access already Open has 8443 at the provider opened again.
+    try {
+      if (leftover || (!panelGateOn() && gateClosedAtProvider())) cleanUpPanelGateNow();
+    } catch (error) { log.warn(`Port 8443 at Hetzner or netcup may still be closed: ${errorMessage(error)}`); }
   },
   activate: () => {
     try { restoreVisitorIp(); }
     catch (error) { log.warn(`Cloudflare visitor IPs wait for the next repair: ${errorMessage(error)}`); }
     try { syncFirewall("restore"); }
     catch (error) { log.warn(`firewall protocols wait for the next repair: ${errorMessage(error)}`); }
-    // Only a gate still on, as on a re-run of the installer; disabling turned it off.
+    // Only a level still locked, as on a re-run of the installer; disabling set it to Open.
     try { keepPanelGateNginx(); }
-    catch (error) { log.warn(`the Panel gate waits for the next repair: ${errorMessage(error)}`); }
+    catch (error) { log.warn(`Panel access waits for the next repair: ${errorMessage(error)}`); }
     try { keepNetcupTimeSync(); }
     catch (error) { log.warn(`netcup time sync waits for the next repair: ${errorMessage(error)}`); }
   },
