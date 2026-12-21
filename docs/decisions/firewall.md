@@ -385,10 +385,10 @@ register before each call and IDs persist immediately so lost replies still
 roll back by PEM or name. Failures unwind in reverse, detaching hostname certs
 by setting `null` before deleting and keeping One-time PIN since other apps may
 share it, and put back the Nginx edits of the level it started from. When the
-custom-domain vhost cannot take those back, every Panel access line comes out;
-when even that fails, the unwinding stops and keeps the certificate, here and
-at Cloudflare, with all of Access, since the vhost may still ask for it. Repair
-puts the level back, then deletes what nothing asks for. Unfinished Cloudflare
+custom-domain vhost cannot take those back, it keeps Access's certificate
+check, never no rule, and the unwinding stops and keeps the certificate, here
+and at Cloudflare, with all of Access. Repair puts the level back, then
+deletes what nothing asks for. Unfinished Cloudflare
 cleanups stay recorded for repair, which strips partial Nginx edits first. Leaving it reverses the order; turning it on again refuses
 until prior leftover Cloudflare objects are cleaned. All Nginx edits lock
 `operation.lock` before `firewall-panel-gate.lock`, and the Hetzner or netcup

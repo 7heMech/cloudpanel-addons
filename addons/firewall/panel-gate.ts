@@ -785,14 +785,9 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
 
     undo.push({
       label: `${hostname}'s vhost`,
-      // Without the certificate check, the earlier level's lines can wait for repair; with it, nothing after may delete the certificate.
+      // Until the earlier level's lines are back, Access's check stays, never no rule, so nothing after may delete what it asks for.
       stops: true,
-      run: () => {
-        try { applyCustomDomain(customDomainEdit(base, customDomain(paths)), options); } catch (error) {
-          applyCustomDomain(null, options);
-          return `${errorMessage(error).replace(/\.$/, "")}; it has none of Panel access's lines until repair puts them back`;
-        }
-      },
+      run: () => applyCustomDomain(customDomainEdit(base, customDomain(paths)), options),
     });
     applySitesGate(true, hostname, options);
     undo.push({ label: "the panel's vhost", run: () => applyPanelFor(base, options) });
