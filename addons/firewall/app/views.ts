@@ -210,12 +210,12 @@ const NETCUP_DIALOG = `
     <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button></div>
   </form></dialog>`;
 
-/** The review a cloud firewall switch opens. */
+/** The review a cloud firewall switch or a Panel access choice opens. */
 const REVIEW_DIALOG = `
   <dialog id="hz-review" aria-labelledby="hz-review-title"><form method="dialog">
     <div class="dialog-header"><h2 id="hz-review-title"></h2></div>
     <p id="hz-review-text"></p>
-    <div id="hz-review-list-wrap" hidden><h3 class="hz-review-label" id="hz-review-label"></h3><ul class="hz-review-list" id="hz-review-list"></ul></div>
+    <div id="hz-review-lists"></div>
     <div class="notice hz-review-warn" id="hz-review-warn" hidden></div>
     <p class="hint" id="hz-review-way-back" hidden></p>
     <div class="form-field" id="hz-review-typed-field" hidden>
@@ -642,7 +642,6 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     </div>
     ${visitorIpCard(state.visitorIp, lock)}`;
 
-  const review = state.hetzner.state === "connected" || state.netcup.state === "connected" ? REVIEW_DIALOG : "";
   const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label }) => ({ id, label })), serverIps: state.cloudflare.serverIps }));
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "fw-cf",
@@ -671,5 +670,5 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     <div class="page-heading">
       <div><h1>Firewall</h1><p>Cloudflare-only sites and edge defaults, who can reach the panel, UDP rules on CloudPanel's Firewall page, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
     </div>
-    ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${review}`;
+    ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${REVIEW_DIALOG}`;
 }

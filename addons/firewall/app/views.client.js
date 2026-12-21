@@ -384,28 +384,38 @@ async function removeNetcupSignIn() {
   if (state) replyNotice(state);
 }
 
-// The review in sections: what changes, the names that stop answering, what
-// leaves it without effect or closes, and the way back.
-function showHetznerReview(review) {
+// The review in sections: a short lead, labelled lists, what leaves it
+// without effect or closes, and the way back. A cloud firewall's list names
+// hostnames; Panel access sends its own lists of short sentences.
+function showReview(review) {
   const byId = function (id) { return CLP_ROOT.getElementById(id); };
   const dialog = byId('hz-review');
   byId('hz-review-title').textContent = review.title;
   byId('hz-review-text').textContent = review.text;
-  const list = byId('hz-review-list');
-  list.textContent = '';
-  review.details.forEach(function (line) {
-    const at = line.indexOf(' resolves to ');
-    const item = fwEl('li');
-    item.appendChild(fwEl('strong', '', at < 0 ? line : line.slice(0, at)));
-    if (at >= 0) item.appendChild(fwEl('span', 'hint', line.slice(at + 1)));
-    list.appendChild(item);
+  const lists = byId('hz-review-lists');
+  lists.textContent = '';
+  const hostnames = review.lists ? [] : [{ label: review.listLabel, items: review.details }];
+  hostnames.concat(review.lists || []).forEach(function (section) {
+    if (!section.items.length) return;
+    const list = fwEl('ul', 'hz-review-list');
+    section.items.forEach(function (line) {
+      if (review.lists) {
+        list.appendChild(fwEl('li', '', line));
+        return;
+      }
+      const at = line.indexOf(' resolves to ');
+      const item = fwEl('li');
+      item.appendChild(fwEl('strong', '', at < 0 ? line : line.slice(0, at)));
+      if (at >= 0) item.appendChild(fwEl('span', 'hint', line.slice(at + 1)));
+      list.appendChild(item);
+    });
+    lists.appendChild(fwEl('h3', 'hz-review-label', section.label));
+    lists.appendChild(list);
   });
-  byId('hz-review-label').textContent = review.listLabel;
-  byId('hz-review-list-wrap').hidden = review.details.length === 0;
   const warn = byId('hz-review-warn');
   warn.textContent = '';
   review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
-  if (review.closes.length) {
+  if (review.closes && review.closes.length) {
     const closes = fwEl('ul');
     review.closes.forEach(function (line) { closes.appendChild(fwEl('li', '', line)); });
     warn.appendChild(closes);
@@ -417,7 +427,7 @@ function showHetznerReview(review) {
   const typed = byId('hz-review-typed');
   typed.value = '';
   byId('hz-review-typed-field').hidden = !review.typed;
-  byId('hz-review-typed-word').textContent = review.typed;
+  byId('hz-review-typed-word').textContent = review.typed || '';
   const accept = byId('hz-review-accept');
   accept.textContent = review.confirmLabel;
   accept.className = review.danger ? 'btn btn-danger' : 'btn btn-primary';
@@ -459,7 +469,7 @@ function setCloud(input, provider) {
   const enabled = input.checked;
   input.checked = !enabled;
   return reviewedSwitch('/api/' + provider + '/switch', { enabled: enabled }, async function (review) {
-    if (!await showHetznerReview(review)) return null;
+    if (!await showReview(review)) return null;
     return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
   });
 }
@@ -468,11 +478,7 @@ function setCloud(input, provider) {
 function choosePanelAccess(level) {
   forgetPanelGate();
   return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
-    const accepted = await confirmAction({
-      title: review.title, text: review.text, details: review.details,
-      confirmLabel: review.confirmLabel, danger: review.danger,
-    });
-    return accepted ? {} : null;
+    return await showReview(review) ? {} : null;
   });
 }
 

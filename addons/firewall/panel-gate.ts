@@ -101,7 +101,7 @@ export interface GateOptions {
   env?: Record<string, string | undefined>;
 }
 
-interface GateState {
+export interface GateState {
   /** Either locked level: 8443 answers only loopback, and Hetzner and netcup close it. */
   on: boolean;
   /** "domain" for Only through its domain; absent while on is Cloudflare Access. */
@@ -496,14 +496,29 @@ async function check(options: GateOptions): Promise<GateCheck> {
 
 // --- Turning it on and off --------------------------------------------------
 
+/** A labelled list in a review, such as what changes or who can sign in. */
+export interface ReviewList { label: string; items: string[] }
+
+/** What a Panel access change would do, in the sections the cloud firewall review has. */
 export interface GateReview {
   title: string;
+  /** One short sentence: how this page came in, or what the level does. */
   text: string;
-  details: string[];
+  lists: ReviewList[];
+  /** What the level still lets through. */
+  warnings: string[];
+  /** How to get back in, or empty when nothing closes. */
+  wayBack: string;
   confirmLabel: string;
   danger: boolean;
   digest: string;
 }
+
+/** Hetzner or netcup where port 8443 follows Panel access: `on` has the addon's firewall on, `closed` holds 8443 closed for a locked level. */
+export interface PanelFollowers { on: string[]; closed: string[] }
+
+const NO_FOLLOWERS: PanelFollowers = { on: [], closed: [] };
+const WHAT_CHANGES = "What changes";
 
 function reviewOf(enabled: boolean, fields: Omit<GateReview, "digest">): GateReview {
   return { ...fields, digest: jsonHash({ enabled, ...fields }).slice(0, 32) };
@@ -520,7 +535,7 @@ function leftoverText(state: GateState): string {
   return `Cloudflare still has Cloudflare Access's ${what.join(", ")}${state.hostname ? ` for ${state.hostname}` : ""}. Access still asks for a sign-in there, which nothing at this server enforces any more. While Firewall is enabled, its next repair (clp-addons repair firewall) deletes them.`;
 }
 
-const WAY_BACK = "If you are shut out, an SSH tunnel to 127.0.0.1:8443 still reaches the panel, and clp-addons firewall panel-gate off, as root, sets Panel access to Open on this server.";
+const WAY_BACK = "Shut out? Over SSH, tunnel to 127.0.0.1:8443, or run clp-addons firewall panel-gate off as root.";
 
 /** The gate locks this process holds, so a change that holds one across Hetzner and netcup takes it once. */
 const gateLocksHeld = new Set<string>();
@@ -785,7 +800,7 @@ export type GateReply = { review: GateReview } | { notice: string };
 const NOT_THROUGH_DOMAIN = "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel.";
 
 /** Level 2 as the request that asks for it came in: its host, how it came, and whether that host is CloudPanel's custom domain. */
-interface DomainPlan { domain: string; route: PanelRoute; custom: boolean }
+export interface DomainPlan { domain: string; route: PanelRoute; custom: boolean }
 
 /** What keeps Only through its domain from any request: the panel's own vhost. */
 function domainProblems(paths: GatePaths): string[] {
@@ -820,46 +835,113 @@ function refuseWithoutStepUp(options: GateOptions): void {
   if (held) throw held;
 }
 
-function domainReviewText(plan: DomainPlan): string {
-  const at = `CloudPanel will answer only at https://${plan.domain}`;
-  if (plan.route === "direct") {
-    return `${at}, which this page reached directly, not through Cloudflare. Anyone may still connect there: the panel is only as private as the name ${plan.domain}.`;
-  }
-  if (!plan.custom) return `${at}, which this page reached through Cloudflare and a tunnel or proxy on this server; who reaches ${plan.domain} is up to that tunnel or proxy.`;
-  if (plan.route === "tunnel") return `${at}, through the Cloudflare Tunnel this page came through: ${plan.domain} refuses every connection that does not come from this server itself.`;
-  return `${at}, through Cloudflare's proxy, as this page came: ${plan.domain} refuses every address outside Cloudflare's, though any Cloudflare account can still connect from those.`;
+const CAME_THROUGH: Record<PanelRoute, string> = {
+  tunnel: "This page came through a Cloudflare Tunnel.",
+  proxied: "This page came through Cloudflare's proxy.",
+  direct: "This page came straight to this server, not through Cloudflare.",
+};
+
+/** Where the sign-in answers once Only through its domain is on, and what still gets there. */
+function domainLines(plan: DomainPlan): { answers: string; warnings: string[] } {
+  const at = `The sign-in answers only at https://${plan.domain}`;
+  if (plan.route === "direct") return { answers: `${at}.`, warnings: ["Anyone who knows the name can still reach the sign-in."] };
+  if (!plan.custom) return { answers: `${at}.`, warnings: [`Who reaches ${plan.domain} is up to the tunnel or proxy that forwards it here.`] };
+  if (plan.route === "tunnel") return { answers: `${at}, through that tunnel.`, warnings: [] };
+  return {
+    answers: `${at}, and only from Cloudflare's addresses.`,
+    warnings: ["Any Cloudflare account can send traffic from those addresses, so Cloudflare Access is stricter."],
+  };
+}
+
+const namesOf = (names: string[]) => names.join(" and ");
+
+/** Exported, like the two below, for the UI preview, which shows the reviews root sends. */
+export function openReview(state: GateState, followers: PanelFollowers): GateReview {
+  const current = levelOf(state);
+  const locked = current === "domain" && state.custom && state.route !== "direct";
+  return reviewOf(false, {
+    title: "Set Panel access to Open?",
+    text: "Anyone who can reach this server can open the panel's sign-in again.",
+    lists: [{
+      label: WHAT_CHANGES,
+      items: [
+        "The server's IP on port 8443 answers again.",
+        ...current === "access" && state.hostname ? [`https://${state.hostname} no longer asks for a Cloudflare Access sign-in.`] : [],
+        ...current === "access" ? ["Firewall deletes Cloudflare Access's applications and certificate from Cloudflare, and repair retries what fails."] : [],
+        ...locked ? [`https://${state.domain} takes connections from anywhere again.`] : [],
+        ...followers.closed.length ? [`Port 8443 opens again at ${namesOf(followers.closed)}.`] : [],
+      ],
+    }],
+    warnings: [], wayBack: "", confirmLabel: "Set to Open", danger: false,
+  });
+}
+
+export function domainReview(state: GateState, plan: DomainPlan, other: string | undefined, followers: PanelFollowers, weaker: boolean): GateReview {
+  const current = levelOf(state);
+  const { answers, warnings } = domainLines(plan);
+  return reviewOf(true, {
+    title: `Allow the panel only at ${plan.domain}?`,
+    text: CAME_THROUGH[plan.route],
+    lists: [{
+      label: WHAT_CHANGES,
+      items: [
+        ...current === "access" ? ["Cloudflare Access turns off, and its applications and certificate are deleted from Cloudflare."] : [],
+        ...current === "domain" ? [`Until now the sign-in answered only ${lowerFirst(routeText(state.route ?? "direct", state.domain ?? ""))}.`] : [],
+        answers,
+        "The server's IP on port 8443 stops answering.",
+        ...other && other !== plan.domain ? [`CloudPanel's custom domain ${other} stops answering too.`] : [],
+        ...current === "open" && followers.on.length ? [`Port 8443 closes at ${namesOf(followers.on)} too.`] : [],
+      ],
+    }],
+    warnings, wayBack: WAY_BACK, confirmLabel: current === "open" ? "Turn on" : "Apply", danger: !weaker,
+  });
+}
+
+export function accessReview(state: GateState, hostname: string, emails: string[], notes: string[], followers: PanelFollowers): GateReview {
+  const current = levelOf(state);
+  return reviewOf(true, {
+    title: "Turn on Cloudflare Access?",
+    text: "Cloudflare Access emails a one-time code to a panel user before the sign-in shows.",
+    lists: [
+      {
+        label: WHAT_CHANGES,
+        items: [
+          ...state.leftover && leftIn(state) ? [`Firewall first deletes what an earlier Cloudflare Access left in Cloudflare${state.hostname ? ` for ${state.hostname}` : ""}.`] : [],
+          ...current === "domain" ? [`It replaces Only through its domain at ${state.domain}.`] : [],
+          `The sign-in answers only at https://${hostname}, through Cloudflare.`,
+          "The server's IP on port 8443 stops answering.",
+          "A custom domain CloudPanel gets later is refused until you choose Open and then Cloudflare Access again.",
+          ...current === "open" && followers.on.length ? [`Port 8443 closes at ${namesOf(followers.on)} too.`] : [],
+        ],
+      },
+      { label: "Who can get a code", items: emails },
+    ],
+    warnings: notes, wayBack: WAY_BACK, confirmLabel: "Turn on", danger: true,
+  });
 }
 
 /** The switch: Open, Only through its domain or Cloudflare Access. Each refusal is decided here; the page only shows the review and sends back its digest. */
-export async function setPanelGate(level: PanelLevel, confirm: unknown, options: GateOptions = {}, seen: PanelSeen | null = null): Promise<GateReply> {
+export async function setPanelGate(
+  level: PanelLevel, confirm: unknown, options: GateOptions = {}, seen: PanelSeen | null = null, followers: PanelFollowers = NO_FOLLOWERS,
+): Promise<GateReply> {
   const paths = pathsOf(options);
   // The review changes nothing; only a confirmed change takes the operation lock as well.
-  if (typeof confirm !== "string") return withGateLock(paths, () => switchGate(paths, level, null, seen, options));
-  return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, options));
+  if (typeof confirm !== "string") return withGateLock(paths, () => switchGate(paths, level, null, seen, followers, options));
+  return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, followers, options));
 }
 
-async function switchGate(paths: GatePaths, level: PanelLevel, confirm: string | null, seen: PanelSeen | null, options: GateOptions): Promise<GateReply> {
+async function switchGate(
+  paths: GatePaths, level: PanelLevel, confirm: string | null, seen: PanelSeen | null, followers: PanelFollowers, options: GateOptions,
+): Promise<GateReply> {
   const state = readGate(paths);
   const current = levelOf(state);
-  if (level === "open") return switchOpen(paths, state, confirm, options);
-  if (level === "domain") return switchDomain(paths, state, planDomain(paths, seen), confirm, options);
+  if (level === "open") return switchOpen(paths, state, confirm, followers, options);
+  if (level === "domain") return switchDomain(paths, state, planDomain(paths, seen), confirm, followers, options);
   if (current === "access") return { notice: "Cloudflare Access is already on." };
   const found = await check(options);
   if (found.problems.length) failAction(`Cloudflare Access cannot be turned on yet. ${found.problems.join(" ")}`);
   const hostname = found.hostname!;
-  const left = state.leftover && leftIn(state);
-  const review = reviewOf(true, {
-    title: "Turn on Cloudflare Access?",
-    text: [
-      ...left ? [`It first deletes the Access applications and origin-pull certificate Cloudflare Access left in Cloudflare${state.hostname ? ` for ${state.hostname}` : ""}.`] : [],
-      ...current === "domain" ? [`It replaces Only through its domain at ${state.domain}.`] : [],
-      `CloudPanel will answer only at https://${hostname}, through Cloudflare, after a Cloudflare Access sign-in: Access emails a one-time code to the address you enter, which must be one of the panel users' below.`,
-      `Opening the panel at https://<this server's IP>:8443 stops working, and so does any other custom domain CloudPanel is later given, until Panel access is set to Open and back.`,
-      WAY_BACK,
-      ...found.notes,
-    ].join(" "),
-    details: found.emails, confirmLabel: "Turn on", danger: true,
-  });
+  const review = accessReview(state, hostname, found.emails, found.notes, followers);
   if (confirm !== review.digest) return { review };
   if (state.leftover) {
     // Open has nothing that asks for a certificate; level 2 is put back as it is, without Access's lines.
@@ -875,21 +957,11 @@ async function switchGate(paths: GatePaths, level: PanelLevel, confirm: string |
   return { notice: `Cloudflare Access is on. CloudPanel answers only at https://${hostname}, after a Cloudflare Access sign-in.` };
 }
 
-async function switchOpen(paths: GatePaths, state: GateState, confirm: string | null, options: GateOptions): Promise<GateReply> {
+async function switchOpen(paths: GatePaths, state: GateState, confirm: string | null, followers: PanelFollowers, options: GateOptions): Promise<GateReply> {
   const current = levelOf(state);
   if (current === "open") return { notice: "Panel access is already Open." };
   refuseWithoutStepUp(options);
-  const where = current === "access"
-    ? `${state.hostname ? `at https://${state.hostname} without Cloudflare Access and ` : ""}at https://<this server's IP>:8443`
-    : `at https://<this server's IP>:8443 and at https://${state.domain} by any route`;
-  const review = reviewOf(false, {
-    title: "Set Panel access to Open?",
-    text: [
-      `Anyone who can reach this server can open the panel's sign-in again, ${where}.`,
-      ...current === "access" ? ["Firewall then deletes the Access applications and the origin-pull certificate from Cloudflare; what it cannot delete is retried by repair."] : [],
-    ].join(" "),
-    details: [], confirmLabel: "Set to Open", danger: false,
-  });
+  const review = openReview(state, followers);
   if (confirm !== review.digest) return { review };
   nginxOff(paths, options);
   const next: GateState = { ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined };
@@ -902,23 +974,15 @@ async function switchOpen(paths: GatePaths, state: GateState, confirm: string | 
   };
 }
 
-async function switchDomain(paths: GatePaths, state: GateState, plan: DomainPlan, confirm: string | null, options: GateOptions): Promise<GateReply> {
+async function switchDomain(
+  paths: GatePaths, state: GateState, plan: DomainPlan, confirm: string | null, followers: PanelFollowers, options: GateOptions,
+): Promise<GateReply> {
   const current = levelOf(state);
   const line = routeText(plan.route, plan.domain);
   if (current === "domain" && state.domain === plan.domain && state.route === plan.route) return { notice: `Only through its domain is already on: ${lowerFirst(line)}.` };
   const weaker = strength("domain", plan.route) < strength(current, state.route ?? null);
   if (weaker) refuseWithoutStepUp(options);
-  const other = customDomain(paths);
-  const review = reviewOf(true, {
-    title: `Allow the panel only through ${plan.domain}?`,
-    text: [
-      ...current === "access" ? ["It turns Cloudflare Access off first: the panel no longer asks for its sign-in, and Firewall deletes its Access applications and origin-pull certificate from Cloudflare."] : [],
-      domainReviewText(plan),
-      `Opening the panel at https://<this server's IP>:8443 stops working${other && other !== plan.domain ? `, and so does CloudPanel's custom domain ${other}` : ""}.`,
-      WAY_BACK,
-    ].join(" "),
-    details: [], confirmLabel: current === "open" ? "Turn on" : "Apply", danger: !weaker,
-  });
+  const review = domainReview(state, plan, customDomain(paths), followers, weaker);
   if (confirm !== review.digest) return { review };
   const next: GateState = {
     ...state, on: true, level: "domain", domain: plan.domain, route: plan.route, custom: plan.custom,

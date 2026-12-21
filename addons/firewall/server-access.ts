@@ -14,7 +14,7 @@ import { errorMessage } from "../../lib/errors";
 import { followGateHetzner, hetznerGateClosed, hetznerSetupState, type HetznerOptions } from "./hetzner";
 import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOptions } from "./netcup";
 import {
-  cleanUpPanelGate, panelGateOffLocally, panelGateOn, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply,
+  cleanUpPanelGate, panelGateOffLocally, panelGateOn, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
 } from "./panel-gate";
 import type { PanelLevel, PanelSeen } from "./panel-access";
 
@@ -71,12 +71,30 @@ const repairLine = ({ name, error }: Unfollowed) => error === null
   ? `Port 8443 at ${name} follows it at the next repair.`
   : `Port 8443 at ${name} does not follow it yet: ${error}; repair tries again.`;
 
+/** What the review says of the providers, from what they last showed: only lines that are sure to hold. */
+function followersOf(options: ServerAccessOptions): PanelFollowers {
+  const followers: PanelFollowers = { on: [], closed: [] };
+  const providers: [string, () => ReturnType<typeof hetznerSetupState>, () => boolean][] = [
+    ["Hetzner", () => hetznerSetupState(options.hetzner), () => hetznerGateClosed(options.hetzner)],
+    ["netcup", () => netcupSetupState(options.netcup), () => netcupGateClosed(options.netcup)],
+  ];
+  for (const [name, setup, closed] of providers) {
+    try {
+      const state = setup();
+      if (!state.token) continue;
+      if (state.seen.web) followers.on.push(name);
+      if (closed()) followers.closed.push(name);
+    } catch { /* the card says what is unreadable */ }
+  }
+  return followers;
+}
+
 /** The Panel access choice, with 8443 at the providers following a confirmed change. */
 export async function switchPanelGate(level: PanelLevel, confirm: unknown, options: ServerAccessOptions = {}, seen: PanelSeen | null = null): Promise<GateReply> {
-  if (typeof confirm !== "string") return setPanelGate(level, confirm, options.gate, seen);
+  if (typeof confirm !== "string") return setPanelGate(level, confirm, options.gate, seen, followersOf(options));
   const deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS;
   return withPanelGateLocks("panel gate", async () => {
-    const reply = await setPanelGate(level, confirm, options.gate, seen);
+    const reply = await setPanelGate(level, confirm, options.gate, seen, followersOf(options));
     if ("review" in reply) return reply;
     const { lines, unfollowed } = await followPanelGate(options, deadline);
     return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };

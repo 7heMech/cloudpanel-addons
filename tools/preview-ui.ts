@@ -15,8 +15,8 @@ import {
 } from "../addons/firewall/app/views";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
-import type { PanelGateView } from "../addons/firewall/panel-gate";
-import type { PanelRoute, PanelSeen } from "../addons/firewall/panel-access";
+import { accessReview, domainReview, openReview, type GateState, type PanelFollowers, type PanelGateView } from "../addons/firewall/panel-gate";
+import { PANEL_LEVELS, routeOf, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "../addons/firewall/panel-access";
 import type { EdgePageView } from "../addons/firewall/edge";
 import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
 import {
@@ -885,6 +885,46 @@ function previewRoute(url: URL): PanelRoute {
   return route === "proxied" || route === "direct" ? route : "tunnel";
 }
 
+/** What a Panel access choice on the page `page` opened would ask, as root works it out; null when it needs no review or step-up. */
+function panelAccessPreviewPlan(page: URLSearchParams, level: PanelLevel) {
+  const url = new URL(`http://preview/?${page}`);
+  const view = panelGatePreviewState(page.get("gate"), page.get("cf") === "none", previewRoute(url));
+  if ("error" in view) return null;
+  const state: GateState = {
+    on: view.on, level: view.level === "domain" ? "domain" : undefined, domain: view.domain ?? undefined, route: view.route ?? undefined,
+    custom: view.domain === view.customDomain, hostname: view.hostname ?? undefined, leftover: view.leftover,
+  };
+  const seen = panelSeenPreview(url);
+  const plan = seen.host ? { domain: seen.host, route: routeOf(seen), custom: seen.host === view.customDomain } : null;
+  const after = level === "open" ? 0 : level === "access" ? strength("access", null) : plan ? strength("domain", plan.route) : Infinity;
+  return { view, state, plan, weaker: after < strength(view.level, view.route) };
+}
+
+/** The review the Panel access radios open, for the page's ?gate and ?seen; confirming changes nothing. */
+async function panelAccessPreviewApi(req: Request, path: string): Promise<Response | null> {
+  if (path !== "/addons/firewall/api/panel-gate" || req.method !== "POST") return null;
+  const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
+  const level = body.level as PanelLevel;
+  if (typeof body.confirm === "string" || !PANEL_LEVELS.includes(level)) return null;
+  const page = guidePageParams(req);
+  const found = panelAccessPreviewPlan(page, level);
+  if (!found) return null;
+  const { view, state, plan, weaker } = found;
+  const firewalls = firewallPreviewState(new URL(`http://preview/?${page}`));
+  const providers = [["Hetzner", firewalls.hetzner], ["netcup", firewalls.netcup]] as const;
+  const on = providers.flatMap(([name, provider]) => provider.state === "connected" && provider.roles.web.on ? [name] : []);
+  const followers: PanelFollowers = { on, closed: view.on ? on : [] };
+  const reply = (data: unknown) => Response.json({ ok: true, data });
+  if (level === "open") return reply(view.level === "open" ? { notice: "Panel access is already Open." } : { review: openReview(state, followers) });
+  if (level === "access") {
+    return reply(view.level === "access" ? { notice: "Cloudflare Access is already on." }
+      : { review: accessReview(state, view.customDomain ?? "panel.example.com", ["admin@example.com", "manager@example.org", "site@example.net"], [], followers) });
+  }
+  if (!plan) return Response.json({ ok: false, error: "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel." }, { status: 400 });
+  if (view.level === "domain" && view.domain === plan.domain && view.route === plan.route) return reply({ notice: "Only through its domain is already on." });
+  return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers, weaker) });
+}
+
 /** ?edge=unapproved|migration|error: Firewall's Cloudflare edge defaults states. */
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
@@ -1078,7 +1118,7 @@ async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
   if (!PREVIEW_WEAKENING.has(url.pathname) || Date.now() < previewStepUpUntil) return null;
   const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
   if (url.pathname === "/addons/system-tweaks/api/updates" ? weakens("system-tweaks", "set-updates", [], JSON.stringify(body)) === "no"
-    : url.pathname === "/addons/firewall/api/panel-gate" ? body.level !== "open"
+    : url.pathname === "/addons/firewall/api/panel-gate" ? !panelAccessPreviewPlan(guidePageParams(req), body.level as PanelLevel)?.weaker
     : !Object.values(body).includes(false)) return null;
   return Response.json({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } }, { status: 400 });
 }
@@ -2865,6 +2905,7 @@ const server = Bun.serve({
       });
     }
     const apiReply = await stepUpPreview(req, url)
+      ?? await panelAccessPreviewApi(req, path)
       ?? await wpToolsPreviewApi(req, path)
       ?? await redirectsPreviewApi(req, path)
       ?? panelTweaksPreviewApi(req, path)
