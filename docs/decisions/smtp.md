@@ -112,8 +112,8 @@ keeps the policy; enabling applies it again.
 ## The page
 
 Until a profile has an SMTP server, a checklist shows the three steps to a
-relayed site; with no default and no site's Mail choice or extra domains set
-either, the checklist is the whole page. Otherwise `.section-shell` splits the
+relayed site; on a server with no sites and no default yet, the checklist is
+the whole page and holds the New sites choice, so Discard needs no relay. Otherwise `.section-shell` splits the
 page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
 Profiles. In Sites, from six sites, a search and filters for Not handled,
 Discarded, Blocked and site type sit above the list, and the headings sort.
