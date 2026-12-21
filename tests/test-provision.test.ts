@@ -650,7 +650,7 @@ test("the panel Nginx instance is detected from its tree, not a version string",
   }
 });
 
-test("the path unit watches panel files and Cloudflare range replacements", () => {
+test("the path unit watches panel files, the custom domain's vhost and Cloudflare range replacements", () => {
   const unit = reconcileUnits().path;
   const watched = unit.split("\n").filter((line) => line.startsWith("PathChanged=")).map((line) => line.slice(12));
   expect(watched.some((path) => path.endsWith(".html.twig"))).toBe(true);
@@ -659,6 +659,8 @@ test("the path unit watches panel files and Cloudflare range replacements", () =
   expect(watched.some((path) => path.endsWith("/cloudpanel.conf"))).toBe(true);
   expect(watched).toContain("/etc/nginx/cloudflare/ips");
   expect(watched).toContain("/etc/nginx/cloudflare");
+  // CloudPanel rewrites it in place, which a watch on its directory misses.
+  expect(watched).toContain("/etc/nginx/sites-enabled/custom-domain.conf");
 });
 
 test("the panel vhost may be owned by root or the panel user, but never world-writable", () => {
