@@ -219,7 +219,7 @@ level moves to any other after a review. Each level's Nginx write strips the
 other's lines, so the two never coexist.
 
 Both locked levels prepend a marked block in `cloudpanel.conf` returning 444
-if `$realip_remote_addr` is not `127.0.0.1` or `::1`, using
+if `$realip_remote_addr` is not `127.0.0.1`, `::ffff:127.0.0.1` or `::1`, using
 `$realip_remote_addr` because `clp-nginx` rewrites `$remote_addr` from
 `X-Forwarded-For` on loopback, and returning 444 unless `$host` is the locked
 name, `127.0.0.1`, `localhost`, or `[::1]`. Placed first so later
@@ -251,7 +251,7 @@ non-Cloudflare panel domain works too.
   `panel-hop.json` beside `panel-gate.json`. The line sits in the location
   because a location's own `proxy_set_header` lines replace the server's; a
   location with none of its own refuses, as one line would drop the headers it
-  inherits. `seenFromRequest` reads both,
+  inherits, and repair takes an earlier hop line out of it. `seenFromRequest` reads both,
   the host from `proxyHostFromRequest` in `lib/request-origin.ts` (a
   standard-port HTTPS name, never an IP, `localhost` or 8443) and whether
   `CF-Ray` is present. The page posts them; root checks their shape with
