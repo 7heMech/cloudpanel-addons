@@ -277,13 +277,13 @@ function defaultsCard(data: WpDashboard): string {
       <p class="hint wp-defaults-note">The New WordPress Site form starts with these for every account that has not saved its own default there. Plugins can still be added or removed for each site.</p>${
   data.pluginDefaultsError ? `
       <div class="alert wp-defaults-alert" role="alert">${esc(data.pluginDefaultsError)}. Adding a plugin below replaces the file, and with it each account's own default.</div>` : ""}
-      <ul class="wp-default-list" id="wp-default-list" aria-label="Default plugins" data-automatic="${esc(defaults.automatic.join(" "))}"${rows ? "" : " hidden"}>${rows}
-      </ul>
       <div class="wp-plugin-picker">
         <input type="search" id="wp-default-search" data-keep placeholder="Add a WordPress.org plugin" autocomplete="off" aria-label="Search WordPress.org plugins to add"
           aria-controls="wp-default-results" oninput="findDefaultSoon()" onkeydown="defaultSearchKey(event)">
         <ul class="wp-plugin-results" id="wp-default-results" aria-label="WordPress.org plugins" hidden></ul>
       </div>
+      <ul class="wp-default-list" id="wp-default-list" aria-label="Default plugins" data-automatic="${esc(defaults.automatic.join(" "))}"${rows ? "" : " hidden"}>${rows}
+      </ul>
     </div>`;
 }
 

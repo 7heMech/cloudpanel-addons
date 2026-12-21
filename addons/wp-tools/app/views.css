@@ -78,11 +78,12 @@
 .wp-card-note + .wp-jobs { padding-top: 0; }
 .wp-defaults-note { margin: 0 0 14px; }
 .wp-defaults-alert { margin: 0 0 14px; }
-.wp-default-list { margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--row-border); }
+.wp-default-list { margin: 8px 0 0; padding: 0; list-style: none; }
 .wp-default-list[hidden] { display: none; }
 /* A chosen plugin: its icon, name and source, then Activate and Remove, on one centred line. */
 .wp-default-list li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 32px; align-items: center; gap: 14px; min-height: 54px; padding: 8px 0;
   border-bottom: 1px solid var(--row-border); }
+.wp-default-list li:last-child { border-bottom: 0; }
 .wp-default-list .wp-plugin-icon { width: 32px; height: 32px; background-size: 18px; }
 .wp-chosen-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
 .wp-chosen-text .wp-plugin-title { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -107,7 +108,7 @@
 .wp-plugin-picker { border-radius: 4px; }
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])) > input { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within { box-shadow: 0 0 0 3px rgb(38 125 221 / 15%); }
-.wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within > input { box-shadow: none; }
+.wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within > input { border-color: #86b7fe; border-bottom-color: var(--input-border); box-shadow: none; }
 .wp-plugin-results { max-height: 292px; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none;
   background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px;
   scrollbar-width: thin; scrollbar-color: var(--button-border) transparent; }
