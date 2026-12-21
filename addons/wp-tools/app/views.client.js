@@ -278,9 +278,9 @@ function addDefault(plugin) {
     return;
   }
   saveDefaults(plugins.concat([{ slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true }]), plugin.name + ' is a default plugin now.').then(function () {
-    // The Add that was pressed is gone; the search is where the next one starts.
+    // The Add that was pressed is gone; the search is where the next one starts. On a touch screen that would open the keyboard over the results.
     const search = CLP_ROOT.getElementById('wp-default-search');
-    if (search && focusLost()) search.focus({ preventScroll: true });
+    if (search && focusLost() && !window.matchMedia('(pointer: coarse)').matches) search.focus({ preventScroll: true });
   });
 }
 
@@ -390,6 +390,7 @@ async function findDefault() {
     defaultNote = { text: error.message, error: true };
   }
   if (defaultNote) announce(defaultNote.text, defaultNote.error);
+  else announce(plural(defaultFound.length, 'plugin') + ' found.');
   paintDefaultResults();
 }
 
@@ -423,7 +424,9 @@ function markWorkingSite(job) {
   CLP_ROOT.querySelectorAll('.wp-status[data-policy="' + job.policy + '"].is-working').forEach(function (cell) {
     cell.classList.remove('is-working');
   });
-  const row = job.site && CLP_ROOT.querySelector('tr[data-domain="' + CSS.escape(job.site) + '"]');
+  // A job names no site until it has its turn; a job for one site is already known by it.
+  const site = job.site || (job.domains.length === 1 ? job.domains[0] : '');
+  const row = site && CLP_ROOT.querySelector('tr[data-domain="' + CSS.escape(site) + '"]');
   const cell = row && row.querySelector('.wp-status[data-policy="' + job.policy + '"]');
   if (cell) cell.classList.add('is-working');
 }
@@ -492,6 +495,7 @@ async function jobFinished(job) {
 
 // The job's progress shows in the page; how it went comes when it ends.
 function jobStarted() {
+  announce('Started.');
   return null;
 }
 

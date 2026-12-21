@@ -202,6 +202,11 @@
     return holder;
   }
 
+  // For a screen reader: the list itself is not announced.
+  var live = element('div', 'visually-hidden');
+  live.setAttribute('role', 'status');
+  box.appendChild(live);
+
   function paintResults() {
     results.textContent = '';
     found.forEach(function (plugin) {
@@ -227,8 +232,8 @@
           chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true });
           paint();
           paintResults();
-          // The Add that was pressed is gone; the search is where the next one starts.
-          search.focus();
+          // The Add that was pressed is gone; the search is where the next one starts. On a touch screen that would open the keyboard over the results.
+          if (!window.matchMedia('(pointer: coarse)').matches) search.focus();
         });
       }
       row.appendChild(icon(plugin.icon));
@@ -258,12 +263,14 @@
       found = data.plugins;
       automatic = data.automatic || [];
       status = found.length ? null : { text: 'No WordPress.org plugin matches “' + term + '”.' };
+      live.textContent = status ? status.text : found.length + (found.length === 1 ? ' plugin found.' : ' plugins found.');
       paint();
       paintResults();
     }, function (failure) {
       if (ticket !== asked) return;
       found = [];
       status = { text: failure.message, error: true };
+      live.textContent = failure.message;
       paintResults();
     }).then(function () {
       if (ticket === asked) box.classList.remove('is-searching');
