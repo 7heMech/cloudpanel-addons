@@ -317,7 +317,7 @@ describe("addon boundaries, model validation, and admin enforcement", () => {
     expect(() => parseRedirect({ source: "old.example.com", target: "javascript:alert(1)" })).toThrow();
     expect(parseRedirect({ source: "old.example.com", target: "example.com:8080/page", keepPath: false }).target).toBe("https://example.com:8080/page");
     expect(parseRedirect({ source: "old.example.com", target: "cafe\u0301.com" }).target).toBe("https://xn--caf-dma.com");
-    for (const target of ["/index.html", "//example.com", "\\example.com", "301", "127.0.0.1", "0x7f000001", "com.example:/callback", "example.com:", "*.example.com", "_x.example.com", "localhost", "example.com/my page", "http:example.com", "https:/example.com"]) {
+    for (const target of ["/index.html", "//example.com", "\\example.com", "301", "127.0.0.1", "127.0.0.\u115f\u034f1", "0x7f000001", "com.example:/callback", "example.com:", "*.example.com", "_x.example.com", "localhost", "example.com/my page", "http:example.com", "https:/example.com"]) {
       expect(() => parseRedirect({ source: "old.example.com", target })).toThrow();
     }
     expect(() => parseRedirect({ source: "old.example.com", target: "ftp://example.com" }))
