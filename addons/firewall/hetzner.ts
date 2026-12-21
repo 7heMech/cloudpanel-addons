@@ -603,15 +603,19 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
       const refused = refusedByHetzner(error) || error instanceof ActionFailure;
       const rollback = ctx.api.extended(ROLLBACK_MS);
       const failed: string[] = [];
+      let pending = !refused;
       // attach() may have created or rewritten a firewall it then could not apply; repair deletes one nothing uses.
       for (const back of done.reverse().filter((each) => refused || !each.attaches)) {
-        try { await back.undo(rollback); } catch (undoError) { failed.push(failureText(rollback, undoError, back.what)); }
+        try { await back.undo(rollback); } catch (undoError) {
+          failed.push(failureText(rollback, undoError, back.what));
+          pending ||= !(refusedByHetzner(undoError) || undoError instanceof ActionFailure);
+        }
       }
+      if (pending) writeSync(ctx.paths, { pendingAt: Date.now() });
       if (failed.length) {
         failAction(`${failure}. Putting back what the change had done failed too (${failed.join("; ")}); attached to this server now: ${[...attached].join(", ") || "nothing"}.`);
       }
       if (!refused) {
-        writeSync(ctx.paths, { pendingAt: Date.now() });
         failAction(`${failure}. Hetzner may still carry it out${done.some((each) => each.attaches) ? ", so what the change attached stays" : ""}; reload the page in a minute to see what is attached.`);
       }
       if (gateClosed) writeSync(ctx.paths, { gateClosed: before });

@@ -279,7 +279,7 @@ export function applyCustomDomain(edit: CustomDomainEdit, options: GateOptions =
       next = withDomainLock(content, edit.hostname, edit.route)
         ?? failAction(domainLockMisfit(content, edit.hostname) ?? "CloudPanel's custom-domain vhost cannot take Only through its domain");
     }
-    change.content = mark ? withHopMark(next, hopKey(paths)) ?? next : withoutHopMark(next);
+    change.content = mark ? withHopMark(next, hopKey(paths)) ?? withoutHopMark(next) : withoutHopMark(next);
     changes.push(change);
   }).changed;
 }

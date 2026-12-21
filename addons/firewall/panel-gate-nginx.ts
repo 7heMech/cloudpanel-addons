@@ -15,7 +15,7 @@ const PANEL_BLOCK_RE = /^[ \t]*# clp-addons:panel-gate:start\n(?:.*\n)*?[ \t]*# 
 const DOMAIN_BLOCK_RE = /^[ \t]*# clp-addons:panel-access:start\n(?:.*\n)*?[ \t]*# clp-addons:panel-access:end\n/gm;
 const HOSTNAME_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 export const PEER_GEO_MARKER = "# clp-addons:panel-access";
-const LOOPBACK_ONLY = '$realip_remote_addr !~ "^(?:127\\.0\\.0\\.1|::1)$"';
+const LOOPBACK_ONLY = '$realip_remote_addr !~ "^(?:(?:::ffff:)?127\\.0\\.0\\.1|::1)$"';
 
 /**
  * Loopback only, and only for the gated hostname or a loopback name, so a

@@ -395,24 +395,27 @@ describe("safeguards", () => {
     expect(fake.firewalls).toEqual([]);
   });
 
-  test("a step that fails still puts back the rest when one of those fails too", async () => {
-    const fake = new FakeHetzner(TOKEN);
-    const server = await connected(fake);
-    const api = server.options.fetch!;
-    const named = (url: string) => fake.firewalls.find((firewall) => url.includes(`/firewalls/${firewall.id}/`))?.name;
-    server.options.fetch = async (url, init) => {
-      if (init?.method === "POST" && url.endsWith("/firewalls") && String(init.body).includes("clp-addons-open-panel")) {
-        return new Response(JSON.stringify({ error: { code: "invalid_input", message: "invalid input" } }), { status: 422 });
-      }
-      if (init?.method === "POST" && url.includes("remove_from_resources") && named(url) === "clp-addons-cloudflare-web") {
-        return new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });
-      }
-      return api(url, init);
-    };
-    expect(await refusal(turn(server, true))).toBe("Could not attach clp-addons-open-panel: Hetzner: invalid input (invalid_input). Putting back what the change had done failed too "
-      + "(Could not attach clp-addons-cloudflare-web: Hetzner: try again later (service_error)); attached to this server now: clp-addons-cloudflare-web.");
-    expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web"]);
-  });
+  for (const [undo, pending] of [[503, true], [422, false]] as const) {
+    test(`a step that fails still puts back the rest when one of those fails too, and an undo that answered ${undo} is ${pending ? "" : "not "}still pending`, async () => {
+      const fake = new FakeHetzner(TOKEN);
+      const server = await connected(fake);
+      const api = server.options.fetch!;
+      const named = (url: string) => fake.firewalls.find((firewall) => url.includes(`/firewalls/${firewall.id}/`))?.name;
+      server.options.fetch = async (url, init) => {
+        if (init?.method === "POST" && url.endsWith("/firewalls") && String(init.body).includes("clp-addons-open-panel")) {
+          return new Response(JSON.stringify({ error: { code: "invalid_input", message: "invalid input" } }), { status: 422 });
+        }
+        if (init?.method === "POST" && url.includes("remove_from_resources") && named(url) === "clp-addons-cloudflare-web") {
+          return new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: undo });
+        }
+        return api(url, init);
+      };
+      expect(await refusal(turn(server, true))).toBe("Could not attach clp-addons-open-panel: Hetzner: invalid input (invalid_input). Putting back what the change had done failed too "
+        + "(Could not attach clp-addons-cloudflare-web: Hetzner: try again later (service_error)); attached to this server now: clp-addons-cloudflare-web.");
+      expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web"]);
+      expect(typeof JSON.parse(readFileSync(join(server.dir, "state", "hetzner.json"), "utf8")).pendingAt).toBe(pending ? "number" : "undefined");
+    });
+  }
 
   test("a switch Hetzner may still carry out keeps what it attached, and what the gate closed", async () => {
     const fake = new FakeHetzner(TOKEN);

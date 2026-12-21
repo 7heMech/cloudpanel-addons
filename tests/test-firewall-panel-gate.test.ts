@@ -218,7 +218,7 @@ describe("Nginx edits", () => {
 
   test("the panel's loopback rule goes first in its 8443 server, before a rewrite can break out", () => {
     const gated = withPanelGate(PANEL, HOST)!;
-    expect(gated.startsWith('server {\n  # clp-addons:panel-gate:start\n  if ($realip_remote_addr !~ "^(?:127\\.0\\.0\\.1|::1)$") {\n    return 444;\n  }\n')).toBe(true);
+    expect(gated.startsWith('server {\n  # clp-addons:panel-gate:start\n  if ($realip_remote_addr !~ "^(?:(?:::ffff:)?127\\.0\\.0\\.1|::1)$") {\n    return 444;\n  }\n')).toBe(true);
     expect(gated).toContain('  # clp-addons:panel-gate:end\n  server_name _;');
     expect(gated).not.toContain("$remote_addr !~");
     expect(hasPanelGate(gated, HOST)).toBe(true);
@@ -441,6 +441,12 @@ describe("how the page came in", () => {
     keepPanelGateNginx(b.options);
     expect(sitesVhost(b)).toBe(inherited);
     expect(await read(b, PROXIED)).toEqual(refused(`${why}, so Only through its domain cannot tell how this page came in.`));
+    // A line an earlier run left in it would keep that location from inheriting them, so repair takes it out.
+    const stale = inherited.replace("  location / {\n", `  location / {\n    proxy_set_header X-Clp-Addons-Hop "${KEY} $realip_remote_addr"; # clp-addons:panel-hop\n`);
+    expect(withoutHopMark(stale)).toBe(inherited);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), stale);
+    expect(keepPanelGateNginx(b.options)).toBe("Panel access put back: the custom domain's vhost as Open has it");
+    expect(sitesVhost(b)).toBe(inherited);
   });
 
   test("Cloudflare's ranges are read as strictly as the provider firewalls read them", async () => {
@@ -465,7 +471,7 @@ describe("Only through its domain", () => {
     const proxied = withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!;
     expect(proxied).toContain(`  server_name ${HOST};\n  # clp-addons:panel-access:start\n  if ($clp_addons_panel_peer = direct) {\n    return 444;\n  }\n  # clp-addons:panel-access:end\n  access_log`);
     const tunnel = withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!;
-    expect(tunnel).toContain('  if ($realip_remote_addr !~ "^(?:127\\.0\\.0\\.1|::1)$") {\n    return 444;');
+    expect(tunnel).toContain('  if ($realip_remote_addr !~ "^(?:(?:::ffff:)?127\\.0\\.0\\.1|::1)$") {\n    return 444;');
     expect(withoutSitesGate(proxied)).toBe(CUSTOM_DOMAIN);
     expect(withoutSitesGate(tunnel)).toBe(CUSTOM_DOMAIN);
     // Each level's write replaces the other's, so the two never stand together.
