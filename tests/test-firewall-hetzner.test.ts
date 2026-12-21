@@ -1061,7 +1061,8 @@ describe("port 8443 follows the Panel gate", () => {
       ? new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 })
       : api(url, init);
     const netcup = { paths: { tokenFile: join(server.dir, "state", "netcup-token.json"), syncFile: join(server.dir, "state", "netcup.json"), rootUid: uid } };
-    const options = { hetzner: server.options, netcup, gate: server.options.gate };
+    const protocols = { paths: { userRules: join(server.dir, "no-ufw"), user6Rules: join(server.dir, "no-ufw") } };
+    const options = { hetzner: server.options, netcup, protocols, gate: server.options.gate };
     const failed = await followPanelGate(options);
     expect(failed.lines).toEqual([]);
     expect(failed.unfollowed).toEqual([{ name: "Hetzner", error: expect.stringMatching(/^Could not detach clp-addons-open-panel/) }]);
@@ -1069,6 +1070,10 @@ describe("port 8443 follows the Panel gate", () => {
     server.options.fetch = api;
     expect(await followPanelGate(options)).toEqual({ lines: ["Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access."], unfollowed: [] });
     expect(await followPanelGate(options)).toEqual({ lines: [], unfollowed: [] });
+    writeFileSync(join(server.dir, "user.rules"), "### tuple ### allow tcp 8443 0.0.0.0/0 any 0.0.0.0/0 in\n");
+    const locked = { ...options, gate: { paths: { stateFile: server.options.gate!.paths!.stateFile, rootUid: uid } } };
+    const ufw = { paths: { userRules: join(server.dir, "user.rules"), user6Rules: join(server.dir, "user.rules"), panelDb: join(server.dir, "none.sq3") }, ufw: () => ({ ok: false, stdout: "", stderr: "ERROR: locked" }) };
+    expect((await followPanelGate({ ...locked, protocols: ufw })).unfollowed).toEqual([{ name: "this server's ufw", error: expect.any(String) }]);
     gate(server, false);
     expect(await followPanelGate(options, Date.now() + 30_000)).toEqual({ lines: [], unfollowed: [{ name: "Hetzner", error: null }] });
   });
@@ -1355,7 +1360,7 @@ describe("off Hetzner Cloud", () => {
     const html = dashboardView({
       sites: [], autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
-      protocols: { enabled: true, available: true, protocols: {}, udpPorts: [] },
+      protocols: { enabled: true, available: true, protocols: {}, udpPorts: [], closed: [] },
       panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
@@ -1382,7 +1387,7 @@ describe("the Server access tab", () => {
   const page = (hetzner: Parameters<typeof dashboardView>[0]["hetzner"]) => dashboardView({
     sites: [], autoEnableNewSites: false,
     visitorIp: { enabled: true, applied: true, problem: "" },
-    protocols: { enabled: true, available: true, protocols: {}, udpPorts: [] },
+    protocols: { enabled: true, available: true, protocols: {}, udpPorts: [], closed: [] },
     panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
     hetzner,
     netcup: { state: "absent" },

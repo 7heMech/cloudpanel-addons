@@ -14,7 +14,7 @@ import { CLOUDFLARE_IPS_PATH, ROOT_UID, nginxLayout } from "../../lib/paths";
 import { afterPanelAccessLines } from "../../lib/panel-custom-domain";
 import { writeOrRemove } from "../../lib/atomic-write";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
-import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "./packages";
+import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
 import { tweak, type TweakContext } from "./tweak";
 

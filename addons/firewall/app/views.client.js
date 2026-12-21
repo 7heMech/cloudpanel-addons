@@ -201,10 +201,11 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-function fwEditCloudflare(id) {
+// `scopes`, for a new token, ticks what the control that asked for one needs.
+function fwEditCloudflare(id, scopes) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps, scopes: scopes });
   if (filled) filled.dialog.showModal();
 }
 
@@ -510,6 +511,15 @@ function setPanelAccess(input) {
 // Only through its domain again, the way this page came in now.
 function applyPanelDetection() {
   return choosePanelAccess('domain');
+}
+
+function setPanelTunnel(enabled) {
+  return oneReview(function () {
+    forgetPanelGate();
+    return reviewedSwitch('/api/panel-tunnel', { enabled: enabled }, async function (review) {
+      return await showReview(review) ? {} : null;
+    });
+  });
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------

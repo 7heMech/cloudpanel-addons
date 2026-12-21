@@ -183,8 +183,14 @@ function box() {
   };
   const same = (a: UfwRule, b: UfwRule) => a.proto === b.proto && a.port === b.port && a.src === b.src;
   let clock = 0;
+  const gateFile = join(dir, "state", "panel-gate.json");
+  const lock = (on: boolean) => {
+    mkdirSync(join(dir, "state"), { recursive: true });
+    writeFileSync(gateFile, JSON.stringify(on ? { on, level: "domain", domain: "panel.example.com", route: "tunnel", custom: true } : { on }), { mode: 0o600 });
+  };
   const options: FirewallOptions = {
     paths,
+    gate: { paths: { stateFile: gateFile, rootUid: process.getuid!() } },
     now: () => clock,
     sleep: (ms) => { clock += ms; },
     ufw: (args) => {
@@ -223,7 +229,7 @@ function box() {
     tuples.push(...panelBuilt(rows));
     write();
   };
-  return { dir, paths, options, tuples, calls, addRule, editRule, deleteRule, rebuild, has: (rule: UfwRule) => tuples.some((item) => same(item, rule)) };
+  return { dir, paths, options, tuples, calls, lock, addRule, editRule, deleteRule, rebuild, has: (rule: UfwRule) => tuples.some((item) => same(item, rule)) };
 }
 
 test("the forms, CloudPanel's rebuilds and switching off, end to end", () => {
@@ -245,7 +251,7 @@ test("the forms, CloudPanel's rebuilds and switching off, end to end", () => {
   expect(b.has({ proto: "tcp", port: "51820", src: "0.0.0.0/0" })).toBe(false);
   expect(readFirewallState(b.paths)).toMatchObject({ protocols: { "51820 0.0.0.0/0": "udp" }, unmatched: {} });
   expect(JSON.parse(readFileSync(b.paths.stateFile, "utf8"))).toMatchObject({ version: 2, protocols: { "51820 0.0.0.0/0": "udp" } });
-  expect(firewallStatus(b.options)).toEqual({ available: true, enabled: true, protocols: { 3: "udp" }, udpPorts: ["51820"] });
+  expect(firewallStatus(b.options)).toEqual({ available: true, enabled: true, protocols: { 3: "udp" }, udpPorts: ["51820"], closed: [] });
 
   // Another rule's change rebuilds ufw from CloudPanel's table; the UDP rule comes back.
   b.addRule("80", "0.0.0.0/0");
@@ -348,7 +354,7 @@ test("a box without ufw is left alone", () => {
   const b = box();
   const options = { ...b.options, paths: { ...b.paths, userRules: join(b.dir, "none"), user6Rules: join(b.dir, "none6") } };
   expect(syncFirewall("apply", options)).toBeNull();
-  expect(firewallStatus(options)).toEqual({ available: false, enabled: true, protocols: {}, udpPorts: [] });
+  expect(firewallStatus(options)).toEqual({ available: false, enabled: true, protocols: {}, udpPorts: [], closed: [] });
 });
 
 test("the Protocol switch puts back CloudPanel's TCP, keeps the choices, and stays off through enabling Firewall", () => {
@@ -376,7 +382,7 @@ test("the Protocol switch puts back CloudPanel's TCP, keeps the choices, and sta
   expect(b.has({ proto: "udp", port: "51820", src: "0.0.0.0/0" })).toBe(true);
   expect(b.has({ proto: "tcp", port: "51820", src: "0.0.0.0/0" })).toBe(false);
   expect(readFirewallState(b.paths).off).toBeUndefined();
-  expect(firewallStatus(b.options)).toMatchObject({ enabled: true, udpPorts: ["51820"] });
+  expect(firewallStatus(b.options)).toMatchObject({ enabled: true, udpPorts: ["51820"], closed: [] });
 });
 
 test("a withdrawal that failed part way is finished by the next watcher pass", () => {
@@ -418,4 +424,78 @@ test("the firewall watcher runs Firewall when ufw's rule files change", async ()
   expect(units.path).toContain("PathChanged=/etc/ufw/user.rules\nPathChanged=/etc/ufw/user6.rules\nUnit=clp-addons-firewall.service");
   expect(units.service).toMatch(/ExecStart=\/\S+ sync-firewall\n/);
   expect(units.service).toContain("StartLimitIntervalSec=0");
+});
+
+const PANEL_RULE = (src: string): UfwRule => ({ proto: "tcp", port: "8443", src });
+
+test("while Panel access is locked ufw has no 8443 whichever way it was opened, and Open puts CloudPanel's rules back", () => {
+  const b = box();
+  b.addRule("22", "0.0.0.0/0");
+  b.addRule("8443", "0.0.0.0/0");
+  b.addRule("8443", "203.0.113.9/32");
+  b.addRule("8443", "::/0");
+  b.rebuild();
+  expect(firewallStatus(b.options).closed).toEqual([]);
+  b.lock(true);
+  expect(syncFirewall("apply", b.options)).toBe("3 ufw rules changed");
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([]);
+  expect(b.has({ proto: "tcp", port: "22", src: "0.0.0.0/0" })).toBe(true);
+  expect(firewallStatus(b.options).closed).toEqual([2, 3, 4]);
+  // CloudPanel's next rebuild opens it again, and the watcher closes it.
+  b.rebuild();
+  syncFirewall("apply", b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([]);
+  expect(syncFirewall("apply", b.options)).toBeNull();
+  b.lock(false);
+  expect(syncFirewall("apply", b.options)).toBe("3 ufw rules changed");
+  for (const src of ["0.0.0.0/0", "203.0.113.9", "::/0"]) expect(b.has(PANEL_RULE(src))).toBe(true);
+  expect(readFirewallState(b.paths).managed).toEqual([]);
+  expect(syncFirewall("apply", b.options)).toBeNull();
+});
+
+test("the range CloudPanel's installer opens closes too, and comes back as the rule its page shows; a wider range of the operator's stays", () => {
+  const b = box();
+  b.addRule("8443", "0.0.0.0/0");
+  b.addRule("8000-9000", "0.0.0.0/0");
+  b.rebuild();
+  b.tuples.splice(0, 1, { proto: "tcp", port: "8433:8443", src: "0.0.0.0/0" });
+  b.options.ufw!(["allow", "proto", "tcp", "from", "::/0", "to", "any", "port", "8433:8443"]);
+  b.lock(true);
+  syncFirewall("apply", b.options);
+  expect(b.tuples.some((rule) => rule.port === "8433:8443" || rule.port === "8443")).toBe(false);
+  expect(b.has({ proto: "tcp", port: "8000:9000", src: "0.0.0.0/0" })).toBe(true);
+  expect(firewallStatus(b.options).closed).toEqual([1]);
+  b.lock(false);
+  syncFirewall("apply", b.options);
+  expect(b.tuples.filter((rule) => rule.port.includes("8443"))).toEqual([PANEL_RULE("0.0.0.0/0")]);
+});
+
+test("8443 stays closed with the Protocol switch off and through a withdrawal, until Panel access is Open", () => {
+  const b = box();
+  b.addRule("8443", "0.0.0.0/0");
+  b.rebuild();
+  setRuleProtocol({ id: 1, portRange: "8443", source: "0.0.0.0/0", protocol: "both" }, b.options);
+  syncFirewall("apply", b.options);
+  expect(b.has({ proto: "udp", port: "8443", src: "0.0.0.0/0" })).toBe(true);
+  b.lock(true);
+  syncFirewall("apply", b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([]);
+  setProtocolsEnabled(false, b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([]);
+  // Disabling Firewall while Nginx kept 8443 locked keeps ufw closed as well.
+  syncFirewall("withdraw", b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([]);
+  b.lock(false);
+  syncFirewall("withdraw", b.options);
+  expect(b.tuples.filter((rule) => rule.port === "8443")).toEqual([PANEL_RULE("0.0.0.0/0")]);
+});
+
+test("a ufw that will not close 8443 is reported and tried again", () => {
+  const b = box();
+  b.addRule("8443", "0.0.0.0/0");
+  b.rebuild();
+  b.lock(true);
+  const broken = { ...b.options, ufw: () => ({ ok: false, stdout: "", stderr: "ERROR: could not acquire lock" }) };
+  expect(() => syncFirewall("apply", broken)).toThrow("could not acquire lock");
+  expect(syncFirewall("apply", b.options)).toBe("1 ufw rule changed");
 });

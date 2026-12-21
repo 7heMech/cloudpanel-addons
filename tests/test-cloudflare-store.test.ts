@@ -136,6 +136,11 @@ test("tokenTemplates separates DNS, Cloudflare edge, Panel gate, and combined sc
 
   // Direct tokenTemplate with Panel gate required matches templates.panelGate.
   expect(tokenTemplate(DEFAULT_EDGE_DEFAULTS, { dns: false, edge: false, panelGate: true })).toEqual(templates.panelGate);
+  // The panel's tunnel needs its own permission and the domain's DNS record, and nothing asks for it unasked.
+  expect(templates.panelTunnel.permissions).toContain("Cloudflare Tunnel: Edit");
+  expect(templates.panelTunnel.permissions).toContain("DNS: Edit");
+  expect(templates.panelTunnel.permissions).not.toContain("SSL and Certificates: Edit");
+  expect(templates["dns+redirects+edge+panelGate"].permissions).not.toContain("Cloudflare Tunnel: Edit");
   expect(templates.redirects.permissions).toContain("DNS: Edit");
   expect(templates.redirects.permissions).toContain("Single Redirect: Edit");
   expect(templates.redirects.permissions).toContain("Zone: Read");

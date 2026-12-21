@@ -183,7 +183,7 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
 to DNS, Redirects, and Manager. The shared Connect Cloudflare dialog lets
 operators combine checkboxes for DNS records, redirect domains, Cloudflare edge
-defaults, and Panel access.
+defaults, Panel access, and the tunnel to the panel.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -436,6 +436,60 @@ SSH tunnel if need be, and chooses the level again from the new hostname. Under 
 repair separately checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
+
+### Port 8443 in ufw
+
+At either locked level `planFirewall` deletes every ufw rule for exactly `8443`
+or `8433:8443`, the range CloudPanel's installer opens until its first rebuild.
+Nginx refuses those connections already, so this only stops ufw, and the page
+that lists its rules, from saying the port is open. It runs in every protocol
+mode, the Protocol switch off included. CloudPanel's `firewall_rule` rows stay,
+so Open restores ufw from them. A wider range of the operator's that happens to
+hold 8443 is left alone, and the level still guards it in Nginx.
+
+A level change applies ufw before the providers, under the same locks, and a ufw
+that refuses is reported and retried like one. `clp-addons-firewall.path` closes
+the port again after each of CloudPanel's rebuilds.
+
+`GET /api/protocols` lists the closed rules' ids in `closed`, and the injected
+script greys those rows: Type HTTPS, Source "This server only", the tag "Closed by
+Panel access", and Manage, which leads to the card, in place of Delete, since
+deleting a row would change what Open restores.
+
+### Cloudflare Tunnel
+
+`panel-tunnel.ts` sets up a tunnel for CloudPanel's custom domain on a server
+without one. It is a way in, not a level: Only through its domain then detects it
+as it does any tunnel. The card offers nothing when the page came through a tunnel
+or the domain's record already points at one.
+
+- **Straight to 8443.** The remote-managed route goes to `https://localhost:8443`
+  with `noTLSVerify`, as that certificate is self-signed and the connection stays on
+  this server. Let's Encrypt renewals need no rule of their own: CloudPanel writes
+  the challenge into the panel's `public/.well-known`, which 8443 serves.
+- **Always Use HTTPS.** The tunnel goes past this server's port 80 redirect, so the
+  review warns when the zone does not redirect plain HTTP itself. It also warns of
+  a name Cloudflare's free certificate does not cover.
+- **Order.** Install `cloudflared` from Cloudflare's apt repository when absent;
+  create the tunnel; set its route; write the token and
+  `clp-addons-tunnel.service`; wait until Cloudflare reports it connected; swap the
+  DNS records in one batch, last. State is saved before the tunnel is created,
+  with a random name that finds one whose creation was never answered. A failure
+  unwinds in reverse. If the DNS cannot be put back, the unwinding stops and keeps
+  the tunnel, as the domain may still point at it.
+- **The unit** runs as a dynamic user without capabilities. The token is root-only
+  in `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
+  never the command line, which takes `cloudflared` 2025.4.0. An installed
+  `cloudflared` is used as it is and stays after removal.
+- **At a locked level** it can be set up too: 8443 already admits this server at the
+  domain, and the card then offers to apply the new way in.
+- **Removing** restores the saved records first, unless someone has pointed the
+  name elsewhere, and is refused at a locked level. It holds Panel access's locks,
+  so no level locks to a tunnel that is going.
+- **Repair** rewrites and restarts the unit without calling Cloudflare. Setup shows
+  a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
+- **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
+  it may be the only way in.
 
 ## Hetzner Cloud Firewall
 

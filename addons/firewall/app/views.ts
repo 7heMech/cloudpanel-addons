@@ -16,6 +16,7 @@ import type { EdgeLogEntry, EdgePageView, EdgeZoneStatus } from "../edge";
 import { SITES_SWITCH, type CloudConnectedView } from "../cloud-firewall";
 import { NETCUP_HOST } from "../netcup-api";
 import type { PanelGateView } from "../panel-gate";
+import type { PanelTunnelView } from "../panel-tunnel";
 import { routeText, type PanelLevel, type PanelRoute } from "../panel-access";
 
 const BASE = mountPath("firewall");
@@ -125,6 +126,30 @@ function domainNote(view: PanelGateView): string {
   return `<div class="pa-note"><p>This page came in ${lowerFirst(routeLine(view.here.plan.route, view.here.plan.domain))}</p></div>`;
 }
 
+/** The tunnel Firewall runs for the panel's domain, or the offer to set one up: a way in, whichever level is chosen above it. */
+function tunnelRow(view: PanelTunnelView | undefined): string {
+  if (!view) return "";
+  const host = `<strong>${esc(view.hostname)}</strong>`;
+  const button = (label: string, action: string, off = false) => `<button class="btn" type="button"${off ? " disabled" : ""} onclick="${action}">${label}</button>`;
+  const row = (text: string, control: string, warn = "") => `
+      <div class="pa-tunnel">
+        <div class="pa-tunnel-row"><div class="pa-text"><strong>Cloudflare Tunnel</strong><span class="hint">${text}</span></div>${control}</div>${warn}
+      </div>`;
+  if (view.state === "off") {
+    const text = `Brings ${host} to this server without an open port.`;
+    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', { dns: false, edge: false, panelGate: false, panelTunnel: true })"));
+    const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
+    return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
+      view.problems.length ? paWarn(`${view.problems.map((line) => `<p>${linkPanelSettings(esc(line))}</p>`).join("")}${edit}`) : "");
+  }
+  const remove = button("Remove", "setPanelTunnel(false)", view.locked === true);
+  const openFirst = view.locked ? " To remove it, set Panel access to Open first." : "";
+  if (view.state === "unfinished") return row(`Its set-up or removal stopped part way.${openFirst}`, remove, paWarn("<p>Remove it, then set it up again.</p>"));
+  const problems = [...view.state === "down" ? [`It is not running, so ${view.hostname} does not reach this server. The next repair starts it again.`] : [], ...view.problems];
+  return row(`${view.state === "on" ? "Running" : "Set up"} for ${host}.${openFirst}`, remove,
+    problems.length ? paWarn(problems.map((line) => `<p>${linkPanelSettings(esc(line))}</p>`).join("")) : "");
+}
+
 /** Panel access: who can reach the panel's sign-in, as one choice of three; the third is Cloudflare Access, the gate. */
 export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
@@ -148,7 +173,7 @@ export function panelGateCard(view: FirewallPageState["panelGate"]): string {
       text: "The sign-in answers only at the panel's domain, through Cloudflare, which first emails a code to a panel user. Port 8443 takes nothing from outside this server.",
       on: view.level === "access", can: view.level === "access" || (!view.pending && !view.problems.length), note: accessNote(view),
     },
-  ])}`, view.on);
+  ])}${tunnelRow(view.tunnel)}`, view.on);
 }
 
 /** Hetzner has no prefilled token form, and a project's token page needs the project's id, which neither the API nor the metadata service gives. */

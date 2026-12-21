@@ -1,7 +1,7 @@
 /**
- * Server access: Panel access, and port 8443 at Hetzner and netcup, which
- * follows it: closed at either locked level, open at Open. Panel access
- * changes first and the providers after, either way, so 8443 never closes at
+ * Server access: Panel access, and port 8443 in ufw and at Hetzner and netcup,
+ * which follows it: closed at either locked level, open at Open. Panel access
+ * changes first, then ufw and the providers, either way, so 8443 never closes at
  * the provider while it is Open and never opens there while it is locked; the
  * operation lock and the gate's are held throughout, so no other change comes
  * in between. A provider that fails leaves Panel access as it is; repair
@@ -14,14 +14,17 @@ import { errorMessage } from "../../lib/errors";
 import { followGateHetzner, hetznerGateClosed, hetznerSetupState, type HetznerOptions } from "./hetzner";
 import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOptions } from "./netcup";
 import {
-  cleanUpPanelGate, panelGateOffLocally, panelGateOn, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
+  cleanUpPanelGate, panelGateOffLocally, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
 } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
 import type { PanelLevel, PanelSeen } from "./panel-access";
+import { syncFirewall, type FirewallOptions } from "./protocols";
 
 export interface ServerAccessOptions {
   gate?: GateOptions;
   hetzner?: HetznerOptions;
   netcup?: NetcupOptions;
+  protocols?: FirewallOptions;
   now?: () => number;
 }
 
@@ -34,10 +37,10 @@ const PROVIDER_MIN_MS = 60_000;
 
 const sentence = (line: string) => /[.]$/.test(line) ? line : `${line}.`;
 
-/** A provider 8443 does not follow yet: `error` is why, or null when time ran out before it was tried. */
+/** Where 8443 does not follow yet: `error` is why, or null when time ran out before it was tried. */
 export interface Unfollowed { name: string; error: string | null }
 
-/** Brings 8443 at each connected provider in line with the gate as it is now: a line for each that changed, and those it could not. */
+/** Brings 8443 in ufw and at each connected provider in line with the gate as it is now: a line for each provider that changed, and what it could not. */
 export async function followPanelGate(
   options: ServerAccessOptions = {},
   deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS,
@@ -45,6 +48,8 @@ export async function followPanelGate(
   const now = options.now ?? Date.now;
   const lines: string[] = [];
   const unfollowed: Unfollowed[] = [];
+  try { syncFirewall("apply", { ...options.protocols, gate: options.gate }); }
+  catch (error) { unfollowed.push({ name: "this server's ufw", error: errorMessage(error).replace(/\.$/, "") }); }
   const hetzner = { ...options.hetzner, gate: options.gate };
   const netcup = { ...options.netcup, gate: options.gate };
   const providers: [string, () => boolean, () => Promise<string | null>][] = [

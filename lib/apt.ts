@@ -1,9 +1,14 @@
-import { failAction } from "../../lib/action";
-import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
-import { APT_STEP_MS, COMMAND_MS } from "./limits";
+/** Installing Debian packages, for the addons whose features need one. */
+import { failAction } from "./action";
+import { commandOutput, runCommand, type CommandResult } from "./command";
+
+/** A hung apt-get's guard; `DPkg::Lock::Timeout` is 120 s of it. */
+const APT_STEP_MS = 280_000;
+/** A hung query's guard: dpkg-query, apt-cache, systemctl. */
+const COMMAND_MS = 30_000;
 
 /** A command runner; `timeoutMs` overrides the command's own guard. */
-export type Run =(command: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => CommandResult;
+export type Run = (command: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => CommandResult;
 
 function guardOf(command: string): number {
   return command === "apt-get" ? APT_STEP_MS : COMMAND_MS;

@@ -1,4 +1,5 @@
-// The Protocol field and column on CloudPanel's Firewall pages. Written for the
+// The Protocol field and column on CloudPanel's Firewall pages, and its rows for
+// port 8443 while Panel access holds that port closed. Written for the
 // panel's page, so plain ES5 with its own fetch. CloudPanel's own form posts
 // nothing about a protocol: both forms tell Firewall the Port Range, Source
 // and protocol they hold, then submit as CloudPanel's own form would.
@@ -38,10 +39,36 @@
     });
   }
 
+  // A rule for 8443 while Panel access is locked: ufw has none of it, so the row
+  // says who can use the port now, and leads to the setting that decides it.
+  function holdRow(cell) {
+    var row = cell.parentNode;
+    var type = row.cells[0], source = row.cells[cell.cellIndex + 2], description = row.cells[cell.cellIndex + 3];
+    var actions = row.querySelector('.table-actions');
+    if (!source || !description || !actions || description === actions) return;
+    row.className += ' clp-fw-held';
+    type.textContent = 'HTTPS';
+    source.title = source.textContent.trim() + ' once Panel access is Open';
+    source.textContent = 'This server only';
+    var tag = document.createElement('span');
+    tag.className = 'clp-fw-held-tag';
+    tag.textContent = 'Closed by Panel access';
+    description.insertBefore(tag, description.firstChild);
+    var link = document.createElement('a');
+    link.href = url + '/#panel-gate-card';
+    link.textContent = 'Manage';
+    actions.textContent = '';
+    actions.appendChild(link);
+  }
+
   var heading = document.querySelector('th.clp-fw-protocol-heading');
   var cells = document.querySelectorAll('td[data-clp-fw-rule]');
   if (heading) {
     call('/api/protocols').then(function (reply) {
+      var closed = reply.closed || [];
+      Array.prototype.forEach.call(cells, function (cell) {
+        if (closed.indexOf(Number(cell.getAttribute('data-clp-fw-rule'))) !== -1) holdRow(cell);
+      });
       if (!reply.enabled) return;
       var protocols = reply.protocols || {};
       Array.prototype.forEach.call(cells, function (cell) {

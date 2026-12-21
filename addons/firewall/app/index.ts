@@ -6,10 +6,10 @@ import { firewallService } from "./service";
 import { dashboardView, layout, panelGateCard } from "./views";
 import { PANEL_LEVELS, seenFromRequest, type PanelLevel } from "../panel-access";
 
-/** What CloudPanel's Firewall pages read: whether to show a protocol, and each rule's. */
+/** What CloudPanel's Firewall pages read: whether to show a protocol, each rule's, and the rules Panel access holds closed. */
 function protocolsReply(result: ActionResult<FirewallStatus>): Response {
   if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.error ?? "the firewall protocols are unavailable" }, 400);
-  return jsonResponse({ ok: true, enabled: result.data.enabled, protocols: result.data.protocols });
+  return jsonResponse({ ok: true, enabled: result.data.enabled, protocols: result.data.protocols, closed: result.data.closed });
 }
 
 const BOOL_TOGGLES: Record<string, (enabled: boolean) => Promise<ActionResult<unknown>>> = {
@@ -117,6 +117,16 @@ export async function handle(
       return jsonResponse({ ok: false, error: `level must be one of ${PANEL_LEVELS.join(", ")}` }, 400);
     }
     return actionReply(await firewallService.setPanelGate(level as PanelLevel, seenFromRequest(req), confirm as string | undefined));
+  }
+
+  if (path === "/api/panel-tunnel") {
+    const body = await readMutation(req, 1024);
+    if (body instanceof Response) return body;
+    const { enabled, confirm } = body;
+    if (typeof enabled !== "boolean" || (confirm !== undefined && typeof confirm !== "string")) {
+      return jsonResponse({ ok: false, error: "enabled must be boolean" }, 400);
+    }
+    return actionReply(await firewallService.setPanelTunnel(enabled, confirm as string | undefined));
   }
 
   if (path === "/api/edge/defaults" || path === "/api/edge/zone-choice") {

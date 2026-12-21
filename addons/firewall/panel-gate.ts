@@ -24,16 +24,19 @@ import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import { stepUpHeld } from "../../lib/root-locks";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
-import { grants, selfReadPermission, targetFor, tokenListUrl, type TokenOwner } from "../../lib/cloudflare/access";
-import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
-import { jsonHash, listCloudflareSecrets } from "../../lib/cloudflare/store";
-import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
+import { tokenListUrl } from "../../lib/cloudflare/access";
+import type { CloudflareApi } from "../../lib/cloudflare/api";
+import { jsonHash } from "../../lib/cloudflare/store";
+import type { PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { contains, parseCidr, readCloudflareRangesFrom } from "./cloud-firewall";
 import {
   domainLockMisfit, hasDomainLock, hasHopMark, hasPanelGate, hasSitesGate, HOP_KEY_RE, hopMarkMisfit, panelGateMisfit, peerGeo, PEER_GEO_MARKER,
   servedName, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
+import type { PanelTunnelView } from "./panel-tunnel";
+import { apiFor, connections, findZone, missingPermissions, type Found } from "./panel-cloudflare";
+import { PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
 import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
@@ -73,7 +76,7 @@ interface GatePaths {
 }
 
 export const DEFAULT_GATE_PATHS: GatePaths = {
-  stateFile: `${addonStateDir("firewall")}/panel-gate.json`,
+  stateFile: PANEL_GATE_STATE,
   lockFile: `${LOCK_DIR}/firewall-panel-gate.lock`,
   operationLockDir: LOCK_DIR,
   certDir: "/etc/clp-addons/panel-gate",
@@ -104,46 +107,11 @@ export interface GateOptions {
   env?: Record<string, string | undefined>;
 }
 
-export interface GateState {
-  /** Either locked level: 8443 answers only loopback, and Hetzner and netcup close it. */
-  on: boolean;
-  /** "domain" for Only through its domain; absent while on is Cloudflare Access. */
-  level?: "domain";
-  /** Level 2's domain, the way it came in, and whether it is CloudPanel's custom domain, whose vhost then admits only that way. */
-  domain?: string;
-  route?: PanelRoute;
-  custom?: boolean;
-  /** Cloudflare Access's hostname, and while it is not on, that of what Cloudflare still has of it. */
-  hostname?: string;
-  zoneId?: string;
-  accountId?: string;
-  connectionId?: string;
-  certId?: string;
-  policyId?: string;
-  appId?: string;
-  /** The application and Bypass policy that let Let's Encrypt reach /.well-known/acme-challenge/ past Access. */
-  acmeAppId?: string;
-  acmePolicyId?: string;
-  /** Set while Cloudflare Access is not on but Cloudflare still has objects it made. */
-  leftover?: boolean;
-  /** What the last look at Cloudflare found wrong, and when. */
-  drift?: string[];
-  checkedAt?: string;
-}
-
-function pathsOf(options: GateOptions): GatePaths {
+export function gatePaths(options: GateOptions): GatePaths {
   return { ...DEFAULT_GATE_PATHS, ...options.paths };
 }
 
 const runOf = (options: GateOptions) => options.run ?? ((command: string, args: string[]) => runCommand(command, args, 60_000));
-
-function readGate(paths: GatePaths): GateState {
-  const raw = readState<Partial<GateState> | null>(paths.stateFile, paths.rootUid, () => null);
-  if (!raw || typeof raw !== "object") return { on: false };
-  const on = raw.on === true;
-  if (on && raw.level === "domain") return { ...raw, on, level: "domain", route: isRoute(raw.route) ? raw.route : "direct" };
-  return { ...raw, on, level: undefined };
-}
 
 function levelOf(state: GateState): PanelLevel {
   return !state.on ? "open" : state.level === "domain" ? "domain" : "access";
@@ -250,7 +218,7 @@ function trustedHop(hop: string | null, key: string | null): string | null {
  * touched; one it wrote stays while CloudPanel's list cannot be read.
  */
 export function applyCustomDomain(edit: CustomDomainEdit, options: GateOptions = {}, mark = true): boolean {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   const vhost = paths.customDomainVhost;
   if (edit && !existsSync(vhost)) failAction("CloudPanel's custom-domain vhost is missing");
   const proxied = edit?.kind === "domain" && edit.route === "proxied";
@@ -291,7 +259,7 @@ export function applySitesGate(enabled: boolean, hostname: string | null, option
 
 /** Puts the panel's loopback-only rule in or takes it out, tested with the panel's own config and reloaded. */
 export function applyPanelGate(enabled: boolean, hostname: string | null, options: GateOptions = {}): boolean {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   const target = panelTarget(paths);
   if (!existsSync(target.vhost)) {
     if (enabled) failAction(`the panel's vhost ${target.vhost} is missing`);
@@ -415,52 +383,6 @@ function generateCertificate(paths: GatePaths, options: GateOptions): { cert: st
 
 // --- Cloudflare -------------------------------------------------------------
 
-interface Connection { id: string; label: string; token: string }
-
-function connections(paths: GatePaths): Connection[] {
-  return listCloudflareSecrets({ stateDir: paths.cloudflareDir, rootUid: paths.rootUid });
-}
-
-function apiFor(connection: Connection, options: GateOptions): CloudflareApi {
-  return new CloudflareApi(connection.token, options.fetch);
-}
-
-interface Found { connection: Connection; api: CloudflareApi; zone: CfZone }
-
-/** Every connection reaching the longest active zone for the hostname, in the order they were saved. */
-async function findZone(hostname: string, list: Connection[], options: GateOptions): Promise<{ candidates: Found[]; errors: string[] }> {
-  const errors: string[] = [];
-  const read = await Promise.all(list.map(async (connection) => {
-    const api = apiFor(connection, options);
-    try { return { connection, api, zones: await api.zones() }; }
-    catch (error) { errors.push(`${connection.label}: ${errorMessage(error)}`); return { connection, api, zones: [] }; }
-  }));
-  const matches = read.flatMap(({ connection, api, zones }) => zones
-    .filter((zone) => zone.status === "active" && (hostname === zone.name || hostname.endsWith(`.${zone.name}`)))
-    .map((zone) => ({ connection, api, zone })));
-  const longest = Math.max(0, ...matches.map(({ zone }) => zone.name.length));
-  return { candidates: matches.filter(({ zone }) => zone.name.length === longest), errors };
-}
-
-/** The gate's permissions the token lacks for this zone, or why that cannot be told. */
-async function missingPermissions(api: CloudflareApi, zone: CfZone): Promise<{ missing: string[]; owner: TokenOwner | null }> {
-  const verified = await api.verify();
-  const owner = { owner: verified.owner, accountId: verified.accountId };
-  if (!verified.active || !verified.id) return { missing: ["an active token"], owner };
-  let list;
-  try {
-    list = await api.policies(owner, verified.id);
-  } catch (error) {
-    if (error instanceof ProviderError && (error.status === 401 || error.status === 403)) return { missing: [selfReadPermission(owner.owner)], owner };
-    throw error;
-  }
-  const target = { id: zone.id, accountId: zone.account.id };
-  const missing = GATE_PERMISSIONS.map((name) => PERMISSIONS[name])
-    .filter((permission) => !grants(list, permission, targetFor(permission, target, owner)))
-    .map((permission) => permission.label);
-  return { missing, owner };
-}
-
 function panelEmails(paths: GatePaths): string[] {
   if (!existsSync(paths.panelDb)) return [];
   const rows = withPanelDb(paths.panelDb, (db) => db.query<{ email: string | null }, string[]>(
@@ -469,7 +391,7 @@ function panelEmails(paths: GatePaths): string[] {
   return [...new Set(rows.map((row) => String(row.email ?? "").trim().toLowerCase()).filter((email) => EMAIL_RE.test(email)))].sort();
 }
 
-function customDomain(paths: GatePaths): string | undefined {
+export function customDomain(paths: GatePaths): string | undefined {
   return panelCustomDomain([paths.rootUid, paths.panelUid ?? panelUserUid() ?? paths.rootUid], paths.customDomain, paths.customDomainVhost);
 }
 
@@ -486,7 +408,7 @@ interface GateCheck {
 
 /** Everything turning the gate on decides from: local files, then what Cloudflare says. Writes nothing. */
 async function check(options: GateOptions): Promise<GateCheck> {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   const problems: string[] = [];
   const notes: string[] = [];
   const hostname = customDomain(paths) ?? null;
@@ -522,7 +444,7 @@ async function check(options: GateOptions): Promise<GateCheck> {
     return result;
   }
   // The first connection whose token holds the gate's permissions; otherwise the first, whose lack is reported.
-  const held = await Promise.allSettled(candidates.map(({ api, zone }) => missingPermissions(api, zone)));
+  const held = await Promise.allSettled(candidates.map(({ api, zone }) => missingPermissions(api, zone, GATE_PERMISSIONS)));
   const chosen = Math.max(0, held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length));
   const found = candidates[chosen]!;
   const permissions = held[chosen]!;
@@ -591,7 +513,7 @@ const NO_FOLLOWERS: PanelFollowers = { on: [], closed: [] };
 const WHAT_CHANGES = "What changes";
 
 /** The digest covers `facts` too, such as level 2's way in, which two reviews can share every sentence without. */
-function reviewOf(enabled: boolean, fields: Omit<GateReview, "digest">, facts?: unknown): GateReview {
+export function reviewOf(enabled: boolean, fields: Omit<GateReview, "digest">, facts?: unknown): GateReview {
   return { ...fields, digest: jsonHash({ enabled, ...fields, ...facts === undefined ? {} : { facts } }).slice(0, 32) };
 }
 
@@ -648,7 +570,7 @@ function withNginxLocksSync<T>(paths: GatePaths, operation: string, body: () => 
  * stays as each read it. Hetzner's and netcup's own locks come after these.
  */
 export function withPanelGateLocks<T>(operation: string, body: () => Promise<T>, options: GateOptions = {}): Promise<T> {
-  return withNginxLocks(pathsOf(options), operation, body);
+  return withNginxLocks(gatePaths(options), operation, body);
 }
 
 /** Waits until Cloudflare presents the certificate for the hostname; Nginx must not ask for it sooner. */
@@ -702,10 +624,10 @@ function leftIn(state: GateState): boolean {
   return Boolean(state.certId || state.appId || state.policyId || state.acmeAppId || state.acmePolicyId);
 }
 
-/** `run` may return what it left undone without failing; a step that `stops` keeps every later step from running when it fails. */
-type Undo = { label: string; run: () => Promise<unknown> | unknown; stops?: boolean };
+/** `run` may return what it left undone without failing; a step that `stops` keeps every later step from running when it fails, and says why. */
+export type Undo = { label: string; run: () => Promise<unknown> | unknown; stops?: string };
 
-async function unwind(undo: Undo[]): Promise<string[]> {
+export async function unwind(undo: Undo[]): Promise<string[]> {
   const failures: string[] = [];
   const steps = undo.reverse();
   for (const [index, step] of steps.entries()) {
@@ -715,7 +637,7 @@ async function unwind(undo: Undo[]): Promise<string[]> {
     } catch (error) {
       failures.push(`${step.label}: ${errorMessage(error)}`);
       if (step.stops) {
-        failures.push(`kept, as that vhost may still ask for the certificate: ${steps.slice(index + 1).map((later) => later.label).join(", ")}`);
+        failures.push(`kept, as ${step.stops}: ${steps.slice(index + 1).map((later) => later.label).join(", ")}`);
         break;
       }
     }
@@ -824,7 +746,7 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
     undo.push({
       label: `${hostname}'s vhost`,
       // Until the earlier level's lines are back, Access's check stays, never no rule, so nothing after may delete what it asks for.
-      stops: true,
+      stops: "that vhost may still ask for the certificate",
       run: () => applyCustomDomain(customDomainEdit(base, servedBy(paths)), options),
     });
     applySitesGate(true, hostname, options);
@@ -1030,7 +952,7 @@ export function openReview(state: GateState, followers: PanelFollowers): GateRev
   });
 }
 
-export function domainReview(state: GateState, plan: DomainPlan, other: string | undefined, followers: PanelFollowers, weaker: boolean): GateReview {
+export function domainReview(state: GateState, plan: DomainPlan, other: string | undefined, followers: PanelFollowers): GateReview {
   const current = levelOf(state);
   const { answers, warnings } = domainLines(plan);
   return reviewOf(true, {
@@ -1047,7 +969,7 @@ export function domainReview(state: GateState, plan: DomainPlan, other: string |
         ...current === "open" && followers.on.length ? [`Port 8443 closes at ${namesOf(followers.on)} too.`] : [],
       ],
     }],
-    warnings, wayBack: WAY_BACK, confirmLabel: current === "open" ? "Turn on" : "Apply", danger: !weaker,
+    warnings, wayBack: WAY_BACK, confirmLabel: current === "open" ? "Turn on" : "Apply", danger: false,
   }, plan);
 }
 
@@ -1070,7 +992,7 @@ export function accessReview(state: GateState, hostname: string, emails: string[
       },
       { label: "Who can get a code", items: emails },
     ],
-    warnings: notes, wayBack: WAY_BACK, confirmLabel: "Turn on", danger: true,
+    warnings: notes, wayBack: WAY_BACK, confirmLabel: "Turn on", danger: false,
   });
 }
 
@@ -1078,7 +1000,7 @@ export function accessReview(state: GateState, hostname: string, emails: string[
 export async function setPanelGate(
   level: PanelLevel, confirm: unknown, options: GateOptions = {}, seen: PanelSeen | null = null, followers: PanelFollowers = NO_FOLLOWERS,
 ): Promise<GateReply> {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   // The review changes nothing; only a confirmed change takes the operation lock as well.
   if (typeof confirm !== "string") return withGateLock(paths, () => switchGate(paths, level, null, seen, followers, options));
   return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, followers, options));
@@ -1156,7 +1078,7 @@ async function switchDomain(
   const held = Math.max(strength(current, state.route ?? null, Boolean(state.custom)), enforced?.kind === "domain" ? strength("domain", enforced.route, true) : 0);
   const weaker = strength("domain", plan.route, plan.custom) < held;
   if (weaker || moved) refuseWithoutStepUp(options);
-  const review = domainReview(state, plan, customDomain(paths), followers, weaker && !moved);
+  const review = domainReview(state, plan, customDomain(paths), followers);
   if (confirm !== review.digest) return { review };
   const next: GateState = {
     ...state, on: true, level: "domain", domain: plan.domain, route: plan.route, custom: plan.custom,
@@ -1186,7 +1108,7 @@ const lowerFirst = (text: string) => `${text[0]!.toLowerCase()}${text.slice(1)}`
 
 /** `clp-addons firewall panel-gate off`: the way back in when Cloudflare is the problem. Leaves Cloudflare's objects for repair to delete. */
 export async function panelGateOffLocally(options: GateOptions = {}): Promise<string> {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   return withNginxLocks(paths, "firewall panel-gate off", async () => {
     const state = readGate(paths);
     const { opened, changed, failures } = openLocally(paths, state, options, true);
@@ -1211,7 +1133,7 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
  * domain. At Open it keeps only the line that tells the panel who connected.
  */
 export function keepPanelGateNginx(options: GateOptions = {}): string | null {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   return withNginxLocksSync(paths, "repair --anchors-only", () => {
     const state = readGate(paths);
     const changed: string[] = [];
@@ -1246,7 +1168,7 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
   let synced = false;
   const zone = { id: state.zoneId!, name: "", status: "active", nameServers: [], account: { id: state.accountId!, name: "" } };
   try {
-    const { missing } = await missingPermissions(api, zone);
+    const { missing } = await missingPermissions(api, zone, GATE_PERMISSIONS);
     if (missing.length) drift.push(`The token of Cloudflare connection ${connection.label} lacks ${missing.join(", ")}.`);
   } catch (error) { drift.push(`The token's permissions could not be read: ${errorMessage(error)}`); }
   try {
@@ -1285,7 +1207,7 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
  * what Cloudflare still has of an Access turned off.
  */
 export async function repairPanelGate(options: GateOptions = {}): Promise<string | null> {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   let line: string | null = null;
   let nginxFailure: string | null = null;
   try { line = keepPanelGateNginx(options); }
@@ -1331,7 +1253,7 @@ export async function repairPanelGate(options: GateOptions = {}): Promise<string
  * Enabling Firewall again leaves it Open until the operator chooses again.
  */
 export function withdrawPanelGate(options: GateOptions = {}): { left: boolean; problem: string | null } {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   return withNginxLocksSync(paths, "disable firewall", () => {
     const state = readGate(paths);
     const { opened, failures } = openLocally(paths, state, options, false);
@@ -1342,7 +1264,7 @@ export function withdrawPanelGate(options: GateOptions = {}): { left: boolean; p
 
 /** Deletes what Cloudflare still has of a gate that is off; the failures, for `panel-gate-cleanup`. */
 export async function cleanUpPanelGate(options: GateOptions = {}): Promise<{ notice: string }> {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   if (!existsSync(paths.stateFile)) return { notice: "Cloudflare Access left nothing in Cloudflare." };
   return withGateLock(paths, async () => {
     const state = readGate(paths);
@@ -1386,16 +1308,13 @@ export interface PanelGateView {
   pending?: boolean;
   /** No Cloudflare connection is saved, so the card offers to connect one. */
   connect?: boolean;
-}
-
-/** Whether either locked level is in force, which closes 8443 at Hetzner and netcup too. */
-export function panelGateOn(options: GateOptions = {}): boolean {
-  return readGate(pathsOf(options)).on;
+  /** The tunnel Firewall runs for the panel's domain, or whether it can set one up; absent when there is nothing to offer. */
+  tunnel?: PanelTunnelView;
 }
 
 /** What an administrator must act on while a level is locked, without calling Cloudflare: for the Setup checklist. */
 export function panelGateActionNeeded(options: GateOptions = {}): string[] {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   const state = readGate(paths);
   if (!state.on) return [];
   if (state.level === "domain") return domainDrift(paths, state, customDomain(paths));
@@ -1404,7 +1323,7 @@ export function panelGateActionNeeded(options: GateOptions = {}): string[] {
 
 /** The card as the page first draws it, without Cloudflare; what Cloudflare Access needs is then read by `panelGateView`. */
 export function panelGateSummary(options: GateOptions = {}): PanelGateView {
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   const state = readGate(paths);
   const level = levelOf(state);
   const custom = customDomain(paths) ?? null;
@@ -1428,7 +1347,7 @@ export function panelGateSummary(options: GateOptions = {}): PanelGateView {
 /** The card in full: what Cloudflare Access needs, and how `seen`, the page's own request, came in. */
 export async function panelGateView(options: GateOptions = {}, seen: PanelSeen | null = null): Promise<PanelGateView> {
   const summary = panelGateSummary(options);
-  const paths = pathsOf(options);
+  const paths = gatePaths(options);
   let here: PanelHere;
   try {
     const plan = readPlan(paths, seen);

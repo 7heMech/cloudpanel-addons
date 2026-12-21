@@ -15,7 +15,9 @@ import {
 } from "../addons/firewall/app/views";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
-import { accessReview, domainReview, openReview, type GateState, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
+import { accessReview, domainReview, openReview, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
+import type { GateState } from "../addons/firewall/panel-gate-state";
+import { removeReview, setUpReview, type PanelTunnelView } from "../addons/firewall/panel-tunnel";
 import { PANEL_LEVELS, strength, type PanelLevel, type PanelRoute } from "../addons/firewall/panel-access";
 import type { EdgePageView } from "../addons/firewall/edge";
 import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
@@ -860,7 +862,7 @@ function panelGatePreviewState(mode: string | null, noCf = false, route: PanelRo
   }
   if (mode === "domain" || mode === "domain-drift") {
     return {
-      ...base, level: "domain", on: true, domain: "panel.example.com", route, ...accessNeeds,
+      ...base, custom: true, level: "domain", on: true, domain: "panel.example.com", route, ...accessNeeds,
       drift: mode === "domain-drift" ? ["panel.example.com's vhost admits more than this server; the next repair puts the rule back."] : [],
     };
   }
@@ -879,7 +881,32 @@ function panelHerePreview(url: URL): PanelHere {
 
 /** The card's state with root's reading of the page's request, as the page's second read has it. */
 function panelGateWithHere(view: PanelGateView | { error: string }, url: URL): PanelGateView | { error: string } {
-  return "error" in view || view.pending ? view : { ...view, here: panelHerePreview(url) };
+  return "error" in view || view.pending ? view : { ...view, here: panelHerePreview(url), tunnel: tunnelPreview(url, view.on) };
+}
+
+/** ?tunnel=on|down|unfinished|needs: the tunnel Firewall runs, or what setting one up lacks; by default it offers one unless the page came through a tunnel. */
+function tunnelPreview(url: URL, locked = false): PanelTunnelView | undefined {
+  const mode = url.searchParams.get("tunnel");
+  const hostname = "panel.example.com";
+  if (mode === "on" || mode === "down" || mode === "unfinished") return { state: mode, hostname, problems: [], locked };
+  const here = panelHerePreview(url);
+  if ("plan" in here && here.plan.route === "tunnel") return undefined;
+  if (url.searchParams.get("cf") === "none") return { state: "off", hostname, problems: ["Needs a Cloudflare connection."], connect: true };
+  return {
+    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    problems: mode === "needs" ? ["The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare."] : [],
+  };
+}
+
+/** The review the tunnel's button opens; confirming changes nothing. */
+async function tunnelPreviewApi(req: Request, path: string): Promise<Response | null> {
+  if (path !== "/addons/firewall/api/panel-tunnel" || req.method !== "POST") return null;
+  const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
+  if (typeof body.confirm === "string") return null;
+  const records = [{ type: "A", content: "203.0.113.10" }, { type: "AAAA", content: "2001:db8::10" }]
+    .map((record) => ({ ...record, name: "panel.example.com", proxied: false, ttl: 1, priority: null, comment: null }));
+  const warnings = guidePageParams(req).has("plain") ? ["Always Use HTTPS is off for example.com, so the sign-in would answer over plain HTTP too. Turn it on in Cloudflare first."] : [];
+  return Response.json({ ok: true, data: { review: body.enabled ? setUpReview("panel.example.com", "Example Agency", records, true, warnings) : removeReview({ hostname: "panel.example.com", records }) } });
 }
 
 function previewRoute(url: URL): PanelRoute {
@@ -902,7 +929,7 @@ function panelAccessPreviewPlan(page: URLSearchParams, level: PanelLevel) {
   const locked = view.level === "domain" ? view.domain : view.level === "access" ? view.hostname : null;
   const moved = Boolean(locked) && level !== "open" && (level === "access" ? view.customDomain : plan?.domain) !== locked;
   const weaker = after < strength(view.level, view.route, view.domain === view.customDomain);
-  return { view, state, plan, weaker: weaker && !moved, stepUp: weaker || moved };
+  return { view, state, plan, stepUp: weaker || moved };
 }
 
 /** The review the Panel access radios open, for the page's ?gate and ?seen; confirming changes nothing. */
@@ -914,7 +941,7 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   const page = guidePageParams(req);
   const found = panelAccessPreviewPlan(page, level);
   if (!found) return null;
-  const { view, state, plan, weaker } = found;
+  const { view, state, plan } = found;
   const firewalls = firewallPreviewState(new URL(`http://preview/?${page}`));
   const providers = [["Hetzner", firewalls.hetzner], ["netcup", firewalls.netcup]] as const;
   const on = providers.flatMap(([name, provider]) => provider.state === "connected" && provider.roles.web.on ? [name] : []);
@@ -927,7 +954,7 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   }
   if (!plan) return Response.json({ ok: false, error: "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel." }, { status: 400 });
   if (view.level === "domain" && view.domain === plan.domain && view.route === plan.route) return reply({ notice: "Only through its domain is already on." });
-  return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers, weaker) });
+  return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers) });
 }
 
 /** ?edge=unapproved|migration|error: Firewall's Cloudflare edge defaults states. */
@@ -1016,7 +1043,7 @@ function firewallPreviewState(url: URL) {
     visitorIp: { enabled: url.searchParams.get("visitorip") !== "off", applied: url.searchParams.get("visitorip") !== "off", problem: "" },
     protocols: {
       available: true, enabled: url.searchParams.get("protocols") !== "off",
-      protocols: { 9: "udp" as const, 10: "udp" as const, 11: "both" as const }, udpPorts: url.searchParams.has("noudp") ? [] : ["53", "51820"],
+      protocols: { 9: "udp" as const, 10: "udp" as const, 11: "both" as const }, udpPorts: url.searchParams.has("noudp") ? [] : ["53", "51820"], closed: [],
     },
     hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner"), gateOn),
     netcup: netcupPreviewState(url.searchParams.get("netcup"), gateOn),
@@ -2887,7 +2914,7 @@ const server = Bun.serve({
     // ?gate=pending draws the card first and then reads it here, as the real page does.
     if (path === "/addons/firewall/api/panel-gate" && req.method === "GET") {
       const page = new URL(req.headers.get("referer") ?? req.url);
-      return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page) } as PanelGateView) });
+      return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page), tunnel: tunnelPreview(page) } as PanelGateView) });
     }
     if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
       return Response.json({
@@ -2911,6 +2938,7 @@ const server = Bun.serve({
     }
     const apiReply = await stepUpPreview(req, url)
       ?? await panelAccessPreviewApi(req, path)
+      ?? await tunnelPreviewApi(req, path)
       ?? await wpToolsPreviewApi(req, path)
       ?? await redirectsPreviewApi(req, path)
       ?? panelTweaksPreviewApi(req, path)

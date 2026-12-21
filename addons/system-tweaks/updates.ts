@@ -17,7 +17,7 @@ import { failAction } from "../../lib/action";
 import { commandOutput } from "../../lib/command";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { SYSTEMD_DIR } from "../../lib/paths";
-import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "./packages";
+import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
 import { tweak } from "./tweak";
 import type { UploadProgressOptions } from "./upload-progress";

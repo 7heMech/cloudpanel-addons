@@ -22,6 +22,7 @@ export const FIREWALL_VERBS = {
   "panel-gate": { web: "admin" },
   "panel-gate-switch": { web: "admin", stepUp: "lower" },
   "panel-gate-cleanup": { web: false, why: "run by disable for what Cloudflare still has of Cloudflare Access and to reopen 8443 at Hetzner or netcup; repair does the same in-process" },
+  "panel-tunnel": { web: "admin" },
   "edge-check": { web: "admin" },
   "edge-save": { web: "admin" },
   "edge-confirm": { web: "admin" },

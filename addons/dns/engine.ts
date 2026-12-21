@@ -761,16 +761,19 @@ export class DnsRun {
       return plan;
     }
     if (state.error) plan.problems.push(state.error);
-
     const zoneKey = `zone:${key}`;
-    const rendered = render(resolved.ref.zone.name, provider);
+    // A Cloudflare Tunnel already brings the panel hostname here; addresses in its place would cut the panel off.
+    const tunneled = site.panel && state.records.some((record) => record.type === "CNAME" && record.name === site.domain && record.content.endsWith(".cfargotunnel.com"));
+    const rendered: Rendered = tunneled
+      ? { zone: resolved.ref.zone.name, records: [], claims: [], waitingDkim: [], problems: [] }
+      : render(resolved.ref.zone.name, provider);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
     this.diffs.set(site.domain, diff);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
-    this.checkPanelAddress(site, diff, plan);
+    if (!tunneled) this.checkPanelAddress(site, diff, plan);
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }

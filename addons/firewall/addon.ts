@@ -8,12 +8,14 @@ import { syncHetzner } from "./hetzner";
 import { keepNetcupTimeSync, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
-import { keepPanelGateNginx, panelGateOn, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
+import { keepPanelTunnel, panelTunnelSummary } from "./panel-tunnel";
 import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
-import { CLI_BIN } from "../../lib/paths";
+import { CLI_BIN, PANEL_TUNNEL_UNIT } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
 import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
@@ -50,7 +52,7 @@ function cleanUpPanelGateNow(): void {
   }
 }
 
-/** Repair: new sites, the protocols, Panel access, then the Hetzner firewalls and netcup policies, each whatever the others do. */
+/** Repair: new sites, the protocols, Panel access, the panel's tunnel, then the Hetzner firewalls and netcup policies, each whatever the others do. */
 async function repair(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
   const failures: string[] = [];
@@ -68,6 +70,10 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
   } catch (error) { failures.push(`protocols: ${errorMessage(error)}`); }
   try {
     const changed = await repairPanelGate();
+    if (changed) lines.push(changed);
+  } catch (error) { failures.push(errorMessage(error)); }
+  try {
+    const changed = keepPanelTunnel();
     if (changed) lines.push(changed);
   } catch (error) { failures.push(errorMessage(error)); }
   try {
@@ -112,7 +118,7 @@ export const FIREWALL_ADDON = defineAddon({
     { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites or Sites through Cloudflare only at Hetzner or netcup off, lowering Panel access or moving it to another domain, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare visitor IPs moved here from System Tweaks and are on by default. Enabling Firewall points Nginx's access logs and PHP's REMOTE_ADDR (FastCGI) at the visitor's IP. Where System Tweaks applied visitor IPs, the upgrade enables Firewall to keep them with Enable on new sites off, and carries a System Tweaks root lock to Firewall so visitor IPs stays locked." },
     { in: "2.2.0", note: "Cloudflare zone-wide edge defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved here from DNS profiles under the Cloudflare edge tab. Approve defaults once so new Cloudflare zones inherit them automatically without per-site review holds; destructive changes and rule conflicts still ask first. Existing DNS profile options migrate automatically, waiting for approval if old profiles disagreed (including on WAF skip IPs)." },
-    { in: "2.2.0", note: "Panel access, Open by default, chooses who reaches CloudPanel's sign-in. Only through its domain answers only at the domain you open the page at, admitting only Cloudflare or only a Cloudflare Tunnel when that is how the page came, with no Cloudflare token needed. Cloudflare Access adds an emailed-code sign-in for each active panel user. Either closes the server's IP on port 8443, which Hetzner and netcup then close too. Disabling Firewall sets it to Open." },
+    { in: "2.2.0", note: "Panel access, Open by default, chooses who reaches CloudPanel's sign-in. Only through its domain answers only at the domain you open the page at, admitting only Cloudflare or only a Cloudflare Tunnel when that is how the page came, with no Cloudflare token needed. Cloudflare Access adds an emailed-code sign-in for each active panel user. Either closes the server's IP on port 8443, which Hetzner and netcup then close too, as does ufw, where CloudPanel's Firewall page marks the rule Closed by Panel access. Disabling Firewall sets it to Open. A server without a Cloudflare Tunnel can set one up for the panel's domain on the same card, with a token that holds Cloudflare Tunnel: Edit and DNS: Edit." },
     { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn on Sites through Cloudflare only to let only Cloudflare reach the sites (80, 443); port 8443 follows Panel access. While the switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
   ],
   targets: FIREWALL_TARGETS,
@@ -146,18 +152,24 @@ export const FIREWALL_ADDON = defineAddon({
   deactivate: () => {
     try { withdrawVisitorIp(); }
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
-    try { syncFirewall("withdraw"); }
-    catch (error) { log.warn(`ufw still has UDP rules from Firewall: ${errorMessage(error)}`); }
     let leftover = false;
     try {
       const withdrawn = withdrawPanelGate();
       leftover = withdrawn.left;
       if (withdrawn.problem) log.warn(`Panel access is Open, but its lines stay in ${withdrawn.problem}; run clp-addons firewall panel-gate off.`);
     } catch (error) { log.warn(`Panel access's Nginx lines stay; run clp-addons firewall panel-gate off: ${errorMessage(error)}`); }
+    // After Panel access, which ufw's 8443 follows.
+    try { syncFirewall("withdraw"); }
+    catch (error) { log.warn(`ufw still differs from CloudPanel's Firewall rules; save any rule there to rebuild it: ${errorMessage(error)}`); }
     // Even when the Nginx lines could not be taken off, Panel access already Open has 8443 at the provider opened again.
     try {
       if (leftover || (!panelGateOn() && gateClosedAtProvider())) cleanUpPanelGateNow();
     } catch (error) { log.warn(`Port 8443 at Hetzner or netcup may still be closed: ${errorMessage(error)}`); }
+    // It may be the only way in, so it is never taken down on the side.
+    try {
+      const tunnel = panelTunnelSummary();
+      if (tunnel) log.warn(`The Cloudflare Tunnel for ${tunnel.hostname} keeps running as ${PANEL_TUNNEL_UNIT}; to remove it, enable Firewall and remove it under Panel access.`);
+    } catch (error) { log.warn(`Whether Firewall runs a Cloudflare Tunnel could not be read: ${errorMessage(error)}`); }
   },
   activate: () => {
     try { restoreVisitorIp(); }

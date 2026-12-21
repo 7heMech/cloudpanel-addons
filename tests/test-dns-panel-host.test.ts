@@ -113,6 +113,17 @@ describe("the panel hostname", () => {
     expect(env.cf.calls.length).toBe(calls);
   });
 
+  test("behind a Cloudflare Tunnel keeps its record", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
+    await env.automatic();
+    const saved = await env.apply("set-panel-host", { name: "panel.example.com" });
+    expect(saved.panelHost!.plan).toMatchObject({ changes: [], problems: [] });
+    env.custom.current = { name: "panel.example.com", issued: true };
+    await DNS_ADDON.certificates!.run(env.options);
+    expect(env.records()).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied"]);
+  });
+
   test("asks first like any other entry, and the certificate watcher leaves it alone then", async () => {
     const env = setup();
     await env.act("save-connection", { token: TOKEN });

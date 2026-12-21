@@ -496,7 +496,7 @@ describe("Only through its domain", () => {
       text: "This page came through Cloudflare's proxy.",
       lists: [{ label: "What changes", items: [`The sign-in answers only at https://${HOST}, and only from Cloudflare's addresses.`, "The server's IP on port 8443 stops answering."] }],
       warnings: ["Any Cloudflare account can send traffic from those addresses, so Cloudflare Access is stricter."],
-      wayBack: WAY_BACK, confirmLabel: "Turn on", danger: true,
+      wayBack: WAY_BACK, confirmLabel: "Turn on", danger: false,
     });
     expect(reply).toEqual({ notice: `Only through its domain is on: through Cloudflare's proxy at ${HOST}.` });
     expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
@@ -615,7 +615,7 @@ describe("Only through its domain", () => {
     expect((await refusal(setPanelGate("domain", undefined, { ...b.options, env: HELD }, another)))?.data).toEqual({ stepUp: true });
     expect((await refusal(setPanelGate("access", undefined, { ...b.options, env: HELD })))?.data).toEqual({ stepUp: true });
     const { review } = await choose(b, "domain", another);
-    expect(review.danger).toBe(true);
+    expect(review.danger).toBe(false);
     expect(readGateState(b.options)).toMatchObject({ domain: "panel.example.net" });
   });
 
@@ -623,8 +623,8 @@ describe("Only through its domain", () => {
     const { domainReview } = await import("../addons/firewall/panel-gate");
     const state = { on: false };
     const followers = { on: [], closed: [] };
-    const custom = domainReview(state, { domain: HOST, route: "direct", custom: true }, HOST, followers, false);
-    const other = domainReview(state, { domain: HOST, route: "direct", custom: false }, HOST, followers, false);
+    const custom = domainReview(state, { domain: HOST, route: "direct", custom: true }, HOST, followers);
+    const other = domainReview(state, { domain: HOST, route: "direct", custom: false }, HOST, followers);
     expect({ ...custom, digest: "" }).toEqual({ ...other, digest: "" });
     expect(custom.digest).not.toBe(other.digest);
   });
@@ -1554,7 +1554,7 @@ describe("Server access", () => {
   const attached = (fake: FakeHetzner) => fake.attachedTo(SERVER).map((firewall) => firewall.name).sort();
 
   const accessOf = (b: Box, hetzner: HetznerOptions) => ({
-    gate: b.options, hetzner, netcup: { paths: { tokenFile: join(b.dir, "hetzner", "state", "netcup-token.json"), syncFile: join(b.dir, "hetzner", "state", "netcup.json"), rootUid: uid } },
+    gate: b.options, hetzner, protocols: { paths: { userRules: join(b.dir, "no-ufw"), user6Rules: join(b.dir, "no-ufw") } }, netcup: { paths: { tokenFile: join(b.dir, "hetzner", "state", "netcup-token.json"), syncFile: join(b.dir, "hetzner", "state", "netcup.json"), rootUid: uid } },
   });
   const failing = (fake: FakeHetzner): HetznerOptions["fetch"] => async (url, init) => url.startsWith("http://169.254.169.254/") ? fake.fetchAs(SERVER)(url, init)
     : new Response(JSON.stringify({ error: { code: "service_error", message: "try again later" } }), { status: 503 });

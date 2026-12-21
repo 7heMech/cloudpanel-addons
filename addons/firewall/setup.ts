@@ -3,6 +3,7 @@ import type { CloudSetupState } from "./cloud-firewall";
 import { hetznerSetupState } from "./hetzner";
 import { netcupSetupState } from "./netcup";
 import { edgeActionNeeded, edgeSetupCheck, type EdgeOptions } from "./edge";
+import { panelTunnelActionNeeded, type TunnelOptions } from "./panel-tunnel";
 import { panelGateActionNeeded, panelGateSummary, type GateOptions, type PanelGateView } from "./panel-gate";
 
 const CARD = "/addons/firewall/#hetzner-card";
@@ -93,4 +94,5 @@ export const FIREWALL_ACTIONS: ActionNeededCheck[] = [
   { id: "cloudflare-edge", check: (options) => edgeActionNeeded(options?.edge as EdgeOptions | undefined) },
   // Local files and the drift repair recorded; it never calls Cloudflare.
   { id: "panel-gate", title: "Panel access needs attention", href: GATE_CARD, check: (options) => panelGateActionNeeded(options?.gate as GateOptions | undefined) },
+  { id: "panel-tunnel", title: "Cloudflare Tunnel needs attention", href: GATE_CARD, check: (options) => panelTunnelActionNeeded(options?.tunnel as TunnelOptions | undefined) },
 ];
