@@ -332,9 +332,13 @@ export async function disconnectHetzner(options: HetznerOptions = {}): Promise<{
   return withHetznerLock(paths, async () => {
     const token = readToken(paths);
     if (!token) return { notice: "No Hetzner token is saved." };
-    const serverId = await serverIdOf(paths, options);
     let unchecked = "";
     let staying = "";
+    // The token must be removable even when hetzner.json, which goes with it, cannot be read.
+    const serverId = await serverIdOf(paths, options).catch(() => {
+      unchecked = " Hetzner's metadata service did not answer and hetzner.json could not be read, so which clp-addons firewalls stay attached to this server is unknown; check them in Hetzner Console.";
+      return null;
+    });
     if (serverId !== null) {
       const api = apiFor(token, options);
       try {

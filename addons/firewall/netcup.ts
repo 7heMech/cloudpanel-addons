@@ -796,6 +796,8 @@ export async function disconnectNetcup(options: NetcupOptions = {}): Promise<{ n
     rmSync(paths.deviceFile, { force: true });
     const token = readToken(paths);
     if (!token) return { notice: "No netcup sign-in is saved." };
+    // Before finding the server, which replaces a netcup.json it cannot read.
+    const closed = gateClosedNote("netcup", () => readSync(paths));
     let unchecked = "";
     let refused = false;
     let active = true;
@@ -833,7 +835,6 @@ export async function disconnectNetcup(options: NetcupOptions = {}): Promise<{ n
       ? ` ${on.map((policy) => policy.name).join(" and ")} stay${on.length === 1 ? "s" : ""} on this server while netcup's firewall is off, and will no longer follow Cloudflare's list; remove ${on.length === 1 ? "it" : "them"} in SCP before turning the firewall on again.`
       : "";
     const staying = `${open.length ? ` ${open.join(" and ")} stay${open.length === 1 ? "s" : ""} on this server, so those ports stay open to anyone; remove ${open.length === 1 ? "it" : "them"} in SCP if you no longer want that.` : ""}${mirror ? ` ${mirror.name} stays on this server and no longer follows CloudPanel's Firewall rules; remove it in SCP with the others.` : ""}`;
-    const closed = gateClosedNote("netcup", () => readSync(paths));
     // Under the token lock, so a refresh running now cannot write a rotated token back.
     const revoked = await withFileLock(paths.tokenLockFile, 30, "another netcup sign-in is being refreshed", async () => {
       const done = await auth.revoke(readToken(paths) ?? token).then(() => true, () => false);

@@ -315,6 +315,18 @@ describe("signing in", () => {
     expect(notice).toContain("Whether Panel access keeps port 8443 closed at netcup could not be read; check it there.");
     expect(existsSync(join(server.dir, "state", "netcup-token.json"))).toBe(false);
   });
+
+  test("a working sign-in is removed when netcup.json cannot be read, saying 8443's state is unknown though finding the server rewrote it", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    await turn(server, false);
+    writeFileSync(join(server.dir, "state", "netcup.json"), "{ not json", { mode: 0o600 });
+    const { notice } = await disconnectNetcup(server.options);
+    expect(notice).toBe("The netcup sign-in is removed and revoked. clp-addons-open-web stays on this server, so those ports stay open to anyone; remove it in SCP if you no longer want that. Whether Panel access keeps port 8443 closed at netcup could not be read; check it there.");
+    expect(existsSync(join(server.dir, "state", "netcup-token.json"))).toBe(false);
+  });
 });
 
 describe("rules", () => {

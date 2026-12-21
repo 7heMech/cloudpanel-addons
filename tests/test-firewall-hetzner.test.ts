@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -664,6 +664,24 @@ describe("safeguards", () => {
     const { notice } = await disconnectHetzner(server.options);
     expect(notice).toContain("Whether Panel access keeps port 8443 closed at Hetzner could not be read; check it there.");
     expect(hetznerSetupState(server.options).token).toBe(false);
+  });
+
+  test("a token is removed while neither the metadata service nor hetzner.json says which server this is, saying what is unknown", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("office", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    await turn(server, false);
+    const api = server.options.fetch!;
+    server.options.fetch = async (url, init) => {
+      if (url.startsWith("http://169.254.169.254/")) throw new Error("timed out");
+      return api(url, init);
+    };
+    writeFileSync(join(server.dir, "state", "hetzner.json"), "{ not json", { mode: 0o600 });
+    const { notice } = await disconnectHetzner(server.options);
+    expect(notice).toBe("The Hetzner token is removed. It stays valid in Hetzner until you delete it there. Hetzner's metadata service did not answer and hetzner.json could not be read, so which clp-addons firewalls stay attached to this server is unknown; check them in Hetzner Console. Whether Panel access keeps port 8443 closed at Hetzner could not be read; check it there.");
+    expect(hetznerSetupState(server.options).token).toBe(false);
+    expect(existsSync(join(server.dir, "state", "hetzner.json"))).toBe(false);
   });
 
   test("a range time far ahead of this server's clock does not hold the rules", async () => {
