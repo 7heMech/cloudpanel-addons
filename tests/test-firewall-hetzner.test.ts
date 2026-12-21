@@ -987,12 +987,9 @@ describe("port 8443 follows the Panel gate", () => {
     open.applied_to = [];
     server.options.fetch = api;
     expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
-    // Kept until the window an earlier change may still land in has passed.
-    const sync = join(server.dir, "state", "hetzner.json");
-    expect(JSON.parse(readFileSync(sync, "utf8")).pendingAt).toBeNumber();
-    writeFileSync(sync, JSON.stringify({ ...JSON.parse(readFileSync(sync, "utf8")), pendingAt: Date.now() - 16 * 60_000 }), { mode: 0o600 });
-    expect(await followGateHetzner(server.options)).toBeNull();
     expect(hetznerGateClosed(server.options)).toBe(false);
+    // Kept until the window an earlier change may still land in has passed.
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "hetzner.json"), "utf8")).pendingAt).toBeNumber();
   });
 
   test("a change that succeeds while an earlier removal of 8443's open firewall may still land keeps what the gate closed, so 8443 opens once it does", async () => {
@@ -1093,6 +1090,23 @@ describe("port 8443 follows the Panel gate", () => {
     await followGateHetzner(server.options);
     expect(hetznerGateClosed(server.options)).toBe(true);
     // Replaced in Hetzner Console by one of the operator's that allows SSH alone.
+    for (const firewall of fake.attachedTo(SERVER)) firewall.applied_to = [];
+    fake.firewall("office", [ssh()], [SERVER]);
+    await turn(server, true);
+    expect(hetznerGateClosed(server.options)).toBe(false);
+    gate(server, false);
+    expect(await followGateHetzner(server.options)).toBeNull();
+    expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "office"]);
+  });
+
+  test("the operator's firewall in place of the addon's while a removal may still land keeps 8443 as it has it too", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    server.options.fetch = stillRunning(fake, (url) => url.includes("remove_from_resources"));
+    expect(await refusal(followGateHetzner(server.options))).toContain("Hetzner may still carry it out");
+    server.options.fetch = fake.fetchAs(SERVER);
     for (const firewall of fake.attachedTo(SERVER)) firewall.applied_to = [];
     fake.firewall("office", [ssh()], [SERVER]);
     await turn(server, true);

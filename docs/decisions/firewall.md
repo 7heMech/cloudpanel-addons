@@ -564,8 +564,9 @@ attached; a held, failed, or inactive-firewall follow keeps it. A change the
 provider took without saying it was carried out records `pendingAt`, and for
 15 minutes after it a read that does not show it yet never clears `gateClosed`.
 At Hetzner, whose changes land one firewall at a time, a later change that
-succeeds keeps both for that window; netcup's write sets the whole policy
-list, so a later success there clears them.
+succeeds keeps `pendingAt` for that window, and `gateClosed` too while 8443's
+open firewall is still listed, as its removal may yet land; netcup's write
+sets the whole policy list, so a later success there clears both.
 Nothing is attached only to close 8443, and `serverRules` always cuts it from
 `clp-addons-rules-<id>`.
 
