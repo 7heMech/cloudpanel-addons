@@ -2,6 +2,7 @@ let clpSetupPath = '';
 let clpSetupOpen = {};
 let clpSetupLastFocusCheck = 0;
 let clpSetupRefreshTicket = 0;
+let clpSetupGuideBusy = false;
 
 const SETUP_MARK_TODO = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>';
 const SETUP_MARK_HERE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>';
@@ -195,7 +196,8 @@ function setupApplyPasskeyOrigin() {
         warn.hidden = false;
       }
       if (link) {
-        link.href = 'https://' + domain + '/security';
+        const target = new URL(link.getAttribute('href') || '/security', location.href);
+        link.href = 'https://' + domain + target.pathname + target.search + target.hash;
         link.textContent = 'Open https://' + domain + '/security';
       }
     }
@@ -270,9 +272,36 @@ function setupAnimateDiff(before) {
   }
 }
 
-function setupInitPage(before) {
+/**
+ * The step or Action needed item a pop-up link named, in view, with an Action
+ * needed item's Fix button pulsed. `moved`: the address changed under the
+ * page, so focus follows it.
+ */
+function setupShowTarget(id, moved) {
+  const action = id.indexOf('action:') === 0;
+  const row = action
+    ? CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id.slice(7)) + '"]')
+    : CLP_ROOT.querySelector('[data-setup-step="' + CSS.escape(id) + '"]');
+  // A locked step's prerequisite has already been brought forward.
+  if (!row || row.dataset.setupState === 'blocked') return;
+  const control = row.querySelector(action ? '.setup-action-cta .btn' : '[data-setup-toggle]');
+  row.scrollIntoView({ block: 'nearest' });
+  if (moved && control) control.focus({ preventScroll: true });
+  if (action) setupFlash(control, 'is-pulse', 800);
+}
+
+function setupInitPage(before, moved) {
   const state = setupReadState();
-  if (state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
+  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
+  let fromHash = '';
+  if (!before) {
+    try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
+  }
+  setupInitWorkspace(before, fromHash);
+  if (fromHash) setupShowTarget(fromHash, moved);
+}
+
+function setupInitWorkspace(before, fromHash) {
   const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
   if (!workspace) return;
   // Seed each path's default open step from the server-rendered markup.
@@ -304,8 +333,6 @@ function setupInitPage(before) {
     setupAnimateDiff(before);
   } else {
     clpSetupOpen = defaults;
-    let fromHash = '';
-    try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
     if (fromHash.startsWith('path:')) {
       setupSwitchPath(workspace, fromHash.slice(5), false);
     } else if (fromHash && setupPathOf(workspace, fromHash)) {
@@ -346,7 +373,7 @@ async function setupRefresh(body, fresh) {
   if (ticket !== clpSetupRefreshTicket) return data;
   const before = setupSnapshotDom();
   repaintView(root, data.html);
-  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention);
+  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
   setupInitPage(before);
   return data;
 }
@@ -494,8 +521,8 @@ async function setupRunInline(target) {
   }
 }
 
-function setupPostUsageSharing(enabled) {
-  return setupFetch('/addons/api/usage-sharing', { enabled: enabled });
+function setupPostUsageSharing(enabled, first) {
+  return setupFetch('/addons/api/usage-sharing', first ? { enabled: enabled, first: true } : { enabled: enabled });
 }
 
 async function setupAnswerUsageSharing(button) {
@@ -503,13 +530,29 @@ async function setupAnswerUsageSharing(button) {
   const buttons = Array.from(button.parentNode.querySelectorAll('[data-setup-share]'));
   buttons.forEach(function (each) { each.disabled = true; });
   try {
-    await setupPostUsageSharing(enabled);
-    notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
+    const reply = await setupPostUsageSharing(enabled, true);
+    if (reply.data && typeof reply.data.enabled === 'boolean' && reply.data.enabled !== enabled) notify('Another administrator already answered. Setup now shows their answer.', 'error');
+    else notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
     await setupRefresh(null, false);
   } catch (error) {
     buttons.forEach(function (each) { each.disabled = false; });
     notify(error.message, 'error');
   }
+}
+
+/** Left enabled while it works, so focus stays on it and the pop-up hands it back when it closes. */
+async function setupGuideAgain(button) {
+  if (clpSetupGuideBusy) return;
+  clpSetupGuideBusy = true;
+  button.setAttribute('aria-disabled', 'true');
+  try {
+    await setupFetch('/addons/api/setup', { firstRun: 'reset' });
+    if (await clpGuide.again() === null) throw new Error('The pop-up could not load. Reload the page and try again.');
+  } catch (error) {
+    notify(error.message, 'error');
+  }
+  button.removeAttribute('aria-disabled');
+  clpSetupGuideBusy = false;
 }
 
 async function setupToggleUsageSharing(input) {
@@ -615,6 +658,11 @@ async function setupHandleClick(event) {
     setupEnableAddon(enable.dataset.setupEnable, enable);
     return;
   }
+  const again = event.target.closest && event.target.closest('[data-setup-guide-again]');
+  if (again) {
+    setupGuideAgain(again);
+    return;
+  }
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
   if (refresh) {
     refresh.disabled = true;
@@ -632,8 +680,12 @@ async function setupHandleClick(event) {
   if (!body) return;
   pref.disabled = true;
   try {
-    await setupRefresh(body, false);
-    if (body.hidden) notify('Setup link hidden from header. Reopen it anytime from the Addons page.', 'ok');
+    const data = await setupRefresh(body, false);
+    if (body.hidden) {
+      notify(data && data.show
+        ? 'Suggestions hidden. Setup stays in the header while Action needed items remain.'
+        : 'Setup link hidden from header. Reopen it anytime from the Addons page.', 'ok');
+    }
   } catch (error) {
     pref.disabled = false;
     notify(error.message, 'error');
@@ -662,7 +714,13 @@ function setupHandleKeydown(event) {
   if (!root) return;
   root.addEventListener('click', setupHandleClick);
   root.addEventListener('keydown', setupHandleKeydown);
-  window.addEventListener('hashchange', function () { setupInitPage(); });
+  window.addEventListener('hashchange', function () { setupInitPage(null, true); });
+  // An answer in the pop-up shows here once it has closed, before its link moves the page.
+  window.addEventListener('clp-setup-guide-closed', function (event) {
+    if (!event.detail || !event.detail.changed) return;
+    event.preventDefault();
+    setupRefresh(null, false).catch(function () {}).then(function () { event.detail.go(); });
+  });
   window.addEventListener('focus', function () {
     if (Date.now() - clpSetupLastFocusCheck < 4000) return;
     clpSetupLastFocusCheck = Date.now();

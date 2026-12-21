@@ -73,11 +73,15 @@ export function readUsageSharing(options: UsagePaths = {}): UsageSharingState {
   };
 }
 
-/** Saves root's answer. Saying no drops the ID and the counts; nothing more is sent. */
-export function saveUsageSharing(enabled: boolean, options: UsagePaths = {}): UsageSharingState {
+/**
+ * Saves root's answer. Saying no drops the ID and the counts; nothing more is
+ * sent. `first`: a prompt's answer, which keeps one another administrator gave.
+ */
+export function saveUsageSharing(enabled: boolean, options: UsagePaths = {}, first = false): UsageSharingState {
   const { file, activityFile, lockFile, uid } = paths(options);
   return withFileLockSync(lockFile, LOCK_WAIT_S, LOCK_BUSY, () => {
     const current = readUsageSharing(options);
+    if (first && current.answered) return current;
     const state: UsageSharingState = enabled
       ? { ...current, answered: true, enabled: true, id: current.id ?? randomBytes(16).toString("hex") }
       : { ...current, answered: true, enabled: false, id: null, lastSentAt: null };

@@ -1,4 +1,4 @@
-import { guardMutation, jsonResponse, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
+import { guardMutation, jsonResponse, newCsrfToken, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
 import { callGatewayAction, streamGatewayAction, type ActionResult } from "../lib/gateway-client";
 import { panelSessionId } from "../lib/sso-auth";
 import { jobEventStream, type JobWatcher } from "../lib/job-stream";
@@ -10,8 +10,50 @@ import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
-import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
+import { applyRequestOrigin, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, type SetupView } from "./setup";
+import { firstRunHtml, returnBarHtml } from "./first-run-view";
+import { SETUP_GUIDE } from "../lib/app-ui";
+import { CLI_VERSION } from "../lib/version";
 import { CLOUDFLARE_ACTION_MS } from "../lib/cloudflare/store";
+
+/**
+ * Administrators with no pop-up due, so CloudPanel's pages can ask on every
+ * load without a root call each time. A new release restarts this server.
+ */
+const quietUntil = new Map<string, number>();
+const QUIET_MS = 5 * 60_000;
+
+/** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
+function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Request): string[] {
+  const host = proxyHostFromRequest(req);
+  return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
+}
+
+/** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
+function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now()): boolean {
+  const due = firstRunPending(view, CLI_VERSION, now);
+  if (due) quietUntil.delete(user);
+  else quietUntil.set(user, now + QUIET_MS);
+  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
+  return due;
+}
+
+/** Opening Setup, or showing its suggestions there, deals with the release's pop-up, which never shows while they are hidden. */
+export function setupOpened(user: string, view: SetupView, req: Request): void {
+  quietUntil.set(user, Date.now() + QUIET_MS);
+  if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
+    void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
+  }
+}
+
+/** An answer from the pop-up names the release and administrator it was shown for; one from before an update or a sign-in as someone else is refused. */
+function staleGuide(body: Record<string, unknown>, user: string): Response | null {
+  if (body.release !== CLI_VERSION) return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
+  if (body.user !== user) return jsonResponse({ ok: false, error: "This page opened for another administrator. Reload it." }, 409);
+  return null;
+}
+
+const RETURN_ID_RE = /^[A-Za-z0-9:_-]{1,80}$/;
 
 /**
  * Every route here is already behind the SSO gate and the administrator gate at
@@ -39,22 +81,47 @@ export async function handleManagerRoute(
       change = typeof body?.skip === "string" ? [`--skip=${body.skip}`]
         : typeof body?.unskip === "string" ? [`--unskip=${body.unskip}`]
         : typeof body?.hidden === "boolean" ? [`--hidden=${body.hidden}`]
+        : body?.firstRun === "seen" || body?.firstRun === "later" || body?.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
         : [];
-      if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip or hidden" }, 400);
+      if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
+      const stale = body?.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
+      if (stale) return stale;
     }
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
     const result = await setupAction(user, change, req.method === "GET" && url.searchParams.get("fresh") === "1");
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    if (change[0] === "--first-run=reset") quietUntil.delete(user);
+    else if (change[0]?.startsWith("--first-run=")) quietUntil.set(user, Date.now() + QUIET_MS);
+    else if (change[0] === "--hidden=false") setupOpened(user, view, req);
     return jsonResponse({
       ok: true,
       data: {
         show: setupShows(view),
         attention: view.actions.length > 0,
-        ...(headerOnly ? {} : { html: setupPanelHtml(view) }),
+        ...(headerOnly ? { firstRun: firstRunDue(user, view, req) } : { html: setupPanelHtml(view) }),
       },
     });
+  }
+
+  // The Setup guide for any page, CloudPanel's own included: the release's
+  // pop-up when it is due, and the bar back to Setup when `bar` names the
+  // step a Setup link came from. Its buttons post with the CSRF cookie this
+  // sets, which an administrator who has opened only CloudPanel's pages lacks.
+  if (path === "/api/setup/guide" && req.method === "GET") {
+    const user = auth?.user ?? "";
+    if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
+    const asked = new URL(req.url).searchParams.get("bar") ?? "";
+    const bar = RETURN_ID_RE.test(asked) ? asked : "";
+    if (!bar && (quietUntil.get(user) ?? 0) > Date.now()) return jsonResponse({ ok: true });
+    const result = await setupAction(user);
+    if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
+    const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION, user) : "";
+    const back = bar && !view.off ? returnBarHtml(view, bar) : "";
+    if (!popup && !back) return jsonResponse({ ok: true });
+    return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: back }, { csrf: newCsrfToken() });
   }
 
   // The step-up prompt any page opens when a change it asked for needs a fresh second factor.
@@ -111,7 +178,9 @@ export async function handleManagerRoute(
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
     if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
-    const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`]);
+    const stale = "release" in body ? staleGuide(body, auth?.user ?? "") : null;
+    if (stale) return stale;
+    const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
