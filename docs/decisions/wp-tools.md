@@ -60,9 +60,17 @@ Passes visit least-recently-checked sites first. Each WP-CLI command has a
 processes holding pipes or locks. Output caps at 64 KiB per stream and errors
 truncate to 500 sanitized characters. All Varnish routes stay admin-only.
 
-The page uses `.section-shell` to split Sites, New sites, and Settings, keeping
-active job progress above the tabs and hiding unconfigured MainWP controls
-until a Dashboard is picked. Mutations repaint from `/api/dashboard`.
+The page uses `.section-shell` to split Sites, New sites, and Settings, hiding
+unconfigured MainWP controls until a Dashboard is picked. Mutations repaint
+from `/api/dashboard`.
+
+A running job's progress sits in the section that starts it, below the
+control pressed: each policy's job under its setting on Settings, a batch
+connection under the Sites table's toolbar, and a one-site job as **working**
+on its row. A line the page has not shown unfolds and a finished one folds
+away, both skipped under `prefers-reduced-motion`, so nothing jumps; a reload
+draws it in place. Starting a job raises no message, since the line says it
+runs in the background; its end does.
 
 ## What is in the site
 
@@ -304,8 +312,19 @@ active. Preexisting folders are kept and activated if requested. Root fetches
 64 MiB cap, enforces slug regex `^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$`, and
 verifies the ZIP unpacks into the slug folder. The site user writes the ZIP via
 stdin into `mktemp -d`, installs with `--activate` or `--activate-network`,
-removes the temp dir, and confirms via `wp eval`. Manager search calls
-`query_plugins` without loading plugin icons to avoid leaking admin IPs.
+removes the temp dir, and confirms via `wp eval`.
+
+### Search and icons
+
+The manager calls `query_plugins` with icons and keeps one only as an
+`https://ps.w.org/<slug>/assets/icon…` URL for that slug. The browser loads it
+directly, with `no-referrer`: the WP Tools page's CSP adds `img-src
+https://ps.w.org` and nothing else, and CloudPanel's form page sets no CSP.
+The viewer's IP reaches WordPress.org's asset host. A manager-side proxy would
+avoid that but fails on IPv6-only servers, because `ps.w.org` has no AAAA
+record. A default plugin keeps the icon it was added with, checked the same
+way when saved and read; one saved without, and an uploaded zip, show a
+placeholder, as does an icon that fails to load.
 
 ### Uploads
 

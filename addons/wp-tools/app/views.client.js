@@ -90,7 +90,11 @@ function repaintDashboard(html, ticket) {
   if (!html || ticket !== dashboardAsked) return false;
   repaintView(CLP_ROOT.getElementById('wp-dashboard'), html);
   savedDefaults = null;
-  if (defaultFound.length) paintDefaultResults();
+  if (defaultFound.length || defaultNote) paintDefaultResults();
+  // Only a job the page has not shown yet unfolds; a repaint redraws the others in place.
+  CLP_ROOT.querySelectorAll('.wp-job .job-progress[data-job]').forEach(function (progress) {
+    if (!followedJobs.has(progress.dataset.job)) progress.closest('.wp-job').classList.add('is-new');
+  });
   return true;
 }
 
@@ -126,8 +130,15 @@ async function change(path, body, describe) {
     notify(failure, 'error');
     return false;
   }
+  // A job is shown where it was started; one the repaint missed still reports how it went.
+  const job = reply.data && reply.data.job;
+  if (job && !followedJobs.has(job.id)) {
+    followedJobs.add(job.id);
+    followJobStream(job.id, function (update) { paintJobProgress(update); markWorkingSite(update); }, jobFinished);
+  }
   const done = describe(reply.data || {});
-  notify(stale ? done.text + ' The page may be out of date: ' + stale : done.text, stale ? 'warn' : done.kind || 'ok');
+  if (done) notify(stale ? done.text + ' The page may be out of date: ' + stale : done.text, stale ? 'warn' : done.kind || 'ok');
+  else if (stale) notify('Started, but the page may be out of date: ' + stale, 'warn');
   return true;
 }
 
@@ -190,6 +201,8 @@ async function setPasswordManager(select) {
 
 const MAX_DEFAULTS = 20;
 let defaultFound = [];
+// What the list says instead of, or after, results: searching, no match or a failure.
+let defaultNote = null;
 let defaultTimer = null;
 let defaultAsked = 0;
 // Each save sends the whole list, so a second one waits for the first to repaint it.
@@ -209,20 +222,21 @@ function defaultPlugins() {
       return {
         slug: plugin.slug,
         name: plugin.name,
+        icon: plugin.icon,
         activate: Boolean(plugin.activate),
         automatic: automatic.indexOf(plugin.slug) !== -1,
       };
     });
   }
   return Array.prototype.map.call(CLP_ROOT.querySelectorAll('#wp-default-list > li[data-slug]'), function (row) {
-    return { slug: row.dataset.slug, name: row.dataset.name, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
+    return { slug: row.dataset.slug, name: row.dataset.name, icon: row.dataset.icon, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
   });
 }
 
 // A plugin automation now installs on every new site cannot be a default, so it goes with the next save.
 async function saveDefaults(plugins, text) {
   const kept = plugins.filter(function (plugin) { return !plugin.automatic; }).map(function (plugin) {
-    return { slug: plugin.slug, name: plugin.name, activate: plugin.activate };
+    return { slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate };
   });
   defaultSaving = true;
   paintDefaultResults();
@@ -263,7 +277,51 @@ function addDefault(plugin) {
     notify('A new site takes at most ' + MAX_DEFAULTS + ' plugins.', 'error');
     return;
   }
-  saveDefaults(plugins.concat([{ slug: plugin.slug, name: plugin.name, activate: true }]), plugin.name + ' is a default plugin now.');
+  saveDefaults(plugins.concat([{ slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true }]), plugin.name + ' is a default plugin now.').then(function () {
+    // The Add that was pressed is gone; the search is where the next one starts.
+    const search = CLP_ROOT.getElementById('wp-default-search');
+    if (search && focusLost()) search.focus({ preventScroll: true });
+  });
+}
+
+// The icon sits over a placeholder, which shows when a plugin has none or it fails to load.
+function pluginIcon(url) {
+  const holder = document.createElement('span');
+  holder.className = 'wp-plugin-icon';
+  if (url) {
+    const image = document.createElement('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', function () { image.remove(); });
+    image.src = url;
+    holder.appendChild(image);
+  }
+  return holder;
+}
+
+function pluginInstalls(count) {
+  if (!count) return '';
+  if (count >= 1000000) return Math.floor(count / 1000000) + 'M+ installs';
+  if (count >= 1000) return Math.floor(count / 1000) + 'k+ installs';
+  return count + '+ installs';
+}
+
+function pluginResult(plugin, control) {
+  const row = document.createElement('li');
+  row.className = 'wp-plugin-result';
+  const text = document.createElement('span');
+  text.className = 'wp-plugin-text';
+  text.title = plugin.summary ? plugin.name + '\n' + plugin.summary : plugin.name;
+  const name = document.createElement('span');
+  name.className = 'wp-plugin-title';
+  name.textContent = plugin.name;
+  const meta = document.createElement('span');
+  meta.className = 'wp-plugin-meta';
+  meta.textContent = [plugin.author ? 'by ' + plugin.author : '', pluginInstalls(plugin.activeInstalls)].filter(Boolean).join(' · ');
+  text.append(name, meta);
+  row.append(pluginIcon(plugin.icon), text, control);
+  return row;
 }
 
 function paintDefaultResults() {
@@ -274,32 +332,32 @@ function paintDefaultResults() {
   const automaticSlugs = defaultAutomatic();
   results.textContent = '';
   defaultFound.forEach(function (plugin) {
-    const row = document.createElement('li');
-    row.setAttribute('role', 'presentation');
-    const pick = document.createElement('button');
-    pick.type = 'button';
-    pick.className = 'wp-default-result';
-    pick.setAttribute('role', 'option');
-    const name = document.createElement('span');
-    name.className = 'wp-plugin-name';
-    name.textContent = plugin.name;
-    const meta = document.createElement('span');
-    meta.className = 'wp-note';
-    meta.textContent = plugin.author ? 'by ' + plugin.author : '';
     const automatic = automaticSlugs.indexOf(plugin.slug) !== -1;
     const added = chosen.indexOf(plugin.slug) !== -1;
-    const state = document.createElement('span');
-    state.className = 'wp-default-add';
-    state.textContent = automatic ? 'Automatic' : added ? 'Added' : 'Add';
-    if (automatic) state.title = "Installed on every new site by WordPress Tools' automation";
-    pick.append(name, meta, state);
-    pick.disabled = automatic || added || defaultSaving;
-    pick.addEventListener('click', function () { addDefault(plugin); });
-    row.appendChild(pick);
-    results.appendChild(row);
+    let control;
+    if (automatic || added) {
+      control = document.createElement('span');
+      control.className = 'wp-plugin-state' + (automatic ? '' : ' is-added');
+      control.textContent = automatic ? 'Automatic' : 'Added';
+      if (automatic) control.title = "Installed on every new site by WordPress Tools' automation";
+    } else {
+      control = document.createElement('button');
+      control.type = 'button';
+      control.className = 'btn';
+      control.textContent = 'Add';
+      control.setAttribute('aria-label', 'Add ' + plugin.name);
+      control.disabled = defaultSaving;
+      control.addEventListener('click', function () { addDefault(plugin); });
+    }
+    results.appendChild(pluginResult(plugin, control));
   });
-  results.hidden = defaultFound.length === 0;
-  search.setAttribute('aria-expanded', defaultFound.length ? 'true' : 'false');
+  if (defaultNote) {
+    const note = document.createElement('li');
+    note.className = 'wp-plugin-status' + (defaultNote.error ? ' is-error' : '');
+    note.textContent = defaultNote.text;
+    results.appendChild(note);
+  }
+  results.hidden = !defaultFound.length && !defaultNote;
 }
 
 function findDefaultSoon() {
@@ -313,18 +371,25 @@ async function findDefault() {
   const ticket = ++defaultAsked;
   if (term.length < 2) {
     defaultFound = [];
+    defaultNote = null;
     paintDefaultResults();
     return;
+  }
+  if (!defaultFound.length) {
+    defaultNote = { text: 'Searching WordPress.org…' };
+    paintDefaultResults();
   }
   try {
     const reply = await call('/api/plugin-search?q=' + encodeURIComponent(term));
     if (ticket !== defaultAsked) return;
     defaultFound = reply.data.plugins;
-    if (!defaultFound.length) notify('WordPress.org has no plugin matching “' + term + '”.', 'warn');
+    defaultNote = defaultFound.length ? null : { text: 'No WordPress.org plugin matches “' + term + '”.' };
   } catch (error) {
-    if (ticket === defaultAsked) notify(error.message, 'error');
-    return;
+    if (ticket !== defaultAsked) return;
+    defaultFound = [];
+    defaultNote = { text: error.message, error: true };
   }
+  if (defaultNote) announce(defaultNote.text, defaultNote.error);
   paintDefaultResults();
 }
 
@@ -334,9 +399,11 @@ function defaultSearchKey(event) {
     clearTimeout(defaultTimer);
     findDefault();
   }
-  if (event.key === 'Escape' && defaultFound.length) {
+  if (event.key === 'Escape' && (defaultFound.length || defaultNote)) {
     event.preventDefault();
+    ++defaultAsked;
     defaultFound = [];
+    defaultNote = null;
     paintDefaultResults();
   }
 }
@@ -392,14 +459,28 @@ const JOB_SUMMARIES = {
   },
 };
 
+// A finished job's progress folds away before the repaint drops it.
+function foldJobLines(id) {
+  const lines = Array.prototype.filter.call(CLP_ROOT.querySelectorAll('.wp-job'), function (line) {
+    return line.querySelector('.job-progress[data-job="' + CSS.escape(id) + '"]');
+  });
+  lines.forEach(function (line) { line.classList.add('is-done'); });
+  const still = !lines.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return new Promise(function (resolve) { setTimeout(resolve, still ? 0 : 300); });
+}
+
 async function jobFinished(job) {
   const ticket = ++dashboardAsked;
+  const folded = foldJobLines(job.id);
   let stale = '';
+  let html = '';
   try {
-    repaintDashboard((await call('/api/dashboard')).data.html, ticket);
+    html = (await call('/api/dashboard')).data.html;
   } catch (error) {
     if (ticket === dashboardAsked) stale = error.message;
   }
+  await folded;
+  repaintDashboard(html, ticket);
   followJobs();
   if (job.state !== 'done') {
     notify('The job failed: ' + (job.error || job.step), 'error');
@@ -409,8 +490,9 @@ async function jobFinished(job) {
   notify(stale ? done.text + ' The page may be out of date: ' + stale : done.text, stale ? 'warn' : done.kind || 'ok');
 }
 
+// The job's progress shows in the page; how it went comes when it ends.
 function jobStarted() {
-  return { text: 'Started. It runs in the background, so you can keep using the page or reload it.' };
+  return null;
 }
 
 function checkSites() {

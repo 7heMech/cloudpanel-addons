@@ -228,7 +228,21 @@ test("the directory search keeps only what the form shows, as text", async () =>
     { slug: "EVIL", name: "Evil" },
     { name: "No slug" },
   ] }));
-  expect(results).toEqual([{ slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Sell anything & more" }]);
+  expect(results).toEqual([{ slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Sell anything & more", icon: "" }]);
+});
+
+test("a plugin's icon is kept only from WordPress.org's asset host, for that plugin", async () => {
+  const icons = (icons: unknown) => ({ slug: "elementor", name: "Elementor", icons });
+  const results = await searchDirectory("page builder", async () => Response.json({ plugins: [
+    icons({ "1x": "https://ps.w.org/elementor/assets/icon-128x128.gif?rev=3444228", "2x": "https://ps.w.org/elementor/assets/icon-256x256.gif?rev=3444228" }),
+    icons({ "1x": "https://evil.example/elementor/assets/icon-128x128.png", svg: "https://ps.w.org/elementor/assets/icon.svg?rev=1" }),
+    icons({ "1x": "https://ps.w.org/other/assets/icon-128x128.png", default: "https://s.w.org/plugins/geopattern-icon/elementor.svg" }),
+    icons({ "1x": "https://ps.w.org/elementor/assets/icon-128x128.png?rev=1\"><script>" }),
+    icons("https://ps.w.org/elementor/assets/icon-128x128.png"),
+  ] }));
+  expect(results.map((plugin) => plugin.icon)).toEqual([
+    "https://ps.w.org/elementor/assets/icon-128x128.gif?rev=3444228", "https://ps.w.org/elementor/assets/icon.svg?rev=1", "", "", "",
+  ]);
 });
 
 // --- the root action ------------------------------------------------------

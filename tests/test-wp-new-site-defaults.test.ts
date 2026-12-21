@@ -65,6 +65,14 @@ test("the server's default is WordPress.org plugins, kept in root-only storage a
   const saved = await act<{ pluginDefaults: { server: unknown[]; automatic: string[] } }>(["new-site-defaults"], { plugins: [yoast, { ...forms, name: "  Contact\nForm 7 " }] });
   expect(saved.pluginDefaults).toEqual({ server: [yoast, forms], automatic: [] });
   expect(statSync(join(root, "plugin-defaults.json")).mode & 0o777).toBe(0o600);
+  // An icon is kept only on WordPress.org's asset host, for that plugin.
+  const icon = "https://ps.w.org/wordpress-seo/assets/icon-128x128.gif?rev=3419908";
+  const woo = { slug: "woocommerce", name: "WooCommerce", activate: true };
+  const iconed = await act<{ pluginDefaults: { server: unknown[] } }>(["new-site-defaults"], { plugins: [
+    { ...yoast, icon }, { ...forms, icon: "https://ps.w.org/wordpress-seo/assets/icon.svg" }, { ...woo, icon: "https://evil.example/woocommerce/assets/icon.svg" },
+  ] });
+  expect(iconed.pluginDefaults.server).toEqual([{ ...yoast, icon }, forms, woo]);
+  await act(["new-site-defaults"], { plugins: [yoast, forms] });
   expect(await act(["sites"])).toMatchObject({ pluginDefaults: { server: [yoast, forms], automatic: [] }, pluginDefaultsError: "" });
 
   const refused: [unknown, string][] = [
@@ -193,15 +201,21 @@ test("the WordPress Tools page draws the server's default, escaped, with a plugi
   const data = {
     sites: [], varnish: { enabled: true, sites: {} }, varnishError: "", mainwp: emptyMainwpState() as never, mainwpError: "",
     domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null },
-    pluginDefaults: { server: [{ slug: "clp-varnish-cache", name: "CLP Varnish Cache", activate: true }, { slug: "evil", name: "<img src=x onerror=alert(1)>", activate: false }], automatic: ["clp-varnish-cache"] },
+    pluginDefaults: { server: [{ slug: "clp-varnish-cache", name: "CLP Varnish Cache", activate: true }, { slug: "evil", name: "<img src=x onerror=alert(1)>", activate: false },
+      { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: "https://ps.w.org/wordpress-seo/assets/icon.svg" }], automatic: ["clp-varnish-cache"] },
     pluginDefaultsError: "",
   } as unknown as WpDashboard;
   const html = dashboardBody(data);
   const rows = [...html.matchAll(/<li data-slug="([^"]+)"[\s\S]*?<\/li>/g)].map((match) => match[0]);
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   expect(rows[0]).toContain(">Automatic</span>");
   expect(rows[0]).not.toContain('type="checkbox"');
   expect(rows[1]).toContain('type="checkbox" onchange="setDefaultActivate(this)"');
+  expect(rows[1]).toContain('aria-label="Remove &lt;img src=x onerror=alert(1)&gt;"');
+  expect(rows[1]).toContain('<span class="wp-plugin-icon"></span>');
+  expect(rows[2]).toContain('data-icon="https://ps.w.org/wordpress-seo/assets/icon.svg"');
+  expect(rows[2]).toContain('<img src="https://ps.w.org/wordpress-seo/assets/icon.svg" alt="" loading="lazy" referrerpolicy="no-referrer"');
+  expect(rows[2]).toContain('type="checkbox" checked onchange="setDefaultActivate(this)" aria-label="Activate Yoast SEO"');
   expect(html).not.toContain("<img src=x");
   expect(html).toContain('id="wp-default-plugins"');
   expect(html).toContain('data-automatic="clp-varnish-cache"');
@@ -316,7 +330,8 @@ function formScript(stored: Record<string, string>, respond: Respond, options: {
   };
   const source = readFileSync(join(import.meta.dir, "../addons/wp-tools/inject/new-site.client.js"), "utf8");
   new Function("document", "sessionStorage", "fetch", source)(document, sessionStorage, fetch);
-  const rows = () => chosen.children.map((row: FakeNode) => row.children[0].textContent + ((row.children.some((child: FakeNode) => child.className === "clp-wp-plugin-automatic") ? " (automatic)" : "")));
+  const name = (row: FakeNode) => row.children[1].children[0].textContent;
+  const rows = () => chosen.children.map((row: FakeNode) => name(row) + ((row.children.some((child: FakeNode) => child.className === "clp-wp-plugin-automatic") ? " (automatic)" : "")));
   const submit = () => {
     let stopped = false;
     const event = { target: form, preventDefault() { stopped = true; }, stopImmediatePropagation() {} };
@@ -324,12 +339,13 @@ function formScript(stored: Record<string, string>, respond: Respond, options: {
     return stopped;
   };
   const click = (id: string) => nodes[id]!.listeners.click[0]();
-  const remove = (name: string) => {
-    const row = chosen.children.find((entry: FakeNode) => entry.children[0].textContent === name);
+  const remove = (plugin: string) => {
+    const row = chosen.children.find((entry: FakeNode) => name(entry) === plugin);
     row.children[row.children.length - 1].listeners.click[0]();
   };
   const shown = (id: string) => !nodes[id]!.hidden;
-  return { nodes, storage, sent, rows, submit, click, remove, shown, resubmitted: () => resubmitted };
+  const icons = () => chosen.children.map((row: FakeNode) => row.children[0].children[0]?.src ?? "");
+  return { nodes, storage, sent, rows, icons, submit, click, remove, shown, resubmitted: () => resubmitted };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -341,9 +357,11 @@ const defaultsOf = (defaults: unknown, saved?: (body: any) => unknown): Respond 
   path === "/api/my-new-site-defaults" ? (body && saved ? saved(body) : defaults) : path === "/api/new-site" ? { job: null } : undefined;
 
 test("the form starts from the account's own default, else the server's, and a form sent back keeps its own choice once", async () => {
-  const server = formScript({}, defaultsOf({ server: [yoast, forms], account: null, automatic: [] }));
+  const icon = "https://ps.w.org/wordpress-seo/assets/icon.svg";
+  const server = formScript({}, defaultsOf({ server: [{ ...yoast, icon }, { ...forms, icon: "javascript:alert(1)" }], account: null, automatic: [] }));
   await settle();
   expect(server.rows()).toEqual(["Yoast SEO", "Contact Form 7"]);
+  expect(server.icons()).toEqual([icon, ""]);
   expect([server.nodes["clp-wp-plugins-origin"]!.textContent, server.shown("clp-wp-plugins-save"), server.shown("clp-wp-plugins-reset")]).toEqual(["Server default", false, false]);
 
   const own = formScript({}, defaultsOf({ server: [yoast], account: [mine], automatic: [] }));
@@ -583,10 +601,12 @@ function adminScript(
     querySelectorAll: (selector: string) => selector === "#wp-default-list > li[data-slug]" ? listRows : [],
   };
   const notifications: { text: string; kind: string }[] = [];
+  const announced: string[] = [];
   const repaints: string[] = [];
   const source = readFileSync(join(import.meta.dir, "../addons/wp-tools/app/views.client.js"), "utf8");
   const api = new Function(
     "CLP_BASE", "CLP_ROOT", "document", "call", "busy", "notify", "clearNotice", "repaintView", "followJobProgress", "plural",
+    "announce", "focusLost", "followedJobs",
     `${source}\nreturn { addDefault, removeDefault, setDefaultActivate, findDefault, jobFinished, defaultPlugins };`,
   )(
     "/addons/wp-tools",
@@ -599,13 +619,18 @@ function adminScript(
     (_holder: unknown, html: string) => { repaints.push(html); applyHtml(html); },
     () => {},
     (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`,
+    (text: string) => announced.push(text),
+    () => false,
+    new Set(),
   ) as AdminClient;
-  const resultStates = () => results.children.map((row: FakeNode) => {
-    const pick = row.children[0];
-    return { name: pick.children[0].textContent, state: pick.children[2].textContent, disabled: pick.disabled };
+  // A row is the icon, the name and author, and Add or what it already is.
+  const resultStates = () => results.children.filter((row: FakeNode) => row.className === "wp-plugin-result").map((row: FakeNode) => {
+    const control = row.children[2];
+    return { name: row.children[1].children[0].textContent, state: control.textContent, disabled: control.type !== "button" || control.disabled };
   });
+  const resultNote = () => results.children.find((row: FakeNode) => row.className.startsWith("wp-plugin-status"))?.textContent ?? null;
   const domSlugs = () => listRows.map((row) => row.dataset.slug);
-  return { api, search, results, notifications, repaints, resultStates, domSlugs, listRows: () => listRows };
+  return { api, search, results, notifications, announced, repaints, resultStates, resultNote, domSlugs, listRows: () => listRows };
 }
 
 test("a failed dashboard refresh after saving server defaults keeps the saved list for the next edit", async () => {
@@ -715,6 +740,40 @@ test("an older dashboard refresh from jobFinished cannot overwrite a newer defau
   await secondJob;
   expect(admin.domSlugs()).toEqual(["wordpress-seo", "contact-form-7"]);
   expect(admin.api.defaultPlugins().map((plugin) => plugin.slug)).toEqual(["wordpress-seo", "contact-form-7", "woocommerce"]);
+});
+
+test("the search says in its list that nothing matched or that WordPress.org failed, and shows each result's icon", async () => {
+  let answer: unknown = { ok: true, data: { plugins: [] } };
+  const admin = adminScript(dashboardHtml([yoast]), async (path) => {
+    if (path.startsWith("/api/plugin-search")) {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+  admin.search.value = "zzqx";
+  await admin.api.findDefault();
+  expect(admin.results.hidden).toBe(false);
+  expect(admin.resultNote()).toBe("No WordPress.org plugin matches “zzqx”.");
+  expect(admin.notifications).toEqual([]);
+
+  answer = new Error("WordPress.org did not answer the search: The operation timed out.");
+  admin.search.value = "shop";
+  await admin.api.findDefault();
+  expect(admin.resultNote()).toBe("WordPress.org did not answer the search: The operation timed out.");
+  expect(admin.announced).toEqual(["No WordPress.org plugin matches “zzqx”.", "WordPress.org did not answer the search: The operation timed out."]);
+
+  answer = { ok: true, data: { plugins: [{ ...mine, author: "Automattic", activeInstalls: 7000000, icon: "https://ps.w.org/woocommerce/assets/icon.svg?rev=1" }, forms] } };
+  await admin.api.findDefault();
+  expect(admin.resultNote()).toBeNull();
+  const [first, second] = admin.results.children;
+  expect(first.children[0].children[0].src).toBe("https://ps.w.org/woocommerce/assets/icon.svg?rev=1");
+  expect(first.children[1].children[1].textContent).toBe("by Automattic · 7M+ installs");
+  expect(second.children[0].children).toEqual([]);
+
+  admin.search.value = "s";
+  await admin.api.findDefault();
+  expect(admin.results.hidden).toBe(true);
 });
 
 test("jobFinished repaints open default-plugin search results after replacing the dashboard", async () => {

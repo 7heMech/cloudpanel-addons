@@ -19,6 +19,13 @@ const MAX_ENTRIES = 30_000;
 
 /** WordPress.org's own slugs: lowercase words joined by hyphens. */
 export const DIRECTORY_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/;
+/** A plugin's icon on WordPress.org's asset host, the one image host its pages allow; "" for anything else. */
+export function directoryIcon(slug: string, url: unknown): string {
+  if (typeof url !== "string" || !DIRECTORY_SLUG_RE.test(slug)) return "";
+  const asset = new RegExp(`^https://ps\\.w\\.org/${slug}/assets/icon(?:-\\d{2,4}x\\d{2,4})?\\.(?:png|jpe?g|gif|svg)(?:\\?rev=\\d{1,12})?$`);
+  return asset.test(url) ? url : "";
+}
+
 /**
  * The folder an uploaded plugin unpacks into, which becomes its slug. Wider than
  * the directory's, since commercial plugins use underscores and capitals

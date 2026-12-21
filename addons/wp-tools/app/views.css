@@ -18,9 +18,11 @@
 .wp-link:hover { color: var(--accent); }
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
-.wp-section p.wp-cron-summary { margin-top: 6px; }
+.wp-section p.hint + p.hint { margin-top: 2px; }
+.wp-section p.hint + p.hint.wp-cron-summary { margin-top: 6px; }
 .wp-section .alert { margin: 0; }
 .wp-section + .wp-section { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--row-border); }
+.wp-section .split-card { align-items: flex-start; }
 .wp-controls { display: flex; align-items: center; gap: 16px; }
 .mainwp-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 14px; }
 .mainwp-picker label { color: var(--muted); font-size: 14px; }
@@ -42,10 +44,35 @@
   .wp-batch .btn { flex: 1 1 0; white-space: nowrap; }
 }
 .wp-jobs { display: grid; gap: 12px; padding: 18px 32px; }
-.wp-jobs-card .wp-jobs { padding: 0; }
-.wp-jobs + .fleet-filter { padding-top: 0; }
-.wp-jobs > .hint { margin: 0; }
-@media (max-width: 940px) { .wp-jobs { padding: 16px 20px; } .wp-jobs-card .wp-jobs { padding: 0; } }
+@media (max-width: 940px) { .wp-jobs { padding: 16px 20px; } }
+/* A job's progress unfolds in its section and folds away when it ends, so
+   what is below it slides rather than jumps. */
+.wp-job { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease, opacity .3s ease; }
+.wp-job > div { min-height: 0; overflow: hidden; }
+.wp-job.is-new { animation: wp-job-in .3s ease-out; }
+.wp-job.is-done { grid-template-rows: 0fr; opacity: 0; }
+@keyframes wp-job-in { from { grid-template-rows: 0fr; opacity: 0; } }
+.wp-job .job-progress { max-width: 760px; padding-top: 12px; }
+.wp-job .job-progress-head { gap: 2px 10px; margin-bottom: 6px; font-size: 14px; }
+.wp-job .job-progress-head strong { font-weight: 600; }
+.wp-job .job-progress-head .hint { margin: 0; }
+.wp-job .job-progress-head .job-progress-note { margin-left: auto; font-size: 13px; }
+.wp-job .job-progress-bar { height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--row-border); overflow: hidden; }
+.wp-job .job-progress-bar::-webkit-progress-bar { background: var(--row-border); }
+.wp-job .job-progress-bar::-webkit-progress-value { background: var(--primary); }
+.wp-job .job-progress-bar::-moz-progress-bar { background: var(--primary); }
+.wp-section > .wp-job .job-progress { padding-top: 14px; }
+@media (max-width: 940px) { .wp-job .job-progress-head .job-progress-note { margin-left: 0; } }
+.card-table > .wp-job .job-progress { max-width: none; padding: 18px 32px 0; }
+.wp-job + .fleet-filter { padding-top: 18px; }
+@media (max-width: 940px) {
+  .card-table > .wp-job .job-progress { padding: 16px 20px 0; }
+  .wp-job + .fleet-filter { padding-top: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-job { transition: none; }
+  .wp-job.is-new { animation: none; }
+}
 .wp-status.is-working .badge::after { content: " · working…"; }
 .wp-card-note { margin: 0; padding: 18px 32px; }
 .wp-card-note + .wp-jobs { padding-top: 0; }
@@ -53,24 +80,55 @@
 .wp-defaults-alert { margin: 0 0 14px; }
 .wp-default-list { margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--row-border); }
 .wp-default-list[hidden] { display: none; }
-.wp-default-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 9px 0; border-bottom: 1px solid var(--row-border); }
-.wp-default-list .wp-plugin-name, .wp-default-result .wp-plugin-name { font-weight: 600; overflow-wrap: anywhere; }
-.wp-default-remove { font-size: 14px; }
-.wp-default-controls { display: inline-flex; align-items: center; gap: 16px; margin-left: auto; white-space: nowrap; }
-.wp-default-activate { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
-.wp-default-activate input[type="checkbox"] { margin: 0; }
-.wp-default-search { max-width: 560px; }
-.wp-default-results { max-height: 300px; margin: 8px 0 0; padding: 0; overflow-y: auto; list-style: none; border: 1px solid var(--border); border-radius: 4px; }
-.wp-default-results[hidden] { display: none; }
-.wp-default-results li + li { border-top: 1px solid var(--row-border); }
-.wp-default-result { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; width: 100%; padding: 9px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.wp-default-result .wp-note { grid-column: 1; white-space: normal; }
-.wp-default-result:disabled { cursor: default; opacity: .6; }
-.wp-default-add { grid-area: 1 / 2 / 3 / 3; align-self: center; color: var(--accent); font-weight: 600; font-size: 14px; }
-.wp-default-result:disabled .wp-default-add { color: var(--muted); font-weight: 400; }
-@media (hover: hover) {
-  .wp-default-result:not(:disabled):hover { background: var(--surface); }
+/* A chosen plugin: its icon, name and source, then Activate and Remove, on one centred line. */
+.wp-default-list li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 32px; align-items: center; gap: 14px; min-height: 54px; padding: 8px 0;
+  border-bottom: 1px solid var(--row-border); }
+.wp-default-list .wp-plugin-icon { width: 32px; height: 32px; background-size: 18px; }
+.wp-chosen-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.wp-chosen-text .wp-plugin-title { overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.wp-chosen-text .wp-plugin-meta { flex: none; color: var(--muted); font-size: 13px; }
+.wp-chosen-activate { display: inline-flex; align-items: center; gap: 10px; margin: 0; color: var(--muted); font-size: 14px; cursor: pointer; }
+.wp-chosen-activate .switch { width: 40px; height: 22px; }
+.wp-chosen-activate .switch span::after { width: 16px; height: 16px; }
+.wp-chosen-activate .switch input:checked + span::after { transform: translateX(18px); }
+/* A control that is only a glyph: quiet until pointed at, with its name in aria-label. */
+.wp-icon-button { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 4px;
+  background: transparent; color: var(--muted); cursor: pointer; }
+.wp-icon-button::before { content: ""; width: 14px; height: 14px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath stroke='%23000' stroke-width='1.8' stroke-linecap='round' d='M3 3l10 10M13 3L3 13'/%3E%3C/svg%3E") center / 14px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath stroke='%23000' stroke-width='1.8' stroke-linecap='round' d='M3 3l10 10M13 3L3 13'/%3E%3C/svg%3E") center / 14px no-repeat; }
+.wp-icon-button:hover { background: var(--button-hover); border-color: var(--button-border); color: var(--text); }
+.wp-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 576px) {
+  .wp-default-list li { gap: 10px; }
+  .wp-chosen-text { display: grid; gap: 0; line-height: 1.35; }
 }
+/* The WordPress.org search: its results hang from the input as one control. */
+.wp-plugin-picker { border-radius: 4px; }
+.wp-plugin-picker:has(> .wp-plugin-results:not([hidden])) > input { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within { box-shadow: 0 0 0 3px rgb(38 125 221 / 15%); }
+.wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within > input { box-shadow: none; }
+.wp-plugin-results { max-height: 292px; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none;
+  background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px;
+  scrollbar-width: thin; scrollbar-color: var(--button-border) transparent; }
+.wp-plugin-picker:focus-within .wp-plugin-results { border-color: #86b7fe; }
+.wp-plugin-results[hidden] { display: none; }
+.wp-plugin-results li + li { border-top: 1px solid var(--row-border); }
+.wp-plugin-result { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px 8px 14px; }
+.wp-plugin-icon { position: relative; width: 36px; height: 36px; overflow: hidden; border-radius: 6px;
+  background: var(--readonly-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239bacb6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5'/%3E%3C/svg%3E") center / 20px no-repeat; }
+.wp-plugin-icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #fff; }
+.wp-plugin-text { display: grid; min-width: 0; line-height: 1.35; }
+.wp-plugin-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-plugin-text .wp-plugin-title { font-weight: 600; }
+.wp-plugin-text .wp-plugin-meta { color: var(--muted); font-size: 13px; }
+.wp-plugin-result .btn { min-height: 32px; padding: 4px 14px; font-size: 13px; }
+.wp-plugin-state { display: inline-flex; align-items: center; gap: 5px; padding: 0 2px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.wp-plugin-state.is-added { color: var(--ok); font-weight: 600; }
+.wp-plugin-state.is-added::before { content: ""; width: 14px; height: 14px; background: currentColor;
+  -webkit-mask: var(--clp-check) center / 14px no-repeat; mask: var(--clp-check) center / 14px no-repeat; }
+.wp-plugin-results .wp-plugin-status { padding: 14px; color: var(--muted); font-size: 14px; }
+.wp-plugin-results .wp-plugin-status.is-error { color: var(--bad); overflow-wrap: anywhere; }
 .wp-plugin-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .wp-plugin-list .wp-plugin-name { font-weight: 600; }
 @media (min-width: 941px) {
@@ -79,7 +137,7 @@
 }
 @media (max-width: 940px) {
   .wp-card-note { padding: 16px 20px; }
-  .wp-default-search { max-width: none; }
+  .wp-plugin-result { gap: 10px; padding-left: 12px; }
   .wp-new-site-header { flex-wrap: wrap; }
   .wp-new-site-header > .btn { flex-basis: 100%; }
   .wp-new-site-table td.site-cell, .wp-new-site-table td[data-label="Plugins"] { flex-basis: 100%; }

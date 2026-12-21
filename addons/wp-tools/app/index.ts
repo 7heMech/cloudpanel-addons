@@ -1,7 +1,7 @@
 import { errorMessage } from "../../../lib/errors";
 import { signInWindow } from "./sign-in-window";
 import {
-  actionReply, addonPageResponse, BodyError, bodyErrorResponse, clientIp, decodedDomain, guardMutation,
+  actionReply, addonPageResponse, BodyError, bodyErrorResponse, clientIp, contentSecurityPolicy, decodedDomain, guardMutation,
   jsonResponse, newCsrfToken, readBody, readBoundedBytes, validateDomain,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
@@ -16,6 +16,8 @@ import { WP_ADMIN_USER_RE } from "../two-factor";
 import { validateJobId } from "../../../lib/job-id";
 import { dashboardBody, dashboardView, layout } from "./views";
 
+/** The plugin search's icons load from WordPress.org's asset host, on this page only. */
+export const PAGE_CSP = contentSecurityPolicy({ "img-src": "'self' data: https://ps.w.org" });
 
 /**
  * Who may choose plugins on the new-site form: an administrator, or a site
@@ -98,7 +100,7 @@ export async function handle(
       const result = await wpToolsService.sites();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the WordPress site list is unavailable");
       return dashboardView(result.data);
-    }, { admin: true });
+    }, { admin: true, headers: { "Content-Security-Policy": PAGE_CSP } });
   }
 
   // Administrator-only; other WP Tools routes bypass the manager gate by name.
