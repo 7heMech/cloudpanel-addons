@@ -465,30 +465,39 @@ async function reviewedSwitch(path, body, accept) {
   replyNotice(state);
 }
 
+// One reviewed change at a time, at a provider or for Panel access, since they
+// share one dialog and a second must not replace the first's review.
+let reviewBusy = false;
+
+async function oneReview(run) {
+  if (reviewBusy) return notify('Another change is still being reviewed.', 'warn');
+  reviewBusy = true;
+  try {
+    await run();
+  } finally {
+    reviewBusy = false;
+  }
+}
+
 function setCloud(input, provider) {
   const enabled = input.checked;
   input.checked = !enabled;
-  return reviewedSwitch('/api/' + provider + '/switch', { enabled: enabled }, async function (review) {
-    if (!await showReview(review)) return null;
-    return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
+  return oneReview(function () {
+    return reviewedSwitch('/api/' + provider + '/switch', { enabled: enabled }, async function (review) {
+      if (!await showReview(review)) return null;
+      return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
+    });
   });
 }
 
 // Root reads how this request came in, which Only through its domain locks to.
-// One change at a time, so a second choice cannot ride on the first's review.
-let panelAccessBusy = false;
-
-async function choosePanelAccess(level) {
-  if (panelAccessBusy) return notify('Another Panel access change is still in progress.', 'warn');
-  panelAccessBusy = true;
-  forgetPanelGate();
-  try {
-    await reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+function choosePanelAccess(level) {
+  return oneReview(function () {
+    forgetPanelGate();
+    return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
       return await showReview(review) ? {} : null;
     });
-  } finally {
-    panelAccessBusy = false;
-  }
+  });
 }
 
 function setPanelAccess(input) {

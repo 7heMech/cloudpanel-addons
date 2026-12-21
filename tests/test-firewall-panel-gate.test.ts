@@ -1579,7 +1579,7 @@ describe("the page's script", () => {
     const said: string[] = [];
     const client = new Function(
       "call", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document", "setTimeout",
-      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\nfunction plural(n, w) { return n + ' ' + w; }\n${source}\nreturn { loadPanelGate, choosePanelAccess };`,
+      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\nfunction plural(n, w) { return n + ' ' + w; }\n${source}\nreturn { loadPanelGate, choosePanelAccess, setCloud };`,
     )(
       (path: string, init?: { method?: string }) => init?.method === "POST" ? post(path) : Promise.reject(new Error("Cloudflare could not be reached")),
       () => {},
@@ -1589,7 +1589,7 @@ describe("the page's script", () => {
       { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null },
       { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
       (fn: () => void) => { queueMicrotask(fn); },
-    ) as { loadPanelGate: () => Promise<void>; choosePanelAccess: (level: string) => Promise<void> };
+    ) as { loadPanelGate: () => Promise<void>; choosePanelAccess: (level: string) => Promise<void>; setCloud: (input: { checked: boolean }, provider: string) => Promise<void> };
     return { client, said };
   }
 
@@ -1616,11 +1616,31 @@ describe("the page's script", () => {
     const first = client.choosePanelAccess("domain");
     await client.choosePanelAccess("open");
     expect(posts).toEqual(["/api/panel-gate"]);
-    expect(said).toEqual(["warn: Another Panel access change is still in progress."]);
+    expect(said).toEqual(["warn: Another change is still being reviewed."]);
     answer({ data: { notice: "Only through its domain is already on." } });
     await first;
     void client.choosePanelAccess("open");
     await Bun.sleep(0);
     expect(posts).toEqual(["/api/panel-gate", "/api/panel-gate"]);
+  });
+
+  test("a provider change being reviewed holds Panel access's choices too, and the other way round, as they share one dialog", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const posts: string[] = [];
+    const { client, said } = harness({}, (path) => {
+      posts.push(path);
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const provider = client.setCloud({ checked: true }, "hetzner");
+    await client.choosePanelAccess("domain");
+    expect(posts).toEqual(["/api/hetzner/switch"]);
+    answer({ data: { notice: "Sites through Cloudflare only is already on." } });
+    await provider;
+    const panel = client.choosePanelAccess("domain");
+    await client.setCloud({ checked: false }, "netcup");
+    expect(posts).toEqual(["/api/hetzner/switch", "/api/panel-gate"]);
+    expect(said.filter((line) => line.includes("Another change"))).toEqual(["warn: Another change is still being reviewed.", "warn: Another change is still being reviewed."]);
+    answer({ data: { notice: "Only through its domain is already on." } });
+    await panel;
   });
 });
