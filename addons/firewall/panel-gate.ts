@@ -985,7 +985,8 @@ export function openReview(state: GateState, followers: PanelFollowers): GateRev
         ...current === "access" && state.hostname ? [`https://${state.hostname} no longer asks for a Cloudflare Access sign-in.`] : [],
         ...current === "access" ? ["Firewall deletes Cloudflare Access's applications and certificate from Cloudflare, and repair retries what fails."] : [],
         ...locked ? [`https://${state.domain} takes connections from anywhere again.`] : [],
-        ...followers.closed.length ? [`Port 8443 opens again at ${namesOf(followers.closed)}.`] : [],
+        // The operator's own rule for 8443 there, if any, still decides it; Firewall never widens one.
+        ...followers.closed.length ? [`Port 8443 at ${namesOf(followers.closed)} answers anyone again, unless a rule of your own there decides who reaches it.`] : [],
       ],
     }],
     warnings: [], wayBack: "", confirmLabel: "Set to Open", danger: false,

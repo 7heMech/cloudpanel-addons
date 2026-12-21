@@ -1415,9 +1415,19 @@ describe("Server access", () => {
     expect("notice" in on && on.notice).toBe(`Cloudflare Access is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in. Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access.`);
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
     const off = await confirmed(false, b, options);
-    expect(changes(lastReview!)).toContain("Port 8443 opens again at Hetzner.");
+    expect(changes(lastReview!)).toContain("Port 8443 at Hetzner answers anyone again, unless a rule of your own there decides who reaches it.");
     expect("notice" in off && off.notice).toBe("Panel access is Open. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.");
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
+  });
+
+  test("Open leaves 8443 at Hetzner to a rule of the operator's own there, as its review says", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    await confirmed(true, b, options);
+    fake.firewall("office", [{ direction: "in", protocol: "tcp", port: "8443", source_ips: ["198.51.100.0/24"] }], [SERVER]);
+    await confirmed(false, b, options);
+    expect(changes(lastReview!)).toContain("Port 8443 at Hetzner answers anyone again, unless a rule of your own there decides who reaches it.");
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`, "office"]);
   });
 
   test("port 8443 at Hetzner is closed at both locked levels and open at Open", async () => {
