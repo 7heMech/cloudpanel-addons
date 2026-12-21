@@ -484,9 +484,9 @@ pages lacks.
 - **After an install or update** it pops up once per administrator while usage
   sharing is unanswered or Action needed or an open step is new since they last
   dealt with it: consent first, then the open items, each opening Setup at it.
-  Its answers name the release they were shown for, and one from before an
-  update is refused with a reload hint; it closes only once root has kept the
-  answer. "Show the update pop-up again" at the bottom of Setup, shown while
+  Its answers name the release and administrator they were shown for, and one
+  from before an update or another account's sign-in is refused with a reload
+  hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
   the pop-up would list something, clears the record and opens it on Setup.
   There its links jump to the step instead of reloading, once the pop-up has
   closed: the page first refreshes if usage sharing was answered in it, then
@@ -495,7 +495,8 @@ pages lacks.
   "I'll check it out in Setup" closes the release; Ask me later, the close
   button or Esc waits a day, and a second time waits for the next release,
   which still lists what was snoozed. A release with nothing due is closed at
-  once, or when its first wait ends, so what turns up later in it waits.
+  once, or when its first wait ends, so what turns up later in it waits; root
+  checks that again before keeping it, so a reset made meanwhile stays.
   Never while Setup is hidden or off. The record is
   `firstRun` in `setup.json`, updated under its lock so a second tab cannot
   reopen or snooze it again, with Action needed ids kept as `action:<id>` since

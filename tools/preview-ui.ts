@@ -2646,7 +2646,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/setup/guide") {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
-    const bar = url.searchParams.get("bar") ?? "";
+    const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
     const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, "2.2.0") : "";
     if (!popup && !bar) return Response.json({ ok: true });
     return Response.json({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });

@@ -24,7 +24,7 @@ const quietUntil = new Map<string, number>();
 const QUIET_MS = 5 * 60_000;
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
-function firstRunArgs(outcome: "seen" | "later" | "reset", req: Request): string[] {
+function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Request): string[] {
   const host = proxyHostFromRequest(req);
   return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
 }
@@ -34,7 +34,7 @@ function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now
   const due = firstRunPending(view, CLI_VERSION, now);
   if (due) quietUntil.delete(user);
   else quietUntil.set(user, now + QUIET_MS);
-  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
+  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
   return due;
 }
 
@@ -80,6 +80,9 @@ export async function handleManagerRoute(
       if (body?.firstRun && body.firstRun !== "reset" && body.release !== CLI_VERSION) {
         return jsonResponse({ ok: false, error: "Addons were updated since this page opened. Reload it to see what is new." }, 409);
       }
+      if (body?.firstRun && body.firstRun !== "reset" && body.user !== user) {
+        return jsonResponse({ ok: false, error: "This page opened for another administrator. Reload it." }, 409);
+      }
     }
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
@@ -112,7 +115,7 @@ export async function handleManagerRoute(
     const result = await setupAction(user);
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION) : "";
+    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION, user) : "";
     const back = bar && !view.off ? returnBarHtml(view, bar) : "";
     if (!popup && !back) return jsonResponse({ ok: true });
     return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: back }, { csrf: newCsrfToken() });

@@ -196,7 +196,10 @@ function setupApplyPasskeyOrigin() {
         warn.hidden = false;
       }
       if (link) {
-        link.href = 'https://' + domain + '/security';
+        const target = new URL(link.getAttribute('href') || '/security', location.href);
+        target.protocol = 'https:';
+        target.host = domain;
+        link.href = target.href;
         link.textContent = 'Open https://' + domain + '/security';
       }
     }

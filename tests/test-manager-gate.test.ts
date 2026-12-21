@@ -580,7 +580,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
   ], false, { "manager:setup": quiet, "manager:setup-pref": quiet });
   expect(first!.body).toEqual({ ok: true });
   expect(first!.reached).toContain("gateway manager setup --user=ops");
-  expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=seen");
+  expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=close");
   expect(first!.setCookie).toBeNull();
   expect(second!.body).toEqual({ ok: true });
   expect(second!.reached).not.toContain("gateway");
@@ -611,11 +611,13 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
   const release = CLI_VERSION;
-  const [direct, tunnel, junk, stale] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
-    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release }) },
-    { path: "/addons/api/setup", method: "POST", headers: { ...csrf, "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" }, body: JSON.stringify({ firstRun: "seen", release }) },
-    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "never", release }) },
-    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "seen", release: "0.0.1-old" }) },
+  const user = "ops";
+  const [direct, tunnel, junk, stale, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: { ...csrf, "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" }, body: JSON.stringify({ firstRun: "seen", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "never", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "seen", release: "0.0.1-old", user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release, user: "previous" }) },
   ], false, { "manager:setup-pref": view });
   expect(direct!.reached).toContain("gateway manager setup-pref --user=ops --first-run=later");
   expect(tunnel!.reached).toContain("gateway manager setup-pref --user=ops --first-run=seen --proxy-host=clp.example.com");
@@ -623,6 +625,8 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   expect(junk!.reached).not.toContain("gateway");
   expect(stale!.status).toBe(409);
   expect(stale!.reached).not.toContain("gateway");
+  expect(switched!.status).toBe(409);
+  expect(switched!.reached).not.toContain("gateway");
 
   const [reset] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "reset" }) },

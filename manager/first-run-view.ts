@@ -59,10 +59,10 @@ function openPage(view: SetupView): string {
 }
 
 /** The pop-up for one administrator, every page rendered here and shown one at a time; empty when there is nothing to show. */
-export function firstRunHtml(view: SetupView, release: string): string {
+export function firstRunHtml(view: SetupView, release: string, user = ""): string {
   const pages = [consentPage(view), openPage(view)].filter(Boolean);
   if (!pages.length) return "";
-  return `<dialog class="guide-pop" id="clp-guide-pop" aria-labelledby="clp-guide-title" data-release="${esc(release)}">
+  return `<dialog class="guide-pop" id="clp-guide-pop" aria-labelledby="clp-guide-title" data-release="${esc(release)}" data-user="${esc(user)}">
     <div class="dialog-header guide-head">
       <div class="guide-head-text">
         <h2 id="clp-guide-title">Setup</h2>

@@ -114,6 +114,11 @@ describe("when the pop-up is due", () => {
       expect((await setupView("ops", file, source)).firstRun).toBeUndefined();
       changeSetupPrefs("admin", { firstRun: "reset" }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
+      const stale = { release: "2.2.0", seen: ["one"], closed: true as const };
+      changeSetupPrefs("admin", { firstRun: "seen", ids: [], release: "2.2.0", ifUnchanged: stale }, file);
+      expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
+      changeSetupPrefs("admin", { firstRun: "seen", ids: [], release: "2.2.0", ifUnchanged: null }, file);
+      expect(readSetupPrefs(file).admin?.firstRun).toEqual({ release: "2.2.0", seen: [], closed: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

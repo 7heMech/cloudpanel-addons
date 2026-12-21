@@ -552,12 +552,14 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
 }
 
 export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
-  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number } | { firstRun: "reset" };
+  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number; ifUnchanged?: FirstRunState | null } | { firstRun: "reset" };
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
     const prefs = readSetupPrefs(file);
     const mine: UserPrefs = { ...prefs[user] };
+    // An automatic close read the record before taking the lock; a reset or answer since then wins.
+    if ("ifUnchanged" in change && JSON.stringify(mine.firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
     const skipped = new Set(mine.skipped ?? []);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
