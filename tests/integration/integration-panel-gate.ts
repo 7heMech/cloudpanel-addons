@@ -118,7 +118,7 @@ check 'panel for 127.0.0.1' --interface 127.0.0.1 -H 'Host: LOCALHOST:8443' http
 check 000 -o /dev/null -w '%{http_code}' --interface 127.0.0.1 -H 'Host: new.example.com' https://127.0.0.1:8443/
 check 502 -o /dev/null -w '%{http_code}' --interface 127.0.0.3 --resolve new.example.com:443:127.0.0.1 https://new.example.com/
 check 404 -o /dev/null -w '%{http_code}' --interface 127.0.0.3 $cp --cert /probe/client.crt --key /probe/client.key https://cp.example.com/.well-known/acme-challenge/token
-echo 'Panel gate integration passed: the custom domain needs the origin-pull certificate, another SNI gets 421, port 8443 answers loopback only, for the gated hostname or a loopback name, a custom domain changed after the gate is refused, and proxied visitors keep their address.'
+echo 'Panel access (Cloudflare Access) integration passed: the custom domain needs the origin-pull certificate, another SNI gets 421, port 8443 answers loopback only, for the gated hostname or a loopback name, a custom domain changed after the gate is refused, and proxied visitors keep their address.'
 `], { stdout: "pipe", stderr: "pipe", timeout: 90_000 });
   assert.equal(result.exitCode, 0, result.stdout.toString() + result.stderr.toString());
   process.stdout.write(result.stdout);

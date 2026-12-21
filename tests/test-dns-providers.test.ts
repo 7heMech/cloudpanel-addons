@@ -408,10 +408,10 @@ describe("a token's own permissions", () => {
     expect(connectionPermissions({ token, refused: ["Zone Settings: Edit"] }, DEFAULT_EDGE_DEFAULTS, { includeDns: false, includeEdge: true }).missing).toContain("Zone Settings: Edit");
   });
 
-  test("Firewall's Panel gate and Cloudflare edge permissions are optional for DNS", () => {
+  test("Firewall's Cloudflare Access and Cloudflare edge permissions are optional for DNS", () => {
     const token = readAccess({ owner: "user", accountId: null }, [{ allow: true, permissions: ["DNS Write"], resources: [{ account: "*", zone: "*" }] }], { zones: [], accounts: [] });
     const rows = accessView({ token }, DEFAULT_EDGE_DEFAULTS)!.rows;
-    const gate = rows.filter((row) => row.usedFor === "Firewall's Panel gate");
+    const gate = rows.filter((row) => row.usedFor === "Firewall's Cloudflare Access");
     expect(gate.map((row) => [row.label, row.optional])).toEqual([
       ["SSL and Certificates: Edit", true], ["Access: Apps and Policies: Edit", true], ["Access: Organizations, Identity Providers, and Groups: Edit", true],
     ]);

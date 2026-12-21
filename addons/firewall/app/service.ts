@@ -5,6 +5,7 @@ import type { FirewallCloudflareView } from "../action";
 import type { HetznerReview, HetznerView } from "../hetzner";
 import type { NetcupSignIn, NetcupView } from "../netcup";
 import type { GateReply, PanelGateView } from "../panel-gate";
+import type { PanelLevel, PanelSeen } from "../panel-access";
 import type { EdgePageView, EdgeReply } from "../edge";
 import type { VisitorIpState } from "../visitor-ip";
 
@@ -101,8 +102,9 @@ export const firewallService = {
     return call<PanelGateView>("panel-gate");
   },
 
-  setPanelGate(enabled: boolean, confirm?: string): Promise<ActionResult<GateReply>> {
-    return call<GateReply>("panel-gate-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm }));
+  /** `seen` is how the asking request came in, which level 2 locks to. */
+  setPanelGate(level: PanelLevel, seen: PanelSeen, confirm?: string): Promise<ActionResult<GateReply>> {
+    return call<GateReply>("panel-gate-switch", ["--level", level], JSON.stringify({ confirm, seen }));
   },
 
   setHetzner(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {

@@ -1,7 +1,7 @@
 # Firewall
 
 Cloudflare-only access, visitor IPs, and zone-wide edge defaults for your sites,
-UDP rules on CloudPanel's own Firewall page, a gate in front of the panel, and
+UDP rules on CloudPanel's own Firewall page, who reaches the panel's sign-in, and
 Hetzner Cloud or netcup firewalls that admit only Cloudflare.
 
 ## Cloudflare-only sites
@@ -33,7 +33,7 @@ Run `clp-addons lock firewall` as root to keep the web panel from switching
 Cloudflare visitor IPs off or disabling Firewall; `clp-addons unlock firewall`
 undoes it.
 
-Unlocked, switching Cloudflare visitor IPs, the Panel gate, a Hetzner or
+Unlocked, switching Cloudflare visitor IPs, lowering Panel access, a Hetzner or
 netcup switch, sites or **Enable on new sites** off, or disabling Firewall,
 asks for your 2FA code or a passkey,
 as in [System Tweaks](system-tweaks.md#locking-the-protections).
@@ -86,12 +86,31 @@ later changes on the Firewall page. Check it with `ufw status`. Switching
 Protocols off, or disabling Firewall, sets every rule back to TCP in ufw and
 keeps the choices for when it is on again.
 
-## Panel gate
+## Panel access
 
-With the **Panel gate** on, CloudPanel answers only at its custom domain,
-through Cloudflare, after a Cloudflare Access sign-in: Access emails a one-time
-code to a panel user's address. `https://<server IP>:8443` stops answering.
-It is off by default, and the card lists what it still needs:
+**Panel access** on the **Server access** tab chooses who reaches CloudPanel's
+sign-in:
+
+- **Open**, CloudPanel's default: anyone, at `https://<server IP>:8443`.
+- **Only through its domain**: only at the domain you opened the page at, and
+  only the way you came. Port 8443 stops answering from outside the server. It
+  needs no Cloudflare token. Through a Cloudflare Tunnel, the domain then
+  admits only this server, where `cloudflared` runs. Through Cloudflare's
+  proxy, it admits only Cloudflare's addresses. Directly (a grey-cloud or
+  non-Cloudflare domain), anyone may still connect at the domain, so the panel
+  is only as private as its name.
+- **Cloudflare Access**: only at CloudPanel's custom domain, through
+  Cloudflare, after an Access sign-in that emails a one-time code to a panel
+  user.
+
+To choose **Only through its domain**, open this page at that domain, not at
+the server's IP: the request shows that the domain reaches this panel, and how.
+Point a tunnel at port 443 rather than 8443, or the page reads it as
+Cloudflare's proxy. The row shows the way in it was chosen with. If the page
+later comes in another way, such as through a tunnel after the record was
+proxied, the row says so and offers **Apply**.
+
+**Cloudflare Access** needs, and its row lists what is missing:
 
 - a custom domain for CloudPanel (**Admin → Settings**), with its record or an
   unobstructed wildcard covering it proxied through Cloudflare (the orange
@@ -100,20 +119,22 @@ It is off by default, and the card lists what it still needs:
   token reaches that zone and holds **SSL and Certificates: Edit**,
   **Access: Apps and Policies: Edit**, and **Access: Organizations, Identity
   Providers, and Groups: Edit**, besides **API Tokens: Read**. DNS does not need
-  to be enabled to use Panel gate;
+  to be enabled;
 - Cloudflare Zero Trust set up on the account (the free plan is enough).
 
 Panel users added, removed or deactivated are kept in the Access policy within
 15 minutes. Let's Encrypt still reaches `/.well-known/acme-challenge/` to
 renew the domain's certificate. If you change CloudPanel's custom domain while
-the gate is on, the new one is refused until you turn the gate off and on
-again. Disabling Firewall turns the gate off; enabling Firewall again leaves it
-off. The card shows anything changed since: the Access application, origin
-pulls, the token's permissions, or the Nginx edits.
+it is locked, the new one is refused until you choose the level again from
+there. The card shows anything changed since: the Nginx edits, and for
+Cloudflare Access the Access application, origin pulls and the token's
+permissions.
 
-The gate shares the **Server access** tab with the Hetzner or netcup card. Where
-one of their firewalls is on the server, port 8443 follows the gate there too:
-closed at the provider while the gate is on, open again once it is off.
+Moving to a level that admits more, Open included, asks for your 2FA code or a
+passkey. Disabling Firewall sets Panel access to Open; enabling Firewall again
+leaves it Open. Where a Hetzner or netcup firewall is on the server, port 8443
+follows Panel access there too: closed at the provider at either locked level,
+open again at Open.
 
 If you are shut out, reach the panel through an SSH tunnel:
 
@@ -121,7 +142,7 @@ If you are shut out, reach the panel through an SSH tunnel:
 ssh -L 8443:127.0.0.1:8443 root@<server IP>
 ```
 
-then open `https://127.0.0.1:8443`. To take the gate off the server without
+then open `https://127.0.0.1:8443`. To set Panel access to Open without
 Cloudflare, run as root (it says what Cloudflare still has, which the next
 repair deletes):
 
@@ -163,10 +184,10 @@ attaches `clp-addons-open-web` where no firewall of yours allows them. A port
 your own firewall closed on purpose stays closed. With the switch off and no
 firewall of yours, the addon takes all of its firewalls off.
 
-Port 8443 has no switch: it follows the [Panel gate](#panel-gate). While the
-gate is on, none of the addon's firewalls let anyone reach it. Once it is off,
-`clp-addons-open-panel` opens it again where it was open before. If Hetzner
-cannot be changed when the gate turns on or off, the gate still changes, and
+Port 8443 has no switch: it follows [Panel access](#panel-access). While
+Panel access is not Open, none of the addon's firewalls let anyone reach it. At
+Open, `clp-addons-open-panel` opens it again where it was open before. If
+Hetzner cannot be changed when Panel access changes, it still changes, and
 repair tries again every 15 minutes. The card says what keeps 8443 from
 following, such as another port the change would close or Hetzner's limit of
 five firewalls per server. Clear it there, for example by detaching one of your
@@ -176,7 +197,7 @@ If another of your firewalls still lets anyone reach those ports, the card says
 so: the addon's firewall has no effect until you change that one. The firewalls
 follow Cloudflare's list, and a rule changed in Hetzner's console is put back
 within 15 minutes. Several servers in one project share the addon's firewalls.
-Disabling Firewall turns the Panel gate off, which opens 8443 as above (if
+Disabling Firewall sets Panel access to Open, which opens 8443 as above (if
 Hetzner cannot be changed then, it says so, and 8443 stays closed until you
 open it there or enable Firewall again), and leaves the firewalls attached and
 no longer kept current; turn the switch off first. Removing the token leaves
@@ -215,7 +236,7 @@ Configure**). The switch and port 8443 work as on Hetzner, with policies named
 they go after your own policies on the server. Once any policy has an inbound rule, netcup drops what
 no policy allows, and the review lists what closes. The addon's policies
 accept ICMP and ICMPv6 from anyone, for path MTU discovery and IPv6. Port 8443
-does not follow the Panel gate when that would take the last of the addon's
+does not follow Panel access when that would take the last of the addon's
 policies off and yours do not let those in, nor the NTP replies below; the card
 says so. With SSH closed, SCP's console still gives a root shell.
 

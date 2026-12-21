@@ -80,9 +80,10 @@ describe("each step's verdict", () => {
     expect(passkeysCheck({ admins: ["admin"], keyed: [], allowed: true }, { name: "panel.example.com", issued: false }).reason).toContain("certificate");
   });
 
-  test("panel gate reports done once active and todo while off", () => {
-    expect(panelGateCheck({ on: true, hostname: "panel.example.com" })).toEqual({ state: "done", reason: "Cloudflare Access sits in front of panel.example.com" });
-    expect(panelGateCheck({ on: false, hostname: null }).state).toBe("todo");
+  test("Panel access is done at either locked level and todo while Open", () => {
+    expect(panelGateCheck({ level: "access", hostname: "panel.example.com", domain: null })).toEqual({ state: "done", reason: "Cloudflare Access sits in front of panel.example.com" });
+    expect(panelGateCheck({ level: "domain", hostname: null, domain: "panel.example.com" })).toEqual({ state: "done", reason: "CloudPanel answers only through panel.example.com" });
+    expect(panelGateCheck({ level: "open", hostname: null, domain: null })).toEqual({ state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" });
   });
 
   test("mail relay, and mail for new sites", () => {

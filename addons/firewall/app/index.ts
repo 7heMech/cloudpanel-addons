@@ -4,6 +4,7 @@ import { lockState } from "../../../lib/root-locks";
 import { FIREWALL_PROTOCOLS, ruleKey, type FirewallProtocol, type FirewallStatus } from "../protocols";
 import { firewallService } from "./service";
 import { dashboardView, layout, panelGateCard } from "./views";
+import { PANEL_LEVELS, seenFromRequest, type PanelLevel } from "../panel-access";
 
 /** What CloudPanel's Firewall pages read: whether to show a protocol, and each rule's. */
 function protocolsReply(result: ActionResult<FirewallStatus>): Response {
@@ -34,7 +35,7 @@ export async function handle(
     return addonPageResponse("Firewall", layout, updateNotice, async () => {
       const result = await firewallService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the firewall state is unavailable");
-      return dashboardView(result.data, lockState("firewall"));
+      return dashboardView(result.data, lockState("firewall"), seenFromRequest(req));
     }, { admin: true });
   }
 
@@ -43,12 +44,12 @@ export async function handle(
   if (req.method === "GET" && path === "/api/protocols") return protocolsReply(await firewallService.protocols());
   if (req.method === "GET" && path === "/api/sites") {
     const result = await firewallService.state();
-    return jsonResponse(result.ok && result.data ? { ...result, html: dashboardView(result.data, lockState("firewall")) } : result, result.ok ? 200 : 500);
+    return jsonResponse(result.ok && result.data ? { ...result, html: dashboardView(result.data, lockState("firewall"), seenFromRequest(req)) } : result, result.ok ? 200 : 500);
   }
   if (req.method === "GET" && path === "/api/panel-gate") {
     const result = await firewallService.panelGate();
-    const view = result.ok && result.data ? result.data : { error: result.error ?? "the Panel gate could not be read" };
-    return jsonResponse({ ok: true, html: panelGateCard(view) });
+    const view = result.ok && result.data ? result.data : { error: result.error ?? "Panel access could not be read" };
+    return jsonResponse({ ok: true, html: panelGateCard(view, seenFromRequest(req)) });
   }
 
   if (req.method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);
@@ -111,11 +112,11 @@ export async function handle(
   if (path === "/api/panel-gate") {
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
-    const { enabled, confirm } = body;
-    if (typeof enabled !== "boolean" || (confirm !== undefined && typeof confirm !== "string")) {
-      return jsonResponse({ ok: false, error: "enabled must be boolean" }, 400);
+    const { level, confirm } = body;
+    if (!PANEL_LEVELS.includes(level as PanelLevel) || (confirm !== undefined && typeof confirm !== "string")) {
+      return jsonResponse({ ok: false, error: `level must be one of ${PANEL_LEVELS.join(", ")}` }, 400);
     }
-    return actionReply(await firewallService.setPanelGate(enabled, confirm as string | undefined));
+    return actionReply(await firewallService.setPanelGate(level as PanelLevel, seenFromRequest(req), confirm as string | undefined));
   }
 
   if (path === "/api/edge/defaults" || path === "/api/edge/zone-choice") {

@@ -2,8 +2,8 @@
 
 Firewall controls who reaches the server's sites and ports: per-site
 Cloudflare-only access, Cloudflare visitor IPs for logs and PHP, Cloudflare
-zone-wide edge defaults, per-rule protocols for CloudPanel's Firewall page, a
-Cloudflare Access Panel gate, and Hetzner Cloud or netcup provider firewalls.
+zone-wide edge defaults, per-rule protocols for CloudPanel's Firewall page,
+Panel access, and Hetzner Cloud or netcup provider firewalls.
 
 ## Cloudflare-only sites
 
@@ -24,7 +24,7 @@ back the database.
 ## Dashboard
 
 The page uses `.section-shell` to split Cloudflare only, Cloudflare edge,
-Server access, and Protocols. Server access holds the Panel gate and the
+Server access, and Protocols. Server access holds Panel access and the
 Hetzner or netcup card, omitting a provider card when the provider is absent
 and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
 `#netcup-card` links open it. Unconnected Cloudflare edge shows
@@ -183,7 +183,7 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
 to DNS, Redirects, and Manager. The shared Connect Cloudflare dialog lets
 operators combine checkboxes for DNS records, redirect domains, Cloudflare edge
-defaults, and Panel gate.
+defaults, and Panel access.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -198,7 +198,7 @@ DNS is enabled and Automatic with Cloudflare connected, enabling Firewall with
 stays unchanged. If migration fails during `cli/repair.ts`, repair skips DNS's
 hook and DNS preserves legacy `zone` blocks until migration completes.
 
-## Panel gate
+## Panel access
 
 ### The threat
 
@@ -206,13 +206,98 @@ CloudPanel runs on end-of-life PHP 8.1 beside a root File Manager pool, and
 `clp-nginx` in `cloudpanel.conf` listens on port 8443 with `server_name _` for
 any client and Host. Because PHP parses request bodies before login runs,
 pre-auth bugs are remotely reachable. IP allow-listing Cloudflare alone is
-insufficient because any Cloudflare account shares those ranges. Panel gate
-keeps CloudPanel's custom-domain path without requiring a Tunnel daemon.
+insufficient because any Cloudflare account shares those ranges.
 
-### What it changes
+### Levels
 
-CloudPanel's `/etc/nginx/sites-enabled/custom-domain.conf` listens on 80 and
-443 and proxies to `https://127.0.0.1:8443/`.
+Panel access is Open, Only through its domain, or Cloudflare Access, admin-only
+through the `panel-gate-switch` verb. `panel-gate.json`, the verb and the
+`clp-addons firewall panel-gate` command keep the earlier internal name: `on`
+means either locked level, `level: "domain"` marks Only through its domain,
+and `on` without a level is Cloudflare Access, as earlier state has it. Any
+level moves to any other after a review. Each level's Nginx write strips the
+other's lines, so the two never coexist.
+
+Both locked levels prepend a marked block in `cloudpanel.conf` returning 444
+if `$realip_remote_addr` is not `127.0.0.1` or `::1`, using
+`$realip_remote_addr` because `clp-nginx` rewrites `$remote_addr` from
+`X-Forwarded-For` on loopback, and returning 444 unless `$host` is the locked
+name, `127.0.0.1`, `localhost`, or `[::1]`. Placed first so later
+`if (-f $request_filename) { break; }` cannot skip it. Stripped from
+`cli/inject.ts`'s baseline. Local loopback to `127.0.0.1:8443` stays open for
+SSH tunnel recovery.
+
+`strength` in `addons/firewall/panel-access.ts` orders Open, the domain
+directly, through Cloudflare's proxy, through a tunnel, then Cloudflare Access.
+The verb's step-up rule is `lower`, which the gateway leaves to the action: a
+move to a lower strength throws `stepUpHeld` unless the session passed step-up,
+as switching a protection off does. Only root's
+`clp-addons firewall panel-gate off` lowers it without step-up.
+
+### Only through its domain
+
+It needs no Cloudflare token and no proxying, so a grey-cloud or
+non-Cloudflare panel domain works too.
+
+- **Detection.** `seenFromRequest` reads the page's own request: its host from
+  `proxyHostFromRequest` in `lib/request-origin.ts` (a standard-port HTTPS
+  name, never an IP, `localhost` or 8443), whether `CF-Ray` is present, and
+  whether `X-Real-IP`, which `cli/inject.ts` sets from `clp-nginx`'s
+  `$remote_addr`, is loopback. No `CF-Ray` is direct; `CF-Ray` from loopback is
+  a tunnel; `CF-Ray` from anywhere else is Cloudflare's proxy. A tunnel pointed
+  straight at 8443 arrives with the visitor's `X-Forwarded-For` and reads as
+  the proxy, which admits loopback too, so detection never reads stricter than
+  the way in. The page posts what it saw; root checks it with `readSeen`
+  (hostname syntax, at most 253 characters, not an IP) before using it.
+- **Proof.** The domain is the request's own host, which shows it reaches this
+  panel; a request without one is refused with that reason. No self-probe runs.
+  The panel's vhost and, when it changes, the custom-domain vhost and
+  Cloudflare's list must fit first, or it refuses with each reason.
+- **Port 8443** locks to the domain as above. The domain is CloudPanel's custom
+  domain or a name another tunnel or proxy on this server forwards.
+- **The custom-domain vhost** changes only when the domain is CloudPanel's
+  custom domain and the way in went through Cloudflare. A tagged
+  `# clp-addons:panel-access:start` block after `server_name` returns 444
+  before CloudPanel's rewrite on both ports. For a tunnel it refuses any
+  `$realip_remote_addr` but loopback. For the proxy it refuses
+  `$clp_addons_panel_peer = direct`, from the http-level
+  `00-clp-addons-panel-access.conf` beside `custom-domain.conf`:
+  `geo $realip_remote_addr` over `127.0.0.1`, `::1` and the ranges in
+  `/etc/nginx/cloudflare/ips`, the list Cloudflare only uses, so no second copy
+  is fetched. The geo file and vhost change in one `nginx -t` and reload
+  through `lib/nginx-transaction.ts`; a geo file without the
+  `# clp-addons:panel-access` marker is never written, and refuses the proxy.
+  Directly, the vhost is untouched.
+- **Order.** 8443 locks first, so no other name gets in while the custom-domain
+  vhost changes; if that fails, 8443 goes back as the previous level had it.
+  From Cloudflare Access, the certificate goes, the state is written, then
+  Cloudflare's objects are deleted or left for repair.
+- **Drift.** The stored domain and way in show as the row's status line, such
+  as "Through a Cloudflare Tunnel at panel.example.com". When the page comes in
+  another way, the row says so and offers to apply what it now shows, as a new
+  reviewed change. Repair and the anchor watcher put back the stored level and
+  way in, never a detected one. They regenerate the geo when CloudPanel
+  rewrites its Cloudflare list, keep the old map when that list is empty, and
+  leave a custom-domain vhost alone once CloudPanel's custom domain moved
+  elsewhere.
+
+Limits:
+
+- **Directly, the domain is only as private as its name.** Anyone who knows or
+  finds it, through certificate transparency logs or DNS, reaches the sign-in
+  on 443. It closes 8443 to scanners of the IP, nothing more.
+- **Through the proxy, any Cloudflare account can connect** from Cloudflare's
+  ranges with that Host; only Cloudflare Access's per-hostname client
+  certificate closes that.
+- **A name another tunnel or proxy forwards** is as private as that forwarder.
+- **Detection trusts the admin's own request.** Forged headers only misplace
+  the admin's own lock, which the SSH tunnel recovers.
+
+### Cloudflare Access
+
+Cloudflare Access keeps CloudPanel's custom-domain path without requiring a
+Tunnel daemon. CloudPanel's `/etc/nginx/sites-enabled/custom-domain.conf`
+listens on 80 and 443 and proxies to `https://127.0.0.1:8443/`.
 
 - **Per-hostname Authenticated Origin Pulls.** Root generates a 10-year
   self-signed leaf RSA client certificate with `CN=clp-addons panel gate` and
@@ -224,13 +309,7 @@ CloudPanel's `/etc/nginx/sites-enabled/custom-domain.conf` listens on 80 and
   `ssl_verify_client on;` tagged `# clp-addons:panel-gate` after `server_name`.
   SNI and Host mismatches return 421; missing SNI hits `default.conf`'s
   `ssl_reject_handshake`.
-- **Port 8443 gate.** Prepends a marked block in `cloudpanel.conf` returning
-  444 if `$realip_remote_addr` is not `127.0.0.1` or `::1`, using
-  `$realip_remote_addr` because `clp-nginx` rewrites `$remote_addr` from
-  `X-Forwarded-For` on loopback, and returning 444 unless `$host` is the gated
-  hostname, `127.0.0.1`, `localhost`, or `[::1]`. Placed first so later
-  `if (-f $request_filename) { break; }` cannot skip it. Stripped from
-  `cli/inject.ts`'s baseline.
+- **Port 8443** locks to the custom domain as above.
 - **Cloudflare Access.** Reuses or creates the account's One-time PIN provider,
   a reusable allow policy containing all active panel users' emails where
   `status = 1`, and a self-hosted Access application named
@@ -245,10 +324,7 @@ CloudPanel's `/etc/nginx/sites-enabled/custom-domain.conf` listens on 80 and
 
 Origin JWT verification is omitted intentionally: the hostname client
 certificate already proves traffic passed the operator's zone and Access edge,
-and an inline verifier process failing would lock out the panel. Local loopback
-to `127.0.0.1:8443` stays open for SSH tunnel recovery.
-
-### Before it turns on
+and an inline verifier process failing would lock out the panel.
 
 Root validates both on preview and confirmation, matching a review digest and
 changing nothing on cancel: CloudPanel custom domain set, expected vhost
@@ -261,43 +337,45 @@ the DNS addon.
 
 ### Order and rollback
 
-Enable runs strictly in order: create cert, upload, enable hostname origin
-pull, poll up to 150 seconds for `active`, configure Access, update
-`custom-domain.conf` with `nginx -t` and reload, then update `cloudpanel.conf`
-with `nginx -t -c` and reload `clp-nginx`. Undo handlers register before each
-call and IDs persist immediately so lost replies still roll back by PEM or
-name. Failures unwind in reverse, detaching hostname certs by setting `null`
-before deleting and keeping One-time PIN since other apps may share it.
+Cloudflare Access turns on strictly in order: create cert, upload, enable
+hostname origin pull, poll up to 150 seconds for `active`, configure Access,
+update `custom-domain.conf` with `nginx -t` and reload, then update
+`cloudpanel.conf` with `nginx -t -c` and reload `clp-nginx`. Undo handlers
+register before each call and IDs persist immediately so lost replies still
+roll back by PEM or name. Failures unwind in reverse, detaching hostname certs
+by setting `null` before deleting and keeping One-time PIN since other apps may
+share it, and put back the Nginx edits of the level it started from.
 Unfinished Cloudflare cleanups stay recorded for repair, which strips partial
-Nginx edits first. Disable reverses the order; re-enabling refuses until prior
-leftover Cloudflare objects are cleaned. All Nginx edits lock `operation.lock`
-before `firewall-panel-gate.lock`, and the Hetzner or netcup lock comes last.
-A gate change, a confirmed Hetzner or netcup sites switch, `panel-gate off` and
-`panel-gate-cleanup` hold the first two across both the gate and the provider,
-so 8443 is always planned from the gate as it stays.
+Nginx edits first. Leaving it reverses the order; turning it on again refuses
+until prior leftover Cloudflare objects are cleaned. All Nginx edits lock
+`operation.lock` before `firewall-panel-gate.lock`, and the Hetzner or netcup
+lock comes last. A level change, a confirmed Hetzner or netcup sites switch,
+`panel-gate off` and `panel-gate-cleanup` hold the first two across both
+Panel access and the provider, so 8443 is always planned from the level as it
+stays.
 
 ### Getting back in and keeping it
 
 SSH tunneling to `127.0.0.1:8443` always reaches the panel, and root
-`clp-addons firewall panel-gate off` strips both Nginx edits offline without
+`clp-addons firewall panel-gate off` strips every Nginx edit offline without
 calling Cloudflare, leaving remote cleanup to repair. Disabling Firewall strips
 Nginx edits first, then runs `action firewall panel-gate-cleanup` as a child
-while Cloudflare has objects of the gate or, with the gate off even when
+while Cloudflare has objects of Cloudflare Access or, at Open even when
 stripping failed, a provider has `gateClosed`. Removing the Hetzner token or
 the netcup sign-in drops `gateClosed`, so its notice says 8443 stays closed
 there.
 
-Port 8443 at Hetzner and netcup follows the gate; see
+Port 8443 at Hetzner and netcup follows Panel access; see
 [Port 8443 at the provider](#port-8443-at-the-provider).
 
-Anchor repair and 15-minute repair restore both Nginx edits after CloudPanel
-rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`. If CloudPanel's
-custom domain changes, the new hostname is not gated and is refused by port
-8443's Host check; Setup flags it as Action needed until toggled off and on.
-Repair separately restores Nginx, checks Cloudflare drift, and syncs active
-user emails into the Access policy; `panelGateActionNeeded()` reads only local
-state and saved drift for Setup. Verified in Docker by
-`tests/integration/integration-panel-gate.ts`.
+Anchor repair and 15-minute repair restore the level's Nginx edits after
+CloudPanel rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`, and
+never change the level. If CloudPanel's custom domain changes, the new
+hostname is not locked and is refused by port 8443's Host check; Setup flags
+it as Action needed until the level is chosen again. Under Cloudflare Access,
+repair separately checks Cloudflare drift and syncs active user emails into the
+Access policy; `panelGateActionNeeded()` reads only local state and saved drift
+for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
 
 ## Hetzner Cloud Firewall
 
@@ -319,8 +397,8 @@ refuses the switch:
 
 - `clp-addons-cloudflare-web` and `clp-addons-open-web`: inbound TCP 80 and
   443, chosen by the sites switch.
-- `clp-addons-open-panel`: inbound TCP 8443 from anyone, chosen by the Panel
-  gate.
+- `clp-addons-open-panel`: inbound TCP 8443 from anyone, chosen by Panel
+  access.
 
 Cloudflare ranges come from `/etc/nginx/cloudflare/ips`, accepted only as a
 root- or panel-owned non-world- and non-group-writable regular file containing
@@ -358,7 +436,7 @@ role without its Cloudflare firewall gets its open firewall whenever no
 operator firewall covers its ports and they would otherwise close. `clp-addons-rules-<id>` attaches first,
 open firewalls attach before removals unless Hetzner's five-firewall limit
 forces detaching first, and HTTP/3 updates after attaches. A step Hetzner
-refuses rolls back the earlier ones; a gate follow stops 20 seconds before its
+refuses rolls back the earlier ones; a Panel access follow stops 20 seconds before its
 deadline to leave time for that. After a timeout, network error, 5xx or an
 action still running, Hetzner may yet finish the step, so only what came off is
 put back and what went on stays, `clp-addons-rules-<id>` included. A failed
@@ -368,7 +446,7 @@ role triggers a card warning and repair removal.
 Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
 when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
 Hetzner firewalls intact so ports are not unexpectedly closed or opened, except
-that 8443 follows the gate turning off.
+that 8443 follows Panel access going to Open.
 
 ### Safeguards
 
@@ -378,7 +456,7 @@ Root computes a digested review on preview and re-verifies on confirmation:
   ports from `ss`, `sshd -T`, or fallback 22, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
-  root. TCP 8443 closing behind the Panel gate does not count. Unreadable
+  root. TCP 8443 closing behind Panel access does not count. Unreadable
   CloudPanel rules refuse turning the switch on.
 - **Sites and no-effect warnings.** Lists site and custom-domain hostnames
   resolving outside Cloudflare, never claiming full coverage when any fails to
@@ -409,27 +487,27 @@ address intervals, erring safe on unreadable rules.
 
 ### Port 8443 at the provider
 
-Port 8443 has no switch; `planFor` derives it from the Panel gate. While the
-gate is on, no addon firewall or policy admits TCP 8443:
+Port 8443 has no switch; `planFor` derives it from Panel access. At either
+locked level, no addon firewall or policy admits TCP 8443:
 `clp-addons-cloudflare-panel` is never planned and `clp-addons-open-panel`
-comes off. While it is off, `clp-addons-open-panel` goes where no operator
-firewall covers 8443 and it was reachable, or already there, or only the gate
-kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
+comes off. At Open, `clp-addons-open-panel` goes where no operator
+firewall covers 8443 and it was reachable, or already there, or only Panel
+access kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
 case. It is written before the provider change and put back only when the
 provider refuses it, so a change the provider may still finish keeps it. It
 counts only while an addon firewall or policy is attached, and is cleared once
-8443 has followed the gate turning off, or once none of the addon's are
+8443 has followed Panel access to Open, or once none of the addon's are
 attached; a held, failed, or inactive-firewall follow keeps it.
 Nothing is attached only to close 8443, and `serverRules` always cuts it from
 `clp-addons-rules-<id>`.
 
-`server-access.ts` changes the gate first and then each connected provider,
-both ways, so a provider never closes 8443 while the gate is off or opens it
-while the gate is on; closing needs no review because the gate already drops
-every non-loopback connection to 8443. A provider failure leaves the gate
+`server-access.ts` changes Panel access first and then each connected
+provider, both ways, so a provider never closes 8443 at Open or opens it at a
+locked level; closing needs no review because the panel already drops every
+non-loopback connection to 8443. A provider failure leaves the Panel access
 change in place: its notice says so, the card lists the difference, and
-repair, which runs the gate before the providers, retries. Repair follows the
-gate even when Cloudflare's list cannot be read, leaving only the Cloudflare
+repair, which runs Panel access before the providers, retries. Repair follows
+Panel access even when Cloudflare's list cannot be read, leaving only the Cloudflare
 role's rules. Following refuses, shown on the card and in repair, when it would
 close any other watched port or HTTP/3, take `clp-addons-rules-<id>` off while
 CloudPanel's rules are unreadable and the server would still filter, exceed
@@ -438,7 +516,7 @@ ICMP, ICMPv6 or pinned NTP replies the addon's policies let in. Both
 providers' API calls stop at the action's deadline, and a provider left with
 under a minute of the gateway's 240 seconds waits for repair.
 `clp-addons firewall panel-gate off` follows too. `panel-gate-cleanup`, run by
-disabling Firewall after the gate is off, refuses while the gate is on, follows
+disabling Firewall once Panel access is Open, refuses at a locked level, follows
 before deleting Cloudflare's objects, and fails with what it could not open,
 since no repair runs after.
 
@@ -477,7 +555,7 @@ public IPv4 and global IPv6 addresses with prefix containment accepted only for
 Unmatched lookups cache for 15 minutes and page reads cap at 25 seconds.
 Missing servers or unset SCP firewalls record non-fatal `seenAt` so Setup stays
 quiet; an inactive SCP firewall refuses the switch, and 8443 does not follow
-the gate until it is on.
+Panel access until it is on.
 
 ### Policies
 
@@ -530,5 +608,5 @@ Corrupt or empty files are removed; failed updates revert both moves.
 takes their `clp-addons-cloudflare-panel` off this server, found by label on
 Hetzner and by name and mark on netcup, and never rewrites it; Hetzner deletes
 it once no server uses it, netcup keeps it as it keeps every policy. 8443 then
-follows the gate. Repair also drops `seen.panel` from `hetzner.json` and
+follows Panel access. Repair also drops `seen.panel` from `hetzner.json` and
 `netcup.json`.

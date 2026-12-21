@@ -6,12 +6,16 @@ import { join } from "node:path";
 import { runCommand, type CommandResult } from "../lib/command";
 import { acquireFileLock } from "../lib/file-lock";
 import {
-  applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateOffLocally, panelGateSummary, panelGateView,
+  applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateActionNeeded, panelGateOffLocally, panelGateSummary, panelGateView,
   repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions,
 } from "../addons/firewall/panel-gate";
 import {
-  hasPanelGate, hasSitesGate, panelGateMisfit, sitesGateMisfit, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
+  domainLockMisfit, hasPanelGate, hasSitesGate, panelGateMisfit, peerGeo, sitesGateMisfit, withDomainLock, withoutPanelGate, withoutSitesGate,
+  withPanelGate, withSitesGate,
 } from "../addons/firewall/panel-gate-nginx";
+import { readSeen, routeOf, seenFromRequest, type PanelLevel, type PanelSeen } from "../addons/firewall/panel-access";
+import { panelGateCard } from "../addons/firewall/app/views";
+import { panelGateCheck } from "../addons/firewall/setup";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 import { FakeHetzner } from "./fixtures/hetzner-api";
 import { connectHetzner, setHetznerSites, type HetznerOptions } from "../addons/firewall/hetzner";
@@ -92,6 +96,9 @@ const PANEL = `server {
 }
 `;
 
+// CloudPanel's /etc/nginx/cloudflare/ips, shortened.
+const CF_IPS = "allow 173.245.48.0/20;\nallow 2400:cb00::/32;\ndeny all;\n";
+
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -114,6 +121,7 @@ function box(): Box {
   writeFileSync(join(dir, "custom-domain"), `${HOST}\n`, { mode: 0o644 });
   writeFileSync(join(dir, "panel", "cloudpanel.conf"), PANEL, { mode: 0o640 });
   writeFileSync(join(dir, "panel", "nginx.conf"), "", { mode: 0o640 });
+  writeFileSync(join(dir, "cf-ips"), CF_IPS, { mode: 0o644 });
   const db = new Database(join(dir, "panel.db"));
   db.exec("CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, email TEXT, role TEXT, status INTEGER)");
   const users: [string, string, string, number][] = [
@@ -157,6 +165,7 @@ function box(): Box {
         customDomainVhost: join(dir, "sites", "custom-domain.conf"),
         panelVhost: join(dir, "panel", "cloudpanel.conf"),
         panelConf: join(dir, "panel", "nginx.conf"),
+        cloudflareIps: join(dir, "cf-ips"),
         rootUid: uid, rootGid: gid, panelUid: uid, panelGid: gid,
       },
     },
@@ -172,9 +181,9 @@ const panelVhost = (b: Box) => readFileSync(join(b.dir, "panel", "cloudpanel.con
 const certFile = (b: Box) => join(b.dir, "certs", "origin-pull.crt");
 
 async function turnOn(b: Box) {
-  const first = await setPanelGate(true, undefined, b.options);
+  const first = await setPanelGate("access", undefined, b.options);
   if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
-  return { review: first.review, reply: await setPanelGate(true, first.review.digest, b.options) };
+  return { review: first.review, reply: await setPanelGate("access", first.review.digest, b.options) };
 }
 
 describe("Nginx edits", () => {
@@ -230,6 +239,311 @@ describe("Nginx edits", () => {
   });
 });
 
+// --- Only through its domain ----------------------------------------------
+
+const TUNNEL: PanelSeen = { host: HOST, cloudflare: true, loopback: true };
+const PROXIED: PanelSeen = { host: HOST, cloudflare: true, loopback: false };
+const DIRECT: PanelSeen = { host: HOST, cloudflare: false, loopback: false };
+const BY_IP: PanelSeen = { host: null, cloudflare: false, loopback: false };
+/** What the gateway passes a session that has not passed step-up. */
+const HELD = { CLP_ADDONS_STEP_UP: "0" };
+const PASSED = { CLP_ADDONS_STEP_UP: "1" };
+const geoFile = (b: Box) => join(b.dir, "sites", "00-clp-addons-panel-access.conf");
+
+/** Reviews and confirms one level, as the page does, from a session that `env` says passed step-up or not. */
+async function choose(b: Box, level: PanelLevel, seen: PanelSeen | null = null, env: Record<string, string> = PASSED) {
+  const options = { ...b.options, env };
+  const first = await setPanelGate(level, undefined, options, seen);
+  if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
+  return { review: first.review, reply: await setPanelGate(level, first.review.digest, options, seen) };
+}
+
+const refusal = (promise: Promise<unknown>) => promise.then(() => null, (error: Error & { data?: unknown }) => ({ message: error.message, data: error.data }));
+
+describe("how the page came in", () => {
+  const request = (headers: Record<string, string>) => seenFromRequest(new Request("http://unix/firewall/", { headers }));
+  const at = { host: HOST, "x-forwarded-proto": "https" };
+
+  test("Cloudflare from this server itself is a tunnel, from elsewhere its proxy, and without CF-Ray it came straight here", () => {
+    expect(routeOf(request({ ...at, "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-real-ip": "127.0.0.1" }))).toBe("tunnel");
+    expect(routeOf(request({ ...at, "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-real-ip": "::1" }))).toBe("tunnel");
+    expect(routeOf(request({ ...at, "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-real-ip": "173.245.48.7" }))).toBe("proxied");
+    // A tunnel straight to 8443 hands the panel the visitor's address, which reads as the proxy: it admits loopback too.
+    expect(routeOf(request({ ...at, "cf-ray": "8f1e2d3c4b5a6978-FRA", "x-real-ip": "198.51.100.4" }))).toBe("proxied");
+    expect(routeOf(request({ ...at, "x-real-ip": "198.51.100.4" }))).toBe("direct");
+    expect(routeOf(request({ ...at, "x-real-ip": "127.0.0.1" }))).toBe("direct");
+    expect(request({ ...at, "cf-ray": "8f1e2d3c4b5a6978-FRA" }).host).toBe(HOST);
+  });
+
+  test("a request at the IP, on 8443, or over plain HTTP came in at no domain", () => {
+    expect(request({ host: "203.0.113.10:8443", "x-forwarded-proto": "https" }).host).toBeNull();
+    expect(request({ host: `${HOST}:8443`, "x-forwarded-proto": "https" }).host).toBeNull();
+    expect(request({ host: "127.0.0.1:8443", "x-forwarded-proto": "https" }).host).toBeNull();
+    expect(request({ host: HOST, "x-forwarded-proto": "http" }).host).toBeNull();
+  });
+
+  test("root takes only a well-formed detection", () => {
+    expect(readSeen(TUNNEL)).toEqual(TUNNEL);
+    expect(readSeen(BY_IP)).toEqual(BY_IP);
+    for (const bad of [null, "x", { ...TUNNEL, host: `${HOST}:443` }, { ...TUNNEL, host: "203.0.113.10" }, { ...TUNNEL, host: "a b.example.com" },
+      { ...TUNNEL, cloudflare: "yes" }, { host: HOST }, { ...TUNNEL, host: `${"a".repeat(250)}.com` }]) {
+      expect(readSeen(bad)).toBeNull();
+    }
+  });
+});
+
+describe("Only through its domain", () => {
+  test("its vhost lines go after server_name, admit Cloudflare's map or loopback, and come back out byte for byte", () => {
+    const proxied = withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!;
+    expect(proxied).toContain(`  server_name ${HOST};\n  # clp-addons:panel-access:start\n  if ($clp_addons_panel_peer = direct) {\n    return 444;\n  }\n  # clp-addons:panel-access:end\n  access_log`);
+    const tunnel = withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!;
+    expect(tunnel).toContain('  if ($realip_remote_addr !~ "^(?:127\\.0\\.0\\.1|::1)$") {\n    return 444;');
+    expect(withoutSitesGate(proxied)).toBe(CUSTOM_DOMAIN);
+    expect(withoutSitesGate(tunnel)).toBe(CUSTOM_DOMAIN);
+    // Each level's write replaces the other's, so the two never stand together.
+    const access = withSitesGate(tunnel, HOST, "/etc/clp-addons/panel-gate/origin-pull.crt")!;
+    expect(access).not.toContain("panel-access");
+    expect(withDomainLock(access, HOST, "proxied")).toBe(proxied);
+    expect(domainLockMisfit(CUSTOM_DOMAIN, "other.example.com")).toContain("does not serve other.example.com alone");
+    expect(peerGeo(["173.245.48.0/20", "2400:cb00::/32"])).toBe([
+      "# clp-addons:panel-access",
+      "geo $realip_remote_addr $clp_addons_panel_peer {",
+      "    default direct;", "    127.0.0.1 local;", "    ::1 local;",
+      "    173.245.48.0/20 cloudflare;", "    2400:cb00::/32 cloudflare;",
+      "}", "",
+    ].join("\n"));
+  });
+
+  test("through Cloudflare's proxy: 8443 loopback only for the domain, its vhost admits Cloudflare's ranges and loopback", async () => {
+    const b = box();
+    const { review, reply } = await choose(b, "domain", PROXIED);
+    expect(review.title).toBe(`Allow the panel only through ${HOST}?`);
+    expect(review.text).toContain(`${HOST} refuses every address outside Cloudflare's, though any Cloudflare account can still connect from those.`);
+    expect(review.text).toContain("clp-addons firewall panel-gate off");
+    expect(reply).toEqual({ notice: `Only through its domain is on: through Cloudflare's proxy at ${HOST}.` });
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+    expect(readFileSync(geoFile(b), "utf8")).toBe(peerGeo(["173.245.48.0/20", "2400:cb00::/32"]));
+    expect(b.commands.map((command) => command.join(" "))).toEqual([
+      `nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`, "systemctl reload clp-nginx", "nginx -t", "systemctl reload nginx",
+    ]);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", domain: HOST, route: "proxied", custom: true });
+    expect(b.cf.writes()).toEqual([]);
+    expect(panelGateSummary(b.options)).toMatchObject({ level: "domain", on: true, domain: HOST, route: "proxied", drift: [] });
+    expect(panelGateCheck(panelGateSummary(b.options))).toEqual({ state: "done", reason: `CloudPanel answers only through ${HOST}` });
+  });
+
+  test("through a Cloudflare Tunnel: its vhost admits only this server, with no map", async () => {
+    const b = box();
+    const { review, reply } = await choose(b, "domain", TUNNEL);
+    expect(review.text).toContain(`through the Cloudflare Tunnel this page came through: ${HOST} refuses every connection that does not come from this server itself.`);
+    expect(reply).toEqual({ notice: `Only through its domain is on: through a Cloudflare Tunnel at ${HOST}.` });
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!);
+    expect(existsSync(geoFile(b))).toBe(false);
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+  });
+
+  test("directly: only 8443 changes, and the review says the domain is only as private as its name", async () => {
+    const b = box();
+    const { review, reply } = await choose(b, "domain", DIRECT);
+    expect(review.text).toContain(`Anyone may still connect there: the panel is only as private as the name ${HOST}.`);
+    expect(reply).toEqual({ notice: `Only through its domain is on: directly at ${HOST}, not through Cloudflare.` });
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+  });
+
+  test("at a domain other than CloudPanel's custom domain, as a tunnel straight to 8443 has it, the custom domain's vhost is left alone", async () => {
+    const b = box();
+    const seen = { ...TUNNEL, host: "tunnel.example.net" };
+    const { review } = await choose(b, "domain", seen);
+    expect(review.text).toContain(`and so does CloudPanel's custom domain ${HOST}.`);
+    expect(review.text).toContain("who reaches tunnel.example.net is up to that tunnel or proxy");
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, "tunnel.example.net")!);
+    expect(readGateState(b.options)).toMatchObject({ level: "domain", domain: "tunnel.example.net", custom: false });
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
+  });
+
+  test("refused, and nothing written, unless the request came in at a domain and the vhosts can take it", async () => {
+    const b = box();
+    const byIp = await refusal(setPanelGate("domain", undefined, b.options, BY_IP));
+    expect(byIp?.message).toBe("Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel.");
+    expect((await refusal(setPanelGate("domain", undefined, b.options, null)))?.message).toStartWith("Open this page at the panel's domain");
+    writeFileSync(join(b.dir, "cf-ips"), "deny all;\n");
+    expect((await refusal(setPanelGate("domain", undefined, b.options, PROXIED)))?.message).toContain(`CloudPanel's list of Cloudflare's addresses, ${join(b.dir, "cf-ips")}, is empty or missing.`);
+    // Directly or through a tunnel, the list is not needed.
+    expect("review" in await setPanelGate("domain", undefined, b.options, TUNNEL)).toBe(true);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), `${CUSTOM_DOMAIN}server { listen 443 ssl; server_name ${HOST}; }\n`);
+    expect((await refusal(setPanelGate("domain", undefined, b.options, TUNNEL)))?.message).toContain("2 server blocks");
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL.replace(/8443/g, "9443"));
+    expect((await refusal(setPanelGate("domain", undefined, b.options, DIRECT)))?.message).toContain("0 server blocks on 8443");
+    expect(b.commands).toEqual([]);
+    expect(readGateState(b.options).on).toBe(false);
+  });
+
+  test("Nginx refusing the vhost puts 8443 back as it was", async () => {
+    const b = box();
+    b.failing.add("nginx -t");
+    expect((await refusal(choose(b, "domain", PROXIED)))?.message).toStartWith("Only through its domain could not be turned on: Nginx validation failed");
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(existsSync(geoFile(b))).toBe(false);
+    expect(readGateState(b.options).on).toBe(false);
+  });
+
+  test("a way in that admits more, or Open, needs step-up; one that admits less does not", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED, HELD);
+    await choose(b, "domain", TUNNEL, HELD);
+    expect(readGateState(b.options)).toMatchObject({ route: "tunnel" });
+    expect(existsSync(geoFile(b))).toBe(false);
+    for (const [level, seen] of [["domain", PROXIED], ["domain", DIRECT], ["open", null]] as const) {
+      const held = await refusal(setPanelGate(level, undefined, { ...b.options, env: HELD }, seen));
+      expect(held).toEqual({ message: "Confirm with your 2FA code or a passkey to switch this off.", data: { stepUp: true } });
+    }
+    expect(readGateState(b.options)).toMatchObject({ route: "tunnel" });
+    const { review, reply } = await choose(b, "domain", PROXIED);
+    expect(review.danger).toBe(false);
+    expect(reply).toEqual({ notice: `Only through its domain is on: through Cloudflare's proxy at ${HOST}.` });
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+    expect(await setPanelGate("domain", undefined, b.options, PROXIED)).toEqual({ notice: `Only through its domain is already on: through Cloudflare's proxy at ${HOST}.` });
+  });
+
+  test("Open takes every edit out", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    const { review, reply } = await choose(b, "open");
+    expect(review.text).toBe(`Anyone who can reach this server can open the panel's sign-in again, at https://<this server's IP>:8443 and at https://${HOST} by any route.`);
+    expect(reply).toEqual({ notice: "Panel access is Open." });
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(existsSync(geoFile(b))).toBe(false);
+    expect(readGateState(b.options)).toEqual({ on: false });
+  });
+
+  test("Cloudflare Access from it swaps the vhost's lines in one write; a Cloudflare failure puts it back", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    b.cf.failOn = (method, path) => method === "POST" && path.endsWith("/access/apps");
+    expect((await refusal(choose(b, "access", null, HELD)))?.message).toStartWith("Cloudflare Access could not be turned on");
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied", domain: HOST });
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    b.cf.failOn = null;
+    // Raising it needs no step-up.
+    const { review, reply } = await choose(b, "access", null, HELD);
+    expect(review.text).toContain(`It replaces Only through its domain at ${HOST}.`);
+    expect(reply).toMatchObject({ notice: expect.stringContaining("Cloudflare Access is on") });
+    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
+    expect(existsSync(geoFile(b))).toBe(false);
+    const state = readGateState(b.options);
+    expect(state.level).toBeUndefined();
+    expect(state.domain).toBeUndefined();
+  });
+
+  test("from Cloudflare Access it needs step-up, then deletes Access's objects from Cloudflare", async () => {
+    const b = box();
+    await turnOn(b);
+    expect((await refusal(setPanelGate("domain", undefined, { ...b.options, env: HELD }, TUNNEL)))?.data).toEqual({ stepUp: true });
+    const { review, reply } = await choose(b, "domain", TUNNEL);
+    expect(review.text).toStartWith("It turns Cloudflare Access off first");
+    expect(reply).toEqual({ notice: `Only through its domain is on: through a Cloudflare Tunnel at ${HOST}.` });
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!);
+    expect(existsSync(certFile(b))).toBe(false);
+    expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size).toBe(0);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "tunnel" });
+    expect(readGateState(b.options).leftover).toBeUndefined();
+  });
+
+  test("what Cloudflare kept of Access is deleted by repair, with level 2 kept", async () => {
+    const b = box();
+    await turnOn(b);
+    b.cf.failOn = (method, path) => method === "DELETE" && path.includes("/access/apps/");
+    const { reply } = await choose(b, "domain", TUNNEL);
+    expect("notice" in reply && reply.notice).toContain("Cloudflare still has some of Cloudflare Access, which the next repair deletes");
+    expect(panelGateSummary(b.options).leftover).toBe(true);
+    b.cf.failOn = null;
+    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "tunnel" });
+    expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size).toBe(0);
+  });
+
+  test("repair and the anchor put level 2 back as it was chosen, map current, never another way in", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN);
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
+    expect(panelGateActionNeeded(b.options)).toEqual([
+      `${HOST}'s vhost admits more than Cloudflare; the next repair puts the rule back.`,
+      "Port 8443 answers more than loopback; the next repair puts the rule back.",
+    ]);
+    expect(await repairPanelGate(b.options)).toBe(`Panel access put back: port 8443 loopback only, ${HOST} admits only Cloudflare`);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    // CloudPanel's daily rewrite of its list is followed.
+    writeFileSync(join(b.dir, "cf-ips"), "allow 104.16.0.0/13;\ndeny all;\n");
+    expect(panelGateActionNeeded(b.options)).toEqual([`${HOST}'s vhost admits more than Cloudflare; the next repair puts the rule back.`]);
+    expect(keepPanelGateNginx(b.options)).toBe(`Panel access put back: ${HOST} admits only Cloudflare`);
+    expect(readFileSync(geoFile(b), "utf8")).toBe(peerGeo(["104.16.0.0/13"]));
+    // A list CloudPanel left empty keeps the last map rather than shutting Cloudflare out.
+    writeFileSync(join(b.dir, "cf-ips"), "");
+    expect(() => keepPanelGateNginx(b.options)).toThrow("is empty or missing");
+    expect(readFileSync(geoFile(b), "utf8")).toBe(peerGeo(["104.16.0.0/13"]));
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied" });
+  });
+
+  test("a custom domain CloudPanel moved is left alone and shown", async () => {
+    const b = box();
+    await choose(b, "domain", TUNNEL);
+    writeFileSync(join(b.dir, "custom-domain"), "new.example.com\n");
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN.replaceAll(HOST, "new.example.com"));
+    expect(keepPanelGateNginx(b.options)).toBeNull();
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN.replaceAll(HOST, "new.example.com"));
+    expect(panelGateActionNeeded(b.options)[0]).toBe(`CloudPanel's custom domain is now new.example.com, which Panel access refuses: the panel answers only at ${HOST} and through an SSH tunnel to 127.0.0.1:8443. Choose Only through its domain again from new.example.com to move it there.`);
+  });
+
+  test("the root command opens everything from level 2", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    expect(await panelGateOffLocally(b.options)).toBe(`Panel access is Open on this server: port 8443 answers any address again, and ${HOST} admits anyone again.`);
+    expect(panelVhost(b)).toBe(PANEL);
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(existsSync(geoFile(b))).toBe(false);
+    expect(readGateState(b.options)).toEqual({ on: false });
+    expect(withdrawPanelGate(b.options)).toBe(false);
+  });
+
+  test("a map clp-addons did not write is refused and never removed", async () => {
+    const b = box();
+    writeFileSync(geoFile(b), "geo $x $y { default 1; }\n", { mode: 0o644 });
+    expect((await refusal(choose(b, "domain", PROXIED)))?.message).toContain("was not written by clp-addons");
+    await choose(b, "domain", TUNNEL);
+    await choose(b, "open");
+    expect(readFileSync(geoFile(b), "utf8")).toBe("geo $x $y { default 1; }\n");
+  });
+
+  test("the card: the way in chosen, what this page shows when that changed, and why it cannot be chosen from the IP", async () => {
+    const b = box();
+    const open = panelGateCard(panelGateSummary(b.options), BY_IP);
+    expect(open).toMatch(/value="domain" disabled/);
+    expect(open).toContain(`Open this page at the panel&#x27;s domain to choose this; that shows`);
+    expect(open).toContain(`href="https://${HOST}/addons/firewall/#panel-gate-card">Open at ${HOST}</a>`);
+    const ready = panelGateCard(panelGateSummary(b.options), TUNNEL);
+    expect(ready).not.toMatch(/value="domain"[^>]*disabled/);
+    expect(ready).toContain(`This page came in through a Cloudflare Tunnel at <strong>${HOST}</strong>.`);
+    await choose(b, "domain", PROXIED);
+    const on = panelGateCard(panelGateSummary(b.options), PROXIED);
+    expect(on).toMatch(/value="domain" checked data-current/);
+    expect(on).toContain(`Through Cloudflare&#x27;s proxy at <strong>${HOST}</strong>.`);
+    expect(on).not.toContain("applyPanelDetection");
+    const moved = panelGateCard(panelGateSummary(b.options), TUNNEL);
+    expect(moved).toContain(`This page came in through a Cloudflare Tunnel at ${HOST} instead.`);
+    expect(moved).toContain('onclick="applyPanelDetection()">Apply</button>');
+    await choose(b, "domain", DIRECT, PASSED);
+    expect(panelGateCard(panelGateSummary(b.options), DIRECT)).toContain("not through Cloudflare. Anyone who knows the name can reach the sign-in there.");
+  });
+});
+
 describe("turning it on", () => {
   test("in order: certificate, origin pulls, Access, then both Nginx edits; the review says how to get back in", async () => {
     const b = box();
@@ -240,7 +554,7 @@ describe("turning it on", () => {
     expect(review.text).toContain("clp-addons firewall panel-gate off");
     expect(review.text).toContain("emails a one-time code");
     expect(review.details).toEqual(["admin@example.com", "manager@example.org", "site@example.net"]);
-    expect(reply).toEqual({ notice: `The Panel gate is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in.` });
+    expect(reply).toEqual({ notice: `Cloudflare Access is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in.` });
 
     const state = readGateState(b.options);
     expect(state).toMatchObject({ on: true, hostname: HOST, zoneId: b.zoneId, accountId: b.account, connectionId: "agency" });
@@ -278,7 +592,7 @@ describe("turning it on", () => {
     expect(view.problems.join(" ")).toContain("lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit");
     expect(view.problems.join(" ")).toContain(`${HOST} is not proxied through Cloudflare`);
     expect(view.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    await expect(setPanelGate(true, undefined, b.options)).rejects.toThrow("cannot be turned on yet");
+    await expect(setPanelGate("access", undefined, b.options)).rejects.toThrow("cannot be turned on yet");
     expect(b.cf.writes()).toEqual([]);
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
   });
@@ -296,11 +610,11 @@ describe("turning it on", () => {
 
   test("a review that changed since it was shown is shown again", async () => {
     const b = box();
-    const first = await setPanelGate(true, undefined, b.options);
+    const first = await setPanelGate("access", undefined, b.options);
     const db = new Database(join(b.dir, "panel.db"));
     db.query("INSERT INTO user (user_name, email, role, status) VALUES ('new', 'new@example.com', 'ROLE_USER', 1)").run();
     db.close();
-    const second = await setPanelGate(true, (first as { review: { digest: string } }).review.digest, b.options);
+    const second = await setPanelGate("access", (first as { review: { digest: string } }).review.digest, b.options);
     expect("review" in second && second.review.details).toContain("new@example.com");
     expect(readGateState(b.options).on).toBe(false);
   });
@@ -338,7 +652,7 @@ describe("turning it on", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     expect(b.cf.accessApps.size).toBe(1);
     expect(readGateState(b.options).appId).toBeUndefined();
-    expect(await repairPanelGate(b.options)).toBe("Panel gate: its Cloudflare objects are deleted");
+    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
     expect(b.cf.accessApps.size).toBe(0);
     expect(b.cf.accessPolicies.size).toBe(0);
     expect(b.cf.originCerts.size).toBe(0);
@@ -367,7 +681,7 @@ describe("keeping it and turning it off", () => {
     db.exec("UPDATE user SET status = 0 WHERE user_name = 'site'");
     db.close();
     const line = await repairPanelGate(b.options);
-    expect(line).toContain("Panel gate put back: port 8443 loopback only, cp.example.com asks for Cloudflare's certificate");
+    expect(line).toContain("Panel access put back: port 8443 loopback only, cp.example.com asks for Cloudflare's certificate");
     expect(line).toContain("Access policy follows the panel users");
     expect(hasSitesGate(sitesVhost(b), HOST, certFile(b))).toBe(true);
     expect(hasPanelGate(panelVhost(b), HOST)).toBe(true);
@@ -419,9 +733,9 @@ describe("keeping it and turning it off", () => {
     const b = box();
     await turnOn(b);
     b.commands.length = 0;
-    const first = await setPanelGate(false, undefined, b.options);
+    const first = await setPanelGate("open", undefined, b.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(await setPanelGate(false, first.review.digest, b.options)).toEqual({ notice: "The Panel gate is off." });
+    expect(await setPanelGate("open", first.review.digest, b.options)).toEqual({ notice: "Panel access is Open." });
     expect(b.commands.map((command) => command[0] === "nginx" ? command.slice(0, 2).join(" ") : command.join(" "))).toEqual([
       "nginx -t", "systemctl reload clp-nginx", "nginx -t", "systemctl reload nginx",
     ]);
@@ -440,11 +754,11 @@ describe("keeping it and turning it off", () => {
     b.cf.tokens.get(TOKEN)!.status = "disabled";
     const before = b.cf.calls.length;
     const message = await panelGateOffLocally(b.options);
-    expect(message).toContain(`The Panel gate is off on this server: port 8443 answers any address again, and ${HOST} no longer asks`);
-    expect(message).toContain(`Cloudflare still has the gate's Access applications, Access policies, origin-pull certificate for ${HOST}`);
+    expect(message).toContain(`Panel access is Open on this server: port 8443 answers any address again, and ${HOST} admits anyone again`);
+    expect(message).toContain(`Cloudflare still has Cloudflare Access's Access applications, Access policies, origin-pull certificate for ${HOST}`);
     expect(message).toContain("clp-addons repair firewall");
     expect(message).toContain(`“CloudPanel ${HOST} (clp-addons panel gate)”`);
-    expect(await panelGateOffLocally(b.options)).toStartWith("The Panel gate was already off. Cloudflare still has");
+    expect(await panelGateOffLocally(b.options)).toStartWith("Panel access was already Open. Cloudflare still has");
     expect(b.cf.calls.length).toBe(before);
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
     expect(panelVhost(b)).toBe(PANEL);
@@ -452,7 +766,7 @@ describe("keeping it and turning it off", () => {
     b.cf.tokens.get(TOKEN)!.status = "active";
     await repairPanelGate(b.options);
     expect(b.cf.accessApps.size).toBe(0);
-    expect(await panelGateOffLocally(b.options)).toBe("The Panel gate was already off.");
+    expect(await panelGateOffLocally(b.options)).toBe("Panel access was already Open.");
   });
 
   test("disabling Firewall turns the gate off; enabling leaves it off; the clean-up verb empties Cloudflare", async () => {
@@ -464,7 +778,7 @@ describe("keeping it and turning it off", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     expect(keepPanelGateNginx(b.options)).toBeNull();
     expect(panelVhost(b)).toBe(PANEL);
-    expect(await cleanUpPanelGate(b.options)).toEqual({ notice: "The Panel gate left nothing in Cloudflare." });
+    expect(await cleanUpPanelGate(b.options)).toEqual({ notice: "Cloudflare Access left nothing in Cloudflare." });
     expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size + b.cf.originHosts.size).toBe(0);
     expect(readGateState(b.options).leftover).toBeUndefined();
   });
@@ -478,13 +792,13 @@ describe("review fixes", () => {
     await panelGateOffLocally(b.options);
     // The review alone deletes nothing, so cancelling it leaves everything as it was.
     const writes = b.cf.writes().length;
-    const review = await setPanelGate(true, undefined, b.options);
-    expect("review" in review && review.review.text).toContain("It first deletes the Access applications and origin-pull certificate an earlier gate left");
+    const review = await setPanelGate("access", undefined, b.options);
+    expect("review" in review && review.review.text).toContain("It first deletes the Access applications and origin-pull certificate Cloudflare Access left");
     expect(b.cf.writes().length).toBe(writes);
     expect(b.cf.accessApps.has(old.appId)).toBe(true);
 
     b.cf.failOn = (method, path) => method === "DELETE" && path.includes("/access/apps/");
-    await expect(turnOn(b)).rejects.toThrow("Cloudflare still has the Access application or origin-pull certificate of the earlier gate");
+    await expect(turnOn(b)).rejects.toThrow("Cloudflare still has the Access application or origin-pull certificate of an earlier Cloudflare Access");
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true, acmeAppId: old.acmeAppId });
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
 
@@ -492,7 +806,7 @@ describe("review fixes", () => {
     writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { renamed: TOKEN } }), { mode: 0o600 });
     writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "renamed", label: "Agency" }] }), { mode: 0o600 });
     const { reply } = await turnOn(b);
-    expect(reply).toMatchObject({ notice: expect.stringContaining("The Panel gate is on") });
+    expect(reply).toMatchObject({ notice: expect.stringContaining("Cloudflare Access is on") });
     expect(b.cf.accessApps.has(old.appId)).toBe(false);
     expect(b.cf.originCerts.has(old.certId)).toBe(false);
     expect([...b.cf.originCerts.keys()]).toEqual([readGateState(b.options).certId]);
@@ -508,7 +822,7 @@ describe("review fixes", () => {
     db.close();
     await expect(repairPanelGate(b.options)).rejects.toThrow("Nginx edits could not be put back");
     const state = readGateState(b.options);
-    expect(state.drift[0]).toContain("The gate's Nginx edits could not be put back");
+    expect(state.drift[0]).toContain("Panel access's Nginx edits could not be put back");
     expect(JSON.stringify(b.cf.accessPolicies.get(state.policyId)!.include)).toContain("new@example.com");
   });
 
@@ -548,7 +862,7 @@ describe("review fixes", () => {
     const state = readGateState(b.options);
     delete state.hostname;
     writeFileSync(join(b.dir, "state", "panel-gate.json"), JSON.stringify(state), { mode: 0o600 });
-    const reply = await setPanelGate(false, undefined, b.options);
+    const reply = await setPanelGate("open", undefined, b.options);
     if (!("review" in reply)) throw new Error("expected a review");
     expect(reply.review.text).not.toContain("undefined");
     expect(reply.review.text).toContain("what it cannot delete is retried by repair");
@@ -574,7 +888,7 @@ test("Setup raises the gate's drift as Action needed, from local state alone, an
   const items = await actionItems(source, { gate: b.options });
   expect(b.cf.calls.length).toBe(calls);
   expect(items).toEqual([{
-    id: "panel-gate", title: "Panel gate needs attention", href: "/addons/firewall/#panel-gate-card",
+    id: "panel-gate", title: "Panel access needs attention", href: "/addons/firewall/#panel-gate-card",
     reason: "Port 8443 answers more than loopback; the next repair puts the rule back.", addon: { name: "firewall", title: "Firewall" },
   }]);
 
@@ -596,9 +910,9 @@ describe("final review fixes", () => {
     await repairPanelGate(b.options);
     expect(readGateState(b.options).drift.join(" ")).toContain(`${HOST}'s certificate cannot renew`);
 
-    const first = await setPanelGate(false, undefined, b.options);
+    const first = await setPanelGate("open", undefined, b.options);
     if (!("review" in first)) throw new Error("expected a review");
-    await setPanelGate(false, first.review.digest, b.options);
+    await setPanelGate("open", first.review.digest, b.options);
     expect(b.cf.accessPolicies.size + b.cf.accessApps.size).toBe(0);
   });
 
@@ -608,7 +922,7 @@ describe("final review fixes", () => {
     writeFileSync(join(b.dir, "custom-domain"), "new.example.com\n");
     const gate = FIREWALL_ACTIONS.filter((action) => action.id === "panel-gate");
     const items = await actionItems({ core: [], addons: [{ name: "firewall", title: "Firewall", enabled: true, steps: [], actions: gate }] }, { gate: b.options });
-    expect(items[0]!.reason).toContain("new.example.com, which the gate refuses");
+    expect(items[0]!.reason).toContain("new.example.com, which Panel access refuses");
     expect(panelVhost(b)).toContain('if ($host !~* "^(?:cp\\.example\\.com|');
     expect(panelVhost(b)).not.toContain("new\\.example\\.com");
   });
@@ -617,10 +931,10 @@ describe("final review fixes", () => {
     const b = box();
     const { acquireFileLock } = await import("../lib/file-lock");
     const held = await acquireFileLock(join(b.dir, "locks", "operation.lock"), 5, () => "busy");
-    const first = await setPanelGate(true, undefined, b.options);
+    const first = await setPanelGate("access", undefined, b.options);
     if (!("review" in first)) throw new Error("expected a review");
     let done = false;
-    const pending = setPanelGate(true, first.review.digest, b.options).then(() => { done = true; });
+    const pending = setPanelGate("access", first.review.digest, b.options).then(() => { done = true; });
     await Bun.sleep(300);
     expect(done).toBe(false);
     held.release();
@@ -633,7 +947,7 @@ describe("final review fixes", () => {
     b.cf.records.set(b.zoneId, []);
     b.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
     expect((await panelGateView(b.options)).problems).toEqual([]);
-    expect((await turnOn(b)).reply).toMatchObject({ notice: expect.stringContaining("The Panel gate is on") });
+    expect((await turnOn(b)).reply).toMatchObject({ notice: expect.stringContaining("Cloudflare Access is on") });
 
     const unproxied = box();
     unproxied.cf.records.set(unproxied.zoneId, []);
@@ -700,7 +1014,7 @@ describe("final review fixes", () => {
     const view = await panelGateView(b.options);
     expect(view.problems).toEqual([]);
     const { reply } = await turnOn(b);
-    expect(reply).toMatchObject({ notice: expect.stringContaining("The Panel gate is on") });
+    expect(reply).toMatchObject({ notice: expect.stringContaining("Cloudflare Access is on") });
     expect(readGateState(b.options).connectionId).toBe("cf-gate");
   });
 });
@@ -755,9 +1069,9 @@ describe("Server access", () => {
 
   async function confirmed(enabled: boolean, b: Box, hetzner: HetznerOptions) {
     const options = accessOf(b, hetzner);
-    const first = await switchPanelGate(enabled, undefined, options);
+    const first = await switchPanelGate(enabled ? "access" : "open", undefined, options);
     if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
-    return switchPanelGate(enabled, first.review.digest, options);
+    return switchPanelGate(enabled ? "access" : "open", first.review.digest, options);
   }
 
   test("the gate changes first and port 8443 at Hetzner follows it, either way", async () => {
@@ -765,10 +1079,31 @@ describe("Server access", () => {
     const { fake, options } = await onHetzner(b);
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
     const on = await confirmed(true, b, options);
-    expect("notice" in on && on.notice).toBe(`The Panel gate is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in. Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel gate.`);
+    expect("notice" in on && on.notice).toBe(`Cloudflare Access is on. CloudPanel answers only at https://${HOST}, after a Cloudflare Access sign-in. Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access.`);
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
     const off = await confirmed(false, b, options);
-    expect("notice" in off && off.notice).toBe("The Panel gate is off. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.");
+    expect("notice" in off && off.notice).toBe("Panel access is Open. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.");
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
+  });
+
+  test("port 8443 at Hetzner is closed at both locked levels and open at Open", async () => {
+    const b = box();
+    const { fake, options } = await onHetzner(b);
+    const access = { ...accessOf(b, options), gate: { ...b.options, env: PASSED } };
+    const pick = async (level: PanelLevel, seen: PanelSeen | null = null) => {
+      const first = await switchPanelGate(level, undefined, access, seen);
+      if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
+      const reply = await switchPanelGate(level, first.review.digest, access, seen);
+      return "notice" in reply ? reply.notice : "";
+    };
+    expect(attached(fake)).toContain("clp-addons-open-panel");
+    expect(await pick("domain", TUNNEL)).toBe(`Only through its domain is on: through a Cloudflare Tunnel at ${HOST}. Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access.`);
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    expect(await pick("access")).toStartWith("Cloudflare Access is on.");
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    expect(await pick("domain", PROXIED)).toBe(`Only through its domain is on: through Cloudflare's proxy at ${HOST}.`);
+    expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    expect(await pick("open")).toBe("Panel access is Open. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.");
     expect(attached(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", `clp-addons-rules-${SERVER}`]);
   });
 
@@ -778,7 +1113,7 @@ describe("Server access", () => {
     await confirmed(true, b, options);
     options.fetch = failing(fake);
     const off = await confirmed(false, b, options);
-    expect("notice" in off && off.notice).toStartWith("The Panel gate is off. Port 8443 at Hetzner does not follow it yet: Could not read this server's firewalls");
+    expect("notice" in off && off.notice).toStartWith("Panel access is Open. Port 8443 at Hetzner does not follow it yet: Could not read this server's firewalls");
     expect("notice" in off && off.notice).toEndWith("; repair tries again.");
     expect(readGateState(b.options).on).toBe(false);
     expect(panelVhost(b)).toBe(PANEL);
@@ -793,7 +1128,7 @@ describe("Server access", () => {
     expect(gateClosedAtProvider(access)).toBe(true);
     expect(withdrawPanelGate(b.options)).toBe(true);
     expect(await cleanUpServerAccess(access)).toEqual({
-      notice: "The Panel gate left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.",
+      notice: "Cloudflare Access left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.",
     });
     expect(attached(fake)).toContain("clp-addons-open-panel");
     expect(b.cf.accessApps.size + b.cf.accessPolicies.size + b.cf.originCerts.size).toBe(0);
@@ -816,7 +1151,7 @@ describe("Server access", () => {
     expect(failure).not.toContain("repair");
     options.fetch = api;
     expect(await cleanUpServerAccess(access)).toEqual({
-      notice: "The Panel gate left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate.",
+      notice: "Cloudflare Access left nothing in Cloudflare. Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access.",
     });
     expect(gateClosedAtProvider(access)).toBe(false);
   });
@@ -864,7 +1199,7 @@ describe("Server access", () => {
     options.fetch = api;
     expect(attached(fake)).toContain("clp-addons-open-panel");
     const failure = await cleanUpServerAccess(access).then(() => "", (error: Error) => error.message);
-    expect(failure).toBe("The Panel gate is on; turn it off first");
+    expect(failure).toBe("Panel access is not Open; set it to Open first");
     expect(attached(fake)).toContain("clp-addons-open-panel");
   });
 
@@ -875,8 +1210,8 @@ describe("Server access", () => {
     const said: string[] = [];
     const plain = spyOn(log, "plain").mockImplementation((line = "") => { said.push(line); });
     try { await runFirewallCommand(["panel-gate", "off"], accessOf(b, options)); } finally { plain.mockRestore(); }
-    expect(said[0]).toStartWith("The Panel gate is off on this server");
-    expect(said.slice(1)).toEqual(["Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate."]);
+    expect(said[0]).toStartWith("Panel access is Open on this server");
+    expect(said.slice(1)).toEqual(["Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access."]);
     expect(readGateState(b.options).on).toBe(false);
     expect(attached(fake)).toContain("clp-addons-open-panel");
   });

@@ -427,7 +427,7 @@ describe("safeguards", () => {
     expect(hetznerGateClosed(server.options)).toBe(true);
     server.options.fetch = fake.fetchAs(SERVER);
     gate(server, false);
-    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
   });
 
   test("SSH another firewall already closed is not the switch's doing, so nothing asks for a name", async () => {
@@ -794,7 +794,7 @@ describe("port 8443 follows the Panel gate", () => {
     gate(server, true);
     const drifted = await hetznerView(server.options);
     expect(drifted.state === "connected" && drifted.panel.drift).toEqual(["clp-addons-open-panel still lets anyone reach 8443; the next repair takes it off."]);
-    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel gate");
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", MIRROR]);
     expect(fake.firewalls.map((firewall) => firewall.name)).not.toContain("clp-addons-open-panel");
     expect(await followGateHetzner(server.options)).toBeNull();
@@ -803,7 +803,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(view.state === "connected" && view.panel).toEqual({ open: null, drift: [] });
 
     gate(server, false);
-    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", MIRROR]);
     expect(await syncHetzner("repair", server.options)).toBeNull();
   });
@@ -820,7 +820,7 @@ describe("port 8443 follows the Panel gate", () => {
     await turn(server, true);
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", MIRROR]);
     gate(server, false);
-    expect(await syncHetzner("repair", server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+    expect(await syncHetzner("repair", server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", MIRROR]);
   });
 
@@ -857,7 +857,7 @@ describe("port 8443 follows the Panel gate", () => {
     db.close();
     writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "51820 0.0.0.0/0": "udp", "51820 ::/0": "udp" } }), { mode: 0o600 });
     gate(server, true);
-    const held = "Port 8443 does not follow Panel gate here yet, as that would also close UDP 51820, opened on CloudPanel's Firewall page.";
+    const held = "Port 8443 does not follow Panel access here yet, as that would also close UDP 51820, opened on CloudPanel's Firewall page.";
     expect(await refusal(followGateHetzner(server.options))).toBe(held);
     const view = await hetznerView(server.options);
     expect(view.state === "connected" && view.panel.drift).toEqual([held]);
@@ -873,7 +873,7 @@ describe("port 8443 follows the Panel gate", () => {
     fake.firewall(MIRROR, [ssh(), { direction: "in", protocol: "udp", port: "443", source_ips: ["0.0.0.0/0", "::/0"] }], [SERVER], RULES_LABELS);
     const server = await connected(fake);
     gate(server, true);
-    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel gate here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
+    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel access here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
     expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
   });
 
@@ -885,7 +885,7 @@ describe("port 8443 follows the Panel gate", () => {
     const server = await connected(fake);
     writeFileSync(join(server.dir, "state", "protocols.json"), JSON.stringify({ version: 2, protocols: { "443 0.0.0.0/0": "both" } }), { mode: 0o600 });
     gate(server, true);
-    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel gate here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
+    expect(await refusal(followGateHetzner(server.options))).toBe("Port 8443 does not follow Panel access here yet, as that would also close HTTP/3 straight to this server (UDP 443).");
     expect(attachedNames(fake)).toEqual(["clp-addons-open-panel", MIRROR, "office"]);
   });
 
@@ -900,7 +900,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(attachedNames(fake)).toEqual(["clp-addons-open-web", MIRROR, "office"]);
     expect(hetznerGateClosed(server.options)).toBe(true);
     const { notice } = await disconnectHetzner(server.options);
-    expect(notice).toEndWith(" Port 8443 stays closed at Hetzner, where the Panel gate closed it, and nothing opens it there again once the gate is off.");
+    expect(notice).toEndWith(" Port 8443 stays closed at Hetzner, where Panel access closed it, and nothing opens it there again once Panel access is Open.");
   });
 
   test("CloudPanel's rules that cannot be read do not hold a change that leaves nothing attached", async () => {
@@ -912,7 +912,7 @@ describe("port 8443 follows the Panel gate", () => {
     writeFileSync(join(server.dir, "state", "protocols.json"), "{}", { mode: 0o666 });
     chmodSync(join(server.dir, "state", "protocols.json"), 0o666);
     gate(server, true);
-    expect(await followGateHetzner(server.options)).toBe(`Hetzner: clp-addons-open-panel taken off, ${MIRROR} taken off, so port 8443 follows Panel gate`);
+    expect(await followGateHetzner(server.options)).toBe(`Hetzner: clp-addons-open-panel taken off, ${MIRROR} taken off, so port 8443 follows Panel access`);
     expect(attachedNames(fake)).toEqual([]);
   });
 
@@ -928,7 +928,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(hetznerGateClosed(server.options)).toBe(true);
     server.options.fetch = fake.fetchAs(SERVER);
     gate(server, false);
-    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
   });
 
   test("a gate change Hetzner refused leaves what the gate closed as it was", async () => {
@@ -979,7 +979,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(failed.unfollowed).toEqual([{ name: "Hetzner", error: expect.stringMatching(/^Could not detach clp-addons-open-panel/) }]);
     expect(attachedNames(fake)).toContain("clp-addons-open-panel");
     server.options.fetch = api;
-    expect(await followPanelGate(options)).toEqual({ lines: ["Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel gate."], unfollowed: [] });
+    expect(await followPanelGate(options)).toEqual({ lines: ["Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access."], unfollowed: [] });
     expect(await followPanelGate(options)).toEqual({ lines: [], unfollowed: [] });
     gate(server, false);
     expect(await followPanelGate(options, Date.now() + 30_000)).toEqual({ lines: [], unfollowed: [{ name: "Hetzner", error: null }] });
@@ -1037,7 +1037,7 @@ describe("port 8443 follows the Panel gate", () => {
     gate(server, false);
     const limit = "Hetzner allows at most 5 firewalls on a server, and this change would leave 6";
     const view = await hetznerView(server.options);
-    expect(view.state === "connected" && view.panel.drift).toEqual([expect.stringContaining(`Port 8443 does not follow Panel gate here yet. ${limit}:`)]);
+    expect(view.state === "connected" && view.panel.drift).toEqual([expect.stringContaining(`Port 8443 does not follow Panel access here yet. ${limit}:`)]);
     expect(await refusal(followGateHetzner(server.options))).toStartWith(limit);
   });
 
@@ -1051,7 +1051,7 @@ describe("port 8443 follows the Panel gate", () => {
     gate(server, false);
     const failure = await refusal(syncHetzner("repair", server.options));
     expect(failure).toContain("are missing; the rules of clp-addons-cloudflare-web were not changed");
-    expect(failure).toContain("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel gate");
+    expect(failure).toContain("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", MIRROR]);
     await expect(syncHetzner("ranges", server.options)).rejects.toThrow("the Hetzner firewalls were not changed");
   });
@@ -1074,14 +1074,14 @@ describe("what a release candidate of 2.2.0 left", () => {
     expect(await refusal(disconnectHetzner(one.options))).toContain("Turn Sites through Cloudflare only off first: clp-addons-cloudflare-web and clp-addons-cloudflare-panel");
     writeFileSync(join(one.dir, "state", "hetzner.json"), JSON.stringify({ seen: { web: true, panel: true }, seenAt: 1 }), { mode: 0o600 });
 
-    expect(await syncHetzner("repair", one.options)).toBe("Hetzner: clp-addons-cloudflare-panel taken off, so port 8443 follows Panel gate");
+    expect(await syncHetzner("repair", one.options)).toBe("Hetzner: clp-addons-cloudflare-panel taken off, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "office"]);
     expect(panel.applied_to).toEqual([{ type: "server", server: { id: 2 } }]);
     expect(JSON.parse(readFileSync(join(one.dir, "state", "hetzner.json"), "utf8")).seen).toEqual({ web: true });
     expect(hetznerSetupState(one.options).seen).toEqual({ web: true });
 
     // Gate off: the open firewall takes its place, as with the switch off.
-    expect(await syncHetzner("repair", two.options)).toBe("Hetzner: clp-addons-open-panel attached, clp-addons-cloudflare-panel taken off, so port 8443 follows Panel gate");
+    expect(await syncHetzner("repair", two.options)).toBe("Hetzner: clp-addons-open-panel attached, clp-addons-cloudflare-panel taken off, so port 8443 follows Panel access");
     expect(fake.attachedTo(2).map((firewall) => firewall.name).sort()).toEqual(["clp-addons-open-panel", "office"]);
     expect(fake.firewalls.map((firewall) => firewall.name)).not.toContain("clp-addons-cloudflare-panel");
   });
@@ -1228,7 +1228,7 @@ describe("off Hetzner Cloud", () => {
       sites: [], autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
       protocols: { enabled: true, available: true, protocols: {}, udpPorts: [] },
-      panelGate: { on: false, hostname: null, pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
+      panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
       cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
@@ -1255,7 +1255,7 @@ describe("the Server access tab", () => {
     sites: [], autoEnableNewSites: false,
     visitorIp: { enabled: true, applied: true, problem: "" },
     protocols: { enabled: true, available: true, protocols: {}, udpPorts: [] },
-    panelGate: { on: false, hostname: null, pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
+    panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
     hetzner,
     netcup: { state: "absent" },
     cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
@@ -1264,7 +1264,7 @@ describe("the Server access tab", () => {
   const tabs = (html: string) => [...html.matchAll(/data-section-tab="([^"]+)">([^<]+)/g)].map((match) => `${match[1]}:${match[2]}`);
   const panel = (html: string, id: string) => html.match(new RegExp(`data-section-panel="${id}"[^>]*>([\\s\\S]*?)</section>`))![1]!;
 
-  test("holds the Panel gate and the provider card, with Protocols its own tab", async () => {
+  test("holds Panel access and the provider card, with Protocols its own tab", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
     await turn(server, true);
@@ -1273,17 +1273,18 @@ describe("the Server access tab", () => {
     const access = panel(html, "server-access");
     expect(access).toContain('id="panel-gate-card"');
     expect(access).toContain('id="hetzner-card"');
-    expect(access).toContain("Port 8443 follows <a href=\"#panel-gate-card\">Panel gate</a>.");
-    expect(access).toContain("clp-addons-open-panel · open to anyone");
+    expect(access).toContain('Port 8443 follows <a href="#panel-gate-card">Panel access</a>: <span class="hz-fw-name">clp-addons-open-panel</span> lets anyone reach it.');
     expect(access).not.toContain('id="hetzner-panel"');
     expect(panel(html, "protocols")).not.toContain('id="hetzner-card"');
+    expect(panel(html, "sites")).toContain("Hetzner's firewall already admits only Cloudflare on ports 80 and 443 for every site.");
   });
 
-  test("off a provider it holds the Panel gate alone", () => {
+  test("off a provider it holds Panel access alone, and the Cloudflare only tab says nothing of a provider", () => {
     const html = page({ state: "absent" });
     expect(tabs(html)).toContain("server-access:Server access");
     expect(panel(html, "server-access")).toContain('id="panel-gate-card"');
     expect(html).not.toContain('id="hetzner-card"');
+    expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });
 });
 

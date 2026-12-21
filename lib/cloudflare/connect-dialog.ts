@@ -129,7 +129,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-dns" data-cf-scope="dns" ${options.defaultDns ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>DNS records and zones</span></label>
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-redirects" data-cf-scope="redirects" ${options.defaultRedirects ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Redirect domains (Single Redirect rules)</span></label>
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-edge" data-cf-scope="edge" ${options.defaultEdge ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Cloudflare edge defaults (SSL/TLS, HTTPS, rules)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" ${options.defaultPanelGate ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Panel gate (Cloudflare Access and origin pulls)</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" ${options.defaultPanelGate ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Panel access (Cloudflare Access and origin pulls)</span></label>
         </div>
         <p class="hint">Check these permissions: <span id="${p}-token-permissions">${initial ? esc(initial.permissions.join(", ")) : ""}</span>. Choose the accounts and zones there; All zones also covers zones you add later.</p>
         <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="hint">Under Client IP Address Filtering, allow only this server:</p>

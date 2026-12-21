@@ -1,11 +1,12 @@
 /**
- * Server access: the Panel gate, and port 8443 at Hetzner and netcup, which
- * follows it. The gate changes first and the providers after, either way, so
- * 8443 never closes at the provider while the gate is off and never opens
- * there while it is on; the operation lock and the gate's are held throughout,
- * so no other gate change comes in between. A provider that fails leaves the
- * gate as it is; repair brings 8443 in line later. See "Port 8443 at the
- * provider" in docs/decisions/firewall.md.
+ * Server access: Panel access, and port 8443 at Hetzner and netcup, which
+ * follows it: closed at either locked level, open at Open. Panel access
+ * changes first and the providers after, either way, so 8443 never closes at
+ * the provider while it is Open and never opens there while it is locked; the
+ * operation lock and the gate's are held throughout, so no other change comes
+ * in between. A provider that fails leaves Panel access as it is; repair
+ * brings 8443 in line later. See "Port 8443 at the provider" in
+ * docs/decisions/firewall.md.
  */
 import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
@@ -15,6 +16,7 @@ import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOption
 import {
   cleanUpPanelGate, panelGateOffLocally, panelGateOn, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply,
 } from "./panel-gate";
+import type { PanelLevel, PanelSeen } from "./panel-access";
 
 export interface ServerAccessOptions {
   gate?: GateOptions;
@@ -69,32 +71,32 @@ const repairLine = ({ name, error }: Unfollowed) => error === null
   ? `Port 8443 at ${name} follows it at the next repair.`
   : `Port 8443 at ${name} does not follow it yet: ${error}; repair tries again.`;
 
-/** The Panel gate switch, with 8443 at the providers following a confirmed change. */
-export async function switchPanelGate(enabled: boolean, confirm: unknown, options: ServerAccessOptions = {}): Promise<GateReply> {
-  if (typeof confirm !== "string") return setPanelGate(enabled, confirm, options.gate);
+/** The Panel access choice, with 8443 at the providers following a confirmed change. */
+export async function switchPanelGate(level: PanelLevel, confirm: unknown, options: ServerAccessOptions = {}, seen: PanelSeen | null = null): Promise<GateReply> {
+  if (typeof confirm !== "string") return setPanelGate(level, confirm, options.gate, seen);
   const deadline = (options.now ?? Date.now)() + ACTION_BUDGET_MS;
   return withPanelGateLocks("panel gate", async () => {
-    const reply = await setPanelGate(enabled, confirm, options.gate);
+    const reply = await setPanelGate(level, confirm, options.gate, seen);
     if ("review" in reply) return reply;
     const { lines, unfollowed } = await followPanelGate(options, deadline);
     return { notice: [reply.notice, ...lines, ...unfollowed.map(repairLine)].join(" ") };
   }, options.gate);
 }
 
-/** Whether Hetzner or netcup may still keep 8443 closed for a gate that is off now, which disabling Firewall then opens. */
+/** Whether Hetzner or netcup may still keep 8443 closed while Panel access is Open, which disabling Firewall then opens. */
 export function gateClosedAtProvider(options: ServerAccessOptions = {}): boolean {
   try { return hetznerGateClosed(options.hetzner) || netcupGateClosed(options.netcup); } catch { return true; }
 }
 
 /**
- * Run by disabling Firewall, which turns the gate off: opens 8443 at the
- * providers again as the gate being off calls for, then deletes what
- * Cloudflare still has of it. No repair follows, so what is left fails.
+ * Run by disabling Firewall, which sets Panel access to Open: opens 8443 at
+ * the providers again as Open calls for, then deletes what Cloudflare still
+ * has of Cloudflare Access. No repair follows, so what is left fails.
  */
 export async function cleanUpServerAccess(options: ServerAccessOptions = {}): Promise<{ notice: string }> {
   const deadline = (options.now ?? Date.now)() + CLEANUP_BUDGET_MS;
   return withPanelGateLocks("panel-gate-cleanup", async () => {
-    if (panelGateOn(options.gate)) failAction("The Panel gate is on; turn it off first");
+    if (panelGateOn(options.gate)) failAction("Panel access is not Open; set it to Open first");
     const { lines, unfollowed } = await followPanelGate(options, deadline);
     const problems = unfollowed.map(({ name, error }) =>
       `Port 8443 at ${name} may still be closed${error ? `: ${error}` : ", as time ran out"}; open it there, or enable Firewall again to retry.`);
@@ -105,7 +107,7 @@ export async function cleanUpServerAccess(options: ServerAccessOptions = {}): Pr
   }, options.gate);
 }
 
-/** `clp-addons firewall panel-gate off`: the way back in when Cloudflare is the problem. */
+/** `clp-addons firewall panel-gate off`: Open, the way back in when a locked level shuts the operator out. */
 export async function runFirewallCommand(argv: string[], options: ServerAccessOptions = {}): Promise<void> {
   if (argv.join(" ") !== "panel-gate off") fatal("usage: clp-addons firewall panel-gate off");
   await withPanelGateLocks("firewall panel-gate off", async () => {

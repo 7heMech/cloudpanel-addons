@@ -110,7 +110,7 @@ export function stepUpHeld(
 export function weakens(addon: string, verb: string, args: readonly string[], input: string | undefined): "yes" | "action" | "no" {
   const rule = stepUpRule(addon, verb);
   if (rule === null) return "no";
-  if (rule === "older" || rule === "raise-access") return "action";
+  if (rule === "older" || rule === "raise-access" || rule === "lower") return "action";
   if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
   if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
   if (rule === "enabled-no") {

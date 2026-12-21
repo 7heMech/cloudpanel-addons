@@ -15,6 +15,8 @@ import type { FirewallPageState } from "./service";
 import type { EdgeLogEntry, EdgePageView, EdgeZoneStatus } from "../edge";
 import { SITES_SWITCH, type CloudConnectedView } from "../cloud-firewall";
 import { NETCUP_HOST } from "../netcup-api";
+import type { PanelGateView } from "../panel-gate";
+import { routeOf, routeText, type PanelLevel, type PanelRoute, type PanelSeen } from "../panel-access";
 
 const BASE = mountPath("firewall");
 
@@ -59,32 +61,92 @@ function linkPanelSettings(html: string): string {
 
 const WAY_BACK = "Shut out? <code>ssh -L 8443:127.0.0.1:8443 root@&lt;server&gt;</code>, then open https://127.0.0.1:8443, or run <code>clp-addons firewall panel-gate off</code> as root.";
 
-/** The Panel gate: what it needs, or what differs from what it set up. */
-export function panelGateCard(view: FirewallPageState["panelGate"]): string {
+/** One choice on the Panel access card; a level that cannot be chosen yet says what it needs in `note`. */
+interface AccessLevel { id: PanelLevel; title: string; text: string; on: boolean; can: boolean; note: string }
+
+function accessLevels(levels: AccessLevel[]): string {
+  return `
+      <div class="pa-list" role="radiogroup" aria-label="Panel access">${levels.map((level) => `
+        <div class="pa-row${level.can ? "" : " is-unavailable"}">
+          <label class="pa-pick"><input type="radio" name="panel-access" value="${level.id}"${level.on ? " checked data-current" : ""}${level.can ? "" : " disabled"} onchange="setPanelAccess(this)">
+            <span class="pa-text"><strong>${level.title}</strong><span class="hint">${level.text}</span></span></label>${level.note}
+        </div>`).join("")}
+      </div>`;
+}
+
+const paList = (lines: string[]) => `<ul class="pg-list">${lines.map((line) => `<li>${linkPanelSettings(esc(line))}</li>`).join("")}</ul>`;
+const paWarn = (body: string) => `<div class="notice pa-warn" role="status">${body}</div>`;
+const paNeeds = (lines: string[], fixes = "") =>
+  `<div class="pa-need">${paWarn(`${lines.length === 1 ? `<p>${linkPanelSettings(esc(lines[0]!))}</p>` : `<p>It needs:</p>${paList(lines)}`}${fixes}`)}</div>`;
+
+/** Where Cloudflare Access stands: on and what differs since, being read, what it needs, or ready. */
+function accessNote(view: PanelGateView): string {
+  if (view.level === "access") {
+    const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
+    return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${view.drift.length ? paWarn(paList(view.drift)) : ""}</div>`;
+  }
+  if (view.pending) return `<div class="pa-note"><p role="status">Checking what it needs in Cloudflare…</p></div>`;
+  if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
+  return paNeeds(view.problems, [
+    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
+    view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "",
+  ].join(""));
+}
+
+const lowerFirst = (text: string) => `${text[0]!.toLowerCase()}${text.slice(1)}`;
+
+/** The way in, as the status line says it; directly, plainly what that leaves open. */
+function routeLine(route: PanelRoute, domain: string): string {
+  const line = esc(routeText(route, domain)).replace(esc(domain), `<strong>${esc(domain)}</strong>`);
+  return route === "direct" ? `${line}. Anyone who knows the name can reach the sign-in there.` : `${line}.`;
+}
+
+/**
+ * Only through its domain: in force and the way it came in, what this page's
+ * own request shows when that differs, or, while another level is chosen,
+ * what it would lock to, or why this page cannot turn it on.
+ */
+function domainNote(view: PanelGateView, seen: PanelSeen): string {
+  const route = seen.host ? routeOf(seen) : null;
+  if (view.level === "domain" && view.domain && view.route) {
+    const moved = seen.host === view.domain && route !== view.route
+      ? paWarn(`<p>This page came in ${lowerFirst(esc(routeText(route!, view.domain)))} instead.</p><button class="btn pa-small" type="button" onclick="applyPanelDetection()">Apply</button>`)
+      : "";
+    return `<div class="pa-note"><p>${routeLine(view.route, view.domain)}</p>${view.drift.length ? paWarn(paList(view.drift)) : ""}${moved}</div>`;
+  }
+  if (view.domainProblems.length) return paNeeds(view.domainProblems);
+  if (!seen.host || !route) {
+    const open = view.customDomain
+      ? `<a class="btn pa-small" href="https://${esc(view.customDomain)}${BASE}/#panel-gate-card">Open at ${esc(view.customDomain)}</a>` : "";
+    return paNeeds(["Open this page at the panel's domain to choose this; that shows the domain reaches this panel."], open);
+  }
+  return `<div class="pa-note"><p>This page came in ${lowerFirst(routeLine(route, seen.host))}</p></div>`;
+}
+
+/** Panel access: who can reach the panel's sign-in, as one choice of three; the third is Cloudflare Access, the gate. */
+export function panelGateCard(view: FirewallPageState["panelGate"], seen: PanelSeen = { host: null, cloudflare: false, loopback: false }): string {
   const pending = !("error" in view) && view.pending;
-  const card = (body: string, on: boolean, ready: boolean, wayBack = true) => `
-    <div class="card hz-card" id="panel-gate-card"${pending ? " data-pending" : ""}>
-      <div class="hz-row hz-first">
-        <div><h2>Panel gate</h2>
-          <p class="hint">The panel answers only at its custom domain through Cloudflare, after a Cloudflare Access sign-in that emails a code to a panel user. Opening it at the server's IP on port 8443 stops working.</p></div>
-        <label class="switch"><input id="panel-gate-switch" type="checkbox" aria-label="Panel gate" ${on ? "checked" : ""} ${ready ? "" : "disabled"} onchange="setPanelGate(this)"><span></span></label>
-      </div>${body}${wayBack ? `
+  const card = (body: string, wayBack: boolean) => `
+    <div class="card" id="panel-gate-card"${pending ? " data-pending" : ""}>
+      <div class="pa-head"><h2>Panel access</h2><p class="hint">Who can reach CloudPanel's sign-in.</p></div>${body}${wayBack ? `
       <p class="hint pg-way-back">${WAY_BACK}</p>` : ""}
     </div>`;
-  if ("error" in view) return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, false, false);
-  const list = (lines: string[]) => `<ul class="pg-list">${lines.map((line) => `<li>${linkPanelSettings(esc(line))}</li>`).join("")}</ul>`;
-  const leftover = view.leftover ? '<div class="notice" role="status">Cloudflare still has the Access application or origin-pull certificate of a gate turned off; the next repair deletes them.</div>' : "";
-  if (view.on) {
-    const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
-    const drift = view.drift.length ? `<div class="pg-drift">${list(view.drift)}</div>` : "";
-    return card(`<p class="hint pg-lead">On for <strong>${esc(view.hostname ?? "")}</strong>.${checked}</p>${drift}`, true, true);
-  }
-  if (view.pending) return card(`${leftover}<p class="hint pg-lead" role="status">Checking what it needs in Cloudflare…</p>`, false, false, false);
-  if (view.problems.length) {
-    const edit = view.editUrl ? ` <a href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare</a>.` : "";
-    return card(`${leftover}<p class="hint pg-lead">Before it can be turned on:${edit}</p>${list(view.problems)}`, false, false, false);
-  }
-  return card(`${leftover}<p class="hint pg-lead">Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p>`, false, true);
+  if ("error" in view) return card(`<div class="alert pa-alert" role="alert">${esc(view.error)}</div>`, true);
+  const leftover = view.leftover ? '<div class="notice pa-leftover" role="status">Cloudflare still has the Access application or origin-pull certificate of Cloudflare Access; the next repair deletes them.</div>' : "";
+  const domainCan = view.level === "domain" || (Boolean(seen.host) && !view.domainProblems.length);
+  return card(`${leftover}${accessLevels([
+    { id: "open", title: "Open", text: "CloudPanel's default. Anyone can reach the sign-in at this server's IP on port 8443.", on: view.level === "open", can: true, note: "" },
+    {
+      id: "domain", title: "Only through its domain",
+      text: "The sign-in answers only at the domain you opened this page at, the way you came: a Cloudflare Tunnel, Cloudflare's proxy, or directly. Port 8443 takes nothing from outside this server.",
+      on: view.level === "domain", can: domainCan, note: domainNote(view, seen),
+    },
+    {
+      id: "access", title: "Cloudflare Access",
+      text: "The sign-in answers only at the panel's domain, through Cloudflare, which first emails a code to a panel user. Port 8443 takes nothing from outside this server.",
+      on: view.level === "access", can: view.level === "access" || (!view.pending && !view.problems.length), note: accessNote(view),
+    },
+  ])}`, view.on);
 }
 
 /** Hetzner has no prefilled token form, and a project's token page needs the project's id, which neither the API nor the metadata service gives. */
@@ -181,8 +243,19 @@ const EDGE_REVIEW_DIALOG = `
 
 const warnLines = (lines: string[]) => lines.map((line) => `<p class="hint tone-warn">${esc(line)}</p>`).join("");
 
-/** The sites switch, and port 8443, which follows the Panel gate rather than a switch of its own. */
-function roleRows(provider: Provider, view: ConnectedView): string {
+function problems(provider: Provider, view: ConnectedView): string {
+  const ports = view.sshClosed;
+  const blocked = view.blocked ? `<div class="notice" role="status">${esc(view.blocked)}</div>` : "";
+  const ssh = ports.length
+    ? `<div class="notice" role="status">SSH is closed: no ${CARD[provider].noun} on this server allows port ${esc(ports.join(", "))}, so site users cannot connect over SFTP. ${CARD[provider].sshFix}${view.terminal
+      ? ` Until then, <a href="${mountPath("terminal")}/">Terminal</a> still gives a root shell to administrators root has allowed.` : ""}</div>`
+    : "";
+  const all = blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
+  return all ? `<div class="pv-notices">${all}</div>` : "";
+}
+
+/** The sites switch, then one line on this server: what else is on it, CloudPanel's own rules, and port 8443, which follows Panel access. */
+function connectedBody(provider: Provider, view: ConnectedView, where: string): string {
   const words = CARD[provider];
   const info = view.roles.web;
   const notes = warnLines([
@@ -191,85 +264,58 @@ function roleRows(provider: Provider, view: ConnectedView): string {
     ...(info.on && info.open ? [`${info.open} ${words.on} and lets anyone in; the next repair takes it off.`] : []),
   ]);
   const attached = [info.on && info.firewall ? esc(info.firewall) : "", info.open ? `${esc(info.open)} · open to anyone` : ""].filter(Boolean).join("<br>");
-  const panelOpen = view.panel.open ? `<p class="hint hz-fw-name">${esc(view.panel.open)} · open to anyone</p>` : "";
-  return `
-      <div class="hz-row">
+  const others = view.others.length ? ` Also on it: ${view.others.map(esc).join(", ")}.` : "";
+  const rules = view.rules ? ` <span class="hz-fw-name">${esc(view.rules.name)}</span> keeps CloudPanel's Firewall rules open.` : "";
+  const panel = view.panel.open
+    ? ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>: <span class="hz-fw-name">${esc(view.panel.open)}</span> lets anyone reach it.`
+    : ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>.`;
+  const drift = warnLines([
+    ...(view.rules && !view.rules.current ? [`${view.rules.name} differs from CloudPanel's Firewall rules; the next repair puts them back.`] : []),
+    ...view.panel.drift,
+  ]);
+  return `${problems(provider, view)}
+      <div class="pv-row">
         <div><h3>${SITES_SWITCH}</h3><p class="hint">Ports 80 and 443 answer only Cloudflare, so a site must be proxied through it.</p>${attached ? `<p class="hint hz-fw-name">${attached}</p>` : ""}${notes}</div>
         <label class="switch"><input id="${provider}-web" type="checkbox" aria-label="${SITES_SWITCH}" ${info.on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloud(this, '${provider}')"><span></span></label>
       </div>
-      <div class="hz-row hz-port">
-        <div><p class="hint">Port 8443 follows <a href="#panel-gate-card">Panel gate</a>.</p>${panelOpen}${warnLines(view.panel.drift)}</div>
-      </div>`;
+      <div class="pv-status"><p class="hint">${where}${others}${rules}${panel}</p>${drift}</div>`;
 }
 
-function problems(provider: Provider, view: ConnectedView): string {
-  const ports = view.sshClosed;
-  const blocked = view.blocked ? `<div class="notice" role="status">${esc(view.blocked)}</div>` : "";
-  const ssh = ports.length
-    ? `<div class="notice" role="status">SSH is closed: no ${CARD[provider].noun} on this server allows port ${esc(ports.join(", "))}, so site users cannot connect over SFTP. ${CARD[provider].sshFix}${view.terminal
-      ? ` Until then, <a href="${mountPath("terminal")}/">Terminal</a> still gives a root shell to administrators root has allowed.` : ""}</div>`
-    : "";
-  return blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
-}
-
-/** The addon's own firewall for CloudPanel's rules, while it is on this server; it has no switch of its own. */
-function rulesLine(view: ConnectedView): string {
-  if (!view.rules) return "";
-  const drift = view.rules.current ? "" : `<p class="hint tone-warn">Its rules differ from CloudPanel's Firewall rules; the next repair puts them back.</p>`;
-  return `
-      <div class="hz-row">
-        <div><h3>CloudPanel's Firewall rules</h3><p class="hint">Keeps every rule on CloudPanel's Firewall page open, with its protocol; 80 and 443 follow the switch, 8443 Panel gate.</p><p class="hint hz-fw-name">${esc(view.rules.name)}</p>${drift}</div>
-      </div>`;
-}
-
-function providerCard(provider: Provider, body: string, headerActions = "", dialogs = ""): string {
+/** A provider's card: title, what it does and its sign-in on one row, then the switch and one line on this server. */
+function providerCard(provider: Provider, lead: string, actions: string, body: string, dialogs: string): string {
   return `
     <div class="card hz-card" id="${provider}-card">
-      <div class="card-header"><h2>${CARD[provider].title}</h2>${headerActions}</div>
-      <p class="hint hz-intro">${CARD[provider].intro}</p>${body}
+      <div class="pv-head"><div class="pv-title"><h2>${CARD[provider].title}</h2><p class="hint">${CARD[provider].intro}</p>${lead}</div>${actions ? `<div class="actions pv-actions">${actions}</div>` : ""}</div>${body}
     </div>${dialogs}`;
 }
 
 /** The Hetzner Cloud Firewall card: connect a token in a dialog, then the sites switch. */
 function hetznerCard(view: FirewallPageState["hetzner"]): string {
   const openConnect = "CLP_ROOT.getElementById('hz-connect-dialog').showModal()";
-  const tokenButtons = `
-      <div class="actions hz-token-actions">
-        <button class="btn" type="button" onclick="${openConnect}">Replace token</button>
-        <button class="btn btn-danger" type="button" onclick="removeHetznerToken()">Remove token</button>
-      </div>`;
-  const card = (body: string, headerActions = "", dialogs = "") => providerCard("hetzner", body, headerActions, dialogs);
+  const tokenButtons = `<button class="btn" type="button" onclick="${openConnect}">Replace token</button><button class="btn btn-danger" type="button" onclick="removeHetznerToken()">Remove token</button>`;
   if (view.state === "absent") return "";
   if (view.state === "disconnected") {
     const holder = view.serverName ? `<strong>${esc(view.serverName)}</strong>` : "this server";
-    return card(`<div class="hz-connect"><p class="hint">Connect an API token from the Hetzner project that holds ${holder}, then turn on ${SITES_SWITCH}.</p>
-        <button class="btn btn-primary" type="button" onclick="${openConnect}">Connect Hetzner</button></div>`, "", connectDialog(view.serverName, false));
+    return providerCard("hetzner", `<p class="hint">Connect an API token from the Hetzner project that holds ${holder}, then turn on ${SITES_SWITCH}.</p>`,
+      `<button class="btn btn-primary" type="button" onclick="${openConnect}">Connect Hetzner</button>`, "", connectDialog(view.serverName, false));
   }
   if (view.state === "error") {
-    return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, view.connected ? tokenButtons : "", view.connected ? connectDialog(null, true) : "");
+    return providerCard("hetzner", "", view.connected ? tokenButtons : "", `<div class="alert pv-alert" role="alert">${esc(view.error)}</div>`, view.connected ? connectDialog(null, true) : "");
   }
-  const others = view.others.length ? `Also attached to ${esc(view.serverName)}: ${view.others.map(esc).join(", ")}.` : `No other firewall is attached to ${esc(view.serverName)}.`;
-  return card(`${problems("hetzner", view)}${roleRows("hetzner", view)}${rulesLine(view)}<p class="hint hz-foot">Connected to the project of ${esc(view.serverName)}. ${others}</p>`,
-    tokenButtons, connectDialog(view.serverName, true));
+  return providerCard("hetzner", "", tokenButtons, connectedBody("hetzner", view, `This server is ${esc(view.serverName)} in its Hetzner project.`), connectDialog(view.serverName, true));
 }
 
 /** The netcup firewall card: sign in to netcup and grant access, then the sites switch. */
 function netcupCard(view: FirewallPageState["netcup"]): string {
-  const signInButtons = `
-      <div class="actions hz-token-actions">
-        <button class="btn" type="button" onclick="startNetcupConnect()">Connect again</button>
-        <button class="btn btn-danger" type="button" onclick="removeNetcupSignIn()">Disconnect</button>
-      </div>`;
-  const card = (body: string, headerActions = "") => providerCard("netcup", body, headerActions, NETCUP_DIALOG);
+  const signInButtons = `<button class="btn" type="button" onclick="startNetcupConnect()">Connect again</button><button class="btn btn-danger" type="button" onclick="removeNetcupSignIn()">Disconnect</button>`;
   if (view.state === "absent") return "";
   if (view.state === "disconnected") {
     const address = view.address ? ` (<strong>${esc(view.address)}</strong>)` : "";
-    return card(`<div class="hz-connect"><p class="hint">Sign in to the netcup account that holds this server${address}, then turn on ${SITES_SWITCH}.</p>
-        <button class="btn btn-primary" type="button" onclick="startNetcupConnect()">Connect netcup</button></div>`);
+    return providerCard("netcup", `<p class="hint">Sign in to the netcup account that holds this server${address}, then turn on ${SITES_SWITCH}.</p>`,
+      `<button class="btn btn-primary" type="button" onclick="startNetcupConnect()">Connect netcup</button>`, "", NETCUP_DIALOG);
   }
-  if (view.state === "error") return card(`<div class="alert" role="alert">${esc(view.error)}</div>`, view.connected ? signInButtons : "");
-  const others = view.others.length ? `Also on it: ${view.others.map(esc).join(", ")}.` : "No other policy is on it.";
-  return card(`${problems("netcup", view)}${roleRows("netcup", view)}${rulesLine(view)}<p class="hint hz-foot">Connected to netcup; this server is ${esc(view.serverName)} there. ${others}</p>`, signInButtons);
+  if (view.state === "error") return providerCard("netcup", "", view.connected ? signInButtons : "", `<div class="alert pv-alert" role="alert">${esc(view.error)}</div>`, NETCUP_DIALOG);
+  return providerCard("netcup", "", signInButtons, connectedBody("netcup", view, `This server is ${esc(view.serverName)} at netcup.`), NETCUP_DIALOG);
 }
 
 function panelGateAttention(view: FirewallPageState["panelGate"]): "bad" | "warn" | undefined {
@@ -346,7 +392,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
   return `
     <div class="card hz-card" id="fw-cf-card">
       <div class="card-header"><div><h2>Cloudflare connections</h2>
-        <p class="hint">Shared with DNS. Used by Cloudflare edge defaults and Panel gate.</p></div>${headerButton}</div>
+        <p class="hint">Shared with DNS. Used by Cloudflare edge defaults and Cloudflare Access for the panel.</p></div>${headerButton}</div>
       ${body}
     </div>`;
 }
@@ -542,7 +588,15 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   return `${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
 }
 
-export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
+/** One line per provider whose firewall already holds every site's 80 and 443 to Cloudflare; the switches below stay as they are. */
+function providerSitesNote(state: FirewallPageState): string {
+  const lines = ([["netcup", state.netcup], ["Hetzner", state.hetzner]] as const)
+    .filter(([, view]) => view.state === "connected" && view.roles.web.on)
+    .map(([name]) => `<p class="hint">${name}'s firewall already admits only Cloudflare on ports 80 and 443 for every site.</p>`);
+  return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
+}
+
+export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked", seen?: PanelSeen): string {
   const enabled = state.sites.filter((site) => site.enabled).length;
   const total = state.sites.length;
   const summary = `${enabled} of ${total} are Cloudflare only`;
@@ -558,7 +612,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
       </td>
     </tr>`).join("");
 
-  const sitesPanel = `
+  const sitesPanel = `${providerSitesNote(state)}
     <div class="card card-table">
       ${total === 0
         ? '<div class="empty">No sites found in CloudPanel.</div>'
@@ -600,18 +654,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     clipboardIcon: CLIPBOARD,
   }).replace('<dialog id="fw-cf-connection-dialog"', `<dialog id="fw-cf-connection-dialog" data-fw-cf="${cfData}"`);
 
-  const panelGateConnect = state.cloudflare.connections.length
-    ? `<div class="card split-card">
-        <div><h2>Cloudflare connections</h2>
-          <p class="hint">Shared across Cloudflare edge defaults, Panel gate, and DNS (${plural(state.cloudflare.connections.length, "connection")} saved).</p></div>
-        <div class="actions"><a class="btn" href="#fw-cf-card">Manage connections</a></div>
-      </div>`
-    : `<div class="card split-card">
-        <div><h2>Connect Cloudflare</h2>
-          <p class="hint">Connect a Cloudflare API token once. DNS, Cloudflare edge defaults, and Panel gate share the same connections.</p></div>
-        <div class="actions"><button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button></div>
-      </div>`;
-  const serverAccessPanel = `${panelGateCard(state.panelGate)}${panelGateConnect}${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}`;
+  const serverAccessPanel = `${panelGateCard(state.panelGate, seen)}${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}`;
   const edgePanel = cloudflareEdgePanel(state.cloudflareEdge, state.cloudflare);
   const edgeCount = !("error" in state.cloudflareEdge) && state.cloudflareEdge.connected && state.cloudflareEdge.zones.length
     ? state.cloudflareEdge.zones.length : undefined;
@@ -625,7 +668,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
 
   return `
     <div class="page-heading">
-      <div><h1>Firewall</h1><p>Cloudflare-only sites and edge defaults, a gate in front of the panel, UDP rules on CloudPanel's Firewall page, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
+      <div><h1>Firewall</h1><p>Cloudflare-only sites and edge defaults, who can reach the panel, UDP rules on CloudPanel's Firewall page, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
     </div>
     ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${review}`;
 }

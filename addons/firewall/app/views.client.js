@@ -135,7 +135,7 @@ async function loadPanelGate() {
   } catch (error) {
     if (generation !== panelGateGeneration) return;
     const status = card.querySelector('[role="status"]');
-    if (status) status.textContent = 'The Panel gate could not be read: ' + error.message;
+    if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
   }
 }
 
@@ -434,11 +434,10 @@ function showHetznerReview(review) {
 
 // Root answers the first request with what the change would do, or refuses
 // it; only the review it sent, confirmed, makes the change. `accept` shows
-// the review and answers what to send with the confirmation, or null.
-async function reviewedSwitch(input, path, body, accept) {
-  const enabled = input.checked;
-  input.checked = !enabled;
-  const sent = await busyPost(path, Object.assign({ enabled: enabled }, body));
+// the review and answers what to send with the confirmation, or null. The
+// control stays as it was until the page repaints with what changed.
+async function reviewedSwitch(path, body, accept) {
+  const sent = await busyPost(path, body);
   if (sent.error) return notify(sent.error, 'error', fwPageLink(sent.error));
   const review = sent.reply.data && sent.reply.data.review;
   if (!review) {
@@ -447,7 +446,7 @@ async function reviewedSwitch(input, path, body, accept) {
   }
   const extra = await accept(review);
   if (!extra) return;
-  const state = await change(path, Object.assign({ enabled: enabled, confirm: review.digest }, body, extra), 'Could not switch: ');
+  const state = await change(path, Object.assign({ confirm: review.digest }, body, extra), 'Could not switch: ');
   if (!state) return;
   if (state.reply && state.reply.review) {
     notify('What this change would do has changed since you confirmed it; switch it again to see the new review.', 'warn');
@@ -457,21 +456,36 @@ async function reviewedSwitch(input, path, body, accept) {
 }
 
 function setCloud(input, provider) {
-  return reviewedSwitch(input, '/api/' + provider + '/switch', {}, async function (review) {
+  const enabled = input.checked;
+  input.checked = !enabled;
+  return reviewedSwitch('/api/' + provider + '/switch', { enabled: enabled }, async function (review) {
     if (!await showHetznerReview(review)) return null;
     return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
   });
 }
 
-function setPanelGate(input) {
+// Root reads how this request came in, which Only through its domain locks to.
+function choosePanelAccess(level) {
   forgetPanelGate();
-  return reviewedSwitch(input, '/api/panel-gate', {}, async function (review) {
+  return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
     const accepted = await confirmAction({
       title: review.title, text: review.text, details: review.details,
       confirmLabel: review.confirmLabel, danger: review.danger,
     });
     return accepted ? {} : null;
   });
+}
+
+function setPanelAccess(input) {
+  const current = CLP_ROOT.querySelector('input[name="panel-access"][data-current]');
+  if (current) current.checked = true;
+  else input.checked = false;
+  return choosePanelAccess(input.value);
+}
+
+// Only through its domain again, the way this page came in now.
+function applyPanelDetection() {
+  return choosePanelAccess('domain');
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------

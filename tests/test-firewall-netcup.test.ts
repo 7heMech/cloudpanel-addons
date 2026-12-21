@@ -1373,13 +1373,13 @@ describe("port 8443 follows the Panel gate", () => {
     expect(drifted.state === "connected" && drifted.panel).toEqual({
       open: "clp-addons-open-panel", drift: ["clp-addons-open-panel still lets anyone reach 8443; the next repair takes it off."],
     });
-    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel taken off, so port 8443 follows Panel gate");
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel taken off, so port 8443 follows Panel access");
     expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "clp-addons-rules-512345"]);
     expect(fake.named("clp-addons-open-panel")).toHaveLength(1);
     expect(await followGateNetcup(server.options)).toBeNull();
     expect(await syncNetcup("repair", server.options)).toBeNull();
     gate(server, false);
-    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel gate");
+    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel access");
     expect(fake.userPolicies().sort()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-512345"]);
   });
 
@@ -1406,7 +1406,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(await pollNetcup(server.options)).toEqual({ notice: "Connected to netcup; this server is cp-nue-1 there." });
     expect(netcupGateClosed(server.options)).toBe(true);
     gate(server, false);
-    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel gate");
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel access");
   });
 
   test("once the gate is off and 8443 follows it, what the gate closed is forgotten", async () => {
@@ -1430,7 +1430,7 @@ describe("port 8443 follows the Panel gate", () => {
     fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons; open to anyone");
     const server = await connected(fake);
     gate(server, true);
-    const held = "Port 8443 does not follow Panel gate here yet, as that would also close ICMP, which path MTU discovery needs; "
+    const held = "Port 8443 does not follow Panel access here yet, as that would also close ICMP, which path MTU discovery needs; "
       + "ICMPv6, which IPv6 needs; NTP replies from the pinned time servers.";
     expect(await refusal(followGateNetcup(server.options))).toBe(held);
     const view = await netcupView(server.options);
@@ -1438,7 +1438,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(fake.userPolicies()).toEqual(["office", "clp-addons-open-panel"]);
     // Once the operator's own policy lets them in, 8443 follows.
     office.rules = [ssh(), ...netcupOpenRules("panel").slice(1)];
-    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel taken off, so port 8443 follows Panel gate");
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel taken off, so port 8443 follows Panel access");
     expect(fake.userPolicies()).toEqual(["office"]);
   });
 
@@ -1450,7 +1450,7 @@ describe("port 8443 follows the Panel gate", () => {
     const server = await connected(fake);
     gate(server, true);
     expect(await refusal(followGateNetcup(server.options))).toBe(
-      "Port 8443 does not follow Panel gate here yet, as that would also close NTP replies from the pinned time servers.");
+      "Port 8443 does not follow Panel access here yet, as that would also close NTP replies from the pinned time servers.");
     expect(fake.userPolicies()).toEqual(["office", "clp-addons-open-panel"]);
   });
 
@@ -1465,7 +1465,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(fake.userPolicies()).toEqual(["office", "clp-addons-rules-512345", "clp-addons-open-web"]);
     expect(netcupGateClosed(server.options)).toBe(true);
     const { notice } = await disconnectNetcup(server.options);
-    expect(notice).toContain(" Port 8443 stays closed at netcup, where the Panel gate closed it, and nothing opens it there again once the gate is off.");
+    expect(notice).toContain(" Port 8443 stays closed at netcup, where Panel access closed it, and nothing opens it there again once Panel access is Open.");
   });
 
   test("a gate change netcup may still carry out keeps what it closed recorded, so 8443 opens once the gate is off", async () => {
@@ -1480,7 +1480,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(netcupGateClosed(server.options)).toBe(true);
     fake.taskState = "FINISHED";
     gate(server, false);
-    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel gate");
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel access");
   });
 
   test("a gate change netcup refused leaves what the gate closed as it was", async () => {
@@ -1540,7 +1540,7 @@ describe("what a release candidate of 2.2.0 left", () => {
     const syncFile = join(server.dir, "state", "netcup.json");
     writeFileSync(syncFile, JSON.stringify({ ...JSON.parse(readFileSync(syncFile, "utf8")), seen: { web: true, panel: true }, held: true }), { mode: 0o600 });
 
-    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-cloudflare-panel taken off, so port 8443 follows Panel gate");
+    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-cloudflare-panel taken off, so port 8443 follows Panel access");
     expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web"]);
     expect(fake.named("clp-addons-cloudflare-panel")).toEqual([panel]);
     expect(panel.rules).toEqual(rules);
@@ -1555,7 +1555,7 @@ describe("what a release candidate of 2.2.0 left", () => {
     const server = await connected(fake);
     await turn(server, true);
     fake.policy("clp-addons-cloudflare-panel", netcupRules("panel", RANGES), [SERVER], MARK);
-    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-open-panel put on, clp-addons-cloudflare-panel taken off, so port 8443 follows Panel gate");
+    expect(await syncNetcup("repair", server.options)).toBe("netcup: clp-addons-open-panel put on, clp-addons-cloudflare-panel taken off, so port 8443 follows Panel access");
     expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web", "clp-addons-open-panel"]);
 
     const other = new FakeNetcup();

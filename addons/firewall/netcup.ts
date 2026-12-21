@@ -1205,8 +1205,8 @@ async function followGate(ctx: Context, options: NetcupOptions): Promise<string 
     return null;
   }
   if (follow.held.length) failAction(heldText(follow.held));
-  const done = "Port 8443 follows Panel gate";
-  await apply(ctx, follow.plan, list, { refresh: null, doing: "make port 8443 follow Panel gate", done, gateClosed: gateClosedAfter(planning, follow.plan) });
+  const done = "Port 8443 follows Panel access";
+  await apply(ctx, follow.plan, list, { refresh: null, doing: "make port 8443 follow Panel access", done, gateClosed: gateClosedAfter(planning, follow.plan) });
   return followLine(planning, follow.plan, "netcup", "put on");
 }
 

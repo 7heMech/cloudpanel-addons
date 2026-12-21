@@ -51,7 +51,7 @@ export interface PermissionDef {
 }
 
 const always = (text: string) => () => text;
-const PANEL_GATE = "Firewall's Panel gate";
+const PANEL_GATE = "Firewall's Cloudflare Access";
 const REDIRECTS = "Redirects";
 
 /**

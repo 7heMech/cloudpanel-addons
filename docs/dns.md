@@ -14,7 +14,7 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
    - **Cloudflare.** Choose whether the token is for DNS records, redirect
-     domains, Firewall's Cloudflare edge defaults, Panel gate, or any
+     domains, Firewall's Cloudflare edge defaults, Panel access, or any
      combination. **Create token in Cloudflare** opens Cloudflare's token form
      with those permissions selected. Check the permissions listed beside the
      link, pick the accounts and zones, limit the token to the server addresses
@@ -142,8 +142,8 @@ hostname**, or adopt an existing CloudPanel custom domain there.
 
 Let's Encrypt publishes issued certificate names in public Certificate
 Transparency logs, so a random name avoids casual guessing rather than hiding
-the panel on its own. Turn on Firewall's **Panel gate** to block requests that
-have not passed Cloudflare Access on Cloudflare-proxied panels.
+the panel on its own. Set Firewall's **Panel access** to Cloudflare Access to
+block requests that have not passed a Cloudflare Access sign-in.
 
 On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
 Encrypt the moment you save, and a check sent through Cloudflare can fail on the

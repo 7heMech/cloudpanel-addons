@@ -1,5 +1,4 @@
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
-import { listCloudflareSecrets } from "../../lib/cloudflare/store";
 import type { CloudSetupState } from "./cloud-firewall";
 import { hetznerSetupState } from "./hetzner";
 import { netcupSetupState } from "./netcup";
@@ -59,21 +58,21 @@ export function netcupActions(state: CloudSetupState, now = Date.now()): ActionN
   }];
 }
 
-export function panelGateCheck(summary: Pick<PanelGateView, "on" | "hostname">, cloudflareConnected = true): SetupCheck {
-  if (summary.on) return { state: "done", reason: summary.hostname ? `Cloudflare Access sits in front of ${summary.hostname}` : "Cloudflare Access sits in front of CloudPanel" };
-  if (!cloudflareConnected) return { state: "todo", reason: "Connect Cloudflare on the Firewall page to turn on Panel gate" };
-  return { state: "todo", reason: "CloudPanel's login page is directly reachable" };
+export function panelGateCheck(summary: Pick<PanelGateView, "level" | "hostname" | "domain">): SetupCheck {
+  if (summary.level === "access") return { state: "done", reason: summary.hostname ? `Cloudflare Access sits in front of ${summary.hostname}` : "Cloudflare Access sits in front of CloudPanel" };
+  if (summary.level === "domain") return { state: "done", reason: summary.domain ? `CloudPanel answers only through ${summary.domain}` : "CloudPanel answers only through its domain" };
+  return { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" };
 }
 
 export const FIREWALL_SETUP: SetupStep[] = [
   {
     id: "hetzner-firewall", level: "secure", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80 and 443 at Hetzner before packets reach this server, and to 8443 while Panel gate is on.",
+    why: "Drops direct traffic to ports 80 and 443 at Hetzner before packets reach this server, and to 8443 while Panel access is not Open.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
     id: "netcup-firewall", level: "secure", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80 and 443 at netcup before packets reach this server, and to 8443 while Panel gate is on.",
+    why: "Drops direct traffic to ports 80 and 443 at netcup before packets reach this server, and to 8443 while Panel access is not Open.",
     check: () => netcupCheck(netcupSetupState()),
   },
   {
@@ -82,13 +81,9 @@ export const FIREWALL_SETUP: SetupStep[] = [
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },
   {
-    id: "panel-gate", level: "domain", title: "Panel gate", href: GATE_CARD, requires: ["panel-hostname"],
-    why: "Requires a Cloudflare Access email sign-in before anyone reaches CloudPanel's login screen and closes direct port 8443.",
-    check: (options) => {
-      const gate = options?.gate as GateOptions | undefined;
-      const connected = listCloudflareSecrets(gate?.paths?.cloudflareDir ? { stateDir: gate.paths.cloudflareDir, rootUid: gate.paths.rootUid } : undefined).length > 0;
-      return panelGateCheck(panelGateSummary(gate), connected);
-    },
+    id: "panel-gate", level: "domain", title: "Panel access", href: GATE_CARD, requires: ["panel-hostname"],
+    why: "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.",
+    check: (options) => panelGateCheck(panelGateSummary(options?.gate as GateOptions | undefined)),
   },
 ];
 
@@ -97,5 +92,5 @@ export const FIREWALL_ACTIONS: ActionNeededCheck[] = [
   { id: "netcup-sign-in", check: () => netcupActions(netcupSetupState()) },
   { id: "cloudflare-edge", check: (options) => edgeActionNeeded(options?.edge as EdgeOptions | undefined) },
   // Local files and the drift repair recorded; it never calls Cloudflare.
-  { id: "panel-gate", title: "Panel gate needs attention", href: GATE_CARD, check: (options) => panelGateActionNeeded(options?.gate as GateOptions | undefined) },
+  { id: "panel-gate", title: "Panel access needs attention", href: GATE_CARD, check: (options) => panelGateActionNeeded(options?.gate as GateOptions | undefined) },
 ];

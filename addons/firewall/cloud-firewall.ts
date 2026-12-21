@@ -1018,7 +1018,7 @@ function closesUnreviewed<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPath
 }
 
 /** Said on disconnecting while `gateClosed` is recorded, as nothing opens 8443 there after. */
-export const GATE_KEPT_CLOSED = (provider: string) => `Port 8443 stays closed at ${provider}, where the Panel gate closed it, and nothing opens it there again once the gate is off.`;
+export const GATE_KEPT_CLOSED = (provider: string) => `Port 8443 stays closed at ${provider}, where Panel access closed it, and nothing opens it there again once Panel access is Open.`;
 
 /** Whether any of the addon's firewalls is on this server; `gateClosed` means nothing without one. */
 const addonAttached = <F>(ctx: PlanContext<F>) =>
@@ -1045,17 +1045,17 @@ export function gateFollow<F>(ctx: PlanContext<F>, paths: HostPaths, options: Ho
   return { plan, held: closesUnreviewed(ctx, plan, paths, options) };
 }
 
-export const heldText = (held: string[]) => `Port 8443 does not follow Panel gate here yet, as that would also close ${held.join("; ")}.`;
+export const heldText = (held: string[]) => `Port 8443 does not follow Panel access here yet, as that would also close ${held.join("; ")}.`;
 
 /** `blocked` is why following cannot happen yet, besides `held`; the card then says that instead of promising a repair. */
 export function panelPortView<F>(ctx: PlanContext<F>, follow: GateFollow<F> | null, blocked: string | null = null): PanelPortView {
   const drift: string[] = [];
   if (follow?.held.length) drift.push(heldText(follow.held));
-  else if (follow && blocked) drift.push(`Port 8443 does not follow Panel gate here yet. ${blocked}`);
+  else if (follow && blocked) drift.push(`Port 8443 does not follow Panel access here yet. ${blocked}`);
   else if (follow) {
     if (ctx.cloudflare.panel) drift.push(`${ctx.guard(ctx.cloudflare.panel).name} still lets Cloudflare reach 8443; the next repair takes it off.`);
     if (ctx.open.panel && !follow.plan.open.has("panel")) drift.push(`${ctx.guard(ctx.open.panel).name} still lets anyone reach 8443; the next repair takes it off.`);
-    if (!ctx.open.panel && follow.plan.open.has("panel")) drift.push("Port 8443 is closed here while Panel gate is off; the next repair opens it.");
+    if (!ctx.open.panel && follow.plan.open.has("panel")) drift.push("Port 8443 is closed here while Panel access is Open; the next repair opens it.");
   }
   return { open: ctx.open.panel ? ctx.guard(ctx.open.panel).name : null, drift };
 }
@@ -1080,7 +1080,7 @@ export function followLine<F>(ctx: PlanContext<F>, plan: Plan<F>, provider: stri
     ]),
     ...(ctx.rules && !plan.rules ? [ctx.rules] : []),
   ].map(name);
-  return `${provider}: ${[...added.map((each) => `${each} ${put}`), ...removed.map((each) => `${each} taken off`)].join(", ")}, so port 8443 follows Panel gate`;
+  return `${provider}: ${[...added.map((each) => `${each} ${put}`), ...removed.map((each) => `${each} taken off`)].join(", ")}, so port 8443 follows Panel access`;
 }
 
 // --- What the Setup checklist reads -----------------------------------------

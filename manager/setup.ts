@@ -20,6 +20,9 @@ import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-access";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
+import { proxyHostFromRequest } from "../lib/request-origin";
+
+export { proxyHostFromRequest };
 
 const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
@@ -424,31 +427,11 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
   }
 }
 
-const FQDN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
-
-/**
- * Extracts a standard-port HTTPS hostname from a request arriving through an
- * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access
- * on port 8443, IP literals, localhost and plain HTTP return null.
- */
-export function proxyHostFromRequest(req: Request): string | null {
-  const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").split(",")[0]!.trim().toLowerCase();
-  const host = rawHost.endsWith(":443") ? rawHost.slice(0, -4) : rawHost;
-  if (!host || host.includes(":") || host === "localhost" || /^\d+(?:\.\d+){3}$/.test(host) || !FQDN_RE.test(host)) {
-    return null;
-  }
-  const proto = (req.headers.get("x-forwarded-proto") || "").split(",")[0]!.trim().toLowerCase();
-  if (proto && proto !== "https") return null;
-  const cfVisitor = req.headers.get("cf-visitor") || "";
-  const isHttps = proto === "https" || cfVisitor.includes('"https"') || Boolean(req.headers.get("cf-ray"));
-  return isHttps ? host : null;
-}
-
 /**
  * When CloudPanel has no built-in Custom Domain but the administrator reached
  * the panel over a trusted HTTPS hostname through a tunnel or reverse proxy,
  * mark Panel hostname done, unblock Passkeys (keeping its own reason), and keep
- * Panel gate open with a proxy-specific reminder to confirm port 8443 is closed.
+ * Panel access open with a reminder that Only through its domain closes 8443.
  */
 export function applyRequestOrigin(view: SetupView, proxyHost: string | null): SetupView {
   if (view.off || !proxyHost || view.context?.customDomain) return view;
@@ -466,7 +449,7 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
         state: skipped.has(step.id) ? "skipped" : "todo",
         blockedBy: undefined,
         ownReason: undefined,
-        reason: `Reached via ${proxyHost}; confirm direct port 8443 is blocked and ${proxyHost} is protected at your proxy or tunnel`,
+        reason: `Reached via ${proxyHost}; choose Only through its domain to close direct port 8443`,
       };
     }
     if (step.state === "blocked" && step.blockedBy?.some((req) => req.id === "panel-hostname")) {

@@ -1,22 +1,26 @@
 /**
- * The Panel gate: only requests that came through Cloudflare for CloudPanel's
- * custom domain, past Cloudflare Access, reach the panel's PHP. Cloudflare
- * presents a client certificate of our own to the sites' Nginx for that
- * hostname alone (per-hostname origin pulls), and the panel's Nginx answers
- * only its loopback proxy. See "Panel gate" in docs/decisions/firewall.md.
+ * Panel access: who reaches CloudPanel's sign-in. Open is CloudPanel's own.
+ * At both locked levels the panel's Nginx answers only loopback, for one
+ * domain. Only through its domain then lets that domain's vhost admit only the
+ * way the request that turned it on came in. Cloudflare Access (the gate)
+ * has Cloudflare present a client certificate of our own for CloudPanel's
+ * custom domain alone (per-hostname origin pulls), after an Access sign-in.
+ * See "Panel access" in docs/decisions/firewall.md.
  */
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { failAction } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { withOperationLock, withOperationLockSync } from "../../lib/operation-lock";
-import { nginxFileChange, trustedVhost, withNginxTransaction } from "../../lib/nginx-transaction";
+import { cloudflareRanges, nginxFileChange, trustedVhost, withNginxTransaction } from "../../lib/nginx-transaction";
 import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
 import { withPanelDb } from "../../lib/panel-db";
-import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, nginxLayout, PANEL_DB, ROOT_UID } from "../../lib/paths";
+import { addonStateDir, CLOUDFLARE_IPS_PATH, CLOUDFLARE_STATE_DIR, LOCK_DIR, nginxLayout, PANEL_DB, ROOT_UID } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
+import { stepUpHeld } from "../../lib/root-locks";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { grants, selfReadPermission, targetFor, tokenListUrl, type TokenOwner } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
@@ -24,8 +28,10 @@ import { jsonHash, listCloudflareSecrets } from "../../lib/cloudflare/store";
 import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import {
-  hasPanelGate, hasSitesGate, panelGateMisfit, sitesGateMisfit, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
+  domainLockMisfit, hasDomainLock, hasPanelGate, hasSitesGate, panelGateMisfit, peerGeo, PEER_GEO_MARKER, sitesGateMisfit,
+  withDomainLock, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
+import { isRoute, routeOf, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
 const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "accessIdentity"];
@@ -54,6 +60,10 @@ interface GatePaths {
   rootGid: number;
   panelUid: number | null;
   panelGid: number | null;
+  /** Level 2's map of who connected, beside the custom-domain vhost when null. */
+  peerGeo: string | null;
+  /** CloudPanel's list of Cloudflare's ranges, which its Cloudflare-only sites include. */
+  cloudflareIps: string;
   nginx: string;
   systemctl: string;
   openssl: string;
@@ -74,6 +84,8 @@ export const DEFAULT_GATE_PATHS: GatePaths = {
   rootGid: 0,
   panelUid: null,
   panelGid: null,
+  peerGeo: null,
+  cloudflareIps: CLOUDFLARE_IPS_PATH,
   nginx: "nginx",
   systemctl: "systemctl",
   openssl: "openssl",
@@ -85,10 +97,20 @@ export interface GateOptions {
   run?: (command: string, args: string[]) => CommandResult;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Where the gateway's step-up verdict is read; the process's own by default. */
+  env?: Record<string, string | undefined>;
 }
 
 interface GateState {
+  /** Either locked level: 8443 answers only loopback, and Hetzner and netcup close it. */
   on: boolean;
+  /** "domain" for Only through its domain; absent while on is Cloudflare Access. */
+  level?: "domain";
+  /** Level 2's domain, the way it came in, and whether it is CloudPanel's custom domain, whose vhost then admits only that way. */
+  domain?: string;
+  route?: PanelRoute;
+  custom?: boolean;
+  /** Cloudflare Access's hostname, and while it is not on, that of what Cloudflare still has of it. */
   hostname?: string;
   zoneId?: string;
   accountId?: string;
@@ -99,7 +121,7 @@ interface GateState {
   /** The application and Bypass policy that let Let's Encrypt reach /.well-known/acme-challenge/ past Access. */
   acmeAppId?: string;
   acmePolicyId?: string;
-  /** Set while the gate is off but Cloudflare still has objects it made. */
+  /** Set while Cloudflare Access is not on but Cloudflare still has objects it made. */
   leftover?: boolean;
   /** What the last look at Cloudflare found wrong, and when. */
   drift?: string[];
@@ -114,7 +136,25 @@ const runOf = (options: GateOptions) => options.run ?? ((command: string, args: 
 
 function readGate(paths: GatePaths): GateState {
   const raw = readState<Partial<GateState> | null>(paths.stateFile, paths.rootUid, () => null);
-  return raw && typeof raw === "object" ? { ...raw, on: raw.on === true } : { on: false };
+  if (!raw || typeof raw !== "object") return { on: false };
+  const on = raw.on === true;
+  if (on && raw.level === "domain") return { ...raw, on, level: "domain", route: isRoute(raw.route) ? raw.route : "direct" };
+  return { ...raw, on, level: undefined };
+}
+
+function levelOf(state: GateState): PanelLevel {
+  return !state.on ? "open" : state.level === "domain" ? "domain" : "access";
+}
+
+/** The one name 8443 answers for while locked. */
+function lockedHost(state: GateState): string {
+  return (state.level === "domain" ? state.domain : state.hostname) ?? "";
+}
+
+/** A state with no level-2 fields, for Open or Cloudflare Access. */
+function withoutDomain(state: GateState): GateState {
+  const { level: _level, domain: _domain, route: _route, custom: _custom, ...rest } = state;
+  return rest;
 }
 
 function writeGate(paths: GatePaths, state: GateState): void {
@@ -139,61 +179,99 @@ function panelTarget(paths: GatePaths) {
   };
 }
 
-function applyGateVhost(
-  vhost: string,
-  missingMessage: string,
-  enabled: boolean,
-  nginx: Parameters<typeof withNginxTransaction>[1],
-  uid: Parameters<typeof nginxFileChange>[2],
-  groupWritable: Parameters<typeof nginxFileChange>[3],
-  transform: (content: string) => string,
-  options: GateOptions,
-): boolean {
-  if (!existsSync(vhost)) {
-    if (enabled) failAction(missingMessage);
-    return false;
-  }
-  return withNginxTransaction(null, nginx, runOf(options), (changes) => {
-    const change = nginxFileChange(vhost, null, uid, groupWritable);
-    if (change.backup.content === null) return;
-    change.content = transform(change.backup.content);
+/** What CloudPanel's custom-domain vhost carries: Cloudflare Access's certificate check, level 2's peer check, or neither. */
+type CustomDomainEdit = { kind: "access"; hostname: string } | { kind: "domain"; hostname: string; route: Exclude<PanelRoute, "direct"> } | null;
+
+const peerGeoPath = (paths: GatePaths) => paths.peerGeo ?? join(dirname(paths.customDomainVhost), "00-clp-addons-panel-access.conf");
+
+const noRanges = (paths: GatePaths) => `CloudPanel's list of Cloudflare's addresses, ${paths.cloudflareIps}, is empty or missing.`;
+
+function customDomainEdit(state: GateState): CustomDomainEdit {
+  if (!state.on) return null;
+  if (state.level !== "domain") return { kind: "access", hostname: state.hostname ?? "" };
+  return state.custom && state.route && state.route !== "direct" ? { kind: "domain", hostname: state.domain ?? "", route: state.route } : null;
+}
+
+/**
+ * Puts one level's edit in CloudPanel's custom-domain vhost, or neither, with
+ * the peer map Cloudflare's proxy needs, in one validated reload; false when
+ * nothing changed. A map clp-addons did not write is never touched.
+ */
+export function applyCustomDomain(edit: CustomDomainEdit, options: GateOptions = {}): boolean {
+  const paths = pathsOf(options);
+  const vhost = paths.customDomainVhost;
+  if (edit && !existsSync(vhost)) failAction("CloudPanel's custom-domain vhost is missing");
+  const proxied = edit?.kind === "domain" && edit.route === "proxied";
+  return withNginxTransaction(null, { nginx: paths.nginx, systemctl: paths.systemctl }, runOf(options), (changes) => {
+    const map = nginxFileChange(peerGeoPath(paths), null, paths.rootUid);
+    const ours = map.backup.content === null || map.backup.content.startsWith(`${PEER_GEO_MARKER}\n`);
+    if (!ours) {
+      if (proxied) failAction(`${map.backup.path} was not written by clp-addons; move it away first`);
+      map.content = map.backup.content;
+    } else if (proxied) {
+      const ranges = cloudflareRanges(paths.cloudflareIps);
+      if (!ranges.length) failAction(noRanges(paths));
+      map.content = peerGeo(ranges);
+    }
+    changes.push(map);
+    if (!existsSync(vhost)) return;
+    const change = nginxFileChange(vhost, null, paths.rootUid, false);
+    const content = change.backup.content;
+    if (content === null) return;
+    if (!edit) change.content = withoutSitesGate(content);
+    else if (edit.kind === "access") {
+      change.content = withSitesGate(content, edit.hostname, certPath(paths))
+        ?? failAction(sitesGateMisfit(content, edit.hostname) ?? "CloudPanel's custom-domain vhost cannot take Cloudflare Access");
+    } else {
+      change.content = withDomainLock(content, edit.hostname, edit.route)
+        ?? failAction(domainLockMisfit(content, edit.hostname) ?? "CloudPanel's custom-domain vhost cannot take Only through its domain");
+    }
     changes.push(change);
   }).changed;
 }
 
-/** Puts the custom domain's client-certificate check in or takes it out, validated and reloaded; false when nothing changed. */
+/** Puts the custom domain's client-certificate check in or takes every edit out. */
 export function applySitesGate(enabled: boolean, hostname: string | null, options: GateOptions = {}): boolean {
-  const paths = pathsOf(options);
-  return applyGateVhost(
-    paths.customDomainVhost, "CloudPanel's custom-domain vhost is missing", enabled,
-    { nginx: paths.nginx, systemctl: paths.systemctl }, paths.rootUid, false,
-    (content) => enabled
-      ? withSitesGate(content, hostname ?? "", certPath(paths)) ?? failAction(sitesGateMisfit(content, hostname ?? "") ?? "CloudPanel's custom-domain vhost cannot take the gate")
-      : withoutSitesGate(content),
-    options,
-  );
+  return applyCustomDomain(enabled ? { kind: "access", hostname: hostname ?? "" } : null, options);
 }
 
 /** Puts the panel's loopback-only rule in or takes it out, tested with the panel's own config and reloaded. */
 export function applyPanelGate(enabled: boolean, hostname: string | null, options: GateOptions = {}): boolean {
   const paths = pathsOf(options);
   const target = panelTarget(paths);
-  return applyGateVhost(
-    target.vhost, `the panel's vhost ${target.vhost} is missing`, enabled,
-    target.nginx, target.uid, target.groupWritable,
-    (content) => enabled
-      ? withPanelGate(content, hostname ?? "") ?? failAction(panelGateMisfit(content) ?? "the panel's vhost cannot take the gate")
-      : withoutPanelGate(content),
-    options,
-  );
+  if (!existsSync(target.vhost)) {
+    if (enabled) failAction(`the panel's vhost ${target.vhost} is missing`);
+    return false;
+  }
+  return withNginxTransaction(null, target.nginx, runOf(options), (changes) => {
+    const change = nginxFileChange(target.vhost, null, target.uid, target.groupWritable);
+    if (change.backup.content === null) return;
+    change.content = enabled
+      ? withPanelGate(change.backup.content, hostname ?? "") ?? failAction(panelGateMisfit(change.backup.content) ?? "the panel's vhost cannot take Panel access")
+      : withoutPanelGate(change.backup.content);
+    changes.push(change);
+  }).changed;
 }
 
-/** What is wrong with the gate's Nginx edits on disk, for a gate that is on. */
+/** 8443 as `state` has it: loopback only for its name, or open. */
+function applyPanelFor(state: GateState, options: GateOptions): boolean {
+  return state.on ? applyPanelGate(true, lockedHost(state), options) : applyPanelGate(false, null, options);
+}
+
+function panelDrift(paths: GatePaths, host: string): string[] {
+  const target = panelTarget(paths);
+  try {
+    return hasPanelGate(trustedVhost(target.vhost, target.uid, target.groupWritable).content, host)
+      ? [] : ["Port 8443 answers more than loopback; the next repair puts the rule back."];
+  } catch (error) { return [`The panel's vhost could not be read: ${errorMessage(error)}`]; }
+}
+
+/** What is wrong with Cloudflare Access's Nginx edits on disk, while it is on. */
 function nginxDrift(paths: GatePaths, state: GateState, domain: string | undefined): string[] {
   const drift: string[] = [];
   if (domain !== state.hostname) {
     drift.push(domain
-      ? `CloudPanel's custom domain is now ${domain}, which the gate refuses: the panel answers only at ${state.hostname} and through an SSH tunnel to 127.0.0.1:8443. Turn the gate off and on again to move it to ${domain}.`
+      ? `CloudPanel's custom domain is now ${domain}, which Panel access refuses: the panel answers only at ${state.hostname} and through an SSH tunnel to 127.0.0.1:8443. Choose Open and then Cloudflare Access again to move it to ${domain}.`
       : `CloudPanel no longer has a custom domain; the panel answers only through an SSH tunnel to 127.0.0.1:8443.`);
   } else {
     try {
@@ -202,13 +280,30 @@ function nginxDrift(paths: GatePaths, state: GateState, domain: string | undefin
       }
     } catch (error) { drift.push(`${state.hostname}'s vhost could not be read: ${errorMessage(error)}`); }
   }
-  const target = panelTarget(paths);
-  try {
-    if (!hasPanelGate(trustedVhost(target.vhost, target.uid, target.groupWritable).content, state.hostname!)) {
-      drift.push("Port 8443 answers more than loopback; the next repair puts the rule back.");
-    }
-  } catch (error) { drift.push(`The panel's vhost could not be read: ${errorMessage(error)}`); }
-  if (!existsSync(certPath(paths))) drift.push(`The origin-pull certificate ${certPath(paths)} is missing; Nginx will not start with the gate's lines.`);
+  drift.push(...panelDrift(paths, state.hostname!));
+  if (!existsSync(certPath(paths))) drift.push(`The origin-pull certificate ${certPath(paths)} is missing; Nginx will not start with Cloudflare Access's lines.`);
+  return drift;
+}
+
+/** What is wrong with Only through its domain's Nginx edits on disk. */
+function domainDrift(paths: GatePaths, state: GateState, current: string | undefined): string[] {
+  const drift: string[] = [];
+  const domain = state.domain ?? "";
+  const edit = customDomainEdit(state);
+  if (state.custom && current !== domain) {
+    drift.push(current
+      ? `CloudPanel's custom domain is now ${current}, which Panel access refuses: the panel answers only at ${domain} and through an SSH tunnel to 127.0.0.1:8443. Choose Only through its domain again from ${current} to move it there.`
+      : `CloudPanel no longer has a custom domain; the panel answers only through an SSH tunnel to 127.0.0.1:8443.`);
+  } else if (edit?.kind === "domain") {
+    try {
+      const content = trustedVhost(paths.customDomainVhost, paths.rootUid).content;
+      const map = edit.route === "proxied" ? trustedVhost(peerGeoPath(paths), paths.rootUid).content : null;
+      if (!hasDomainLock(content, domain, edit.route) || (map !== null && map !== peerGeo(cloudflareRanges(paths.cloudflareIps)))) {
+        drift.push(`${domain}'s vhost admits more than ${edit.route === "tunnel" ? "this server" : "Cloudflare"}; the next repair puts the rule back.`);
+      }
+    } catch (error) { drift.push(`${domain}'s vhost could not be read: ${errorMessage(error)}`); }
+  }
+  drift.push(...panelDrift(paths, domain));
   return drift;
 }
 
@@ -316,6 +411,7 @@ interface GateCheck {
   emails: string[];
   found: Found | null;
   editUrl: string | null;
+  connect?: boolean;
 }
 
 /** Everything turning the gate on decides from: local files, then what Cloudflare says. Writes nothing. */
@@ -345,8 +441,8 @@ async function check(options: GateOptions): Promise<GateCheck> {
 
   const list = connections(paths);
   if (!list.length) {
-    problems.push(`Connect a Cloudflare token below that reaches the zone of ${hostname}.`);
-    return result;
+    problems.push(`Needs a Cloudflare connection whose token reaches the zone of ${hostname}.`);
+    return { ...result, connect: true };
   }
   const { candidates, errors } = await findZone(hostname, list, options);
   if (!candidates.length) {
@@ -414,21 +510,21 @@ function reviewOf(enabled: boolean, fields: Omit<GateReview, "digest">): GateRev
 }
 
 /** Where an operator deletes what the gate made, when its token cannot. */
-const LEFTOVER_BY_HAND = (hostname: string | undefined) => `If the Cloudflare connection's token can no longer delete them, delete the Access applications and policies named ${hostname ? `“${markerFor(hostname)}” and “${acmeMarkerFor(hostname)}”` : "after the gate"} under Zero Trust → Access, and the certificate under SSL/TLS → Origin Server → Authenticated Origin Pulls for that hostname, in Cloudflare's dashboard.`;
+const LEFTOVER_BY_HAND = (hostname: string | undefined) => `If the Cloudflare connection's token can no longer delete them, delete the Access applications and policies named ${hostname ? `“${markerFor(hostname)}” and “${acmeMarkerFor(hostname)}”` : "with “(clp-addons panel gate)” in them"} under Zero Trust → Access, and the certificate under SSL/TLS → Origin Server → Authenticated Origin Pulls for that hostname, in Cloudflare's dashboard.`;
 
 function leftoverText(state: GateState): string {
   const what = [
     state.appId || state.acmeAppId ? "Access applications" : "", state.policyId || state.acmePolicyId ? "Access policies" : "",
     state.certId ? "origin-pull certificate" : "",
   ].filter(Boolean);
-  return `Cloudflare still has the gate's ${what.join(", ")}${state.hostname ? ` for ${state.hostname}` : ""}. Access still asks for a sign-in there, which nothing at this server enforces any more. While Firewall is enabled, its next repair (clp-addons repair firewall) deletes them.`;
+  return `Cloudflare still has Cloudflare Access's ${what.join(", ")}${state.hostname ? ` for ${state.hostname}` : ""}. Access still asks for a sign-in there, which nothing at this server enforces any more. While Firewall is enabled, its next repair (clp-addons repair firewall) deletes them.`;
 }
 
-const WAY_BACK = "If you are shut out, an SSH tunnel to 127.0.0.1:8443 still reaches the panel, and clp-addons firewall panel-gate off, as root, takes the gate off this server.";
+const WAY_BACK = "If you are shut out, an SSH tunnel to 127.0.0.1:8443 still reaches the panel, and clp-addons firewall panel-gate off, as root, sets Panel access to Open on this server.";
 
 /** The gate locks this process holds, so a change that holds one across Hetzner and netcup takes it once. */
 const gateLocksHeld = new Set<string>();
-const GATE_BUSY = "another Panel gate change is running";
+const GATE_BUSY = "another Panel access change is running";
 
 async function withGateLock<T>(paths: GatePaths, body: () => Promise<T>): Promise<T> {
   if (gateLocksHeld.has(paths.lockFile)) return body();
@@ -530,10 +626,11 @@ async function unwind(undo: Undo[]): Promise<string[]> {
   return failures;
 }
 
-async function turnOn(paths: GatePaths, found: Found, hostname: string, emails: string[], options: GateOptions): Promise<void> {
+/** Cloudflare Access on, from `base`, which a failure puts back: Open, or Only through its domain. */
+async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname: string, emails: string[], options: GateOptions): Promise<void> {
   const { api, zone, connection } = found;
   const accountId = zone.account.id;
-  const state: GateState = { on: false, hostname, zoneId: zone.id, accountId, connectionId: connection.id, leftover: true };
+  const state: GateState = { ...base, hostname, zoneId: zone.id, accountId, connectionId: connection.id, leftover: true };
   const undo: Undo[] = [];
   const save = () => writeGate(paths, state);
   const marker = markerFor(hostname);
@@ -627,19 +724,19 @@ async function turnOn(paths: GatePaths, found: Found, hostname: string, emails: 
       buildApp: (policyId) => acmeAppBody(hostname, policyId),
     });
 
-    undo.push({ label: `${hostname}'s vhost`, run: () => applySitesGate(false, null, options) });
+    undo.push({ label: `${hostname}'s vhost`, run: () => applyCustomDomain(customDomainEdit(base), options) });
     applySitesGate(true, hostname, options);
-    undo.push({ label: "the panel's vhost", run: () => applyPanelGate(false, null, options) });
+    undo.push({ label: "the panel's vhost", run: () => applyPanelFor(base, options) });
     applyPanelGate(true, hostname, options);
-    writeGate(paths, { ...state, on: true, leftover: undefined, drift: [], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
+    writeGate(paths, { ...withoutDomain(state), on: true, leftover: undefined, drift: [], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
   } catch (error) {
     const failures = await unwind(undo);
     state.leftover = leftIn(state) || undefined;
     try { writeGate(paths, state); } catch (saveError) { failures.push(`gate state: ${errorMessage(saveError)}`); }
     const reason = errorMessage(error).replace(/\.$/, "");
     failAction(failures.length
-      ? `The Panel gate could not be turned on: ${reason}. Undoing it did not finish, so this is left: ${failures.join("; ")}.${state.leftover ? " Repair deletes what Cloudflare still has." : ""} An SSH tunnel to 127.0.0.1:8443 reaches the panel, and clp-addons firewall panel-gate off takes any Nginx line left out.`
-      : `The Panel gate could not be turned on: ${reason}. Everything it had done is undone.`);
+      ? `Cloudflare Access could not be turned on: ${reason}. Undoing it did not finish, so this is left: ${failures.join("; ")}.${state.leftover ? " Repair deletes what Cloudflare still has." : ""} An SSH tunnel to 127.0.0.1:8443 reaches the panel, and clp-addons firewall panel-gate off takes any Nginx line left out.`
+      : `Cloudflare Access could not be turned on: ${reason}. Everything it had done is undone.`);
   }
 }
 
@@ -676,54 +773,88 @@ async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: Ga
   return failures;
 }
 
-/** Takes the Nginx parts out, panel first, without asking Cloudflare anything. */
+/** Takes every Nginx part out, panel first, without asking Cloudflare anything. */
 function nginxOff(paths: GatePaths, options: GateOptions): void {
   applyPanelGate(false, null, options);
-  applySitesGate(false, null, options);
+  applyCustomDomain(null, options);
   removeCertificate(paths);
 }
 
 export type GateReply = { review: GateReview } | { notice: string };
 
-/** The switch. Each refusal is decided here; the page only shows the review and sends back its digest. */
-export async function setPanelGate(enabled: boolean, confirm: unknown, options: GateOptions = {}): Promise<GateReply> {
-  const paths = pathsOf(options);
-  // The review changes nothing; only a confirmed change takes the operation lock as well.
-  if (typeof confirm !== "string") return withGateLock(paths, () => switchGate(paths, enabled, null, options));
-  return withNginxLocks(paths, "panel gate", () => switchGate(paths, enabled, confirm, options));
+const NOT_THROUGH_DOMAIN = "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel.";
+
+/** Level 2 as the request that asks for it came in: its host, how it came, and whether that host is CloudPanel's custom domain. */
+interface DomainPlan { domain: string; route: PanelRoute; custom: boolean }
+
+/** What keeps Only through its domain from any request: the panel's own vhost. */
+function domainProblems(paths: GatePaths): string[] {
+  const target = panelTarget(paths);
+  try {
+    const misfit = panelGateMisfit(trustedVhost(target.vhost, target.uid, target.groupWritable).content);
+    return misfit ? [`${misfit[0]!.toUpperCase()}${misfit.slice(1)}.`] : [];
+  } catch (error) { return [`The panel's vhost cannot be changed: ${errorMessage(error)}`]; }
 }
 
-async function switchGate(paths: GatePaths, enabled: boolean, confirm: string | null, options: GateOptions): Promise<GateReply> {
-  const state = readGate(paths);
-  if (enabled && state.on) return { notice: "The Panel gate is already on." };
-  if (!enabled && !state.on) return { notice: "The Panel gate is already off." };
-  if (!enabled) {
-    const review = reviewOf(false, {
-      title: "Turn off the Panel gate?",
-      text: `Anyone who can reach this server can open the panel's login page again, ${state.hostname ? `at https://${state.hostname} without Cloudflare Access and ` : ""}at https://<this server's IP>:8443. Firewall then deletes the Access applications and the origin-pull certificate from Cloudflare; what it cannot delete is retried by repair.`,
-      details: [], confirmLabel: "Turn off", danger: false,
-    });
-    if (confirm !== review.digest) return { review };
-    nginxOff(paths, options);
-    const next: GateState = { ...state, on: false, leftover: true, drift: undefined, checkedAt: undefined };
-    writeGate(paths, next);
-    const failures = await cleanUpCloudflare(paths, next, options);
-    return {
-      notice: failures.length
-        ? `The Panel gate is off on this server. Cloudflare still has some of it, which the next repair deletes: ${failures.join("; ")}`
-        : "The Panel gate is off.",
-    };
+/** Refused unless the request came in at a domain, which proves it reaches this panel, and the vhosts can take the lock. */
+function planDomain(paths: GatePaths, seen: PanelSeen | null): DomainPlan {
+  if (!seen?.host) failAction(NOT_THROUGH_DOMAIN);
+  const domain = seen.host;
+  const route = routeOf(seen);
+  const custom = customDomain(paths) === domain;
+  const problems = domainProblems(paths);
+  if (custom && route !== "direct") {
+    try {
+      const misfit = domainLockMisfit(trustedVhost(paths.customDomainVhost, paths.rootUid).content, domain);
+      if (misfit) problems.push(`${misfit}.`);
+    } catch (error) { problems.push(`CloudPanel's custom-domain vhost cannot be changed: ${errorMessage(error)}`); }
+    if (route === "proxied" && !cloudflareRanges(paths.cloudflareIps).length) problems.push(noRanges(paths));
   }
+  if (problems.length) failAction(`Only through its domain cannot be turned on yet. ${problems.join(" ")}`);
+  return { domain, route, custom };
+}
+
+/** A change that admits more than Panel access does now needs the session's fresh second factor, as switching a protection off does. */
+function refuseWithoutStepUp(options: GateOptions): void {
+  const held = stepUpHeld(options.env ?? process.env);
+  if (held) throw held;
+}
+
+function domainReviewText(plan: DomainPlan): string {
+  const at = `CloudPanel will answer only at https://${plan.domain}`;
+  if (plan.route === "direct") {
+    return `${at}, which this page reached directly, not through Cloudflare. Anyone may still connect there: the panel is only as private as the name ${plan.domain}.`;
+  }
+  if (!plan.custom) return `${at}, which this page reached through Cloudflare and a tunnel or proxy on this server; who reaches ${plan.domain} is up to that tunnel or proxy.`;
+  if (plan.route === "tunnel") return `${at}, through the Cloudflare Tunnel this page came through: ${plan.domain} refuses every connection that does not come from this server itself.`;
+  return `${at}, through Cloudflare's proxy, as this page came: ${plan.domain} refuses every address outside Cloudflare's, though any Cloudflare account can still connect from those.`;
+}
+
+/** The switch: Open, Only through its domain or Cloudflare Access. Each refusal is decided here; the page only shows the review and sends back its digest. */
+export async function setPanelGate(level: PanelLevel, confirm: unknown, options: GateOptions = {}, seen: PanelSeen | null = null): Promise<GateReply> {
+  const paths = pathsOf(options);
+  // The review changes nothing; only a confirmed change takes the operation lock as well.
+  if (typeof confirm !== "string") return withGateLock(paths, () => switchGate(paths, level, null, seen, options));
+  return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, options));
+}
+
+async function switchGate(paths: GatePaths, level: PanelLevel, confirm: string | null, seen: PanelSeen | null, options: GateOptions): Promise<GateReply> {
+  const state = readGate(paths);
+  const current = levelOf(state);
+  if (level === "open") return switchOpen(paths, state, confirm, options);
+  if (level === "domain") return switchDomain(paths, state, planDomain(paths, seen), confirm, options);
+  if (current === "access") return { notice: "Cloudflare Access is already on." };
   const found = await check(options);
-  if (found.problems.length) failAction(`The Panel gate cannot be turned on yet. ${found.problems.join(" ")}`);
+  if (found.problems.length) failAction(`Cloudflare Access cannot be turned on yet. ${found.problems.join(" ")}`);
   const hostname = found.hostname!;
   const left = state.leftover && leftIn(state);
   const review = reviewOf(true, {
-    title: "Turn on the Panel gate?",
+    title: "Turn on Cloudflare Access?",
     text: [
-      ...left ? [`It first deletes the Access applications and origin-pull certificate an earlier gate left in Cloudflare${state.hostname ? ` for ${state.hostname}` : ""}.`] : [],
+      ...left ? [`It first deletes the Access applications and origin-pull certificate Cloudflare Access left in Cloudflare${state.hostname ? ` for ${state.hostname}` : ""}.`] : [],
+      ...current === "domain" ? [`It replaces Only through its domain at ${state.domain}.`] : [],
       `CloudPanel will answer only at https://${hostname}, through Cloudflare, after a Cloudflare Access sign-in: Access emails a one-time code to the address you enter, which must be one of the panel users' below.`,
-      `Opening the panel at https://<this server's IP>:8443 stops working, and so does any other custom domain CloudPanel is later given, until the gate is turned off and on again.`,
+      `Opening the panel at https://<this server's IP>:8443 stops working, and so does any other custom domain CloudPanel is later given, until Panel access is set to Open and back.`,
       WAY_BACK,
       ...found.notes,
     ].join(" "),
@@ -731,16 +862,89 @@ async function switchGate(paths: GatePaths, enabled: boolean, confirm: string | 
   });
   if (confirm !== review.digest) return { review };
   if (state.leftover) {
-    nginxOff(paths, options);
+    // Open has nothing that asks for a certificate; level 2 is put back as it is, without Access's lines.
+    if (current === "open") nginxOff(paths, options);
+    else applyCustomDomain(customDomainEdit(state), options);
     // Turning on starts a new record, so what an earlier gate left must be gone from Cloudflare first.
     const failures = await cleanUpCloudflare(paths, state, options, found.found!);
     if (failures.length) {
-      failAction(`Cloudflare still has the Access application or origin-pull certificate of the earlier gate, which could not be deleted: ${failures.join("; ")}. ${LEFTOVER_BY_HAND(state.hostname)}`);
+      failAction(`Cloudflare still has the Access application or origin-pull certificate of an earlier Cloudflare Access, which could not be deleted: ${failures.join("; ")}. ${LEFTOVER_BY_HAND(state.hostname)}`);
     }
   }
-  await turnOn(paths, found.found!, hostname, found.emails, options);
-  return { notice: `The Panel gate is on. CloudPanel answers only at https://${hostname}, after a Cloudflare Access sign-in.` };
+  await turnOn(paths, state, found.found!, hostname, found.emails, options);
+  return { notice: `Cloudflare Access is on. CloudPanel answers only at https://${hostname}, after a Cloudflare Access sign-in.` };
 }
+
+async function switchOpen(paths: GatePaths, state: GateState, confirm: string | null, options: GateOptions): Promise<GateReply> {
+  const current = levelOf(state);
+  if (current === "open") return { notice: "Panel access is already Open." };
+  refuseWithoutStepUp(options);
+  const where = current === "access"
+    ? `${state.hostname ? `at https://${state.hostname} without Cloudflare Access and ` : ""}at https://<this server's IP>:8443`
+    : `at https://<this server's IP>:8443 and at https://${state.domain} by any route`;
+  const review = reviewOf(false, {
+    title: "Set Panel access to Open?",
+    text: [
+      `Anyone who can reach this server can open the panel's sign-in again, ${where}.`,
+      ...current === "access" ? ["Firewall then deletes the Access applications and the origin-pull certificate from Cloudflare; what it cannot delete is retried by repair."] : [],
+    ].join(" "),
+    details: [], confirmLabel: "Set to Open", danger: false,
+  });
+  if (confirm !== review.digest) return { review };
+  nginxOff(paths, options);
+  const next: GateState = { ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined };
+  writeGate(paths, next);
+  const failures = next.leftover ? await cleanUpCloudflare(paths, next, options) : [];
+  return {
+    notice: failures.length
+      ? `Panel access is Open on this server. Cloudflare still has some of Cloudflare Access, which the next repair deletes: ${failures.join("; ")}`
+      : "Panel access is Open.",
+  };
+}
+
+async function switchDomain(paths: GatePaths, state: GateState, plan: DomainPlan, confirm: string | null, options: GateOptions): Promise<GateReply> {
+  const current = levelOf(state);
+  const line = routeText(plan.route, plan.domain);
+  if (current === "domain" && state.domain === plan.domain && state.route === plan.route) return { notice: `Only through its domain is already on: ${lowerFirst(line)}.` };
+  const weaker = strength("domain", plan.route) < strength(current, state.route ?? null);
+  if (weaker) refuseWithoutStepUp(options);
+  const other = customDomain(paths);
+  const review = reviewOf(true, {
+    title: `Allow the panel only through ${plan.domain}?`,
+    text: [
+      ...current === "access" ? ["It turns Cloudflare Access off first: the panel no longer asks for its sign-in, and Firewall deletes its Access applications and origin-pull certificate from Cloudflare."] : [],
+      domainReviewText(plan),
+      `Opening the panel at https://<this server's IP>:8443 stops working${other && other !== plan.domain ? `, and so does CloudPanel's custom domain ${other}` : ""}.`,
+      WAY_BACK,
+    ].join(" "),
+    details: [], confirmLabel: current === "open" ? "Turn on" : "Apply", danger: !weaker,
+  });
+  if (confirm !== review.digest) return { review };
+  const next: GateState = {
+    ...state, on: true, level: "domain", domain: plan.domain, route: plan.route, custom: plan.custom,
+    leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined,
+  };
+  // 8443 first, so no name but the domain gets in while the custom domain's vhost changes.
+  applyPanelGate(true, plan.domain, options);
+  try {
+    applyCustomDomain(plan.custom ? customDomainEdit(next) : null, options);
+  } catch (error) {
+    const failures: string[] = [];
+    try { applyPanelFor(state, options); } catch (undoError) { failures.push(`the panel's vhost: ${errorMessage(undoError)}`); }
+    failAction(`Only through its domain could not be turned on: ${errorMessage(error).replace(/\.$/, "")}.${failures.length ? ` Putting port 8443 back did not finish: ${failures.join("; ")}. clp-addons firewall panel-gate off sets Panel access to Open.` : ""}`);
+  }
+  if (current === "access") removeCertificate(paths);
+  writeGate(paths, next);
+  const failures = current === "access" && next.leftover ? await cleanUpCloudflare(paths, next, options) : [];
+  return {
+    notice: [
+      `Only through its domain is on: ${lowerFirst(line)}.`,
+      ...failures.length ? [`Cloudflare still has some of Cloudflare Access, which the next repair deletes: ${failures.join("; ")}`] : [],
+    ].join(" "),
+  };
+}
+
+const lowerFirst = (text: string) => `${text[0]!.toLowerCase()}${text.slice(1)}`;
 
 /** `clp-addons firewall panel-gate off`: the way back in when Cloudflare is the problem. Leaves Cloudflare's objects for repair to delete. */
 export async function panelGateOffLocally(options: GateOptions = {}): Promise<string> {
@@ -748,21 +952,27 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
   return withNginxLocks(paths, "firewall panel-gate off", async () => {
     const state = readGate(paths);
     const panel = applyPanelGate(false, null, options);
-    const sites = applySitesGate(false, null, options);
+    const sites = applyCustomDomain(null, options);
     removeCertificate(paths);
     const left = leftIn(state);
-    if (state.on || left) writeGate(paths, { ...state, on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
+    if (state.on || left) writeGate(paths, { ...withoutDomain(state), on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
     const cloudflare = left ? ` ${leftoverText(state)} ${LEFTOVER_BY_HAND(state.hostname)}` : "";
     if (state.on) {
-      return `The Panel gate is off on this server: port 8443 answers any address again, and ${state.hostname ?? "the custom domain"} no longer asks for Cloudflare's certificate.${cloudflare}`;
+      const domain = state.level === "domain" ? state.domain : state.hostname;
+      return `Panel access is Open on this server: port 8443 answers any address again${domain ? `, and ${domain} admits anyone again` : ""}.${cloudflare}`;
     }
-    return `The Panel gate was already off.${panel || sites ? " Nginx lines it had left were removed." : ""}${cloudflare}`;
+    return `Panel access was already Open.${panel || sites ? " Nginx lines it had left were removed." : ""}${cloudflare}`;
   });
 }
 
 // --- Keeping it --------------------------------------------------------------
 
-/** The Nginx parts put back, for the anchor watcher and repair; touches nothing when the custom domain moved. */
+/**
+ * The Nginx parts put back as the level in force has them, for the anchor
+ * watcher, which also sees CloudPanel rewrite its list of Cloudflare's
+ * ranges, and repair. It never picks another level or way in, and touches
+ * no custom-domain vhost once CloudPanel moved that domain.
+ */
 export function keepPanelGateNginx(options: GateOptions = {}): string | null {
   const paths = pathsOf(options);
   if (!existsSync(paths.stateFile)) return null;
@@ -770,18 +980,26 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
     const state = readGate(paths);
     if (!state.on) return null;
     const changed: string[] = [];
-    if (applyPanelGate(true, state.hostname!, options)) changed.push("port 8443 loopback only");
-    if (customDomain(paths) === state.hostname && existsSync(certPath(paths)) && applySitesGate(true, state.hostname!, options)) {
+    if (applyPanelGate(true, lockedHost(state), options)) changed.push("port 8443 loopback only");
+    const edit = customDomainEdit(state);
+    if (edit?.kind === "domain") {
+      if (customDomain(paths) === state.domain && applyCustomDomain(edit, options)) {
+        changed.push(`${state.domain} admits only ${edit.route === "tunnel" ? "this server" : "Cloudflare"}`);
+      }
+    } else if (state.level === "domain") {
+      // Nothing of either level belongs in the custom domain's vhost now.
+      if ((!state.custom || customDomain(paths) === state.domain) && applyCustomDomain(null, options)) changed.push("the custom domain's vhost has no earlier level's lines");
+    } else if (customDomain(paths) === state.hostname && existsSync(certPath(paths)) && applySitesGate(true, state.hostname!, options)) {
       changed.push(`${state.hostname} asks for Cloudflare's certificate`);
     }
-    return changed.length ? `Panel gate put back: ${changed.join(", ")}` : null;
+    return changed.length ? `Panel access put back: ${changed.join(", ")}` : null;
   });
 }
 
 /** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. */
 async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<{ drift: string[]; synced: boolean }> {
   const connection = connections(paths).find((entry) => entry.id === state.connectionId);
-  if (!connection) return { drift: ["The Cloudflare connection the gate was turned on with is gone, so Cloudflare cannot be checked."], synced: false };
+  if (!connection) return { drift: ["The Cloudflare connection Cloudflare Access was turned on with is gone, so Cloudflare cannot be checked."], synced: false };
   const api = apiFor(connection, options);
   const drift: string[] = [];
   let synced = false;
@@ -820,39 +1038,50 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
   return { drift, synced };
 }
 
-/** Repair: the Nginx parts, the Access policy's emails and the drift the page shows; or the clean-up a gate turned off left. */
+/**
+ * Repair: the Nginx parts as the level in force has them; under Cloudflare
+ * Access, the Access policy's emails and the drift the page shows; otherwise
+ * what Cloudflare still has of an Access turned off.
+ */
 export async function repairPanelGate(options: GateOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.stateFile)) return null;
   let line: string | null = null;
   let nginxFailure: string | null = null;
   try { line = keepPanelGateNginx(options); }
-  catch (error) { nginxFailure = `The gate's Nginx edits could not be put back: ${errorMessage(error)}`; }
+  catch (error) { nginxFailure = `Panel access's Nginx edits could not be put back: ${errorMessage(error)}`; }
   return withNginxLocks(paths, "repair", async () => {
     const state = readGate(paths);
+    if (state.level === "domain") {
+      if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
+      if (!state.leftover) return line;
+      const failures = await cleanUpCloudflare(paths, state, options);
+      if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
+      return [line, "Panel access: Cloudflare Access's objects are deleted"].filter(Boolean).join("; ");
+    }
     if (!state.on) {
       // A run that stopped part way may have left an edit that asks for a certificate Cloudflare is about to forget.
       try { nginxOff(paths, options); }
-      catch (error) { throw new Error(`Panel gate: its Nginx lines could not be taken out, so its Cloudflare objects are kept: ${errorMessage(error)}`); }
+      catch (error) { throw new Error(`Panel access: its Nginx lines could not be taken out, so Cloudflare Access's objects are kept: ${errorMessage(error)}`); }
       if (!state.leftover) return line;
       const failures = await cleanUpCloudflare(paths, state, options);
-      if (failures.length) throw new Error(`Panel gate: Cloudflare still has some of it: ${failures.join("; ")}`);
-      return "Panel gate: its Cloudflare objects are deleted";
+      if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
+      return "Panel access: Cloudflare Access's objects are deleted";
     }
     let found: Awaited<ReturnType<typeof cloudflareDrift>>;
     try { found = await cloudflareDrift(paths, state, options); }
     catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
     const drift = [...nginxFailure ? [nginxFailure] : [], ...found.drift];
     writeGate(paths, { ...state, drift, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
-    if (nginxFailure) throw new Error(`Panel gate: ${nginxFailure}`);
-    return [line, found.synced ? "Panel gate: Access policy follows the panel users" : null].filter(Boolean).join("; ") || null;
+    if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
+    return [line, found.synced ? "Panel access: Access policy follows the panel users" : null].filter(Boolean).join("; ") || null;
   });
 }
 
 /**
- * Disabling Firewall turns the gate off: the Nginx parts now, and what
- * Cloudflare has of it recorded for `cleanUpPanelGate`. Enabling Firewall
- * again leaves it off until the operator turns it on.
+ * Disabling Firewall sets Panel access to Open: the Nginx parts now, and
+ * what Cloudflare has of Cloudflare Access recorded for `cleanUpPanelGate`.
+ * Enabling Firewall again leaves it Open until the operator chooses again.
  */
 export function withdrawPanelGate(options: GateOptions = {}): boolean {
   const paths = pathsOf(options);
@@ -861,7 +1090,7 @@ export function withdrawPanelGate(options: GateOptions = {}): boolean {
     const state = readGate(paths);
     nginxOff(paths, options);
     const left = leftIn(state);
-    if (state.on || left) writeGate(paths, { ...state, on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
+    if (state.on || left) writeGate(paths, { ...withoutDomain(state), on: false, leftover: left || undefined, drift: undefined, checkedAt: undefined });
     return left;
   });
 }
@@ -869,66 +1098,81 @@ export function withdrawPanelGate(options: GateOptions = {}): boolean {
 /** Deletes what Cloudflare still has of a gate that is off; the failures, for `panel-gate-cleanup`. */
 export async function cleanUpPanelGate(options: GateOptions = {}): Promise<{ notice: string }> {
   const paths = pathsOf(options);
-  if (!existsSync(paths.stateFile)) return { notice: "The Panel gate left nothing in Cloudflare." };
+  if (!existsSync(paths.stateFile)) return { notice: "Cloudflare Access left nothing in Cloudflare." };
   return withGateLock(paths, async () => {
     const state = readGate(paths);
-    if (state.on) failAction("The Panel gate is on; turn it off first");
+    if (state.on) failAction("Panel access is not Open; set it to Open first");
     const failures = await cleanUpCloudflare(paths, state, options);
     if (failures.length) failAction(`${leftoverText(state)} They could not be deleted now: ${failures.join("; ")}. ${LEFTOVER_BY_HAND(state.hostname)}`);
-    return { notice: "The Panel gate left nothing in Cloudflare." };
+    return { notice: "Cloudflare Access left nothing in Cloudflare." };
   });
 }
 
 // --- What the page shows ----------------------------------------------------
 
 export interface PanelGateView {
+  level: PanelLevel;
+  /** Either locked level, which closes 8443 at Hetzner and netcup too. */
   on: boolean;
+  /** Cloudflare Access's hostname: the one it is on for, or CloudPanel's custom domain. */
   hostname: string | null;
-  /** While off: why it cannot be turned on. */
+  /** Level 2's domain and the way it came in. */
+  domain: string | null;
+  route: PanelRoute | null;
+  customDomain: string | null;
+  /** What keeps level 2 from being chosen, whichever way the page came in. */
+  domainProblems: string[];
+  /** While Cloudflare Access is not on: why it cannot be turned on. */
   problems: string[];
-  /** While on: what differs from what the gate set up. */
+  /** While locked: what differs from what the level set up. */
   drift: string[];
   checkedAt: string | null;
-  /** Cloudflare still has objects of a gate turned off. */
+  /** Cloudflare still has objects of a Cloudflare Access no longer on. */
   leftover: boolean;
   /** Where the DNS connection's token is edited, when known. */
   editUrl: string | null;
-  /** Off, and what it needs not read from Cloudflare yet. */
+  /** What Cloudflare Access needs, not read from Cloudflare yet. */
   pending?: boolean;
+  /** No Cloudflare connection is saved, so the card offers to connect one. */
+  connect?: boolean;
 }
 
-/** Whether the gate is on, which closes 8443 at Hetzner and netcup too. */
+/** Whether either locked level is in force, which closes 8443 at Hetzner and netcup too. */
 export function panelGateOn(options: GateOptions = {}): boolean {
   return readGate(pathsOf(options)).on;
 }
 
-/** What an administrator must act on while the gate is on, without calling Cloudflare: for the Setup checklist. */
+/** What an administrator must act on while a level is locked, without calling Cloudflare: for the Setup checklist. */
 export function panelGateActionNeeded(options: GateOptions = {}): string[] {
   const paths = pathsOf(options);
   const state = readGate(paths);
-  return state.on ? [...nginxDrift(paths, state, customDomain(paths)), ...state.drift ?? []] : [];
+  if (!state.on) return [];
+  if (state.level === "domain") return domainDrift(paths, state, customDomain(paths));
+  return [...nginxDrift(paths, state, customDomain(paths)), ...state.drift ?? []];
 }
 
-/** The card as the page first draws it, without Cloudflare; a gate that is off is then read in full by `panelGateView`. */
+/** The card as the page first draws it, without Cloudflare; what Cloudflare Access needs is then read by `panelGateView`. */
 export function panelGateSummary(options: GateOptions = {}): PanelGateView {
   const paths = pathsOf(options);
   const state = readGate(paths);
-  if (state.on) {
-    return {
-      on: true, hostname: state.hostname ?? null, problems: [], drift: panelGateActionNeeded(options),
-      checkedAt: state.checkedAt ?? null, leftover: false, editUrl: null,
-    };
-  }
-  return {
-    on: false, hostname: customDomain(paths) ?? null, problems: [], drift: [], checkedAt: null,
-    leftover: Boolean(state.leftover), editUrl: null, pending: true,
+  const level = levelOf(state);
+  const custom = customDomain(paths) ?? null;
+  const base = {
+    level, on: state.on, domain: null, route: null, customDomain: custom, domainProblems: level === "domain" ? [] : domainProblems(paths),
+    problems: [], drift: [], checkedAt: null, leftover: Boolean(state.leftover), editUrl: null,
   };
+  if (level === "access") {
+    return { ...base, hostname: state.hostname ?? null, drift: panelGateActionNeeded(options), checkedAt: state.checkedAt ?? null, leftover: false };
+  }
+  if (level === "domain") {
+    return { ...base, hostname: custom, domain: state.domain ?? null, route: state.route ?? null, drift: panelGateActionNeeded(options), pending: true };
+  }
+  return { ...base, hostname: custom, pending: true };
 }
 
 export async function panelGateView(options: GateOptions = {}): Promise<PanelGateView> {
   const summary = panelGateSummary(options);
-  if (summary.on) return summary;
+  if (summary.level === "access") return summary;
   const found = await check(options);
-  return { ...summary, hostname: found.hostname, problems: found.problems, editUrl: found.editUrl, pending: undefined };
+  return { ...summary, hostname: found.hostname, problems: found.problems, editUrl: found.editUrl, connect: found.connect, pending: undefined };
 }
-
