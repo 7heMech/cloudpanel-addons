@@ -17,7 +17,7 @@ import type { ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, followLine, formatSyncSummary,
-  GATE_KEPT_CLOSED, gateClosedAfter, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
+  gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
   readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules, SITES_SWITCH,
   sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
@@ -359,7 +359,7 @@ export async function disconnectHetzner(options: HetznerOptions = {}): Promise<{
         unchecked = ` Hetzner could not be asked what is attached to this server (${why}); a clp-addons firewall still attached there stays, and no longer follows Cloudflare's list.`;
       }
     }
-    const closed = readSync(paths).gateClosed ? ` ${GATE_KEPT_CLOSED("Hetzner")}` : "";
+    const closed = gateClosedNote("Hetzner", () => readSync(paths));
     rmSync(paths.tokenFile, { force: true });
     rmSync(paths.syncFile, { force: true });
     return { notice: `The Hetzner token is removed. It stays valid in Hetzner until you delete it there.${staying}${unchecked}${closed}` };

@@ -372,7 +372,8 @@ Anchor repair and 15-minute repair restore the level's Nginx edits after
 CloudPanel rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`, and
 never change the level. If CloudPanel's custom domain changes, the new
 hostname is not locked and is refused by port 8443's Host check; Setup flags
-it as Action needed until the level is chosen again. Under Cloudflare Access,
+it as Action needed until the operator sets Panel access to Open, through the
+SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
 repair separately checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.

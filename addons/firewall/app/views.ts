@@ -68,7 +68,7 @@ function accessLevels(levels: AccessLevel[]): string {
   return `
       <div class="pa-list" role="radiogroup" aria-label="Panel access">${levels.map((level) => `
         <div class="pa-row${level.can ? "" : " is-unavailable"}">
-          <label class="pa-pick"><input type="radio" name="panel-access" value="${level.id}"${level.on ? " checked data-current" : ""}${level.can ? "" : " disabled"} onchange="setPanelAccess(this)">
+          <label class="pa-pick"><input type="radio" id="panel-access-${level.id}" name="panel-access" value="${level.id}"${level.on ? " checked data-current" : ""}${level.can ? "" : " disabled"} onchange="setPanelAccess(this)">
             <span class="pa-text"><strong>${level.title}</strong><span class="hint">${level.text}</span></span></label>${level.note}
         </div>`).join("")}
       </div>`;
@@ -85,7 +85,7 @@ function accessNote(view: PanelGateView): string {
     const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
     return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${view.drift.length ? paWarn(paList(view.drift)) : ""}</div>`;
   }
-  if (view.pending) return `<div class="pa-note"><p role="status">Checking what it needs in Cloudflare…</p></div>`;
+  if (view.pending) return `<div class="pa-note"><p class="pa-pending" role="status">Checking what it needs in Cloudflare…</p></div>`;
   if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
   return paNeeds(view.problems, [
     view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
@@ -592,7 +592,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 /** One line per provider whose firewall already holds every site's 80 and 443 to Cloudflare; the switches below stay as they are. */
 function providerSitesNote(state: FirewallPageState): string {
   const lines = ([["netcup", state.netcup], ["Hetzner", state.hetzner]] as const)
-    .filter(([, view]) => view.state === "connected" && view.roles.web.on)
+    .filter(([, view]) => view.state === "connected" && view.roles.web.on && !view.roles.web.stillOpen.length)
     .map(([name]) => `<p class="hint">${name}'s firewall already admits only Cloudflare on ports 80 and 443 for every site.</p>`);
   return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
 }

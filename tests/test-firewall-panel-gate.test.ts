@@ -521,7 +521,7 @@ describe("Only through its domain", () => {
     writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN.replaceAll(HOST, "new.example.com"));
     expect(keepPanelGateNginx(b.options)).toBeNull();
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN.replaceAll(HOST, "new.example.com"));
-    expect(panelGateActionNeeded(b.options)[0]).toBe(`CloudPanel's custom domain is now new.example.com, which Panel access refuses: the panel answers only at ${HOST} and through an SSH tunnel to 127.0.0.1:8443. Choose Only through its domain again from new.example.com to move it there.`);
+    expect(panelGateActionNeeded(b.options)[0]).toBe(`CloudPanel's custom domain is now new.example.com, which Panel access refuses: the panel answers only at ${HOST} and through an SSH tunnel to 127.0.0.1:8443. Choose Open, through that tunnel if need be, then Only through its domain again from new.example.com to move it there.`);
   });
 
   test("the root command opens everything from level 2", async () => {
@@ -1254,5 +1254,57 @@ describe("Server access", () => {
     expect(said.slice(1)).toEqual(["Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access."]);
     expect(readGateState(b.options).on).toBe(false);
     expect(attached(fake)).toContain("clp-addons-open-panel");
+  });
+});
+
+describe("the page's script", () => {
+  const source = readFileSync(join(import.meta.dir, "../addons/firewall/app/views.client.js"), "utf8");
+  function harness(elements: Record<string, unknown>, post: (path: string) => Promise<unknown>) {
+    const said: string[] = [];
+    const client = new Function(
+      "call", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document", "setTimeout",
+      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\nfunction plural(n, w) { return n + ' ' + w; }\n${source}\nreturn { loadPanelGate, choosePanelAccess };`,
+    )(
+      (path: string, init?: { method?: string }) => init?.method === "POST" ? post(path) : Promise.reject(new Error("Cloudflare could not be reached")),
+      () => {},
+      (message: string, kind: string) => said.push(`${kind}: ${message}`),
+      () => {},
+      () => {},
+      { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null },
+      { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
+      (fn: () => void) => { queueMicrotask(fn); },
+    ) as { loadPanelGate: () => Promise<void>; choosePanelAccess: (level: string) => Promise<void> };
+    return { client, said };
+  }
+
+  test("a failed read of what Cloudflare Access needs changes only its own status, not Only through its domain's notice", async () => {
+    const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };
+    const pending = { textContent: "Checking what it needs in Cloudflare…" };
+    const card = {
+      hasAttribute: (name: string) => name === "data-pending",
+      querySelector: (selector: string) => selector === ".pa-pending" ? pending : selector === '[role="status"]' ? domainNotice : null,
+    };
+    const { client } = harness({ "panel-gate-card": card }, () => Promise.resolve({}));
+    await client.loadPanelGate();
+    expect(pending.textContent).toBe("What Cloudflare Access needs could not be read: Cloudflare could not be reached");
+    expect(domainNotice.textContent).toBe("This page came in through a Cloudflare Tunnel at panel.example.com instead.");
+  });
+
+  test("a second choice while one is being reviewed is refused, so one confirmation cannot carry both", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const posts: string[] = [];
+    const { client, said } = harness({}, (path) => {
+      posts.push(path);
+      return new Promise((resolve) => { answer = resolve; });
+    });
+    const first = client.choosePanelAccess("domain");
+    await client.choosePanelAccess("open");
+    expect(posts).toEqual(["/api/panel-gate"]);
+    expect(said).toEqual(["warn: Another Panel access change is still in progress."]);
+    answer({ data: { notice: "Only through its domain is already on." } });
+    await first;
+    void client.choosePanelAccess("open");
+    await Bun.sleep(0);
+    expect(posts).toEqual(["/api/panel-gate", "/api/panel-gate"]);
   });
 });

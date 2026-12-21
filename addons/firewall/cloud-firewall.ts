@@ -1020,6 +1020,12 @@ function closesUnreviewed<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPath
 /** Said on disconnecting while `gateClosed` is recorded, as nothing opens 8443 there after. */
 export const GATE_KEPT_CLOSED = (provider: string) => `Port 8443 stays closed at ${provider}, where Panel access closed it, and nothing opens it there again once Panel access is Open.`;
 
+/** What disconnecting says of `gateClosed`, which never keeps the credential from going. */
+export function gateClosedNote(provider: string, read: () => SeenState): string {
+  try { return read().gateClosed ? ` ${GATE_KEPT_CLOSED(provider)}` : ""; }
+  catch { return ` Whether Panel access keeps port 8443 closed at ${provider} could not be read; check it there.`; }
+}
+
 /** Whether any of the addon's firewalls is on this server; `gateClosed` means nothing without one. */
 const addonAttached = <F>(ctx: PlanContext<F>) =>
   [...ROLES.flatMap((role) => [ctx.cloudflare[role], ctx.open[role]]), ctx.rules].some((firewall) => firewall !== null);

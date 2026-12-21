@@ -125,16 +125,17 @@ proxied, the row says so and offers **Apply**.
 Panel users added, removed or deactivated are kept in the Access policy within
 15 minutes. Let's Encrypt still reaches `/.well-known/acme-challenge/` to
 renew the domain's certificate. If you change CloudPanel's custom domain while
-it is locked, the new one is refused until you choose the level again from
-there. The card shows anything changed since: the Nginx edits, and for
-Cloudflare Access the Access application, origin pulls and the token's
-permissions.
+it is locked, the new one is refused: set Panel access to Open, through the SSH
+tunnel below if need be, then choose the level again from the new domain. The
+card shows anything changed since: the Nginx edits, and for Cloudflare Access
+the Access application, origin pulls and the token's permissions.
 
 Moving to a level that admits more, Open included, asks for your 2FA code or a
-passkey. Disabling Firewall sets Panel access to Open; enabling Firewall again
-leaves it Open. Where a Hetzner or netcup firewall is on the server, port 8443
-follows Panel access there too: closed at the provider at either locked level,
-open again at Open.
+passkey. Set Panel access to Open before installing an older clp-addons
+release, which misreads Only through its domain. Disabling Firewall sets Panel
+access to Open; enabling Firewall again leaves it Open. Where a Hetzner or
+netcup firewall is on the server, port 8443 follows Panel access there too:
+closed at the provider at either locked level, open again at Open.
 
 If you are shut out, reach the panel through an SSH tunnel:
 

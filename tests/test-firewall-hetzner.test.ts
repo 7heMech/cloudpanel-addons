@@ -653,6 +653,19 @@ describe("safeguards", () => {
     expect(notice).toContain("could not be asked what is attached to this server (it refuses this token)");
   });
 
+  test("a refused token is removed even when hetzner.json cannot be read", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    const api = server.options.fetch!;
+    server.options.fetch = async (url, init) => url.startsWith("https://api.hetzner.cloud/")
+      ? new Response(JSON.stringify({ error: { code: "unauthorized", message: "unable to authenticate" } }), { status: 401 })
+      : api(url, init);
+    writeFileSync(join(server.dir, "state", "hetzner.json"), "{ not json", { mode: 0o600 });
+    const { notice } = await disconnectHetzner(server.options);
+    expect(notice).toContain("Whether Panel access keeps port 8443 closed at Hetzner could not be read; check it there.");
+    expect(hetznerSetupState(server.options).token).toBe(false);
+  });
+
   test("a range time far ahead of this server's clock does not hold the rules", async () => {
     const fake = new FakeHetzner(TOKEN);
     const ahead = String(Math.floor(Date.now() / 1000) + 10 * 86_400);
@@ -1277,6 +1290,17 @@ describe("the Server access tab", () => {
     expect(access).not.toContain('id="hetzner-panel"');
     expect(panel(html, "protocols")).not.toContain('id="hetzner-card"');
     expect(panel(html, "sites")).toContain("Hetzner's firewall already admits only Cloudflare on ports 80 and 443 for every site.");
+    expect(panel(html, "server-access")).toContain('id="panel-access-open" name="panel-access" value="open"');
+  });
+
+  test("the Cloudflare only tab says nothing of a provider whose other firewall still lets anyone in", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const view = await hetznerView(server.options);
+    if (view.state !== "connected") throw new Error("expected a connected view");
+    const html = page({ ...view, roles: { web: { ...view.roles.web, stillOpen: ["443 is still open to anyone through firewall ssh-from-office."] } } });
+    expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });
 
   test("off a provider it holds Panel access alone, and the Cloudflare only tab says nothing of a provider", () => {

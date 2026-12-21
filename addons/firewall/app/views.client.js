@@ -134,7 +134,7 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
-    const status = card.querySelector('[role="status"]');
+    const status = card.querySelector('.pa-pending');
     if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
   }
 }
@@ -475,11 +475,20 @@ function setCloud(input, provider) {
 }
 
 // Root reads how this request came in, which Only through its domain locks to.
-function choosePanelAccess(level) {
+// One change at a time, so a second choice cannot ride on the first's review.
+let panelAccessBusy = false;
+
+async function choosePanelAccess(level) {
+  if (panelAccessBusy) return notify('Another Panel access change is still in progress.', 'warn');
+  panelAccessBusy = true;
   forgetPanelGate();
-  return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
-    return await showReview(review) ? {} : null;
-  });
+  try {
+    await reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+      return await showReview(review) ? {} : null;
+    });
+  } finally {
+    panelAccessBusy = false;
+  }
 }
 
 function setPanelAccess(input) {

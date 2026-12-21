@@ -305,6 +305,16 @@ describe("signing in", () => {
     expect(notice).toContain("netcup could not be asked which policies this server has (it refuses the saved sign-in)");
     expect(existsSync(join(server.dir, "state", "netcup-token.json"))).toBe(false);
   });
+
+  test("a refused sign-in is removed even when netcup.json cannot be read", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    fake.revokeAll();
+    writeFileSync(join(server.dir, "state", "netcup.json"), "{ not json", { mode: 0o600 });
+    const { notice } = await disconnectNetcup(server.options);
+    expect(notice).toContain("Whether Panel access keeps port 8443 closed at netcup could not be read; check it there.");
+    expect(existsSync(join(server.dir, "state", "netcup-token.json"))).toBe(false);
+  });
 });
 
 describe("rules", () => {

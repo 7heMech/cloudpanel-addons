@@ -292,7 +292,7 @@ function domainDrift(paths: GatePaths, state: GateState, current: string | undef
   const edit = customDomainEdit(state);
   if (state.custom && current !== domain) {
     drift.push(current
-      ? `CloudPanel's custom domain is now ${current}, which Panel access refuses: the panel answers only at ${domain} and through an SSH tunnel to 127.0.0.1:8443. Choose Only through its domain again from ${current} to move it there.`
+      ? `CloudPanel's custom domain is now ${current}, which Panel access refuses: the panel answers only at ${domain} and through an SSH tunnel to 127.0.0.1:8443. Choose Open, through that tunnel if need be, then Only through its domain again from ${current} to move it there.`
       : `CloudPanel no longer has a custom domain; the panel answers only through an SSH tunnel to 127.0.0.1:8443.`);
   } else if (edit?.kind === "domain") {
     try {
