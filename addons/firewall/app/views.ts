@@ -16,7 +16,7 @@ import type { EdgeLogEntry, EdgePageView, EdgeZoneStatus } from "../edge";
 import { SITES_SWITCH, type CloudConnectedView } from "../cloud-firewall";
 import { NETCUP_HOST } from "../netcup-api";
 import type { PanelGateView } from "../panel-gate";
-import { routeOf, routeText, type PanelLevel, type PanelRoute, type PanelSeen } from "../panel-access";
+import { routeText, type PanelLevel, type PanelRoute } from "../panel-access";
 
 const BASE = mountPath("firewall");
 
@@ -104,27 +104,29 @@ function routeLine(route: PanelRoute, domain: string): string {
 /**
  * Only through its domain: in force and the way it came in, what this page's
  * own request shows when that differs, or, while another level is chosen,
- * what it would lock to, or why this page cannot turn it on.
+ * what it would lock to, or why this page cannot turn it on. Root reads this
+ * page's request (`view.here`), which the first draw does not have yet.
  */
-function domainNote(view: PanelGateView, seen: PanelSeen): string {
-  const route = seen.host ? routeOf(seen) : null;
+function domainNote(view: PanelGateView): string {
+  const plan = view.here && "plan" in view.here ? view.here.plan : null;
   if (view.level === "domain" && view.domain && view.route) {
-    const moved = seen.host === view.domain && route !== view.route
-      ? paWarn(`<p>This page came in ${lowerFirst(esc(routeText(route!, view.domain)))} instead.</p><button class="btn pa-small" type="button" onclick="applyPanelDetection()">Apply</button>`)
+    const moved = plan && plan.domain === view.domain && (plan.route !== view.route || plan.custom !== view.custom)
+      ? paWarn(`<p>This page came in ${lowerFirst(esc(routeText(plan.route, view.domain)))} instead.</p><button class="btn pa-small" type="button" onclick="applyPanelDetection()">Apply</button>`)
       : "";
     return `<div class="pa-note"><p>${routeLine(view.route, view.domain)}</p>${view.drift.length ? paWarn(paList(view.drift)) : ""}${moved}</div>`;
   }
   if (view.domainProblems.length) return paNeeds(view.domainProblems);
-  if (!seen.host || !route) {
-    const open = view.customDomain
+  if (!view.here) return "";
+  if ("problem" in view.here) {
+    const open = view.here.elsewhere && view.customDomain
       ? `<a class="btn pa-small" href="https://${esc(view.customDomain)}${BASE}/#panel-gate-card">Open at ${esc(view.customDomain)}</a>` : "";
-    return paNeeds(["Open this page at the panel's domain to choose this; that shows the domain reaches this panel."], open);
+    return paNeeds([view.here.problem], open);
   }
-  return `<div class="pa-note"><p>This page came in ${lowerFirst(routeLine(route, seen.host))}</p></div>`;
+  return `<div class="pa-note"><p>This page came in ${lowerFirst(routeLine(view.here.plan.route, view.here.plan.domain))}</p></div>`;
 }
 
 /** Panel access: who can reach the panel's sign-in, as one choice of three; the third is Cloudflare Access, the gate. */
-export function panelGateCard(view: FirewallPageState["panelGate"], seen: PanelSeen = { host: null, cloudflare: false, loopback: false }): string {
+export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
   const card = (body: string, wayBack: boolean) => `
     <div class="card" id="panel-gate-card"${pending ? " data-pending" : ""}>
@@ -133,13 +135,13 @@ export function panelGateCard(view: FirewallPageState["panelGate"], seen: PanelS
     </div>`;
   if ("error" in view) return card(`<div class="alert pa-alert" role="alert">${esc(view.error)}</div>`, true);
   const leftover = view.leftover ? '<div class="notice pa-leftover" role="status">Cloudflare still has the Access application or origin-pull certificate of Cloudflare Access; the next repair deletes them.</div>' : "";
-  const domainCan = view.level === "domain" || (Boolean(seen.host) && !view.domainProblems.length);
+  const domainCan = view.level === "domain" || (Boolean(view.here && "plan" in view.here) && !view.domainProblems.length);
   return card(`${leftover}${accessLevels([
     { id: "open", title: "Open", text: "CloudPanel's default. Anyone can reach the sign-in at this server's IP on port 8443.", on: view.level === "open", can: true, note: "" },
     {
       id: "domain", title: "Only through its domain",
       text: "The sign-in answers only at the domain you opened this page at, the way you came: a Cloudflare Tunnel, Cloudflare's proxy, or directly. Port 8443 takes nothing from outside this server.",
-      on: view.level === "domain", can: domainCan, note: domainNote(view, seen),
+      on: view.level === "domain", can: domainCan, note: domainNote(view),
     },
     {
       id: "access", title: "Cloudflare Access",
@@ -597,7 +599,7 @@ function providerSitesNote(state: FirewallPageState): string {
   return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
 }
 
-export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked", seen?: PanelSeen): string {
+export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
   const enabled = state.sites.filter((site) => site.enabled).length;
   const total = state.sites.length;
   const summary = `${enabled} of ${total} are Cloudflare only`;
@@ -654,7 +656,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     clipboardIcon: CLIPBOARD,
   }).replace('<dialog id="fw-cf-connection-dialog"', `<dialog id="fw-cf-connection-dialog" data-fw-cf="${cfData}"`);
 
-  const serverAccessPanel = `${panelGateCard(state.panelGate, seen)}${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}`;
+  const serverAccessPanel = `${panelGateCard(state.panelGate)}${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}`;
   const edgePanel = cloudflareEdgePanel(state.cloudflareEdge, state.cloudflare);
   const edgeCount = !("error" in state.cloudflareEdge) && state.cloudflareEdge.connected && state.cloudflareEdge.zones.length
     ? state.cloudflareEdge.zones.length : undefined;

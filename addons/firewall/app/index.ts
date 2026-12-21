@@ -35,7 +35,7 @@ export async function handle(
     return addonPageResponse("Firewall", layout, updateNotice, async () => {
       const result = await firewallService.state();
       if (!result.ok || !result.data) throw new Error(result.error ?? "the firewall state is unavailable");
-      return dashboardView(result.data, lockState("firewall"), seenFromRequest(req));
+      return dashboardView(result.data, lockState("firewall"));
     }, { admin: true });
   }
 
@@ -44,12 +44,12 @@ export async function handle(
   if (req.method === "GET" && path === "/api/protocols") return protocolsReply(await firewallService.protocols());
   if (req.method === "GET" && path === "/api/sites") {
     const result = await firewallService.state();
-    return jsonResponse(result.ok && result.data ? { ...result, html: dashboardView(result.data, lockState("firewall"), seenFromRequest(req)) } : result, result.ok ? 200 : 500);
+    return jsonResponse(result.ok && result.data ? { ...result, html: dashboardView(result.data, lockState("firewall")) } : result, result.ok ? 200 : 500);
   }
   if (req.method === "GET" && path === "/api/panel-gate") {
-    const result = await firewallService.panelGate();
+    const result = await firewallService.panelGate(seenFromRequest(req));
     const view = result.ok && result.data ? result.data : { error: result.error ?? "Panel access could not be read" };
-    return jsonResponse({ ok: true, html: panelGateCard(view, seenFromRequest(req)) });
+    return jsonResponse({ ok: true, html: panelGateCard(view) });
   }
 
   if (req.method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);

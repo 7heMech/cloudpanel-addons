@@ -3,7 +3,8 @@
  * only, for the panel's domain, at both locked levels. CloudPanel's
  * custom-domain vhost asks for the origin-pull client certificate under
  * Cloudflare Access, or under Only through its domain admits only Cloudflare
- * or only this server. See "Panel access" in docs/decisions/firewall.md.
+ * or only this server; at every level it tells the panel who connected to it.
+ * See "Panel access" in docs/decisions/firewall.md.
  */
 import { nginxServers, type NginxBlock } from "../../lib/nginx-config";
 import type { PanelRoute } from "./panel-access";
@@ -125,6 +126,54 @@ export function withDomainLock(content: string, hostname: string, route: Exclude
 
 export function hasDomainLock(content: string, hostname: string, route: Exclude<PanelRoute, "direct">): boolean {
   return withDomainLock(content, hostname, route) === content;
+}
+
+const HOP_TAG = "# clp-addons:panel-hop";
+const HOP_LINE_RE = /^[ \t]*proxy_set_header X-Clp-Addons-Hop \$realip_remote_addr; # clp-addons:panel-hop\n/gm;
+
+export function withoutHopMark(content: string): string {
+  return content.replace(HOP_LINE_RE, "");
+}
+
+/** The locations of the custom-domain vhost that pass requests on, or why there are none to mark. */
+function proxyLocations(content: string): NginxBlock[] | string {
+  const blocks = servers(content);
+  if (!blocks) return "CloudPanel's custom-domain vhost could not be read as Nginx configuration";
+  const found = blocks.flatMap((block) => block.children.filter((child) => child.words[0] === "location" && directive(child, "proxy_pass").length));
+  if (!found.length) return "CloudPanel's custom-domain vhost has no location that passes requests to the panel";
+  if (found.some((location) => !/^[ \t]*\n/.test(content.slice(location.open)))) {
+    return "CloudPanel's custom-domain vhost has a location on one line";
+  }
+  return found;
+}
+
+export function hopMarkMisfit(content: string): string | null {
+  const found = proxyLocations(withoutHopMark(content));
+  return typeof found === "string" ? found : null;
+}
+
+/**
+ * Each location that passes requests to the panel, first telling it who
+ * connected to this vhost. `proxy_set_header` replaces whatever the client
+ * sent under that name, and a location's own `proxy_set_header` lines keep a
+ * server-level one from applying, so it goes in the location.
+ */
+export function withHopMark(content: string): string | null {
+  const upstream = withoutHopMark(content);
+  const found = proxyLocations(upstream);
+  if (typeof found === "string") return null;
+  let marked = upstream;
+  for (const location of [...found].sort((a, b) => b.open - a.open)) {
+    const at = marked.indexOf("\n", location.open) + 1;
+    const first = location.directives[0];
+    const indent = first ? /^[ \t]*/.exec(marked.slice(marked.lastIndexOf("\n", first.start) + 1))![0] : "    ";
+    marked = `${marked.slice(0, at)}${indent}proxy_set_header X-Clp-Addons-Hop $realip_remote_addr; ${HOP_TAG}\n${marked.slice(at)}`;
+  }
+  return marked;
+}
+
+export function hasHopMark(content: string): boolean {
+  return withHopMark(content) === content;
 }
 
 /** The http-level map from the connection's address to local, cloudflare or direct, from CloudPanel's own list of Cloudflare's ranges. */

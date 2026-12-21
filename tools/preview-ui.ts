@@ -15,8 +15,8 @@ import {
 } from "../addons/firewall/app/views";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
-import { accessReview, domainReview, openReview, type GateState, type PanelFollowers, type PanelGateView } from "../addons/firewall/panel-gate";
-import { PANEL_LEVELS, routeOf, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "../addons/firewall/panel-access";
+import { accessReview, domainReview, openReview, type GateState, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
+import { PANEL_LEVELS, strength, type PanelLevel, type PanelRoute } from "../addons/firewall/panel-access";
 import type { EdgePageView } from "../addons/firewall/edge";
 import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
 import {
@@ -870,14 +870,16 @@ function panelGatePreviewState(mode: string | null, noCf = false, route: PanelRo
   return { ...base, ...accessNeeds };
 }
 
-/** ?seen=tunnel|proxied|direct: how the page's own request came in at panel.example.com; by default not through any domain, or as Only through its domain has it. */
-function panelSeenPreview(url: URL): PanelSeen {
-  const at = (cloudflare: boolean, loopback: boolean) => ({ host: "panel.example.com", cloudflare, loopback });
+/** ?seen=tunnel|proxied|direct: how root reads the page's own request at panel.example.com; by default not through any domain, or as Only through its domain has it. */
+function panelHerePreview(url: URL): PanelHere {
   const seen = url.searchParams.get("seen") ?? (url.searchParams.get("gate")?.startsWith("domain") ? previewRoute(url) : null);
-  if (seen === "tunnel") return at(true, true);
-  if (seen === "proxied") return at(true, false);
-  if (seen === "direct") return at(false, false);
-  return { host: null, cloudflare: false, loopback: false };
+  if (seen === "tunnel" || seen === "proxied" || seen === "direct") return { plan: { domain: "panel.example.com", route: seen, custom: true } };
+  return { problem: "Open this page at the panel's domain to choose Only through its domain: only a request that came in through the domain shows that it reaches this panel.", elsewhere: true };
+}
+
+/** The card's state with root's reading of the page's request, as the page's second read has it. */
+function panelGateWithHere(view: PanelGateView | { error: string }, url: URL): PanelGateView | { error: string } {
+  return "error" in view || view.pending ? view : { ...view, here: panelHerePreview(url) };
 }
 
 function previewRoute(url: URL): PanelRoute {
@@ -894,10 +896,13 @@ function panelAccessPreviewPlan(page: URLSearchParams, level: PanelLevel) {
     on: view.on, level: view.level === "domain" ? "domain" : undefined, domain: view.domain ?? undefined, route: view.route ?? undefined,
     custom: view.domain === view.customDomain, hostname: view.hostname ?? undefined, leftover: view.leftover,
   };
-  const seen = panelSeenPreview(url);
-  const plan = seen.host ? { domain: seen.host, route: routeOf(seen), custom: seen.host === view.customDomain } : null;
-  const after = level === "open" ? 0 : level === "access" ? strength("access", null) : plan ? strength("domain", plan.route) : Infinity;
-  return { view, state, plan, weaker: after < strength(view.level, view.route) };
+  const here = panelHerePreview(url);
+  const plan = "plan" in here ? here.plan : null;
+  const after = level === "open" ? 0 : level === "access" ? strength("access", null, true) : plan ? strength("domain", plan.route, plan.custom) : Infinity;
+  const locked = view.level === "domain" ? view.domain : view.level === "access" ? view.hostname : null;
+  const moved = Boolean(locked) && level !== "open" && (level === "access" ? view.customDomain : plan?.domain) !== locked;
+  const weaker = after < strength(view.level, view.route, view.domain === view.customDomain);
+  return { view, state, plan, weaker: weaker && !moved, stepUp: weaker || moved };
 }
 
 /** The review the Panel access radios open, for the page's ?gate and ?seen; confirming changes nothing. */
@@ -1015,7 +1020,7 @@ function firewallPreviewState(url: URL) {
     },
     hetzner: hetznerPreviewState(url.searchParams.has("netcup") && !url.searchParams.has("hetzner") ? "absent" : url.searchParams.get("hetzner"), gateOn),
     netcup: netcupPreviewState(url.searchParams.get("netcup"), gateOn),
-    panelGate: panelGatePreviewState(url.searchParams.get("gate"), noCf, previewRoute(url)),
+    panelGate: panelGateWithHere(panelGatePreviewState(url.searchParams.get("gate"), noCf, previewRoute(url)), url),
     cloudflareEdge: cloudflareEdgePreviewState(url, !noCf),
     cloudflare: {
       connections: noCf ? [] : [
@@ -1118,7 +1123,7 @@ async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
   if (!PREVIEW_WEAKENING.has(url.pathname) || Date.now() < previewStepUpUntil) return null;
   const body = await req.clone().json().catch(() => ({})) as Record<string, unknown>;
   if (url.pathname === "/addons/system-tweaks/api/updates" ? weakens("system-tweaks", "set-updates", [], JSON.stringify(body)) === "no"
-    : url.pathname === "/addons/firewall/api/panel-gate" ? !panelAccessPreviewPlan(guidePageParams(req), body.level as PanelLevel)?.weaker
+    : url.pathname === "/addons/firewall/api/panel-gate" ? !panelAccessPreviewPlan(guidePageParams(req), body.level as PanelLevel)?.stepUp
     : !Object.values(body).includes(false)) return null;
   return Response.json({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } }, { status: 400 });
 }
@@ -2882,7 +2887,7 @@ const server = Bun.serve({
     // ?gate=pending draws the card first and then reads it here, as the real page does.
     if (path === "/addons/firewall/api/panel-gate" && req.method === "GET") {
       const page = new URL(req.headers.get("referer") ?? req.url);
-      return Response.json({ ok: true, html: firewallPanelGateCard(panelGatePreviewState(null, page.searchParams.get("cf") === "none"), panelSeenPreview(page)) });
+      return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page) } as PanelGateView) });
     }
     if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
       return Response.json({
@@ -3209,7 +3214,7 @@ const server = Bun.serve({
         },
       }), { notice, admin: true });
     } else if (path === "/addons/firewall/" || path === "/addons/firewall") {
-      html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url), panelSeenPreview(url)), { notice, admin: true }),
+      html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), { notice, admin: true }),
         url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
       const openers: Record<string, string> = { update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };

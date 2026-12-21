@@ -495,7 +495,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         const { confirm, typed } = readSwitchInput("netcup-switch", options.input);
         return setNetcupSites(action.enabled!, confirm, { ...options.netcup, gate: options.gate }, typed);
       }
-      case "panel-gate": return panelGateView(options.gate);
+      case "panel-gate": return panelGateView(options.gate, readSeen((readSwitchInput("panel-gate", options.input) as { seen?: unknown }).seen));
       case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup });
       case "panel-gate-switch": {
         const { confirm, seen } = readSwitchInput("panel-gate-switch", options.input) as { confirm?: unknown; seen?: unknown };

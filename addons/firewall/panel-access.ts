@@ -1,7 +1,8 @@
 /**
- * Panel access's three levels, and how the request that opened the page came
- * in. Shared by the page and root, so it imports nothing root-only. See
- * "Panel access" in docs/decisions/firewall.md.
+ * Panel access's three levels, and what the request that opened the page
+ * carried of how it came in. Shared by the page and root, so it imports
+ * nothing root-only. Root alone reads a way in from it. See "Panel access" in
+ * docs/decisions/firewall.md.
  */
 import { isIP } from "node:net";
 import { proxyHostFromRequest } from "../../lib/request-origin";
@@ -13,54 +14,60 @@ export const PANEL_LEVELS: readonly PanelLevel[] = ["open", "domain", "access"];
 export type PanelRoute = "proxied" | "tunnel" | "direct";
 const ROUTES: readonly PanelRoute[] = ["direct", "proxied", "tunnel"];
 
-/**
- * What one request shows: the standard-port HTTPS host it came in at,
- * whether Cloudflare passed it on (CF-Ray), and whether the panel's Nginx
- * took it from this server itself (its X-Real-IP, which cli/inject.ts sets).
- */
-export interface PanelSeen { host: string | null; cloudflare: boolean; loopback: boolean }
+/** The addresses Panel access's Nginx rules count as this server, as `$realip_remote_addr` spells them. */
+export const LOOPBACK = new Set(["127.0.0.1", "::1"]);
 
-const LOOPBACK = new Set(["127.0.0.1", "::1"]);
+/**
+ * What one request carried: the standard-port HTTPS host it came in at; `peer`,
+ * the address that connected to the panel's Nginx, which cli/inject.ts sets;
+ * `hop`, the address that connected to CloudPanel's custom-domain vhost, which
+ * that vhost sets when the request came through it; and whether it had a
+ * CF-Ray header.
+ */
+export interface PanelSeen { host: string | null; peer: string | null; hop: string | null; ray: boolean }
+
+export const NOT_SEEN: PanelSeen = { host: null, peer: null, hop: null, ray: false };
+
 const HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
+const address = (value: string | null | undefined) => {
+  const text = value?.trim() ?? "";
+  return text.length <= 45 && isIP(text) ? text : null;
+};
+
 export function seenFromRequest(req: Request): PanelSeen {
-  const ray = req.headers.get("cf-ray")?.trim() ?? "";
   return {
     host: proxyHostFromRequest(req),
-    cloudflare: /^[0-9a-z-]{1,64}$/i.test(ray),
-    loopback: LOOPBACK.has(req.headers.get("x-real-ip")?.trim() ?? ""),
+    peer: address(req.headers.get("x-clp-addons-peer")),
+    hop: address(req.headers.get("x-clp-addons-hop")),
+    ray: /^[0-9a-z-]{1,64}$/i.test(req.headers.get("cf-ray")?.trim() ?? ""),
   };
 }
 
 /** Root's reading of what the page sent; null for anything else. */
 export function readSeen(value: unknown): PanelSeen | null {
   if (typeof value !== "object" || value === null) return null;
-  const { host, cloudflare, loopback } = value as Record<string, unknown>;
-  if (typeof cloudflare !== "boolean" || typeof loopback !== "boolean") return null;
-  if (host === null) return { host, cloudflare, loopback };
-  if (typeof host !== "string" || host.length > 253 || !HOST_RE.test(host) || isIP(host)) return null;
-  return { host, cloudflare, loopback };
-}
-
-/**
- * Cloudflare and loopback is cloudflared on this server; Cloudflare from
- * anywhere else is its proxy, which admits loopback too, so a tunnel never
- * reads as stricter than it is. Without CF-Ray it came straight here.
- */
-export function routeOf(seen: PanelSeen): PanelRoute {
-  if (!seen.cloudflare) return "direct";
-  return seen.loopback ? "tunnel" : "proxied";
+  const { host, peer, hop, ray } = value as Record<string, unknown>;
+  if (typeof ray !== "boolean") return null;
+  for (const ip of [peer, hop]) if (ip !== null && (typeof ip !== "string" || address(ip) !== ip)) return null;
+  if (host !== null && (typeof host !== "string" || host.length > 253 || !HOST_RE.test(host) || isIP(host))) return null;
+  return { host, peer: peer as string | null, hop: hop as string | null, ray };
 }
 
 export function isRoute(value: unknown): value is PanelRoute {
   return typeof value === "string" && (ROUTES as readonly string[]).includes(value);
 }
 
-/** Higher admits less: Open, then the domain directly, through Cloudflare's proxy, through a tunnel, then Cloudflare Access. */
-export function strength(level: PanelLevel, route: PanelRoute | null): number {
+/**
+ * Higher admits less: Open; the domain directly, or a name CloudPanel does not
+ * serve, whose vhost is not ours to lock; CloudPanel's custom domain through
+ * Cloudflare's proxy, then through a tunnel; then Cloudflare Access.
+ */
+export function strength(level: PanelLevel, route: PanelRoute | null, custom: boolean): number {
   if (level === "open") return 0;
-  if (level === "access") return ROUTES.length + 1;
-  return ROUTES.indexOf(route ?? "direct") + 1;
+  if (level === "access") return 4;
+  if (!custom) return 1;
+  return route === "tunnel" ? 3 : route === "proxied" ? 2 : 1;
 }
 
 /** The level-2 status line: how the domain reaches the panel. */

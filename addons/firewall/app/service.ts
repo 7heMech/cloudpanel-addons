@@ -98,8 +98,9 @@ export const firewallService = {
     return call<HetznerReply>("netcup-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
   },
 
-  panelGate(): Promise<ActionResult<PanelGateView>> {
-    return call<PanelGateView>("panel-gate");
+  /** `seen` is how the asking request came in, which root reads the way in from. */
+  panelGate(seen: PanelSeen): Promise<ActionResult<PanelGateView>> {
+    return call<PanelGateView>("panel-gate", [], JSON.stringify({ seen }));
   },
 
   /** `seen` is how the asking request came in, which level 2 locks to. */
