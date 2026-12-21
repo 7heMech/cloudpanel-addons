@@ -339,6 +339,13 @@ function removeCertificate(paths: GatePaths): void {
   rmSync(certPath(paths), { force: true });
 }
 
+/** The certificate removed once the custom-domain vhost no longer asks for it, as after a rollback that could not take Access's lines out. */
+function removeUnusedCertificate(paths: GatePaths): void {
+  if (!existsSync(certPath(paths))) return;
+  if (existsSync(paths.customDomainVhost) && trustedVhost(paths.customDomainVhost, paths.rootUid).content.includes(certPath(paths))) return;
+  removeCertificate(paths);
+}
+
 /** A new RSA key and self-signed client certificate, root-only. Cloudflare takes a leaf certificate, which Nginx then trusts as itself. */
 function generateCertificate(paths: GatePaths, options: GateOptions): { cert: string; key: string } {
   mkdirSync(paths.certDir, { recursive: true, mode: 0o700 });
@@ -652,12 +659,23 @@ function leftIn(state: GateState): boolean {
   return Boolean(state.certId || state.appId || state.policyId || state.acmeAppId || state.acmePolicyId);
 }
 
-type Undo = { label: string; run: () => Promise<unknown> | unknown };
+/** `run` may return what it left undone without failing; a step that `stops` keeps every later step from running when it fails. */
+type Undo = { label: string; run: () => Promise<unknown> | unknown; stops?: boolean };
 
 async function unwind(undo: Undo[]): Promise<string[]> {
   const failures: string[] = [];
-  for (const step of undo.reverse()) {
-    try { await step.run(); } catch (error) { failures.push(`${step.label}: ${errorMessage(error)}`); }
+  const steps = undo.reverse();
+  for (const [index, step] of steps.entries()) {
+    try {
+      const left = await step.run();
+      if (typeof left === "string") failures.push(`${step.label}: ${left}`);
+    } catch (error) {
+      failures.push(`${step.label}: ${errorMessage(error)}`);
+      if (step.stops) {
+        failures.push(`kept, as that vhost may still ask for the certificate: ${steps.slice(index + 1).map((later) => later.label).join(", ")}`);
+        break;
+      }
+    }
   }
   return failures;
 }
@@ -760,7 +778,17 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
       buildApp: (policyId) => acmeAppBody(hostname, policyId),
     });
 
-    undo.push({ label: `${hostname}'s vhost`, run: () => applyCustomDomain(customDomainEdit(base, customDomain(paths)), options) });
+    undo.push({
+      label: `${hostname}'s vhost`,
+      // Without the certificate check, the earlier level's lines can wait for repair; with it, nothing after may delete the certificate.
+      stops: true,
+      run: () => {
+        try { applyCustomDomain(customDomainEdit(base, customDomain(paths)), options); } catch (error) {
+          applyCustomDomain(null, options);
+          return `${errorMessage(error).replace(/\.$/, "")}; it has none of Panel access's lines until repair puts them back`;
+        }
+      },
+    });
     applySitesGate(true, hostname, options);
     undo.push({ label: "the panel's vhost", run: () => applyPanelFor(base, options) });
     applyPanelGate(true, hostname, options);
@@ -1187,6 +1215,7 @@ export async function repairPanelGate(options: GateOptions = {}): Promise<string
     const state = readGate(paths);
     if (state.level === "domain") {
       if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
+      removeUnusedCertificate(paths);
       if (!state.leftover) return line;
       const failures = await cleanUpCloudflare(paths, state, options);
       if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);

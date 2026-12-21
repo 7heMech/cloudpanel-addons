@@ -824,6 +824,51 @@ describe("turning it on", () => {
     expect(readGateState(b.options).leftover).toBeUndefined();
   });
 
+  test("a rollback that cannot take Access's lines back out keeps the certificate they ask for, here and at Cloudflare, for repair", async () => {
+    const b = box();
+    await choose(b, "domain", TUNNEL);
+    const run = b.options.run!;
+    let sitesTests = 0;
+    // The custom domain's vhost takes Access's lines, the panel's Nginx refuses its rule, then the sites' Nginx refuses any undo.
+    b.options.run = (command, args) => args.join(" ") === "-t" && ++sitesTests > 1 ? { ok: false, stdout: "", stderr: "nginx refused" } : run(command, args);
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
+    b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
+    const failed = await refusal(choose(b, "access", null, HELD));
+    expect(failed?.message).toContain(`kept, as that vhost may still ask for the certificate: Let's Encrypt bypass application, Let's Encrypt bypass policy, Access application, Access policy, origin pulls for the hostname, Cloudflare origin-pull certificate, origin-pull certificate files.`);
+    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
+    expect(existsSync(certFile(b))).toBe(true);
+    expect(b.cf.originCerts.size).toBe(1);
+    expect(b.cf.accessApps.size).toBe(2);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "tunnel", leftover: true });
+    // Once Nginx takes changes again, repair puts level 2 back, then deletes what it no longer asks for.
+    b.options.run = run;
+    b.failing.clear();
+    expect(await repairPanelGate(b.options)).toBe(`Panel access put back: port 8443 loopback only, ${HOST} admits only this server; Panel access: Cloudflare Access's objects are deleted`);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "tunnel")!);
+    expect(existsSync(certFile(b))).toBe(false);
+    expect(b.cf.originCerts.size + b.cf.accessApps.size + b.cf.accessPolicies.size).toBe(0);
+    expect(readGateState(b.options).leftover).toBeUndefined();
+  });
+
+  test("a rollback that cannot put back the proxy's map takes every line out instead, so the certificate can go", async () => {
+    const b = box();
+    await choose(b, "domain", PROXIED);
+    writeFileSync(join(b.dir, "cf-ips"), "");
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
+    b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
+    const failed = await refusal(choose(b, "access", null, HELD));
+    expect(failed?.message).toContain(`${HOST}'s vhost: Cloudflare's ranges in ${join(b.dir, "cf-ips")} are unusable: it lists no ranges; Panel access's Nginx rules were not changed; it has none of Panel access's lines until repair puts them back.`);
+    expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
+    expect(existsSync(certFile(b))).toBe(false);
+    expect(b.cf.originCerts.size + b.cf.accessApps.size + b.cf.accessPolicies.size).toBe(0);
+    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied" });
+    expect(readGateState(b.options).leftover).toBeUndefined();
+    writeFileSync(join(b.dir, "cf-ips"), CF_IPS);
+    b.failing.clear();
+    expect(await repairPanelGate(b.options)).toBe(`Panel access put back: port 8443 loopback only, ${HOST} admits only Cloudflare`);
+    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
+  });
+
   test("a certificate Cloudflare never deploys stops before Nginx is touched", async () => {
     const b = box();
     b.cf.deployPolls = 1000;
