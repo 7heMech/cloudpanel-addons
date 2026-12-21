@@ -1081,13 +1081,18 @@ describe("partial failures", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
   });
 
-  test("8443 that cannot be opened leaves the level as it is, for the way back in to say so", async () => {
+  test("8443 that cannot be opened leaves the level as it is, with the certificate repair needs to put it back", async () => {
     const b = box();
-    await choose(b, "domain", TUNNEL);
+    await turnOn(b);
     b.failing.add(`nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`);
-    expect((await refusal(panelGateOffLocally(b.options)))?.message).toStartWith("Port 8443 could not be opened, so Panel access is unchanged: the panel's vhost: Nginx validation failed");
+    expect((await refusal(panelGateOffLocally(b.options)))?.message).toStartWith("Port 8443 could not be opened, so Panel access stays as it was, and repair puts back any of its lines taken out: the panel's vhost: Nginx validation failed");
     expect(() => withdrawPanelGate(b.options)).toThrow("the panel's vhost: Nginx validation failed");
-    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain" });
+    expect(readGateState(b.options)).toMatchObject({ on: true, hostname: HOST });
+    expect(existsSync(certFile(b))).toBe(true);
+    b.failing.clear();
+    keepPanelGateNginx(b.options);
+    expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
   });
 
   test("a state that cannot be written keeps the certificate, so the level still recorded can be put back", async () => {

@@ -869,7 +869,8 @@ function openLocally(paths: GatePaths, state: GateState, options: GateOptions, m
   catch (error) { opened = false; failures.push(`the panel's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
   try { changed = applyCustomDomain(null, options, mark) || changed; }
   catch (error) { cleared = false; failures.push(`the custom domain's vhost: ${errorMessage(error).replace(/\.$/, "")}`); }
-  if (opened && (state.on || leftIn(state))) writeGate(paths, openState(state));
+  if (!opened) return { opened, changed, failures };
+  if (state.on || leftIn(state)) writeGate(paths, openState(state));
   if (cleared) removeCertificate(paths);
   return { opened, changed, failures };
 }
@@ -1148,7 +1149,7 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
   return withNginxLocks(paths, "firewall panel-gate off", async () => {
     const state = readGate(paths);
     const { opened, changed, failures } = openLocally(paths, state, options, true);
-    if (!opened) failAction(`Port 8443 could not be opened, so Panel access is unchanged: ${failures.join("; ")}`);
+    if (!opened) failAction(`Port 8443 could not be opened, so Panel access stays as it was, and repair puts back any of its lines taken out: ${failures.join("; ")}`);
     const cloudflare = leftIn(state) ? ` ${leftoverText(state)} ${LEFTOVER_BY_HAND(state.hostname)}` : "";
     const kept = failures.length ? ` Its lines could not be taken out of ${failures.join("; ")}; repair tries again.` : "";
     if (state.on) {
