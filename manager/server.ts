@@ -11,7 +11,8 @@ import { fatal, log } from "../lib/log";
 import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
 import { mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
-import { effectiveLevelMap, isDelegatableAddon, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { savedUpdate } from "../lib/update-check";
@@ -103,7 +104,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     const role = primaryDelegatedRole(gate.auth?.roles);
     const state = readAccessPolicy();
     const grants = gate.auth ? effectiveLevelMap(state, role, gate.auth.user) : undefined;
-    const level = addon?.delegatable === true && isDelegatableAddon(name) && grants ? grants[name] : "off";
+    const level = addon && isDelegatableAddon(name) && grants ? grants[name] : "off";
     const delegated = level === "read" || level === "write";
     if (!selfScoped && !delegated) return denied;
     const scoped = splitMount(path, candidateMountedAddons(path));

@@ -4,7 +4,8 @@ import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "node:constants";
 import { dirname } from "node:path";
 import { AUTH_SOCKET_PATH, PANEL_PHP_INI } from "./paths";
 import { panelUserGid, panelUserUid } from "./unix-ids";
-import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy, type DelegatableAddon } from "./delegated-access";
+import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy } from "./delegated-access";
+import type { DelegatableAddon } from "./delegated-addons";
 import { jsonResponse } from "./app-http";
 import { callGatewayAuth } from "./gateway-client";
 

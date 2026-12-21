@@ -186,7 +186,7 @@ export interface AddonDefinition {
   /**
    * Unprivileged HTTP handler mounted at `/addons/<name>` inside `clp-addons serve`.
    * Runs as the `clp-addons` service user behind the administrator gate unless the
-   * route is allowed by `delegatable` or `selfScopedRoutes`. Build standard handlers
+   * addon is in `DELEGATED_ADDONS` or the route in `selfScopedRoutes`. Build standard handlers
    * with `createAddonApp()`.
    */
   handler?: AddonHandler;
@@ -222,13 +222,6 @@ export interface AddonDefinition {
    * when the addon was already enabled (such as on an installer re-run).
    */
   activate?: (wasEnabled: boolean) => void;
-  /**
-   * Opts this addon into delegated, site-scoped non-admin access controlled by
-   * root-owned `/var/lib/clp-addons/manager/access.json` (`off`, `read`, `write`).
-   * Enforced in both the unprivileged manager (`manager/server.ts`) and root
-   * actions (`authorizeDelegatedAction()`). Never enable on server-wide addons.
-   */
-  delegatable?: true;
   /**
    * Unprivileged routes under `/addons/<name>`, written as `"METHOD /path"`,
    * that any signed-in CloudPanel user can reach. Each handler must scope its

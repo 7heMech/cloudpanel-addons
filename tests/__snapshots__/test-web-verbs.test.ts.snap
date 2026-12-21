@@ -219,11 +219,11 @@ exports[`the routes that do not need an administrator 1`] = `
 "before the gate: /git/hook/
 before the gate: /panel-tweaks/branding/
 before the gate: /security-keys/login/
-delegatable: /dns/
-delegatable: /git/
-delegatable: /instatic/
-delegatable: /maintenance/
-delegatable: /stager/
+delegatable: /dns/; Site Managers and Users; Site Managers start at off; site tab on every site type
+delegatable: /git/; Site Managers and Users; Site Managers start at write; site tab on every site type
+delegatable: /instatic/; Site Managers and Users; Site Managers start at write; no site tab
+delegatable: /maintenance/; Site Managers and Users; Site Managers start at off; site tab on every site type
+delegatable: /stager/; Site Managers only; Site Managers start at off; site tab on php, static, reverse-proxy
 any panel user: GET /dns/api/session
 any panel user: GET /dns/api/site
 any panel user: GET /panel-tweaks/api/panel

@@ -435,11 +435,12 @@ of the gate, runs with its caller and effective delegated grants recorded, and
 the gateway client refuses any verb above them before the socket is reached.
 Root's own checks do not depend on this one.
 
-An addon may also declare `delegatable: true` in its catalog definition, which
-lets the gate admit a signed-in `ROLE_SITE_MANAGER` or `ROLE_USER` to that
+An addon may also have an entry in `lib/delegated-addons.ts`, the one allowlist
+of delegatable addons, from which the policy defaults, the Site Manager only
+rule, the Access page and the site tabs are all derived. It lets the gate admit a signed-in `ROLE_SITE_MANAGER` or `ROLE_USER` to that
 addon's mount only when `manager/access.json` grants that account `Read` or
 `Site Write` for that addon. DNS, Git Deploy, Maintenance Mode, Instatic CMS,
-and Stager declare it (with Stager hard-restricted to `ROLE_SITE_MANAGER`).
+and Stager have one (with Stager hard-restricted to `ROLE_SITE_MANAGER`).
 Each addon's HTTP handler keeps fleet overviews, global settings, and mutations
 beyond the caller's grant strictly refused, while root actions enforce
 site ownership and policy independently. All other addons and the manager's own

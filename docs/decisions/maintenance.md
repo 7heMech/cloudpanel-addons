@@ -3,8 +3,8 @@
 ## Panel surfaces
 
 Maintenance Mode is available to administrators from the Addons overview and
-from the **Maintenance** tab in every CloudPanel site view. The addon declares
-`delegatable: true` (defaulting to `Off` for both Site Managers and Users) so
+from the **Maintenance** tab in every CloudPanel site view. It is listed in
+`lib/delegated-addons.ts` (defaulting to `Off` for both Site Managers and Users) so
 administrators can grant per-site `Read` or `Site Write` access under
 `/addons/access`.
 

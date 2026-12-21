@@ -2,8 +2,8 @@
 
 ## Panel access
 
-Administrators always have full Instatic access. The addon declares
-`delegatable: true` so administrators can configure per-role and per-user
+Administrators always have full Instatic access. It is listed in
+`lib/delegated-addons.ts` so administrators can configure per-role and per-user
 access under `/addons/access` (defaulting to `Site Write` for
 `ROLE_SITE_MANAGER` and `Off` for `ROLE_USER`).
 

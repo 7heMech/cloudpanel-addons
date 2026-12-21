@@ -28,12 +28,12 @@ import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
+import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
 
 const JOB_RETENTION_DAYS = 14;
-const CLONABLE_TYPES = ["php", "static", "reverse-proxy"] as const;
 
 type StagerVerb = keyof typeof STAGER_VERBS;
 
@@ -334,7 +334,7 @@ export function applicationOk(value: string): boolean {
 }
 
 function typeIsClonable(type: string): boolean {
-  return (CLONABLE_TYPES as readonly string[]).includes(type);
+  return (STAGER_SITE_TYPES as readonly string[]).includes(type);
 }
 
 function instaticMeta(paths: StagerActionPaths, domain: string, field: string): string {
@@ -1522,7 +1522,7 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
   if (!row) failAction(`no CloudPanel site for ${domain}`);
   const type = row.type;
   if (!typeIsClonable(type)) {
-    failAction(`${domain} is a '${type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+    failAction(`${domain} is a '${type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
   }
 
   let instatic = false;
@@ -1574,7 +1574,7 @@ function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseL
   if (!row) failAction(`no CloudPanel site for ${source}`);
   const type = row.type;
   if (!typeIsClonable(type)) {
-    failAction(`${source} is a '${type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+    failAction(`${source} is a '${type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
   }
 
   let password = "";
@@ -1642,7 +1642,7 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   if (!staging) failAction(`no CloudPanel site for ${source}`);
   if (!live) failAction(`no CloudPanel site for ${target}`);
   if (!typeIsClonable(staging.type)) {
-    failAction(`${source} is a '${staging.type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be promoted`);
+    failAction(`${source} is a '${staging.type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be promoted`);
   }
   if (staging.type !== live.type) {
     failAction(`${source} is a '${staging.type}' site and ${target} is a '${live.type}' site; a promote does not change a site's type`);
@@ -1808,7 +1808,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     ctx.srcRoot = row.root;
     ctx.srcApp = row.application;
     if (!typeIsClonable(ctx.srcType)) {
-      failJob(ctx, `${ctx.source} is a '${ctx.srcType}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+      failJob(ctx, `${ctx.source} is a '${ctx.srcType}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
     }
     if (!ctx.srcUser) failJob(ctx, `${ctx.source} has no site user recorded`);
     if (ctx.srcType === "php") {
@@ -2431,7 +2431,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     if (!staging) failJob(ctx, `no CloudPanel site for ${ctx.source}`);
     if (!live) failJob(ctx, `no CloudPanel site for ${ctx.target}`);
     if (!typeIsClonable(staging.type)) {
-      failJob(ctx, `${ctx.source} is a '${staging.type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be promoted`);
+      failJob(ctx, `${ctx.source} is a '${staging.type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be promoted`);
     }
     if (staging.type !== live.type) {
       failJob(ctx, `${ctx.source} is a '${staging.type}' site and ${ctx.target} is a '${live.type}' site; a promote does not change a site's type`);

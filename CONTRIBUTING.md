@@ -65,9 +65,9 @@ The web manager runs as the unprivileged `clp-addons` account and validates Clou
 - `app/`: manager routes (`createAddonApp`) and views (`createAddonChrome`), with `views.css` and `views.client.js` beside them
 - `inject/`, `setup.ts`: optional CloudPanel template snippets and Setup checks
 
-To add an addon, scaffold a starter with `bun run new:addon <name>` (pass `--kind=site` for a delegatable per-site addon) or follow `addons/smtp/` (server-wide) and `addons/maintenance/` (per-site). See the [Addon API reference](docs/addon-api.md) for the full helper reference, hook execution contexts, and wiring checklist.
+To add an addon, scaffold a starter with `bun run new:addon <name>` (pass `--kind=site` for a delegatable per-site addon) or follow `addons/smtp/` (server-wide) and `addons/maintenance/` (per-site). An addon is administrator-only until you say otherwise: [Who can use it, and where it shows](docs/addon-api.md#who-can-use-it-and-where-it-shows) covers permissions, site tabs and every other place it can appear. The rest of the [Addon API reference](docs/addon-api.md) covers helpers, hook execution contexts, and the wiring checklist.
 
-Register the addon in `addons/catalog.ts`, `ADDON_VERBS` (`lib/gateway-protocol.ts`), and `cli/addon-dispatch.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
+Register the addon in `addons/catalog.ts`, `ADDON_VERBS` (`lib/gateway-protocol.ts`), `cli/addon-dispatch.ts`, and, for a site addon, `lib/delegated-addons.ts`, add sample fixtures to `tools/preview-ui.ts`, and add `docs/decisions/<name>.md` indexed in `docs/DECISIONS.md`. Failing tests name anything else that is missing.
 
 If you change who can call a verb or route, run `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review the snapshot diff.
 

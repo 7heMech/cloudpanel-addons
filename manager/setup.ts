@@ -17,7 +17,7 @@ import { readState } from "../lib/root-state";
 import { panelUserUid } from "../lib/sso-auth";
 import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
-import { DELEGATABLE_ADDONS } from "../lib/delegated-access";
+import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";

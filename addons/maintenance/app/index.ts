@@ -1,20 +1,12 @@
-import { errorMessage } from "../../../lib/errors";
 import {
-  actionReply, authContext, clientIp, contentSecurityPolicy, decodedDomain, errorBlock, guardMutation, htmlResponse,
-  jsonResponse, newCsrfToken, policyResponse, readBody, readMutation, siteErrorStatus, validateDomain, type RequestAuth,
+  actionReply, authContext, clientIp, contentSecurityPolicy, decodedDomain, guardMutation, jsonResponse, policyResponse,
+  readBody, readMutation, type RequestAuth,
 } from "../../../lib/app-http";
 import { fleetView, fragment, layout, siteView } from "./views";
-import { embedRedirect } from "../../../lib/shadow-embed";
+import { createSitePages } from "../../../lib/site-pages";
 import ACE_MODE_HTML from "./ace-mode-html.js" with { type: "text" };
 import { maintenanceService } from "./service";
 import { MAX_BYPASS_IPS, MAX_TEMPLATE_BYTES } from "../action";
-
-function html(body: string, csrf: string, status = 200): Response {
-  // This addon renders a template preview into a blob: iframe, which the shared
-  // policy's CSP does not allow; the override is the point of passing headers.
-  const csp = contentSecurityPolicy({ "frame-src": "'self' blob:" });
-  return htmlResponse(body, { status, csrf, headers: { "Content-Security-Policy": csp } });
-}
 
 /** The fleet page as it now stands, for a fleet change to repaint from; undefined if it cannot be read. */
 async function fleetHtml(req: Request): Promise<string | undefined> {
@@ -50,6 +42,17 @@ async function renderSite(domain: string, req: Request, access: { canWrite: bool
   };
 }
 
+const sitePages = createSitePages({
+  addon: "maintenance",
+  title: "Maintenance Mode",
+  layout,
+  fragment,
+  // The template preview renders in a blob: iframe, which the shared policy refuses.
+  headers: { "Content-Security-Policy": contentSecurityPolicy({ "frame-src": "'self' blob:" }) },
+  overview: async ({ req }) => fleetView(await maintenanceService.fleet(), clientIp(req)),
+  site: (domain, access, { req }) => renderSite(domain, req, access),
+});
+
 export async function handle(
   req: Request,
   path: string,
@@ -59,7 +62,7 @@ export async function handle(
 ): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
-  const { admin, canWrite, tabs } = authContext(auth ?? null);
+  const { admin, canWrite } = authContext(auth ?? null);
 
   // The Ace module the panel does not ship, matching the core that it does.
   // Immutable: it is one pinned file, and the editor asks for it on every open.
@@ -69,38 +72,8 @@ export async function handle(
     });
   }
 
-  if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    const selected = url.searchParams.get("domain");
-    if (!selected && !admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
-    const redirect = embedRedirect(selected, url, "maintenance");
-    if (redirect) return redirect;
-    try {
-      if (!selected) return html(layout("Maintenance Mode", fleetView(await maintenanceService.fleet(), clientIp(req)), { notice: updateNotice, admin }), csrf);
-      const domain = validateDomain(selected);
-      if (!domain) return html(layout("Invalid site", errorBlock("That is not a valid hostname."), { notice: updateNotice, admin }), csrf, 400);
-      const page = await renderSite(domain, req, { canWrite, admin });
-      return html(layout(page.title, page.content, { notice: updateNotice, site: { ...page.context, ...tabs }, admin }), csrf);
-    } catch (error) {
-      const message = errorMessage(error);
-      return html(layout("Maintenance Mode", errorBlock(message), { notice: updateNotice, admin }), csrf, siteErrorStatus(message));
-    }
-  }
-
-  // The same page as GET /?domain=, without a document around it, for the
-  // loader injected into CloudPanel's site pages.
-  if (method === "GET" && path === "/fragment") {
-    const csrf = newCsrfToken();
-    const domain = validateDomain(url.searchParams.get("domain") ?? "");
-    if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
-    try {
-      const page = await renderSite(domain, req, { canWrite, admin });
-      return jsonResponse(fragment(page.title, page.content), { csrf });
-    } catch (error) {
-      const message = errorMessage(error);
-      return jsonResponse({ ok: false, error: message }, siteErrorStatus(message));
-    }
-  }
+  const page = await sitePages({ req, path, method, url, auth: auth ?? null, updateNotice: updateNotice ?? null, server: null });
+  if (page) return page;
 
   if (method === "POST" && path === "/api/global-toggle") {
     if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);

@@ -3,7 +3,7 @@ import { jsonResponse, policyHeaders, safeDecodePathSegment } from "./app-http";
 import { streamGatewayAction, type ActionResult, type GatewayStream } from "./gateway-client";
 import type { GatewayAddon, StreamVerb } from "./gateway-protocol";
 import { isTerminalJobState, validateJobId } from "./job-id";
-import type { DelegatableAddon } from "./delegated-access";
+import type { DelegatableAddon } from "./delegated-addons";
 import { stillAuthorized } from "./sso-auth";
 
 export { isTerminalJobState } from "./job-id";

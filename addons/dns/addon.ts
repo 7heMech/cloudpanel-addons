@@ -27,7 +27,6 @@ export const DNS_ADDON = defineAddon({
   actionNeeded: DNS_ACTIONS,
   handler: handle,
   action: runDnsAction,
-  delegatable: true,
   // From the page a new site lands on and from its SSL/TLS page, by whoever
   // can open them; root refuses a site that is not the caller's.
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],

@@ -13,7 +13,7 @@ bun run new:addon my-site-tool --kind=site     # delegatable per-site addon
 bun run new:addon my-addon --dry-run           # preview planned files without writing
 ```
 
-The scaffolder creates `addons/<name>/` with `addon.ts`, `verbs.ts`, `action.ts`, and `app/{service.ts,views.ts,views.css,index.ts}`.
+The scaffolder creates `addons/<name>/` with `addon.ts`, `verbs.ts`, `action.ts`, and `app/{service.ts,views.ts,views.css,index.ts}`, plus `inject/targets.ts` for a site addon.
 It never edits shared registry files on its own. Wire the new addon in four places:
 
 1. `addons/catalog.ts`: import `<NAME>_ADDON` and add it to `DEFINITIONS` in catalog order (server and panel addons first, site tools after; enforced by `tests/test-addon-catalog.test.ts`).
@@ -21,13 +21,66 @@ It never edits shared registry files on its own. Wire the new addon in four plac
 3. `cli/addon-dispatch.ts`: add `<name>` to `CLI_ADDON_NAMES` and `CLI_ACTION_LOADERS` (and `CLI_COMMAND_SPECS` if the addon declares top-level CLI commands).
 4. `tools/preview-ui.ts`: add sample fixtures and routes for `/addons/<name>/` so `bun run preview:ui` and `bun run preview:shot` render the addon.
 
-If the addon uses `delegatable: true`, also register `<name>` in `DELEGATABLE_ADDONS`, `DELEGATED_ADDON_META`, and the policy maps in `lib/delegated-access.ts`, update the typed delegated-access fixtures in `tests/test-delegated-*.test.ts`, `tests/test-dns-delegated.test.ts`, and `tools/preview-ui.ts`, add an entry to `ADDON_SITE_TABS` in `lib/site-context.ts`, and add a site-tabs injection target under `addons/<name>/inject/` if CloudPanel should show the tab.
+A site addon has a fifth: paste the entry `new:addon` prints into the table in `lib/delegated-addons.ts`. See [Who can use it, and where it shows](#who-can-use-it-and-where-it-shows).
 
 Before opening a pull request:
 
 - Add `docs/decisions/<name>.md` and list it in `docs/DECISIONS.md`.
 - Update the gateway access snapshot with `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and inspect the diff.
 - Run `bun run typecheck`, `bun run test`, and `bun run preview:shot /addons/<name>/`.
+
+## Who can use it, and where it shows
+
+An addon is administrator-only unless you open it up. Two gates must both agree: the manager lets the request in, and root allows the verb.
+
+### Letting non-administrators in
+
+| You want | Declare |
+| --- | --- |
+| Administrators only | Nothing. |
+| Site Managers or Users an administrator grants Read or Site Write | An entry in `DELEGATED_ADDONS` (`lib/delegated-addons.ts`) |
+| Every signed-in panel user, on one route | That route in `selfScopedRoutes` |
+| A caller with no session, such as a webhook | `preGate` |
+
+The `DELEGATED_ADDONS` entry is the only place delegation is declared. The Access page, the gateway, root, and the site tab all read it:
+
+| Field | Effect |
+| --- | --- |
+| `title`, `summary`, `readActions`, `writeActions`, `scopeNote`, `userNote` | Words on the Access page |
+| `siteManagerOnly` | CloudPanel Users can never be granted it, and never receive its tab |
+| `siteManagerDefault` | What Site Managers hold until an administrator saves a level for it; Off when unset |
+| `siteTab` | A tab in CloudPanel's site pages, optionally only for some `siteTypes` |
+| `previewable` | Offered in the Access page's preview; the type check then asks for its renderer in `manager/access-preview.ts` |
+
+Never add a server-wide addon to it.
+
+### Choosing a verb's `web` level
+
+| `web` | Who may call it | Example |
+| --- | --- | --- |
+| `admin` | Administrators | `smtp` `list` |
+| `delegated-read` | Also accounts with Read or Site Write | `git` `status` |
+| `delegated-write` | Also accounts with Site Write | `dns` `site-sync` |
+| `site-manager` | Administrators and Site Managers, with no grant | `wp-tools` `new-site` |
+| `panel-user` | Any signed-in account; the route passes `--as-user` and root holds it to its own sites | `dns` `site-status` |
+| `own-account` | Any signed-in account, about itself; the gateway reads whose from the session | `manager` `my-access` |
+| `pre-gate` | Before sign-in, on a credential root checks | `git` webhook delivery |
+| `false` | Only the CLI, timers and watchers; say `why` | `smtp` `reconcile` |
+
+Pick the narrowest. A level says who may ask, never which site: a delegated verb's action still calls `authorizeDelegatedAction()`.
+
+### Where it can appear
+
+| Place | How |
+| --- | --- |
+| Addons page | Every addon in `addons/catalog.ts`, for administrators |
+| `/addons/<name>/` | `handler`, built with `createAddonApp()` or `createSiteAddonApp()` |
+| Tab in a site's pages | `siteTab`, and `siteTabTarget("<name>")` in `targets` |
+| Elsewhere in CloudPanel, such as a row in Sites or a card in site settings | An `AddonTarget` in `targets`, on a template and anchor from `lib/panel-anchors.ts` |
+| Setup, and its Action needed | `setup`, `actionNeeded` |
+| A window of its own | `renderToolWindow()` (`lib/app-ui.ts`), as Terminal does |
+
+A link in a Sites row takes a class from `lib/row-actions.ts` and sits beside CloudPanel's own actions, never in place of them. Anything injected for a non-administrator starts hidden until `GET /addons/api/my-access` confirms the grant; `siteTabTarget()` does this for the tab.
 
 ## Declaring an addon with `defineAddon()`
 
@@ -161,6 +214,28 @@ Key behaviors of `createAddonApp()`:
 - `fallback` handles dynamic paths, SSE streams, binary uploads, or non-`GET`/`POST` methods. `createAddonApp()` automatically runs `guardMutation(req)` before invoking `fallback` on any non-`GET`/`HEAD` request; unauthenticated credential-checked webhooks belong in `AddonDefinition.preGate`. Returning `null` (or omitting `fallback`) answers with HTTP 404 JSON.
 - Every route receives an `AddonRequestContext` (`{ req, path, method, url, auth, updateNotice, server }`).
 
+### `createSiteAddonApp()`
+
+For an addon with a site tab, `createSiteAddonApp()` from `lib/site-pages.ts` takes `pages` in place of `page` and the same `get`, `post` and `fallback`. It serves the administrator's overview at `GET /`, one site at `GET /?domain=` (redirecting into CloudPanel's site page unless `?embed=0`), and `GET /fragment` for the embed loader:
+
+```ts
+export const handle = createSiteAddonApp({
+  pages: {
+    addon: "my-site-tool",
+    title: "My Site Tool",
+    layout,
+    fragment,
+    overview: async () => fleetView(await service.fleet()),
+    site: async (domain, { canWrite }) => {
+      const { state, context } = await service.site(domain);
+      return { title: `My Site Tool: ${domain}`, content: siteView(state, { canWrite }), context };
+    },
+  },
+});
+```
+
+A handler with its own routing, such as `addons/git/`, calls `createSitePages()` first and carries on when it returns `null`.
+
 ### `createAddonChrome()`
 
 Bind an addon's mount path, CSS, and client script once in `app/views.ts` using `createAddonChrome()` from `lib/app-ui.ts`:
@@ -187,9 +262,9 @@ Every root `action.ts` must obey these rules:
 
 1. **Require root first.** Call `requireRoot("<name>", options.rootUid)` before parsing flags or touching disk.
 2. **Parse flags strictly.** Call `parseActionFlags(argv.slice(1), { values, booleans })`. It rejects unknown arguments, space-separated values starting with `--`, and space-form identity flags (`--as-user`, `--access-level`, `--preview-user`, `--panel-user`).
-3. **Re-check delegated access in root.** For `delegatable: true` addons, validate gateway flags with `parseDelegatedFlags()` and call `authorizeDelegatedAction()`. Root re-reads CloudPanel's SQLite database for active status, role, and `panelUserSites`, and verifies root-owned `/var/lib/clp-addons/manager/access.json`.
+3. **Re-check delegated access in root.** For addons in `DELEGATED_ADDONS`, validate gateway flags with `parseDelegatedFlags()` and call `authorizeDelegatedAction()`. Root re-reads CloudPanel's SQLite database for active status, role, and `panelUserSites`, and verifies root-owned `/var/lib/clp-addons/manager/access.json`.
 4. **Never expose global controls to non-admins.** Server-wide addons, API credentials, shared DNS profiles, whole-zone Cloudflare or WAF settings, and any site outside `panelUserSites` stay strictly admin-only and enforced server-side.
-5. **Check auth context in handlers.** Call `authContext(ctx.auth)` in delegatable or self-scoped handlers. It fails closed when `auth` is `null` and never defaults to administrator privileges.
+5. **Check auth context in handlers.** Call `authContext(ctx.auth)` in delegated or self-scoped handlers. It fails closed when `auth` is `null` and never defaults to administrator privileges.
 6. **Keep imports one-way.** `tests/test-addon-catalog.test.ts` enforces `cli/` to `manager/` to `addons/` to `lib/`. `lib/` imports only `lib/` and the zero-runtime-import `verbs.ts` files.
 7. **Match dispatched verbs to `verbs.ts`.** `tests/test-gateway-verbs.test.ts` verifies that every `action.ts` dispatches the exact set of verbs declared in `verbs.ts`.
-8. **Review access snapshot diffs.** Any change to web-reachable verbs, `delegatable`, `selfScopedRoutes`, or `preGate` changes `tests/__snapshots__/test-web-verbs.test.ts.snap`. Update it with `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review every changed line.
+8. **Review access snapshot diffs.** Any change to web-reachable verbs, `DELEGATED_ADDONS`, `selfScopedRoutes`, or `preGate` changes `tests/__snapshots__/test-web-verbs.test.ts.snap`. Update it with `bun run test ./tests/test-web-verbs.test.ts --update-snapshots` and review every changed line.

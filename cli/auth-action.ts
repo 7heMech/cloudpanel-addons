@@ -40,7 +40,8 @@ import {
 } from "../lib/gateway-protocol";
 import { getLivePanelInfo } from "../lib/panel-snapshot";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
-import { effectiveAddonAccess, isDelegatableAddon, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { effectiveAddonAccess, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import {
   addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
 } from "../lib/root-locks";

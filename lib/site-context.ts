@@ -3,9 +3,9 @@
 // A site-scoped addon page is reached from the panel's own site tab strip, so
 // leaving that strip behind reads as leaving the site. The addon manager is a
 // separate process and cannot render the panel's Twig, so it reproduces the
-// strip -- and a reproduction is only safe if it is derived, not guessed. Both
-// consumers read this file: the shell that draws the strip, and the Twig
-// snippet that adds an addon's own tab to the panel's copy of it.
+// strip -- and a reproduction is only safe if it is derived, not guessed. An
+// addon's own tab comes from lib/delegated-addons.ts, as does the Twig snippet
+// that adds it to the panel's copy of the strip.
 //
 // Mirrors Frontend/Site/Partial/tab-container.html.twig: same order, same
 // conditions, same routes. When CloudPanel changes that partial, the anchor
@@ -13,6 +13,7 @@
 // list is what has to be brought back in step afterwards.
 
 import { esc } from "./app-http";
+import { DELEGATED_ADDONS, SITE_TAB_ADDONS } from "./delegated-addons";
 import { mountPath } from "./mount";
 import { fetchPanelInfo, type PanelSnapshot } from "./snapshot-reader";
 
@@ -65,19 +66,16 @@ const NATIVE_TABS: TabSpec[] = [
   { slug: "logs", label: "Logs", path: "logs" },
 ];
 
-/**
- * Addon tabs injected into the panel's strip, in the order they are appended
- * after the native ones -- ascending addon name, which is the order the
- * injector settles on when several addons share one anchor. Keeping the label
- * here keeps the injected Twig and the reproduced strip from drifting apart.
- */
-export const ADDON_SITE_TABS: { slug: string; label: string; url: string; applies?: (site: SiteContext) => boolean }[] = [
-  { slug: "dns", label: "DNS", url: mountPath("dns") },
-  { slug: "git", label: "Git", url: mountPath("git") },
-  { slug: "maintenance", label: "Maintenance", url: mountPath("maintenance") },
-  // The types Stager clones, as its injected tab's Twig condition has them.
-  { slug: "stager", label: "Staging", url: mountPath("stager"), applies: (site) => ["php", "static", "reverse-proxy"].includes(site.type) },
-];
+/** Addon tabs in the order the injector appends them after the native ones. */
+export const ADDON_SITE_TABS = SITE_TAB_ADDONS.map((slug) => {
+  const { label, siteTypes } = DELEGATED_ADDONS[slug].siteTab!;
+  return {
+    slug,
+    label,
+    url: mountPath(slug),
+    applies: (site: Pick<SiteContext, "type">) => siteTypes === undefined || siteTypes.includes(site.type),
+  };
+});
 
 export function siteTypeLabel(type: string): string {
   if (type === "php") return "PHP";
@@ -104,7 +102,7 @@ export function siteTabs(site: SiteContext, activeSlug = ""): SiteTab[] {
     active: tab.slug === activeSlug,
   }));
   const addons = ADDON_SITE_TABS.filter(
-    (tab) => (site.addonSlugs === undefined || site.addonSlugs.includes(tab.slug)) && (!tab.applies || tab.applies(site)),
+    (tab) => (site.addonSlugs === undefined || site.addonSlugs.includes(tab.slug)) && tab.applies(site),
   ).map((tab) => ({
     slug: tab.slug,
     label: tab.label,

@@ -14,7 +14,7 @@ import {
   parseDeployDevArgs, swapScript,
 } from "../tools/deploy-dev";
 import {
-  newAddonUsage, parseNewAddonArgs, planAddonFiles, scaffoldAddon, validateAddonName, wiringChecklist,
+  delegatedAddonEntry, newAddonUsage, parseNewAddonArgs, planAddonFiles, scaffoldAddon, validateAddonName, wiringChecklist,
 } from "../tools/new-addon";
 import { appRequest } from "./app-request";
 
@@ -50,8 +50,8 @@ describe("defineAddon()", () => {
       title: "Demo Addon",
       description: "Misspelled fields must fail type-checking.",
       targets: [],
-      // @ts-expect-error misspelled delegatable field must fail excess-property check
-      delegateable: true,
+      // @ts-expect-error a misspelled field must fail the excess-property check
+      recomended: true,
     });
     expect(typeof rejectMisspelledFields).toBe("function");
   });
@@ -359,7 +359,7 @@ describe("tools/new-addon.ts scaffolder", () => {
       expect(serverFiles.map((f) => f.path)).toEqual(
         planAddonFiles({ name: "demo-server", kind: "server", title: "Demo Server" }).map((f) => f.path),
       );
-      expect(siteFiles.length).toBe(7);
+      expect(siteFiles.length).toBe(8);
 
       // Check verbs.ts zero runtime imports and exports.
       for (const name of ["demo-server", "demo-site"]) {
@@ -368,8 +368,8 @@ describe("tools/new-addon.ts scaffolder", () => {
         expect(verbsSrc).not.toContain("WEB_VERBS");
         expect(verbsSrc).toContain("VerbResults");
       }
-      expect(readFileSync(join(work, "addons/demo-server/addon.ts"), "utf8")).not.toContain("delegatable: true");
-      expect(readFileSync(join(work, "addons/demo-site/addon.ts"), "utf8")).toContain("delegatable: true");
+      expect(readFileSync(join(work, "addons/demo-server/addon.ts"), "utf8")).toContain("targets: [],");
+      expect(readFileSync(join(work, "addons/demo-site/addon.ts"), "utf8")).toContain("targets: DEMO_SITE_TARGETS,");
 
       // Wire both addons into the temp workspace's gateway-protocol.ts and delegated-access.ts,
       // mirroring the printed wiring checklist, and verify `bun check` reports 0 errors.
@@ -385,29 +385,11 @@ describe("tools/new-addon.ts scaffolder", () => {
         );
       writeFileSync(gwPath, gwSrc, "utf8");
 
-      const daPath = join(work, "lib/delegated-access.ts");
-      const daSrc = readFileSync(daPath, "utf8")
-        .replace(
-          'export const DELEGATABLE_ADDONS = ["dns", "git", "maintenance", "instatic", "stager"] as const;',
-          'export const DELEGATABLE_ADDONS = ["dns", "git", "maintenance", "instatic", "stager", "demo-site"] as const;',
-        )
-        .replace(
-          '    tabSlug: "stager",\n    previewable: true,\n  },',
-          '    tabSlug: "stager",\n    previewable: true,\n  },\n  "demo-site": { addon: "demo-site", title: "Demo Site", summary: "Demo", readActions: ["Read"], writeActions: ["Write"] },',
-        )
-        .replaceAll('        stager: "off",', '        stager: "off",\n        "demo-site": "off",')
-        .replaceAll(
-          'stager: "off" },',
-          'stager: "off", "demo-site": "off" },',
-        )
-        .replace(
-          '    stager: effectiveAddonAccess(state, role, user, "stager"),',
-          '    stager: effectiveAddonAccess(state, role, user, "stager"),\n    "demo-site": effectiveAddonAccess(state, role, user, "demo-site"),',
-        )
-        .replace(
-          "    stager: grants.stager.level,",
-          '    stager: grants.stager.level,\n    "demo-site": grants["demo-site"].level,',
-        );
+      const daPath = join(work, "lib/delegated-addons.ts");
+      const daSrc = readFileSync(daPath, "utf8").replace(
+        "} as const satisfies",
+        () => `${delegatedAddonEntry("demo-site", 'Demo "Site" Tool')}\n} as const satisfies`,
+      );
       writeFileSync(daPath, daSrc, "utf8");
 
       const baseTsconfig = JSON.parse(readFileSync(join(REPO, "tsconfig.json"), "utf8"));
@@ -440,7 +422,7 @@ describe("tools/new-addon.ts scaffolder", () => {
       ]) {
         expect(serverChecklist).toContain(item);
       }
-      expect(wiringChecklist("demo-site", "site")).toContain("lib/delegated-access.ts");
+      expect(wiringChecklist("demo-site", "site")).toContain("lib/delegated-addons.ts");
     } finally {
       rmSync(work, { recursive: true, force: true });
     }

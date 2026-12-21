@@ -5,11 +5,11 @@
 
 import { errorMessage } from "../../../lib/errors";
 import {
-  actionReply, authContext, decodedDomain, errorBlock, guardMutation, htmlResponse, jsonResponse, newCsrfToken,
-  readBody, readMutation, siteErrorStatus, validateDomain, type RequestAuth,
+  actionReply, authContext, decodedDomain, guardMutation, jsonResponse, readBody, readMutation, validateDomain,
+  type RequestAuth,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
-import { embedRedirect } from "../../../lib/shadow-embed";
+import { createSitePages } from "../../../lib/site-pages";
 import { fleetView, fragment, layout, siteView } from "./views";
 import { gitService, type GitSettings } from "./service";
 
@@ -53,6 +53,15 @@ async function readReplaceFlag(req: Request): Promise<boolean | Response> {
   return body.replace === true;
 }
 
+const sitePages = createSitePages({
+  addon: "git",
+  title: "Git Deploy",
+  layout,
+  fragment,
+  overview: async () => fleetView(await gitService.listSites()),
+  site: (domain, { canWrite }) => sitePage(domain, canWrite),
+});
+
 export async function handle(
   req: Request,
   path: string,
@@ -62,43 +71,13 @@ export async function handle(
 ): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
-  // The reproduced strip draws only the site tabs this user can reach.
-  const { admin, canWrite, tabs } = authContext(auth ?? null);
+  const { admin, canWrite } = authContext(auth ?? null);
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS).
   if (path === "/health") return jsonResponse({ ok: true, service: "git-manager" });
 
-  if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    const selected = url.searchParams.get("domain");
-    if (!selected && !admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
-    const redirect = embedRedirect(selected, url, "git");
-    if (redirect) return redirect;
-    try {
-      if (!selected) return htmlResponse(layout("Git Deploy", fleetView(await gitService.listSites()), { notice: updateNotice, admin }), { csrf });
-      const domain = validateDomain(selected);
-      if (!domain) return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), { notice: updateNotice, admin }), { status: 400, csrf });
-      const page = await sitePage(domain, canWrite);
-      return htmlResponse(layout(page.title, page.content, { notice: updateNotice, site: { ...page.context, ...tabs }, admin }), { csrf });
-    } catch (error) {
-      return htmlResponse(layout("Git Deploy", errorBlock(error), { notice: updateNotice, admin }), { status: siteErrorStatus(errorMessage(error)), csrf });
-    }
-  }
-
-  // The same page as GET /?domain=, without a document around it, for the
-  // loader injected into CloudPanel's site pages.
-  if (method === "GET" && path === "/fragment") {
-    const csrf = newCsrfToken();
-    const domain = validateDomain(url.searchParams.get("domain") ?? "");
-    if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
-    try {
-      const page = await sitePage(domain, canWrite);
-      return jsonResponse(fragment(page.title, page.content), { csrf });
-    } catch (error) {
-      const message = errorMessage(error);
-      return jsonResponse({ ok: false, error: message }, siteErrorStatus(message));
-    }
-  }
+  const page = await sitePages({ req, path, method, url, auth: auth ?? null, updateNotice: updateNotice ?? null, server: null });
+  if (page) return page;
 
   if (method === "GET" && path === "/api/view") {
     const selected = url.searchParams.get("domain");
