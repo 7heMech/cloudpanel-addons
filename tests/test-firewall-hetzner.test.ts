@@ -962,6 +962,32 @@ describe("port 8443 follows the Panel gate", () => {
     expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
   });
 
+  test("a removal Hetzner still lists as attached keeps what the gate closed recorded through Open, so 8443 opens once it lands", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    const api = fake.fetchAs(SERVER);
+    // Hetzner takes the removal but has not carried it out: the firewall still lists this server.
+    server.options.fetch = async (url, init) => {
+      if (url.endsWith("/actions/77")) return new Response(JSON.stringify({ action: { id: 77, status: "running" } }));
+      if (init?.method === "POST" && url.includes("remove_from_resources")) return new Response(JSON.stringify({ actions: [{ id: 77, status: "running" }] }), { status: 201 });
+      return api(url, init);
+    };
+    expect(await refusal(followGateHetzner(server.options))).toContain("Hetzner may still carry it out");
+    expect(attachedNames(fake)).toContain("clp-addons-open-panel");
+    gate(server, false);
+    expect(await followGateHetzner(server.options)).toBeNull();
+    expect(hetznerGateClosed(server.options)).toBe(true);
+    // The removal lands.
+    const open = fake.firewalls.find((firewall) => firewall.name === "clp-addons-open-panel")!;
+    open.applied_to = [];
+    server.options.fetch = api;
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
+    expect(hetznerGateClosed(server.options)).toBe(false);
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "hetzner.json"), "utf8")).pendingAt).toBeUndefined();
+  });
+
   test("a gate change Hetzner refused leaves what the gate closed as it was", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);

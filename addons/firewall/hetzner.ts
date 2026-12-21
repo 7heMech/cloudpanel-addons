@@ -17,7 +17,7 @@ import type { ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, followLine, formatSyncSummary,
-  gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
+  changePending, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
   readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules, SITES_SWITCH,
   sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
@@ -419,12 +419,13 @@ function rulesStandIn(ctx: Context, panel: PanelRules, webCloudflare: boolean): 
 
 /** Once any firewall is attached, Hetzner drops all inbound traffic no attached firewall allows. */
 function planContext(ctx: Context, ranges: string[], panel: PanelRules | null, gateOn: boolean): PlanContext<HetznerFirewall> {
+  const stored = readSync(ctx.paths);
   return {
     ...ctx, fallsOpenNow: !ctx.attached.length, guard: guardOf,
     fallsOpenAfter: (after) => !after.length,
     standIn: (role, access) => standIn(role, access, ranges),
     rulesStandIn: (webCloudflare) => panel ? rulesStandIn(ctx, panel, webCloudflare) : null,
-    gateOn, gateClosed: readSync(ctx.paths).gateClosed === true,
+    gateOn, gateClosed: stored.gateClosed === true, pending: changePending(stored, Date.now()),
   };
 }
 
@@ -610,13 +611,14 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
         failAction(`${failure}. Putting back what the change had done failed too (${failed.join("; ")}); attached to this server now: ${[...attached].join(", ") || "nothing"}.`);
       }
       if (!refused) {
+        writeSync(ctx.paths, { pendingAt: Date.now() });
         failAction(`${failure}. Hetzner may still carry it out${done.some((each) => each.attaches) ? ", so what the change attached stays" : ""}; reload the page in a minute to see what is attached.`);
       }
       if (gateClosed) writeSync(ctx.paths, { gateClosed: before });
       failAction(`${failure}. ${done.length ? "What the change had already done was put back." : "Nothing was attached or taken off."}`);
     }
   }
-  writeSync(ctx.paths, { gateClosed: gateClosed || undefined });
+  writeSync(ctx.paths, { gateClosed: gateClosed || undefined, pendingAt: undefined });
   // Kept until every step held, so a failure could put them back; repair deletes any this misses.
   for (const firewall of removed) await deleteIfUnused(ctx.api, firewall.id).catch(() => false);
 }

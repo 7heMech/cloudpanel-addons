@@ -553,7 +553,10 @@ case. It is written before the provider change and put back only when the
 provider refuses it, so a change the provider may still finish keeps it. It
 counts only while an addon firewall or policy is attached, and is cleared once
 8443 has followed Panel access to Open, or once none of the addon's are
-attached; a held, failed, or inactive-firewall follow keeps it.
+attached; a held, failed, or inactive-firewall follow keeps it. A change the
+provider took without saying it was carried out records `pendingAt`, and for
+15 minutes after it, or until a change succeeds, a read that does not show it
+yet never clears `gateClosed`.
 Nothing is attached only to close 8443, and `serverRules` always cuts it from
 `clp-addons-rules-<id>`.
 

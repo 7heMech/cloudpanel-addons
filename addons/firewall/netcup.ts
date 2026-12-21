@@ -19,7 +19,7 @@ import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
-  formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
+  changePending, formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
   RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
@@ -914,6 +914,7 @@ function sceneOf(paths: NetcupPaths, options: NetcupOptions, target: Target, fir
     /** Dropping by default with no inbound rule of the operator's: netcup's own policies did that, and keep doing it. */
     dropsAnyway: dropsAnyway(firewall, target.serverId, stored?.dropsAnyway),
     gateClosed: stored?.gateClosed === true,
+    pending: changePending(stored, nowOf(options)),
   };
 }
 type Scene = ReturnType<typeof sceneOf>;
@@ -1123,12 +1124,13 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
     await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], (ctx.firewall.copiedPolicies ?? []).map((policy) => policy.id));
   } catch (error) {
     if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
+    else if (!refusedByNetcup(error) && !(error instanceof NetcupError && TASK_FAILED.has(error.code))) writeSync(ctx.paths, { pendingAt: ctx.now });
     failAction(writeFailure(ctx.clean, error, words.doing));
   }
   // What the plan leaves on this server, which the time sync and the Setup checklist read.
   writeSync(ctx.paths, {
     dropsAnyway: ctx.dropsAnyway, seen: { web: plan.cloudflare.has("web") }, held: plan.cloudflare.size + plan.open.size > 0,
-    seenAt: ctx.now, gateClosed: words.gateClosed || undefined,
+    seenAt: ctx.now, gateClosed: words.gateClosed || undefined, pendingAt: undefined,
   });
   if (plan.rules && mirror && netcupSignature(mirror.rules) !== netcupSignature(plan.rules.rules)) {
     try {

@@ -693,6 +693,8 @@ export interface PlanContext<F> {
   gateOn: boolean;
   /** Only the gate keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
   gateClosed: boolean;
+  /** The provider may still be carrying out an earlier change, which what it shows may not include yet. */
+  pending?: boolean;
   /** What the addon's own firewalls let in besides ports, such as ICMPv6, which following the gate must not take away. */
   keeps?: Kept[];
 }
@@ -1030,8 +1032,12 @@ export function gateClosedNote(provider: string, read: () => SeenState): string 
 const addonAttached = <F>(ctx: PlanContext<F>) =>
   [...ROLES.flatMap((role) => [ctx.cloudflare[role], ctx.open[role]]), ctx.rules].some((firewall) => firewall !== null);
 
-/** A recorded `gateClosed` that no longer holds: the gate is off and 8443 followed it, or nothing of the addon's is here. */
-export const staleGateClosed = <F>(ctx: PlanContext<F>) => ctx.gateClosed && !(ctx.gateOn && addonAttached(ctx));
+/**
+ * A recorded `gateClosed` that no longer holds: the gate is off and 8443
+ * followed it, or nothing of the addon's is here; never while a change the
+ * provider took may still land.
+ */
+export const staleGateClosed = <F>(ctx: PlanContext<F>) => ctx.gateClosed && !ctx.pending && !(ctx.gateOn && addonAttached(ctx));
 
 export interface GateFollow<F> {
   plan: Plan<F>;
@@ -1098,7 +1104,15 @@ export interface SeenState {
   seenAt?: number;
   /** See `PlanContext.gateClosed`. */
   gateClosed?: boolean;
+  /** When the provider took a change without saying it was carried out. */
+  pendingAt?: number;
 }
+
+/** How long a change the provider may still carry out keeps what it shows from settling `gateClosed`. */
+const PENDING_MS = 15 * 60_000;
+
+export const changePending = (stored: SeenState | null, now: number) =>
+  stored?.pendingAt !== undefined && Math.abs(now - stored.pendingAt) < PENDING_MS;
 
 /** `seen` without the panel switch 2.2.0's release candidates also kept; null when it has none. */
 export function withoutPanelSwitch(stored: SeenState): Pick<SeenState, "seen"> | null {

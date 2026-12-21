@@ -1505,6 +1505,27 @@ describe("port 8443 follows the Panel gate", () => {
     expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel access");
   });
 
+  test("a change netcup still shows undone keeps what the gate closed recorded through Open, so 8443 opens once it lands", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    fake.taskState = "RUNNING";
+    fake.holdFirewall = true;
+    server.options.sleep = async (ms) => { server.now.at += ms; };
+    expect(await refusal(followGateNetcup(server.options))).toContain("netcup took the change and is still applying it");
+    expect(fake.userPolicies()).toContain("clp-addons-open-panel");
+    fake.taskState = "FINISHED";
+    fake.holdFirewall = false;
+    gate(server, false);
+    expect(await followGateNetcup(server.options)).toBeNull();
+    expect(netcupGateClosed(server.options)).toBe(true);
+    fake.landFirewall();
+    expect(await followGateNetcup(server.options)).toBe("netcup: clp-addons-open-panel put on, so port 8443 follows Panel access");
+    expect(netcupGateClosed(server.options)).toBe(false);
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "netcup.json"), "utf8")).pendingAt).toBeUndefined();
+  });
+
   test("a gate change netcup refused leaves what the gate closed as it was", async () => {
     const fake = new FakeNetcup();
     const server = await connected(fake);
