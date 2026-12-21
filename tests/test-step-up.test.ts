@@ -191,7 +191,10 @@ test("automatic updates and Cloudflare-only sites ask only when switched off, on
 
 test("switching on never asks, with or without a session", async () => {
   expect((await ask({ ...realIpOff, input: '{"enabled":true}', sessionId: undefined })).argv).not.toBeNull();
-  expect((await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" })).argv).not.toBeNull();
+  // Only root knows whether a level raises Panel access, so the gateway runs it and hands on the refusal for a lowering.
+  const panelAccess = await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" });
+  expect(panelAccess.argv).not.toBeNull();
+  expect(stepUpHeld(panelAccess.env)?.message).toBe("Switching this off needs the panel session that asks for it.");
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns"] })).argv).not.toBeNull();
   // A session on any other admin verb is still refused rather than ignored.
   expect((await ask({ kind: "action", addon: "system-tweaks", verb: "state", sessionId: "live" })).reply).toEqual({ ok: false, error: "invalid verb" });

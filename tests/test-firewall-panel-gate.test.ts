@@ -255,6 +255,8 @@ const BY_IP = seenAt("198.51.100.4", null, false, null);
 /** What the gateway passes a session that has not passed step-up. */
 const HELD = { CLP_ADDONS_STEP_UP: "0" };
 const PASSED = { CLP_ADDONS_STEP_UP: "1" };
+/** What the gateway hands on for a request without a panel session. */
+const NO_SESSION = { CLP_ADDONS_STEP_UP: JSON.stringify({ error: "Switching this off needs the panel session that asks for it." }) };
 const geoFile = (b: Box) => join(b.dir, "sites", "00-clp-addons-panel-access.conf");
 
 /** Reviews and confirms one level, as the page does, from a session that `env` says passed step-up or not. */
@@ -500,10 +502,11 @@ describe("Only through its domain", () => {
 
   test("a way in that admits more, or Open, needs step-up; one that admits less does not", async () => {
     const b = box();
-    await choose(b, "domain", PROXIED, HELD);
+    await choose(b, "domain", PROXIED, NO_SESSION);
     await choose(b, "domain", TUNNEL, HELD);
     expect(readGateState(b.options)).toMatchObject({ route: "tunnel" });
     expect(existsSync(geoFile(b))).toBe(false);
+    expect((await refusal(setPanelGate("open", undefined, { ...b.options, env: NO_SESSION })))?.message).toBe("Switching this off needs the panel session that asks for it.");
     for (const [level, seen] of [["domain", PROXIED], ["domain", DIRECT], ["open", null]] as const) {
       const held = await refusal(setPanelGate(level, undefined, { ...b.options, env: HELD }, seen));
       expect(held).toEqual({ message: "Confirm with your 2FA code or a passkey to switch this off.", data: { stepUp: true } });
@@ -583,17 +586,45 @@ describe("Only through its domain", () => {
     expect(readGateState(b.options)).toEqual({ on: false });
   });
 
-  test("Cloudflare Access from it swaps the vhost's lines in one write; a Cloudflare failure puts it back", async () => {
+  test("Cloudflare Access from it swaps the vhost's lines in one write; a failure before or after Nginx puts level 2 back and deletes what Cloudflare made", async () => {
     const b = box();
     await choose(b, "domain", PROXIED);
+    const locked = withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!;
+    const cloudflareKeeps = () => b.cf.originCerts.size + b.cf.accessApps.size + b.cf.accessPolicies.size;
+    const levelTwo = () => {
+      expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied", domain: HOST });
+      expect(readGateState(b.options).leftover).toBeUndefined();
+      expect(sitesVhost(b)).toBe(locked);
+      expect(existsSync(certFile(b))).toBe(false);
+      expect(cloudflareKeeps()).toBe(0);
+    };
     b.cf.failOn = (method, path) => method === "POST" && path.endsWith("/access/apps");
-    expect((await refusal(choose(b, "access", null, HELD)))?.message).toStartWith("Cloudflare Access could not be turned on");
-    expect(readGateState(b.options)).toMatchObject({ on: true, level: "domain", route: "proxied", domain: HOST });
-    expect(sitesVhost(b)).toBe(withDomainLock(CUSTOM_DOMAIN, HOST, "proxied")!);
-    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    b.commands.length = 0;
+    expect((await refusal(choose(b, "access", null, HELD)))?.message).toEndWith("Everything it had done is undone.");
+    expect(b.commands).toEqual([]);
+    levelTwo();
     b.cf.failOn = null;
+    // The panel's Nginx refuses once, after the custom domain's vhost took Access's lines.
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
+    const panelTest = `nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`;
+    b.failing.add(panelTest);
+    const run = b.options.run!;
+    b.options.run = (command, args) => {
+      const result = run(command, args);
+      if ([command, ...args].join(" ") === panelTest) b.failing.delete(panelTest);
+      return result;
+    };
+    b.commands.length = 0;
+    expect((await refusal(choose(b, "access", null, HELD)))?.message).toBe("Cloudflare Access could not be turned on: Nginx validation failed: nginx refused. Everything it had done is undone.");
+    // The sites' Nginx took Access's lines, then level 2's again.
+    expect(b.commands.filter(([command]) => command === "systemctl")).toEqual([["systemctl", "reload", "nginx"], ["systemctl", "reload", "clp-nginx"], ["systemctl", "reload", "nginx"]]);
+    levelTwo();
+    expect(panelVhost(b)).toBe(withPanelGate(PANEL, HOST)!);
+    b.options.run = run;
+    b.commands.length = 0;
     // Raising it needs no step-up.
     const { review, reply } = await choose(b, "access", null, HELD);
+    expect(b.commands).toEqual([["nginx", "-t"], ["systemctl", "reload", "nginx"]]);
     expect(changes(review)).toContain(`It replaces Only through its domain at ${HOST}.`);
     expect(reply).toMatchObject({ notice: expect.stringContaining("Cloudflare Access is on") });
     expect(sitesVhost(b)).toBe(withSitesGate(CUSTOM_DOMAIN, HOST, certFile(b))!);
