@@ -1116,6 +1116,29 @@ describe("port 8443 follows the Panel gate", () => {
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "office"]);
   });
 
+  test("a change that takes 8443's open firewall off itself, while its earlier removal may still land, forgets what the gate closed", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    gate(server, true);
+    const api = fake.fetchAs(SERVER);
+    server.options.fetch = async (url, init) => {
+      if (url.endsWith("/actions/77")) return new Response(JSON.stringify({ action: { id: 77, status: "running" } }));
+      if (init?.method === "POST" && url.includes("remove_from_resources")) return new Response(JSON.stringify({ actions: [{ id: 77, status: "running" }] }), { status: 201 });
+      return api(url, init);
+    };
+    expect(await refusal(followGateHetzner(server.options))).toContain("Hetzner may still carry it out");
+    server.options.fetch = api;
+    const office = fake.firewall("office", [ssh(), anyone("8443")], [SERVER]);
+    expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel taken off, so port 8443 follows Panel access");
+    expect(hetznerGateClosed(server.options)).toBe(false);
+    // Later the operator closes 8443 in their own firewall, and Open leaves it closed.
+    office.rules = [ssh()];
+    gate(server, false);
+    expect(await followGateHetzner(server.options)).toBeNull();
+    expect(attachedNames(fake)).not.toContain("clp-addons-open-panel");
+  });
+
   test("once the gate is off and 8443 follows it, what the gate closed is forgotten", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);

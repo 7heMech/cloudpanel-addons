@@ -622,10 +622,10 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
       failAction(`${failure}. ${done.length ? "What the change had already done was put back." : "Nothing was attached or taken off."}`);
     }
   }
-  // An earlier change Hetzner may still carry out can land after this one; while 8443's open firewall is still listed, that may be its removal.
+  // An earlier change Hetzner may still carry out can land after this one; while 8443's open firewall is listed and kept, that may be its removal.
   const prior = readSync(ctx.paths);
   const earlier = changePending(prior, Date.now());
-  const stillClosing = earlier && ctx.open.panel !== null && prior.gateClosed === true;
+  const stillClosing = earlier && ctx.open.panel !== null && plan.open.has("panel") && prior.gateClosed === true;
   writeSync(ctx.paths, { gateClosed: gateClosed || stillClosing || undefined, pendingAt: earlier ? prior.pendingAt : undefined });
   // Kept until every step held, so a failure could put them back; repair deletes any this misses.
   for (const firewall of removed) await deleteIfUnused(ctx.api, firewall.id).catch(() => false);
