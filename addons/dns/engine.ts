@@ -240,6 +240,12 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
   return byZone.size ? { indexed: true, byZone } : undefined;
 }
 
+/** The records a planned change adds or removes in a zone. */
+export interface ZoneDelta {
+  added: { type: string; name: string }[];
+  removedIds?: ReadonlySet<string>;
+}
+
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
 /** The records that lead a visitor somewhere. */
 const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
@@ -506,10 +512,12 @@ export class DnsRun {
 
   private async loadMail(domains: string[]): Promise<void> {
     if (!this.mailcow || this.context.panelOnly) return;
+    const pending = [...new Set(domains)].filter((domain) => !this.mail.has(domain));
+    if (!pending.length) return;
     const api = this.mailcow;
     const settings = this.context.policy.mailcow;
     await Promise.all([
-      ...domains.map(async (domain) => {
+      ...pending.map(async (domain) => {
         try {
           const [exists, dkim] = await Promise.all([api.hasDomain(domain), api.dkim(domain)]);
           this.mail.set(domain, { exists, dkim });
@@ -1159,24 +1167,32 @@ export class DnsRun {
 
   /**
    * Creates the addresses the given sites and DNS-only domains want at `names`,
-   * which a wildcard no longer answers for. Nothing else of theirs changes: no
-   * other record, zone or Mailcow domain.
+   * before a write that ends their wildcard. Nothing else of theirs changes: no
+   * other record, zone or Mailcow domain. Provider errors propagate so the
+   * caller aborts the write that would end the wildcard.
    */
-  async giveAddresses(domains: string[], names: string[]): Promise<void> {
+  async giveAddresses(domains: string[], names: string[], zoneKey?: string): Promise<void> {
     const scope = new Set(domains);
+    const nameSet = new Set(names);
     // Two roles may want the same record, which the first one's write settles.
     const given = new Set<string>();
     const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
     for (const plan of this.planAll(domains, true)) {
       if (!scope.has(plan.domain) || plan.mode !== "enforce" || plan.problems.length || !plan.zone) continue;
-      const ops = this.diffs.get(plan.domain)!.ops
-        .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && names.includes(op.record.name) && !given.has(key(op.record)));
+      const planKey = zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id);
+      if (zoneKey && planKey !== zoneKey) continue;
+      const state = this.zones.get(planKey);
+      const provider = this.providers.get(plan.zone.connectionId ?? "");
+      const profile = this.profileOf(plan.domain);
+      if (!state?.records || !provider || !profile) continue;
+      const tunneled = this.tunneledPanelNames(state.records);
+      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
+      const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
+      if (diff.problems.length) continue;
+      const ops = diff.ops
+        .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && nameSet.has(op.record.name) && !given.has(key(op.record)));
       for (const op of ops) given.add(key(op.record));
-      try {
-        await this.applyRecords(this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!, ops, plan.domain, this.diffs.get(plan.domain));
-      } catch (error) {
-        this.fail(plan.domain, error);
-      }
+      await this.applyRecords(state, ops, plan.domain, diff);
     }
   }
 
@@ -1399,6 +1415,12 @@ export class DnsRun {
     return resolved.kind === "zone" ? resolved.ref.zone.name : null;
   }
 
+  /** The unique key of the zone `domain` resolves to after `discover()`, or null when there is no single one. */
+  zoneKeyOf(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "zone" ? zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id) : null;
+  }
+
   /**
    * Loads the zone covering `domain` even when the site has no DNS role assigned,
    * so delegated site views and verification TXT actions can inspect the zone.
@@ -1438,35 +1460,75 @@ export class DnsRun {
     return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
   }
 
+  /** The names whose web addresses (A, AAAA, CNAME) `domain`'s roles would serve in its resolved zone, without calling Mailcow. */
+  webNames(domain: string): string[] {
+    const profile = this.profileOf(domain);
+    if (!profile) return [];
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return [];
+    const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
+    const tunneled = state?.records ? this.tunneledPanelNames(state.records) : undefined;
+    const base = this.vars(domain, resolved.ref.zone.name, profile);
+    const rendered = renderProfile(profile, {
+      ...base,
+      ipv4: base.ipv4 ?? "0.0.0.0",
+      ipv6: base.ipv6 ?? "::",
+    }, tunneled);
+    return [...new Set(rendered.records.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name))];
+  }
+
   /** The names whose addresses `domain`'s last plan keeps, by a record of their own or a wildcard. */
   addressNames(domain: string): string[] {
     const diff = this.diffs.get(domain);
     return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name)] : [];
   }
 
-  /** The records `domain`'s last plan creates, and the DKIM ones that follow once Mailcow has the key. */
-  addedRecords(domain: string): { type: string; name: string }[] {
+  /** The records `domain`'s last plan adds or removes in its zone, plus DKIM records waiting for Mailcow's key. */
+  plannedDelta(domain: string, allowRecordName?: (name: string) => boolean): ZoneDelta {
     const diff = this.diffs.get(domain);
-    return diff ? [...diff.ops.filter((op) => op.action === "create").map((op) => op.record), ...diff.waitingDkim.map((name) => ({ type: "TXT", name }))] : [];
+    const records = this.zoneStateFor(domain)?.state.records;
+    if (!diff || !records) return { added: [] };
+    const scoped = this.held.has(domain) ? diff.ops.filter((op) => pointsOwnName(domain, op, records)) : diff.ops;
+    const ops = allowRecordName
+      ? scoped.filter((op) => allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)))
+      : scoped;
+    const added: { type: string; name: string }[] = [];
+    const removedIds = new Set<string>();
+    for (const op of ops) {
+      if (op.action === "create") {
+        added.push({ type: op.record.type, name: op.record.name });
+      } else if (op.action === "delete") {
+        if (op.current) removedIds.add(op.current.id);
+      } else if (op.action === "update") {
+        if (op.current) removedIds.add(op.current.id);
+        added.push({ type: op.record.type, name: op.record.name });
+      }
+    }
+    for (const name of diff.waitingDkim) {
+      if (!allowRecordName || allowRecordName(name)) added.push({ type: "TXT", name });
+    }
+    return { added, removedIds };
   }
 
-  /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `added` exists. */
-  uncoveredBy(domain: string, added: { type: string; name: string }[], names: string[]): string[] {
+  /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `delta` is applied. */
+  uncoveredBy(domain: string, delta: ZoneDelta, names: string[]): string[] {
     const target = this.zoneStateFor(domain);
     const records = target?.state.records;
     if (!target || !records) return [];
     const zone = target.ref.zone.name;
-    const after = [...records, ...added];
-    const addressed = new Set(added.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name));
+    const removed = delta.removedIds;
+    const kept = removed?.size ? records.filter((record) => !removed.has(record.id)) : records;
+    const after = [...kept, ...delta.added];
+    const addressed = new Set(delta.added.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name));
     return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && addressWildcard(name, zone, records) && !addressWildcard(name, zone, after));
   }
 
-  /** Adds one validated verification TXT record for `domain` and logs the write. */
-  async addVerificationTxt(
+  /** Validates that `record` can be added as a verification TXT for `domain`, without writing. */
+  async checkVerificationTxt(
     domain: string,
     record: { name: string; content: string },
     profileTxtKeys: ReadonlySet<string>,
-  ): Promise<DnsRecord[]> {
+  ): Promise<{ ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider }> {
     const target = await this.requireSiteZoneRecords(domain);
     const existing = target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
     if (existing.some((entry) => txtRecordKey(entry.name, entry.content) === txtRecordKey(record.name, record.content))) {
@@ -1475,6 +1537,16 @@ export class DnsRun {
     if (existing.length >= MAX_VERIFICATION_TXT_RECORDS) {
       failAction(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
     }
+    return target;
+  }
+
+  /** Adds one validated verification TXT record for `domain` and logs the write. */
+  async addVerificationTxt(
+    domain: string,
+    record: { name: string; content: string },
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.checkVerificationTxt(domain, record, profileTxtKeys);
     const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
     const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
     return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, "Verification TXT via CloudPanel DNS");

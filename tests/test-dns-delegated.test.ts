@@ -13,6 +13,7 @@ import { levels } from "./fixtures/access-policy";
 import { readState, writeState } from "../lib/root-state";
 import { seededPolicy } from "../addons/dns/presets";
 import type { ApiFetch } from "../lib/provider-http";
+import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, routed } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -634,6 +635,265 @@ describe("delegated DNS review regressions", () => {
         policy.profiles.push({ id: "wild", name: "Wild", role: "mail", mailcow: false, zone: {}, records: [row("TXT", "*.{domain}", "v=spf1 -all")] } as never);
       });
       await expect(hidden.run("site-sync", true)).rejects.toThrow(REFUSED);
+
+      // A CNAME wildcard (such as a Cloudflare Tunnel wildcard) also counts.
+      const cnameWild = zone("mail.b.dev.example.com", { "b.dev.example.com": { http: null, mail: null }, "mail.b.dev.example.com": { http: null, mail: "google" } },
+        { type: "CNAME", content: "ingress.cfargotunnel.com" });
+      await expect(cnameWild.run("site-sync", true)).rejects.toThrow(REFUSED);
+    });
+
+    test("deleting a wildcard record on sync refuses a delegated caller and gives affected sites explicit addresses first for an admin", async () => {
+      const f = zone("dev.example.com", { "dev.example.com": { http: "v6-wild", mail: null }, "b.dev.example.com": { http: "web", mail: null } },
+        { type: "AAAA", content: "2001:db8::99" }, (policy) => {
+          policy.profiles.push({
+            id: "v6-wild", name: "V6 Wild", role: "http", mailcow: false, zone: {},
+            records: [row("A", "{domain}", "{ipv4}"), row("AAAA", "*.{domain}", "{ipv6}")],
+          } as never);
+        });
+      f.records.push({ id: "d".repeat(32), type: "A", name: "dev.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+      const opts = { addresses: () => ({ ipv4: "203.0.113.10", ipv6: "" }) };
+
+      await expect(f.run("site-sync", true, opts)).rejects.toThrow(REFUSED);
+      expect(f.names("AAAA")).toContain("*.dev.example.com");
+
+      await f.run("site-sync", false, opts);
+      expect(f.names("AAAA")).not.toContain("*.dev.example.com");
+      expect(f.names("A")).toContain("b.dev.example.com");
+    });
+
+    test("Mail-only site-sync never exempts a name another site's HTTP role relies on", async () => {
+      const f = zone("www.example.com", { "example.com": { http: "web-www", mail: null }, "www.example.com": { http: null, mail: "google" } }, undefined, (policy) => {
+        const proxiedA = (name: string) => ({ type: "A", name, content: "{ipv4}", proxied: true, ttl: 1, priority: null, apexOnly: false }) as never;
+        policy.profiles.push({
+          id: "web-www", name: "Web WWW", role: "http", mailcow: false, zone: {},
+          records: [proxiedA("{domain}"), proxiedA("www.{domain}")],
+        } as never);
+      });
+      f.records.push(
+        { id: "d".repeat(32), type: "A", name: "example.com", content: "203.0.113.10", ttl: 1, proxied: true },
+        { id: "e".repeat(32), type: "A", name: "*.example.com", content: "203.0.113.10", ttl: 1, proxied: true },
+      );
+
+      await expect(f.run("site-sync", true)).rejects.toThrow(REFUSED);
+      expect(f.names("MX")).toEqual([]);
+
+      await f.run("site-sync", false);
+      expect(f.names("A")).toContain("www.example.com");
+      expect(f.names("MX")).toContain("www.example.com");
+    });
+
+    test("a Redirects stand-in hidden by edgeStandIns without a published placeholder is still protected", async () => {
+      const dir = tempDir("dns-standin-");
+      const standInsFile = join(dir, "standins.json");
+      const redirectsPolicyFile = join(dir, "redirects-policy.json");
+      const redirectsStatusFile = join(dir, "redirects-status.json");
+      const now = Date.parse("2026-10-18T10:00:00Z");
+      const f = zone("mail.old.dev.example.com", { "old.dev.example.com": { http: null, mail: null }, "mail.old.dev.example.com": { http: null, mail: "google" } });
+      writeState(standInsFile, { "old.dev.example.com": { siteId: 20, siteUser: "u0", createdAt: now - 3600_000 } }, uid());
+      writeState(redirectsPolicyFile, {
+        version: 1, automatic: false,
+        redirects: [{ source: "old.dev.example.com", target: "https://target.example", status: 301, keepPath: true, keepQuery: true }],
+        held: ["old.dev.example.com"], zoneChoices: {},
+      }, uid());
+      writeState(redirectsStatusFile, { plans: { "old.dev.example.com": { zone: { id: "z1", name: "example.com" } } } }, uid());
+
+      await expect(f.run("site-sync", true, {
+        now: () => now,
+        paths: { ...f.options.paths, standInsFile, redirectsPolicyFile, redirectsStatusFile },
+      })).rejects.toThrow(REFUSED);
+      expect(f.names("MX")).toEqual([]);
+    });
+
+    test("replacement addresses are written before the blocking record, errors abort the write, and other connected zones are never written", async () => {
+      const dir = tempDir("dns-wild-cf-");
+      const stateDir = join(dir, "dns");
+      const cfDir = join(dir, "cloudflare");
+      const accessFile = join(dir, "manager/access.json");
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      mkdirSync(cfDir, { recursive: true, mode: 0o700 });
+      chmodSync(stateDir, 0o700);
+      chmodSync(cfDir, 0o700);
+      const dbPath = join(dir, "panel.sqlite");
+      const db = new Database(dbPath);
+      db.run(`
+        CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER);
+        CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, created_at TEXT, certificate_id INTEGER);
+        CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER);
+        CREATE TABLE certificate (id INTEGER PRIMARY KEY, type INTEGER, default_certificate INTEGER);
+      `);
+      db.run("INSERT INTO user VALUES (1, 'admin', 'ROLE_ADMIN', 1), (3, 'bob', 'ROLE_USER', 1)");
+      db.run("INSERT INTO certificate VALUES (2, 2, 1)");
+      db.run("INSERT INTO site VALUES (10, 'b.example.com', 'php', 'u10', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (11, 'app.sub.b.example.com', 'php', 'u11', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (12, 'b.dev.example.com', 'php', 'u12', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (13, 'mail.b.dev.example.com', 'php', 'u13', '2026-01-01 00:00:00', 2)");
+      db.close();
+
+      writeFileSync(join(dir, "dns.conf"), "enabled");
+      const policy = seededPolicy();
+      policy.automatic = true;
+      policy.assignments["b.example.com"] = { http: null, mail: "google" };
+      policy.assignments["app.sub.b.example.com"] = { http: "web", mail: null };
+      policy.assignments["b.dev.example.com"] = { http: "web", mail: null };
+      policy.assignments["mail.b.dev.example.com"] = { http: "web", mail: "google" };
+      writeState(join(stateDir, "policy.json"), policy, uid());
+      writeState(join(cfDir, "connections.json"), { version: 1, connections: [{ id: "cf-1", label: "Primary" }] }, uid());
+      const token = "cf-test-token-0123456789abcdef";
+      writeState(join(cfDir, "secrets.json"), { version: 1, tokens: { "cf-1": token } }, uid());
+      writeAccessPolicy({ version: 1, roles: { ROLE_USER: levels({ dns: "write" }) }, users: {} } as never,
+        { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
+
+      const cf = new FakeCloudflare();
+      const mc = new FakeMailcow();
+      const account = cf.account("Agency");
+      cf.token(token, { owner: "user", accounts: [account], zoneEdit: true });
+      cf.zone("example.com", account);
+      cf.zone("sub.b.example.com", account, "pending");
+      cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
+      cf.record("example.com", { type: "A", name: "*.dev.example.com", content: "203.0.113.10", proxied: true });
+
+      const posts: string[] = [];
+      let failBDev = true;
+      const baseFetch = routed(cf, mc);
+      const wrapFetch: ApiFetch = async (url, init) => {
+        const body = typeof init?.body === "string" ? init.body : "";
+        if (init?.method === "POST" && body.includes('"name":')) {
+          const parsed = JSON.parse(body) as { type: string; name: string };
+          if (failBDev && parsed.name === "b.dev.example.com") {
+            return new Response(JSON.stringify({ success: false, errors: [{ code: 1000, message: "Internal Server Error" }] }), { status: 500 });
+          }
+          posts.push(`${parsed.type} ${parsed.name}`);
+        }
+        return baseFetch(url, init);
+      };
+      const opts = {
+        paths: {
+          configFile: join(dir, "dns.conf"), stateDir, cloudflareDir: cfDir, cloudflareLockFile: join(dir, "cf.lock"),
+          accessFile, panelDb: dbPath, lockFile: join(dir, "dns.lock"), smtpConfig: join(dir, "smtp.json"), rootUid: uid(), clpctl: "/bin/false",
+        },
+        processUid: 0, emitReply: false, fetch: wrapFetch,
+        addresses: () => ({ ipv4: "203.0.113.10", ipv6: "" }),
+      };
+
+      // Cross-zone sub-zone: refuses instead of writing into sub.b.example.com.
+      await expect(executeDnsAction(["site-sync", "--domain=b.example.com"], opts)).rejects.toThrow("serves app.sub.b.example.com");
+      expect(cf.recordsOf("sub.b.example.com")).toEqual([]);
+      expect(cf.recordsOf("example.com").some((record) => record.type === "MX" && record.name === "b.example.com")).toBe(false);
+
+      // Provider error during giveAddresses aborts the blocking write completely.
+      await expect(executeDnsAction(["site-sync", "--domain=mail.b.dev.example.com"], opts)).rejects.toThrow(/Internal Server Error/);
+      expect(cf.recordsOf("example.com").some((record) => record.name === "mail.b.dev.example.com")).toBe(false);
+      expect(cf.recordsOf("example.com").some((record) => record.name === "b.dev.example.com")).toBe(false);
+
+      // Once healthy, replacement address for b.dev.example.com is posted BEFORE any record for mail.b.dev.example.com.
+      failBDev = false;
+      posts.length = 0;
+      await executeDnsAction(["site-sync", "--domain=mail.b.dev.example.com"], opts);
+      expect(posts[0]).toBe("A b.dev.example.com");
+      expect(posts.some((entry) => entry.endsWith(" mail.b.dev.example.com"))).toBe(true);
+    });
+
+    test("wildcard checks avoid Mailcow fan-out and never let a delegated caller trigger Mailcow backoff for other sites", async () => {
+      const dir = tempDir("dns-wild-mc-");
+      const stateDir = join(dir, "dns");
+      const cfDir = join(dir, "cloudflare");
+      const accessFile = join(dir, "manager/access.json");
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      mkdirSync(cfDir, { recursive: true, mode: 0o700 });
+      chmodSync(stateDir, 0o700);
+      chmodSync(cfDir, 0o700);
+      const dbPath = join(dir, "panel.sqlite");
+      const db = new Database(dbPath);
+      db.run(`
+        CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER);
+        CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, created_at TEXT, certificate_id INTEGER);
+        CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER);
+        CREATE TABLE certificate (id INTEGER PRIMARY KEY, type INTEGER, default_certificate INTEGER);
+      `);
+      db.run("INSERT INTO user VALUES (1, 'admin', 'ROLE_ADMIN', 1), (3, 'bob', 'ROLE_USER', 1)");
+      db.run("INSERT INTO certificate VALUES (2, 2, 1)");
+      const sites = ["mail.example.com", "b.dev.example.com", "mail.b.dev.example.com"];
+      for (let i = 0; i < 15; i++) sites.push(`s${i}.example.com`);
+      sites.forEach((domain, index) => {
+        db.run("INSERT INTO site VALUES (?, ?, 'php', ?, '2026-01-01 00:00:00', 2)", [index + 1, domain, `u${index}`]);
+        if (domain === "mail.example.com" || domain === "mail.b.dev.example.com") db.run("INSERT INTO user_sites VALUES (3, ?)", [index + 1]);
+      });
+      db.close();
+
+      writeFileSync(join(dir, "dns.conf"), "enabled");
+      const policy = seededPolicy();
+      policy.automatic = true;
+      policy.mailcow = { url: "https://mail.example.net", host: "mail.example.net", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "" };
+      policy.profiles.push({
+        id: "mc", name: "Mailcow", role: "mail", mailcow: true, zone: {},
+        records: [
+          { type: "MX", name: "{domain}", content: "{mailcow.host}", proxied: false, ttl: 1, priority: 10, apexOnly: false },
+          row("TXT", "{mailcow.selector}._domainkey.{domain}", "{mailcow.dkim}"),
+        ],
+      } as never);
+      policy.assignments["mail.example.com"] = { http: null, mail: "mc" };
+      policy.assignments["b.dev.example.com"] = { http: "web", mail: "mc" };
+      policy.assignments["mail.b.dev.example.com"] = { http: null, mail: "google" };
+      for (let i = 0; i < 15; i++) policy.assignments[`s${i}.example.com`] = { http: "web", mail: "mc" };
+      writeState(join(stateDir, "policy.json"), policy, uid());
+      writeState(join(stateDir, "secrets.json"), { version: 2, cloudflare: {}, mailcowKey: MAILCOW_KEY }, uid());
+      writeState(join(cfDir, "connections.json"), { version: 1, connections: [{ id: "cf-1", label: "Primary" }] }, uid());
+      const token = "cf-test-token-0123456789abcdef";
+      writeState(join(cfDir, "secrets.json"), { version: 1, tokens: { "cf-1": token } }, uid());
+      writeAccessPolicy({ version: 1, roles: { ROLE_USER: levels({ dns: "write" }) }, users: {} } as never,
+        { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
+
+      const cf = new FakeCloudflare();
+      const mc = new FakeMailcow();
+      const account = cf.account("Agency");
+      cf.token(token, { owner: "user", accounts: [account], zoneEdit: true });
+      cf.zone("example.com", account);
+      cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
+      cf.record("example.com", { type: "A", name: "*.dev.example.com", content: "203.0.113.10", proxied: true });
+      for (const domain of sites) { mc.domains.add(domain); mc.key(domain, "dkim"); }
+
+      let mailcowCalls = 0;
+      let rateLimitMailcow = false;
+      const baseFetch = routed(cf, mc);
+      const wrapFetch: ApiFetch = async (url, init) => {
+        if (String(url).includes("mail.example.net")) {
+          mailcowCalls++;
+          if (rateLimitMailcow) return new Response("rate limited", { status: 429, headers: { "retry-after": "300" } });
+        }
+        return baseFetch(url, init);
+      };
+      const opts = {
+        paths: {
+          configFile: join(dir, "dns.conf"), stateDir, cloudflareDir: cfDir, cloudflareLockFile: join(dir, "cf.lock"),
+          accessFile, panelDb: dbPath, lockFile: join(dir, "dns.lock"), smtpConfig: join(dir, "smtp.json"), rootUid: uid(), clpctl: "/bin/false",
+        },
+        processUid: 0, emitReply: false, fetch: wrapFetch,
+        addresses: () => ({ ipv4: "203.0.113.10", ipv6: "" }),
+      };
+
+      // Exempt Mail-only siteSync only loads its own Mailcow state (2 calls, not all 18 sites).
+      mailcowCalls = 0;
+      await executeDnsAction(["site-sync", "--domain=mail.example.com"], opts);
+      expect(mailcowCalls).toBe(2);
+
+      // Delegated refused siteSync on a non-Mailcow site makes 0 Mailcow calls and writes no backoff even if Mailcow would 429.
+      mailcowCalls = 0;
+      rateLimitMailcow = true;
+      await expect(executeDnsAction(["site-sync", "--domain=mail.b.dev.example.com", "--as-user=bob"], opts)).rejects.toThrow(REFUSED);
+      expect(mailcowCalls).toBe(0);
+      const status = readState<{ backoff?: { mailcow?: number } }>(join(stateDir, "status.json"), uid(), () => ({}));
+      expect(status.backoff?.mailcow ?? 0).toBe(0);
+
+      // Admin siteSync affecting b.dev.example.com loads only b.dev.example.com (2 calls, not the other 15 Mailcow sites).
+      rateLimitMailcow = false;
+      mailcowCalls = 0;
+      await executeDnsAction(["site-sync", "--domain=mail.b.dev.example.com"], opts);
+      expect(mailcowCalls).toBe(2);
+
+      // siteTxtAdd loads each Mailcow site in the zone at most once (never doubled by wildcardEnds).
+      mailcowCalls = 0;
+      await executeDnsAction(["site-txt-add", "--domain=s0.example.com"], { ...opts, input: JSON.stringify({ name: "_check", content: "token=1" }) });
+      expect(mailcowCalls).toBe(17 * 2);
     });
   });
 

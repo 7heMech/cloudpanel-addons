@@ -30,6 +30,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
 import { MailcowApi } from "./mailcow";
@@ -1456,17 +1457,18 @@ class Action {
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
-      const added = before && !before.problems.length ? run.addedRecords(domain).filter((record) => !allowRecordName || allowRecordName(record.name)) : [];
+      const delta = before && !before.problems.length ? run.plannedDelta(domain, allowRecordName) : { added: [] };
       // A Mail role alone ends its own site's wildcard address by design, and its plan says so.
-      const ended = await this.wildcardEnds(run, domain, added, policy, delegated, [domain]);
+      const ended = await this.wildcardEnds(run, domain, delta, policy, delegated, !assigned?.http ? [domain] : []);
+      if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
+      const beforeLog = run.log.length;
       await run.enforce([domain], allowRecordName ? {
         allowRecordName,
         onSkippedRecord: () => { skippedOutside++; },
       } : undefined);
-      if (skippedOutside > 0 && run.log.length === 0) {
+      if (skippedOutside > 0 && run.log.length === beforeLog) {
         failAction("Pending DNS changes affect records outside this site; ask an administrator to sync DNS");
       }
-      if (ended.names.length) await run.giveAddresses(ended.owners, ended.names);
       const touched = [...new Set([domain, ...ended.owners])];
       const plans = run.planAll(touched, true);
       await this.record(run, plans, touched);
@@ -1564,15 +1566,19 @@ class Action {
     const run = this.run(policy);
     await run.discover(false);
     const zone = run.zoneNameOf(domain);
-    const inZone = this.domainsUnder(zone, policy);
+    const zoneKey = run.zoneKeyOf(domain);
+    const inZone = this.domainsUnder(zone, policy).filter((candidate) => {
+      const candidateKey = run.zoneKeyOf(candidate);
+      return !zoneKey || candidateKey === null || candidateKey === zoneKey;
+    });
     await run.load([...new Set([domain, ...inZone])]);
     await run.loadSiteZone(domain);
     const plans = run.planAll([domain], true);
     for (const candidate of new Set([domain, ...inZone])) {
       const candidateAssigned = policy.assignments[candidate];
       if (!candidateAssigned?.http && !candidateAssigned?.mail) continue;
-      const candidateZone = run.zoneNameOf(candidate);
-      if (zone && candidateZone !== null && candidateZone !== zone) continue;
+      const candidateKey = run.zoneKeyOf(candidate);
+      if (zoneKey && candidateKey !== null && candidateKey !== zoneKey) continue;
       if (!run.diffFor(candidate)) {
         failAction(candidate === domain
           ? "This site's DNS roles could not be checked; ask an administrator to review DNS settings"
@@ -1593,24 +1599,58 @@ class Action {
   }
 
   /**
-   * The names whose wildcard address ends once `added` exists in `domain`'s
+   * The names whose wildcard address ends once `delta` is applied in `domain`'s
    * zone, and the domains whose roles then give them one of their own. Refuses
-   * when no role does, except at `expected`, and for a delegated caller when it
-   * is not `domain`'s own.
+   * when no role does, except at `expected` when no other domain or panel name
+   * relies on that name, and for a delegated caller when it is not `domain`'s own.
    */
-  private async wildcardEnds(run: DnsRun, domain: string, added: { type: string; name: string }[], policy: Policy, delegated: boolean, expected: string[] = []): Promise<{ names: string[]; owners: string[] }> {
-    const ending = (plans: SitePlan[]) => run.uncoveredBy(domain, added,
-      [...new Set([...this.domainsOf(policy), ...this.panelNames(policy), ...plans.flatMap((plan) => run.addressNames(plan.domain))])]);
-    if (!ending(run.planAll([domain], true)).length) return { names: [], owners: [] };
-    // Whether each role in the zone can write is known only once its Mailcow state is read too.
-    await run.load(this.domainsUnder(run.zoneNameOf(domain), policy));
-    const plans = run.planAll([domain], true);
-    const names = ending(plans);
+  private async wildcardEnds(
+    run: DnsRun,
+    domain: string,
+    delta: ZoneDelta,
+    policy: Policy,
+    delegated: boolean,
+    expected: string[] = [],
+  ): Promise<{ names: string[]; owners: string[] }> {
+    const zoneKey = run.zoneKeyOf(domain);
+    if (!zoneKey || (!delta.added.length && !delta.removedIds?.size)) return { names: [], owners: [] };
+    const sameZone = run.entries.map((entry) => entry.domain).filter((candidate) => run.zoneKeyOf(candidate) === zoneKey);
+    const webByDomain = new Map(sameZone.map((candidate) => [candidate, run.webNames(candidate)]));
+    const panel = new Set(this.panelNames(policy));
+    const candidates = [...new Set([
+      ...this.panelSites().map((site) => site.domain),
+      ...this.dnsOnlyDomains(policy),
+      ...panel,
+      ...[...webByDomain.values()].flat(),
+    ])];
+    const names = run.uncoveredBy(domain, delta, candidates);
+    if (!names.length) return { names: [], owners: [] };
+
+    const claimedByOther = (name: string) => panel.has(name)
+      || sameZone.some((other) => other !== domain && webByDomain.get(other)!.includes(name));
+    const exempt = new Set(expected.filter((name) => !claimedByOther(name)));
+    const needed = names.filter((name) => !exempt.has(name));
+    if (!needed.length) return { names: [], owners: [] };
+
+    const neededSet = new Set(needed);
+    const potentialGivers = delegated
+      ? (webByDomain.get(domain)?.some((name) => neededSet.has(name)) ? [domain] : [])
+      : sameZone.filter((candidate) => webByDomain.get(candidate)!.some((name) => neededSet.has(name)));
+    if (!delegated && potentialGivers.length) await run.load(potentialGivers);
+
+    const plans = run.planAll(potentialGivers.length ? potentialGivers : [domain], true);
     const own = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : null;
-    const givers = plans.filter((plan) => plan.mode === "enforce" && !plan.problems.length && (!own || plan.domain === domain));
-    const given = (plan: SitePlan) => run.addressNames(plan.domain).filter((name) => names.includes(name) && (!own || own(name)));
+    const giverSet = new Set(potentialGivers);
+    const givers = plans.filter((plan) =>
+      giverSet.has(plan.domain)
+      && plan.mode === "enforce"
+      && !plan.problems.length
+      && plan.zone !== null
+      && zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id) === zoneKey
+      && (!own || plan.domain === domain));
+    const given = (plan: SitePlan) => run.addressNames(plan.domain).filter((name) => neededSet.has(name) && (!own || own(name)));
     const kept = new Set(givers.flatMap(given));
-    const lost = names.filter((name) => !kept.has(name) && !expected.includes(name));
+    const lost = needed.filter((name) => !kept.has(name));
     if (lost.length) {
       failAction(delegated ? ENDS_WILDCARD
         : `That would end the wildcard DNS record that serves ${lost.join(", ")}; give ${lost.length === 1 ? "it an address" : "them addresses"} in DNS first`);
@@ -1629,12 +1669,13 @@ class Action {
       if (profileTxt.has(`${input.name}|${input.content}`)) {
         failAction("That TXT record is already managed by a DNS role");
       }
-      // A record under a name a wildcard answers for ends that answer, so each such site gets its own address with it.
-      const ended = await this.wildcardEnds(run, domain, [{ type: "TXT", name: input.name }], policy, delegated);
+      await run.checkVerificationTxt(domain, input, profileTxt);
+      // A record under a name a wildcard answers for ends that answer, so each such site gets its own address first.
+      const ended = await this.wildcardEnds(run, domain, { added: [{ type: "TXT", name: input.name }] }, policy, delegated);
+      if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       await run.addVerificationTxt(domain, input, profileTxt);
       let now = plan;
       if (ended.names.length) {
-        await run.giveAddresses(ended.owners, ended.names);
         const touched = [...new Set([domain, ...ended.owners])];
         const fresh = run.planAll(touched, true);
         await this.record(run, fresh, touched);
