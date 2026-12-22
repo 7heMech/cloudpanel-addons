@@ -96,6 +96,24 @@ describe("building the carried-over template", () => {
     expect(composeVhostBodyContent(managed, plain, "shop.example.com", "stg.example.com")).toContain("    {{varnish_proxy_pass}}\n");
   });
 
+  test("a Cloudflare-only site's include leaves with its log line, and stays with the target's own", () => {
+    const body = (domain: string, user: string, cloudflare: boolean) => `server {
+  server_name ${domain};
+  access_log /var/log/clp-addons-nginx/${user}/access.log ${cloudflare ? "cloudflare;\n  include /etc/nginx/cloudflare/ips;" : "main;"}
+  {{root}}
+}`;
+    const source = body("shop.example.com", "shop", true);
+    expect(vhostTemplateBodyFromContent(source, "shop.example.com", "stg.example.com")?.trimEnd()).toBe(`server {
+  {{server_name}}
+  {{nginx_access_log}}
+  {{root}}
+}`);
+    for (const [from, to] of [[true, true], [true, false], [false, true]] as const) {
+      const target = body("stg.example.com", "stg", to);
+      expect(composeVhostBodyContent(body("shop.example.com", "shop", from), target, "shop.example.com", "stg.example.com")).toBe(target);
+    }
+  });
+
   test("the template tells CloudPanel the source's root directory and that its sites have Varnish", () => {
     const varnish = { controller: "wordpress" };
     expect(vhostTemplateFile("server {\n  {{varnish_proxy_pass}}\n}", "public", () => varnish))

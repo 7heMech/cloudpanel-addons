@@ -608,6 +608,33 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
   });
 });
 
+test("a pass over a zone's redirects reads each rule once, and finds what reading them all would", () => {
+  const redirect = (source: string): Redirect => ({ source, target: "https://example.net", status: 301, keepPath: true, keepQuery: true, mode: "auto" });
+  let reads = 0;
+  const expressions = [
+    ...Array.from({ length: 100 }, (_, at) => apexHosts(`site${at}.example`)),
+    'http.host in {"SHOP.example" "blog.example"}',
+    'http.host matches "^[a-z]+[.]any[.]example$"',
+    'http.host wildcard "*.wild.example"',
+  ];
+  const rules = expressions.map((expression) => {
+    const { expression: text, ...rest } = externalRule(expression, "https://example.net") as unknown as CfRule;
+    return Object.defineProperty(rest, "expression", { enumerable: true, get: () => { reads++; return text; } }) as CfRule;
+  });
+  const legacy = externalRule('http.request.uri.path eq "/x"', "https://example.net", legacyDnsRedirectRef("legacy.example")) as unknown as CfRule;
+  const ruleset = { id: hexId(), rules: [...rules, legacy] };
+  const state = (source: string) => redirectRuleState(ruleset, redirect(source), [source, `www.${source}`]);
+  for (let at = 0; at < 100; at++) expect(state(`site${at}.example`)).toMatchObject({ state: "update", rule: { id: rules[at]!.id } });
+  expect(reads).toBeLessThan(rules.length * 12);
+
+  expect(state("shop.example").state).toBe("problem");
+  expect(state("site1.example.org").state).toBe("create");
+  expect(state("legacy.example")).toMatchObject({ state: "update", rule: { id: legacy.id } });
+  expect(state("a.wild.example")).toMatchObject({ state: "problem", problem: expect.stringContaining("by pattern") });
+  // Another array of rules is another index.
+  expect(redirectRuleState({ ...ruleset, rules: [] }, redirect("site1.example"), ["site1.example"]).state).toBe("create");
+});
+
 describe("local stand-in sites, provider transitions, and leftover rule cleanup", () => {
   test("serves locally without Cloudflare or when mode is local, and transitions through review holds", async () => {
     const env = setup();

@@ -104,7 +104,9 @@ Files are written for a whole assignment before anything is reloaded, and each
 PHP version is reloaded once however many sites it covered. The rollback is per
 version for the same reason: `php-fpm -t` tests a version's entire
 configuration, so a refusal is about every file written for it, and the files
-written for that version are all put back and the version reloaded again.
+written for that version are all put back and the version reloaded again. A file
+that cannot be put back does not stop the others, and is named in its site's
+error.
 
 Combinations php-fpm would refuse to start on — spare-server bounds that cross,
 a value outside its range — are refused before anything is written.

@@ -3,7 +3,7 @@ import type { ActionResult } from "../../../lib/gateway-client";
 import { lockState } from "../../../lib/root-locks";
 import { FIREWALL_PROTOCOLS, ruleKey, type FirewallProtocol, type FirewallStatus } from "../protocols";
 import { firewallService } from "./service";
-import { dashboardView, layout, panelGateCard } from "./views";
+import { cloudflareSitesCard, dashboardView, layout, panelGateCard } from "./views";
 import { PANEL_LEVELS, seenFromRequest, type PanelLevel } from "../panel-access";
 
 /** What CloudPanel's Firewall pages read: whether to show a protocol, each rule's, and the rules Panel access holds closed. */
@@ -74,7 +74,8 @@ export async function handle(
       || !body.domains.every((domain: unknown) => typeof domain === "string") || typeof body.enabled !== "boolean") {
       return jsonResponse({ ok: false, error: "domains must be a non-empty string array and enabled must be boolean" }, 400);
     }
-    return actionReply(await firewallService.setSites(body.domains as string[], body.enabled));
+    const result = await firewallService.setSites(body.domains as string[], body.enabled);
+    return result.ok && result.data ? jsonResponse({ ...result, html: cloudflareSitesCard(result.data) }) : actionReply(result);
   }
 
   if (path === "/api/protocols/rule") {

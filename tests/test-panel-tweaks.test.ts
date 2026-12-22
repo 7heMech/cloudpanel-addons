@@ -244,6 +244,108 @@ test("the column picker is in the block, and a switched-off column is never pain
   expect(sites({ sitesMobile: false })).toContain('var NARROW_QUERY = false && !desktopSite ? "(max-width: 1100px)" : "not all";');
 });
 
+test("a page rendered before the switch moved follows the reply's switch", () => {
+  const snippet = sites({ sitesTable: true });
+  const removed: string[] = [];
+  const head = { appendChild: () => {} };
+  const run = new Function("document", "removed", `
+    var COLUMNS = [{ key: "user", native: 2 }];
+    var columnStyle = { textContent: "hidden", remove: function () { removed.push("style"); } };
+    var tagged = false;
+    var chosen = { user: false };
+    function narrowNow() { return true; }
+    function readChoice(narrow) { return { user: !narrow }; }
+    ${snippetFunction(snippet, "paintColumns")}
+    ${snippetFunction(snippet, "columnsFollow")}
+    return { follow: columnsFollow, state: function () { return { css: columnStyle && columnStyle.textContent, chosen: chosen, tagged: tagged }; } };
+  `)({ createElement: () => ({ remove: () => removed.push("style") }), head }, removed) as {
+    follow(on: boolean): void; state(): { css: string | null; chosen: Record<string, boolean>; tagged: boolean };
+  };
+  run.follow(true);
+  expect(run.state()).toEqual({ css: "hidden", chosen: { user: false }, tagged: false });
+  run.follow(false);
+  expect(run.state()).toMatchObject({ css: null, chosen: {} });
+  expect(removed).toEqual(["style"]);
+  run.follow(true);
+  expect(run.state().chosen).toEqual({ user: false });
+  expect(run.state().css).toBe('table.table-sites [data-col="user"] { display: none !important; }\n');
+});
+
+test("the type labels are measured in one go between two rounds of writes, and not at all on a wide screen", () => {
+  const steps: string[] = [];
+  const element = (extra: Record<string, unknown> = {}) => ({
+    classList: { add: () => { steps.push("write"); }, remove: () => { steps.push("reset"); } }, ...extra,
+  });
+  const row = () => {
+    const rects = (width: number) => { steps.push("measure"); return { width, right: width }; };
+    const tag = element({ textContent: "PHP", title: "", getBoundingClientRect: () => rects(30) });
+    const host = element();
+    const group = element({ children: [] });
+    const domain = element({
+      clientWidth: 400, insertBefore: () => {}, getBoundingClientRect: () => rects(400),
+      querySelector: (name: string) => name === "a" ? host : name.endsWith("mobile-type") ? tag : group,
+    });
+    return { el: { querySelector: () => domain }, placed: undefined as boolean | undefined };
+  };
+  let narrow = false;
+  const placeTypes = new Function("narrowNow", "document", "window", `${snippetFunction(sites(), "placeTypes")}\nreturn placeTypes;`)(
+    () => narrow,
+    { createRange: () => ({ selectNodeContents: () => {}, getClientRects: () => { steps.push("measure"); return [{ width: 100, right: 100 }]; } }) },
+    { getComputedStyle: () => ({ display: "block" }) },
+  ) as (rows: unknown[]) => void;
+  const rows = [row(), row(), row()];
+  placeTypes(rows);
+  expect(steps).toEqual([]);
+
+  narrow = true;
+  placeTypes(rows);
+  expect(steps.join(" ").replace(/\b(\w+)(?: \1)+\b/g, "$1")).toBe("reset measure write");
+  // Widening puts each label back once, without measuring.
+  narrow = false;
+  steps.length = 0;
+  placeTypes(rows);
+  expect(new Set(steps)).toEqual(new Set(["reset"]));
+  steps.length = 0;
+  placeTypes(rows);
+  expect(steps).toEqual([]);
+});
+
+test("a site tab's streamed table is named once a frame, and only its new cells", () => {
+  const snippet = panelMobileSnippet(true);
+  const script = snippet.slice(snippet.indexOf("<script>") + "<script>".length, snippet.indexOf("</script>"));
+  let writes = 0;
+  const cell = (text = "") => {
+    const attributes = new Map<string, string>();
+    return { textContent: text, attributes, hasAttribute: (name: string) => attributes.has(name), setAttribute: (name: string, value: string) => { writes++; attributes.set(name, value); } };
+  };
+  const table = { tHead: { rows: [{ cells: [cell("Name"), cell("Expires")] }] } };
+  const row = (count: number) => ({ cells: Array.from({ length: count }, () => cell()), closest: () => table });
+  const rows = [row(2)];
+  let queries = 0;
+  let mutated = () => {};
+  let ready = () => {};
+  const frames: (() => void)[] = [];
+  new Function("document", "MutationObserver", "requestAnimationFrame", "cancelAnimationFrame", script)(
+    { documentElement: {}, querySelectorAll: () => { queries++; return rows; }, addEventListener: (_name: string, run: () => void) => { ready = run; } },
+    class { constructor(run: () => void) { mutated = run; } observe() {} disconnect() {} },
+    (run: () => void) => frames.push(run), () => {},
+  );
+  for (let chunk = 0; chunk < 50; chunk++) mutated();
+  expect(frames).toHaveLength(1);
+  frames.shift()!();
+  expect(queries).toBe(1);
+  expect(rows[0]!.cells.map((td) => td.attributes.get("data-label"))).toEqual(["Name", "Expires"]);
+
+  // A row cut off between two chunks is finished with the next.
+  rows.push(row(1));
+  mutated();
+  frames.shift()!();
+  rows[1]!.cells.push(cell());
+  ready();
+  expect(rows[1]!.cells.map((td) => td.attributes.get("data-label"))).toEqual(["Name", "Expires"]);
+  expect(writes).toBe(4);
+});
+
 // The download is the toolbar's, so it comes and goes with the Sites table
 // switch, and a value a spreadsheet would run as a formula goes in as text.
 test("the download sits in the toolbar and quotes formulas as text", async () => {
@@ -762,6 +864,8 @@ test("measured sizes cannot outlive the sites table it belongs to", async () => 
   await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   const off = await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ sitesTable: false }) });
   expect(off.tweaks.diskUsage).toBe(false);
+  // The toolbar and the hidden columns are in the template, so it is rendered again.
+  expect(off.reinject).toBe(true);
 
   const asked = await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   expect(asked.tweaks.diskUsage).toBe(false);

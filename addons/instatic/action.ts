@@ -1076,7 +1076,10 @@ async function replaceInstance(
   secretKey(storage.envFile);
   if (storage.legacy) requireEmptyStorage(destination);
   const present = containerExists(name);
-  const wasRunning = present && containerState(name) === "running";
+  const stateBefore = present ? containerState(name) : "";
+  const wasRunning = stateBefore === "running";
+  // One that crashes or restarts in a loop is not stopped on purpose, and the update may be its cure.
+  const keepStopped = updating && (stateBefore === "exited" || stateBefore === "created");
   if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
 
   if (updating) {
@@ -1147,9 +1150,16 @@ async function replaceInstance(
   }
   else if (!removed) diagnostic("[instatic] WARN: previous container retained; remove it before the next replacement\n");
   pruneSnapshots(join(dir, "snapshots"));
+  let status = "running";
+  if (keepStopped) {
+    if (runDiagnostic("docker", ["stop", name])) {
+      status = "exited";
+      diagnostic(`[instatic] ${domain} was stopped before the update, so it is stopped again at ${tag}; start it when you want it to serve\n`);
+    } else diagnostic(`[instatic] WARN: ${domain} was stopped before the update and could not be stopped again; it is running at ${tag}\n`);
+  }
   initialNativeBackup(domain, paths);
   emitActionOk(updating
-    ? { domain, previousTag, newTag: tag, status: "running" }
+    ? { domain, previousTag, newTag: tag, status }
     : { domain, tag, port, owner, status: "running" });
 }
 
@@ -1475,11 +1485,28 @@ function containerState(name: string): string {
   return result.stdout.replace(/\s/g, "") || "absent";
 }
 
-/** Its state, and whether it is on the mail network, which a container started before that existed is not. */
-function containerStatus(name: string): { state: string; mail: boolean } {
-  const result = runCommand("docker", ["inspect", "-f", `{{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}}`, name]);
-  const [state = "", mail = ""] = result.stdout.trim().split(/\s+/);
-  return { state: state || "absent", mail: mail === "mail" };
+/** Each container's state, and whether it is on the mail network, which one started before that existed is not. */
+function containerStatuses(names: string[]): Map<string, { state: string; mail: boolean }> {
+  if (!names.length) return new Map();
+  // Docker prints the containers it has and fails for the rest, which are then absent.
+  const result = runCommand("docker", ["inspect", "--type", "container", "-f", `{{.Name}} {{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}}`, ...names]);
+  return new Map(result.stdout.split("\n").flatMap((line) => {
+    const [name = "", state = "", mail = ""] = line.trim().split(/\s+/);
+    return name && state ? [[name.replace(/^\//, ""), { state, mail: mail === "mail" }] as const] : [];
+  }));
+}
+
+/** An instance's recorded fields as text, read once; "" for one missing or not a plain value. */
+function readMetaFields(file: string): (key: string) => string {
+  let fields: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) fields = parsed as Record<string, unknown>;
+  } catch {}
+  return (key) => {
+    const value = Object.hasOwn(fields, key) ? fields[key] : "";
+    return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+  };
 }
 
 function cmdStatus(action: ParsedInstaticAction): void {
@@ -1490,23 +1517,26 @@ function cmdStatus(action: ParsedInstaticAction): void {
 
 function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all"): void {
   const panel = panelSiteDomains(paths);
+  const found = listInstanceDirs(paths.dataBaseDir).flatMap((entry) => {
+    const file = join(paths.dataBaseDir, entry, "meta.json");
+    if (!isRegularFile(file)) return [];
+    const meta = readMetaFields(file);
+    const domain = meta("domain");
+    return domain && (owned === "all" || owned.has(domain.toLowerCase())) ? [{ domain, meta }] : [];
+  });
+  const statuses = containerStatuses(found.map(({ domain }) => containerName(domain)));
   const instances: Array<Record<string, unknown>> = [];
-  for (const entry of listInstanceDirs(paths.dataBaseDir)) {
-    const meta = join(paths.dataBaseDir, entry, "meta.json");
-    if (!isRegularFile(meta)) continue;
-    const domain = readMeta("domain", meta);
-    if (!domain) continue;
-    if (owned !== "all" && !owned.has(domain.toLowerCase())) continue;
-    const portText = readMeta("port", meta);
+  for (const { domain, meta } of found) {
+    const portText = meta("port");
     const port = /^\d+$/.test(portText) ? Number(portText) : 0;
     instances.push({
       domain,
       port,
-      tag: readMeta("tag", meta),
+      tag: meta("tag"),
       container: containerName(domain),
-      siteUser: readMeta("siteUser", meta),
-      createdAt: readMeta("createdAt", meta),
-      ...containerStatus(containerName(domain)),
+      siteUser: meta("siteUser"),
+      createdAt: meta("createdAt"),
+      ...(statuses.get(containerName(domain)) ?? { state: "absent", mail: false }),
       panelSite: panel.readable ? panel.domains.has(domain) : null,
     });
   }

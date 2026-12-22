@@ -90,12 +90,13 @@ export const DEFAULT_TWEAKS: PanelTweaks = {
 /**
  * The switches whose answer is baked into CloudPanel's own templates.
  *
- * The site-table and disk switches are read at request time. The login page
- * has no session to ask with, the layout switches decide the first paint, and
- * autoSsl decides whether the creation and completion scripts are present.
+ * Only the disk switch is read at request time. The login page has no session
+ * to ask with, the layout switches and the sites table's toolbar and columns
+ * decide the first paint, and autoSsl decides whether the creation and
+ * completion scripts are present.
  */
 const TEMPLATE_TWEAK_KEYS: (keyof PanelTweaks)[] =
-  ["deviceTheme", "sitesMobile", "actionMenu", "panelMobile", "autoSsl", "branding"];
+  ["deviceTheme", "sitesTable", "sitesMobile", "actionMenu", "panelMobile", "autoSsl", "branding"];
 
 const TWEAK_KEYS = Object.keys(DEFAULT_TWEAKS) as (keyof PanelTweaks)[];
 

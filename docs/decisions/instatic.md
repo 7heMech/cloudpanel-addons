@@ -178,7 +178,9 @@ archive is moved into the site's `backups` directory.
 
 Update and recreate take a clean local snapshot before replacing the container.
 The recorded data and encryption key are retained, and a failed health check
-restores the previous version. The check needs a 2xx or 3xx from the container
+restores the previous version. An instance that was stopped before an update is
+started for the check and stopped again after it; one that was crash-looping
+stays running. The check needs a 2xx or 3xx from the container
 itself, then a 2xx, 3xx, 401, 403 or 503 through Nginx: a site that
 allows Cloudflare only refuses the server's own address with 403, and maintenance
 mode answers 503, before the request is proxied. User-created snapshots are a five-file rolling

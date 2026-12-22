@@ -76,14 +76,16 @@ async function change(path, body, failedAs) {
     failure = error.message;
   }
   const seq = ++repaintSeq;
+  // A change to the sites answers with their card, so nothing else is read again.
+  const card = reply && reply.html && CLP_ROOT.getElementById('cf-sites-card');
   try {
-    state = await readState();
+    state = card ? { ok: true, html: reply.html } : await readState();
   } finally {
     busy(false);
   }
   if (state.ok && seq === repaintSeq) {
-    repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-    loadPanelGate();
+    repaintView(card || CLP_ROOT.getElementById('clp-content'), state.html);
+    if (!card) loadPanelGate();
   }
   if (failure) {
     notify(failedAs + failure, 'error', fwPageLink(failure));

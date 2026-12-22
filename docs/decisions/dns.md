@@ -336,11 +336,12 @@ enqueue new self-signed sites with an HTTP role created within
 
 A new site writes records at empty names, including a missing `*.{domain}`, and
 its own site and `www` addresses immediately without review. If its profile
-would update, delete, or add beside existing records at other names, the site
-is held: own address records and Mailcow domain and DKIM creation still proceed
-while other changes and shared-mailbox sender updates wait for review, and
-`www` is omitted from cert names while an apex wildcard is held. An empty panel
-read never alters assignments.
+would update, delete, or add beside existing records at other names, the site is
+held: own address records and Mailcow domain and DKIM creation still proceed
+while other changes and shared-mailbox sender updates wait for review, and `www`
+is omitted from cert names while an apex wildcard is held. An empty panel read
+never alters assignments. A new site at the panel hostname, or at a panel
+identity hostname or alias, receives no roles.
 
 Panel Tweaks' completion page calls `POST /addons/dns/api/provision`, reachable
 by non-administrators for sites verified via `panelUserOwnsSite`. It returns
@@ -411,10 +412,11 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   address; delegated callers are not told which site.
 - **Admin-only boundaries.** Fleet DNS, profiles, role changes, connections,
   Mailcow, mode toggle, DNS-only domains, and panel hostname stay strictly
-  admin-only. Site-scoped verbs reject DNS-only domains, verify site ownership,
-  and refuse the saved panel hostname and panel identity hostnames and aliases
-  even if a site shares that name. `--preview-user` works only on `site-detail`
-  and never with `--as-user`. Delegated writes log cause `delegated:<user>`.
+  admin-only. Site-scoped verbs, `provision` and `site-status` included, reject
+  DNS-only domains, verify site ownership, and refuse the saved panel hostname
+  and panel identity hostnames and aliases even if a site shares that name.
+  `--preview-user` works only on `site-detail` and never with `--as-user`.
+  Delegated writes log cause `delegated:<user>`.
 
 ## Running
 

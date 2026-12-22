@@ -512,3 +512,31 @@ test("setup defers writing wp-config.php when less than 10 seconds remain in the
   expect(disabled.has("shop.example.com")).toBe(false);
   expect(commands.some((command) => command.argv.includes("set"))).toBe(false);
 });
+
+test("a pass over sites already done takes no write lock on the panel's database", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  sql(`INSERT INTO cron_job (site_id, created_at, updated_at, minute, hour, day, month, weekday, command)
+    VALUES (1, '2030-01-01', '2030-01-01', '0', '3', '*', '*', '*', '/usr/bin/php /home/shop/report.php')`);
+  // The first pass after CloudPanel's change writes the crontab; the next finds nothing to do.
+  await reconcileWpCron(options());
+  const before = crontab("shop");
+  const panel = db();
+  try {
+    panel.exec("BEGIN IMMEDIATE");
+    const started = Date.now();
+    expect(await reconcileWpCron(options())).toEqual({ added: 0, removed: 0, checked: 0, pending: 0, failed: [] });
+    expect(Date.now() - started).toBeLessThan(4_000);
+  } finally {
+    panel.exec("ROLLBACK");
+    panel.close();
+  }
+  expect(crontab("shop")).toBe(before);
+
+  // A crontab that lost our line, or a deleted row, still gets the site's transaction.
+  writeFileSync(join(root, "cron.d", "shop"), 'MAILTO=""\n');
+  sql("DELETE FROM cron_job WHERE site_id = 2");
+  expect(await reconcileWpCron(options())).toMatchObject({ added: 1, failed: [] });
+  expect(crontab("shop")).toBe(before);
+  expect(jobs(2)).toHaveLength(1);
+});

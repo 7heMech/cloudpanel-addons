@@ -2,7 +2,7 @@
 // account a shell runs as, the helper that owns the PTY as that account, and
 // the manager's session table that treats everything the helper says as
 // hostile.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -471,6 +471,33 @@ describe("the manager's sessions", () => {
     stream.lines(out("still here"));
     expect((await second)[2]).toEqual({ event: "message", data: Buffer.from("still here").toString("base64"), id: "10" });
     expect(stream.closed).toBe(false);
+  });
+
+  test("a window gone before it has the scrollback does not keep the session or its timers", async () => {
+    const { opener, streams } = fakeOpener();
+    let checks = 0;
+    const store = new TerminalSessions({
+      opener, detachedGraceMs: 40, authRecheckMs: 5, authConfirmMs: 5, authorize: async () => { checks++; return true; },
+    });
+    const { id, stream } = await opened(store, streams);
+    stream.lines(out("hello"));
+    const enqueue = spyOn(ReadableStreamDefaultController.prototype, "enqueue").mockImplementation(() => { throw new TypeError("the stream is closed"); });
+    try { expect(store.attach(id, owner, attachRequest())!.status).toBe(200); }
+    finally { enqueue.mockRestore(); }
+    // A window that comes back within the grace still gets the session.
+    const back = await events(store.attach(id, owner, attachRequest())!, (seen) => seen.length >= 2);
+    expect(Buffer.from(back[1]!.data, "base64").toString()).toBe("hello");
+
+    const checksBefore = checks;
+    const failing = spyOn(ReadableStreamDefaultController.prototype, "enqueue").mockImplementation(() => { throw new TypeError("the stream is closed"); });
+    try { store.attach(id, owner, attachRequest()); }
+    finally { failing.mockRestore(); }
+    await Bun.sleep(100);
+    expect(checks).toBe(checksBefore);
+    expect(stream.closed).toBe(true);
+    // The ended session goes too once nobody has come back for it.
+    await Bun.sleep(60);
+    expect(store.size).toBe(0);
   });
 
   test("a batch sent again after a network error is typed once", async () => {

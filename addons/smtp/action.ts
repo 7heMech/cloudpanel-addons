@@ -22,6 +22,7 @@ import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToA
 import { errorMessage } from "../../lib/errors";
 import { nameSlug, oneLine } from "../../lib/validate";
 import { runCommand, type CommandResult } from "../../lib/command";
+import { withRecoveryFailures } from "../../lib/nginx-transaction";
 import { withFileLock } from "../../lib/file-lock";
 import { withPanelDb, withoutStandIns } from "../../lib/panel-db";
 import { log } from "../../lib/log";
@@ -692,24 +693,33 @@ function syncPhpIni(paths: SmtpPaths, install: boolean, run: Run): number {
   const write = (path: string, content: string | null) => content === null
     ? rmSync(path, { force: true })
     : writeFileAtomic(path, content, { mode: 0o644 });
+  const reloaded: string[] = [];
   try {
     for (const change of changes) write(change.path, change.after);
+    for (const version of fpm) runChecked(run, join(paths.fpmBinDir, `php-fpm${version}`), ["-t"]);
     for (const version of fpm) {
-      runChecked(run, join(paths.fpmBinDir, `php-fpm${version}`), ["-t"]);
+      reloaded.push(version);
       runChecked(run, "systemctl", ["try-reload-or-restart", `php${version}-fpm`]);
     }
   } catch (error) {
-    for (const change of changes) write(change.path, change.before);
-    for (const version of fpm) run("systemctl", ["try-reload-or-restart", `php${version}-fpm`]);
-    throw error;
+    const failures: string[] = [];
+    for (const change of changes) {
+      try { write(change.path, change.before); }
+      catch (rollbackError) { failures.push(`${change.path}: ${errorMessage(rollbackError)}`); }
+    }
+    for (const version of reloaded) run("systemctl", ["try-reload-or-restart", `php${version}-fpm`]);
+    throw withRecoveryFailures(error, "PHP rollback failed", failures);
   }
   return changes.length;
 }
 
-/** Every PHP site gets one: a site that is not relayed still needs an envelope sender Postfix accepts. Returns how many it changed. */
+/**
+ * Every site gets one, whatever it runs: PHP's wrapper reads it, and so does
+ * Instatic's bridge. A site that is not relayed still needs an envelope
+ * sender Postfix accepts. Returns how many it changed.
+ */
 function syncRuleFiles(paths: SmtpPaths, routes: Route[]): number {
-  const wanted = new Map(routes.filter((route) => route.site.phpVersion !== null)
-    .map((route) => [rulePathFor(route.site.uid, paths.ruleDir), route]));
+  const wanted = new Map(routes.map((route) => [rulePathFor(route.site.uid, paths.ruleDir), route]));
   let changed = 0;
   if (!existsSync(paths.ruleDir)) {
     if (!wanted.size) return 0;
@@ -996,7 +1006,8 @@ function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: Sit
     next = candidate;
     joined++;
   }
-  next.knownSiteIds = sites.map((site) => site.id);
+  // A site skipped for now keeps the choice already made for it once it is back.
+  next.knownSiteIds = [...sites, ...skipped.filter((site) => known.has(site.id))].map((site) => site.id);
   // Only drift on an unchanged policy counts as repaired; a new site joining is reported as such.
   if (JSON.stringify(stablePolicy(next)) !== JSON.stringify(stablePolicy(policy)) || policyFileStale(paths, policy)) {
     commit(paths, policy, next, sites, run);
@@ -1059,7 +1070,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       if (target) findProfile(next, target);
       next.defaultProfileId = target;
       // The sites that exist now are not new sites, so a default never reaches back over them.
-      if (target) next.knownSiteIds = sites.map((site) => site.id);
+      if (target) next.knownSiteIds = [...sites, ...siteSet.skipped].map((site) => site.id);
     }
     if (grants) {
       requireSite(sites, grants.domain);

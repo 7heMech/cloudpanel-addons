@@ -9,6 +9,7 @@ import { runCommand, type CommandResult } from "../../lib/command";
 import { openPanelDatabase } from "../../lib/panel-db";
 import { trustedVhost, withNginxTransactionAsync } from "../../lib/nginx-transaction";
 import { MAINTENANCE_INCLUDE_PATH, NGINX_GLOBAL_SETTINGS } from "../../lib/paths";
+import { SITE_VARNISH_DIR } from "../../lib/site-vhost";
 
 interface BasicAuthPaths {
   panelDb: string;
@@ -130,6 +131,8 @@ function basicAuthVhost(content: string, domain: string, previous: string | null
   const safeIncludes = new Set([
     NGINX_GLOBAL_SETTINGS, MAINTENANCE_INCLUDE_PATH,
     "fastcgi_params", "/etc/nginx/fastcgi_params",
+    // System Tweaks' root-owned file for this site alone, holding one proxy_pass.
+    `${SITE_VARNISH_DIR}/${domain}.conf`,
   ]);
   const affected = [server];
   // Where `satisfy all;` goes in, so a closed location stays closed to a visitor with the password.

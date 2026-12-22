@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
-import { openPanelDatabase } from "../../lib/panel-db";
+import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { HOSTNAME_RE, matchesEntire } from "../../lib/validate";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
@@ -296,6 +296,43 @@ function removeJob(run: WpCronRun, site: WpCronSite): void {
   if (removed === null) throw new Error("the site changed in CloudPanel during cleanup, so its cron job stays for the next pass");
 }
 
+interface CronSnapshot {
+  /** The sites CloudPanel runs as each user. */
+  owners: Map<string, { id: number; domain_name: string }[]>;
+  jobs: Map<number, CronRow[]>;
+}
+
+/** Every site's cron jobs in one read, or null when the panel's database cannot give them. */
+function cronSnapshot(panelDb: string): CronSnapshot | null {
+  try {
+    return withPanelDb(panelDb, (db) => ({
+      owners: Map.groupBy(db.query<{ id: number; domain_name: string; user: string }, []>("SELECT id, domain_name, user FROM site;").all(), (row) => row.user),
+      jobs: Map.groupBy(db.query<CronRow & { site_id: number }, []>(
+        "SELECT site_id, id, minute, hour, day, month, weekday, command FROM cron_job ORDER BY created_at DESC, id DESC;",
+      ).all(), (row) => row.site_id),
+    }));
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `ensureJob` would change nothing, so the site needs no write transaction; one it could only refuse is not settled. */
+function jobSettled(run: WpCronRun, site: WpCronSite, record: WpCronSiteRecord, snapshot: CronSnapshot): boolean {
+  const owners = snapshot.owners.get(site.user) ?? [];
+  if (owners.length !== 1 || owners[0]!.id !== site.siteId || owners[0]!.domain_name !== site.domain) return false;
+  const rows = snapshot.jobs.get(site.siteId) ?? [];
+  const ours = rows.filter((row) => isOurs(row.command, site));
+  if (rows.some((row) => isOwnJob(row.command, site))) return !ours.length && record.status === "own-job" && record.job === null;
+  try {
+    checkRows(rows);
+    return ours.length === 1 && record.status === "server" && record.job === ours[0]!.id
+      && ours[0]!.command === wpCronCommand(site, run.wpCli)
+      && readFileSync(join(run.cronDir, site.user), "utf8") === crontabContent(site.user, rows);
+  } catch {
+    return false;
+  }
+}
+
 const STATUS_MARKER = "CLP-ADDONS-WP-CRON:";
 const STATUS_PHP = `echo "\\n" . '${STATUS_MARKER}' . wp_json_encode(array(
   'multisite' => is_multisite(),
@@ -323,8 +360,9 @@ const CONFIG_WRITE_BUDGET_MS = 10_000;
 
 /**
  * One pass. With the policy on, every WordPress site gets the job and
- * DISABLE_WP_CRON; a site already done costs one database transaction, and
- * WP-CLI runs only for a site not yet checked or one that failed. With it
+ * DISABLE_WP_CRON; one read finds the sites already done, only a site that
+ * needs a change takes a write transaction, and WP-CLI runs only for a site
+ * not yet checked or one that failed. With it
  * off, what WordPress Tools added comes out again, site by site.
  */
 export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: () => Date } = {}): Promise<WpCronResult> {
@@ -368,6 +406,7 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
 
   const wordpress = run.sites.filter((site) => site.wordpress);
   const ordered = leastRecentlyChecked(wordpress, state.sites);
+  const snapshot = cronSnapshot(run.panelDb);
   for (let index = 0; index < ordered.length; index++) {
     const site = ordered[index]!;
     const previous = state.sites[site.domain];
@@ -379,7 +418,7 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
     if (!checked) options.onProgress?.({ completed: index, total: wordpress.length, site: site.domain });
     try {
       if (checked) {
-        if (ensureJob(run, site, record)) result.added++;
+        if (!(snapshot && jobSettled(run, site, record, snapshot)) && ensureJob(run, site, record)) result.added++;
       } else {
         const found = await siteStatus(run, site, options, deadline);
         if (found.multisite) {

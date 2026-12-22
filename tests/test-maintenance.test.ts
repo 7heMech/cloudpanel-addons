@@ -348,6 +348,34 @@ test("global-settings reconciliation is idempotent, drift-gated, and reversible"
   }
 });
 
+test("a global_settings another user owns is refused and left as it is", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-maintenance-owner-"));
+  const uid = process.getuid?.() ?? 0;
+  const paths = {
+    settingsPath: join(root, "global_settings"), stateDir: join(root, "state"), panelDb: null,
+    geoPath: join(root, "sites-enabled", "00-clp-addons-maintenance-client-ip.conf"),
+    cloudflareIpsPath: join(root, "cloudflare", "ips"), includePath: join(root, "maintenance.conf"), vhostUid: uid,
+  };
+  const original = "client_max_body_size 128m;";
+  writeFileSync(paths.settingsPath, original, { mode: 0o644 });
+  mkdirSync(join(root, "cloudflare"));
+  writeFileSync(paths.cloudflareIpsPath, "allow 173.245.48.0/20;\ndeny all;\n");
+  // The file belongs to the test's user, who is not the owner Nginx's files must have.
+  const foreign = { ...paths, vhostUid: uid + 1 };
+  try {
+    expect(inspectNginxMaintenance(foreign).state).toBe("validation-failed");
+    expect(reconcileNginxMaintenance({ ...foreign, reload: false })).toMatchObject({ state: "validation-failed", changed: false });
+    expect(readFileSync(paths.settingsPath, "utf8")).toBe(original);
+
+    expect(reconcileNginxMaintenance({ ...paths, reload: false }).state).toBe("ok");
+    const installed = readFileSync(paths.settingsPath, "utf8");
+    expect(() => releaseMaintenanceSettings(foreign)).toThrow();
+    expect(readFileSync(paths.settingsPath, "utf8")).toBe(installed);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("global-settings reconciliation never adopts an unverified marked block", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-maintenance-unowned-"));
   const settingsPath = join(root, "global_settings");

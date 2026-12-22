@@ -284,8 +284,10 @@ by `root:<site user>` under `0711 root:root` symlinked back from
 and `~/logs/varnish-cache` as `su <site user> <site user>` and
 `/var/log/clp-addons-nginx/<site user>/*.log` as root with
 `create 0640 root <site user>`, and installs an `nginx.service` drop-in running
-`clp-addons sync-varnish` before start and reload. Those lines name one site's
-paths, so Stager turns them back into placeholders before making a copy. Repair
+`clp-addons sync-varnish` before start and reload. A Cloudflare-only site keeps
+CloudPanel's `include /etc/nginx/cloudflare/ips;` under its access log line, in
+the vhost and in the stored template, and each pass puts it in or takes it out
+to match the site's setting. Those lines name one site's paths, so Stager turns them back into placeholders before making a copy. Repair
 fixes copies released versions made without that: an include or
 `{{varnish_proxy_pass}}` placeholder that is a location's only backend on a site
 CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and

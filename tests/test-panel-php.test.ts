@@ -205,8 +205,11 @@ test("repair reapplies the choice, records a failure once, and retries after an 
   const env = box();
   await setPanelPhp("8.4", env.options);
   rmSync(env.dropIn);
+  env.commands.length = 0;
   expect(await reconcilePanelPhp(env.options)).toBe("panel runs on PHP 8.4");
   expect(await reconcilePanelPhp(env.options)).toBeNull();
+  // A repair with no failure on record does not wait for apt.
+  expect(env.commands.filter((command) => command.startsWith("apt-cache"))).toEqual([]);
 
   rmSync(env.dropIn);
   env.broken.add("8.4");

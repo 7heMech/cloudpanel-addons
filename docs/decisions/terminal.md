@@ -140,6 +140,7 @@ own reconnect resumes where it stopped, and a reconnect from further back than
 the ring gets the whole ring instead. The window keeps its session id in
 `sessionStorage`, so a reload reattaches. A session nobody is attached to ends
 after 60 seconds; a window that says it is closing gets 5, which a reload beats.
+An attach whose browser has already gone counts as nobody attached.
 A second window on the same session, such as a duplicated tab, takes it over,
 and the first says so instead of reconnecting. Keystrokes go one request at a
 time, in order, each batch numbered so a retry after a network error is not

@@ -12,6 +12,8 @@ import {
   installVarnishBackends, removeVarnishBackends, syncVarnishBackends, varnishBackend, varnishBackendsActive,
   type VarnishBackendOptions,
 } from "../addons/system-tweaks/varnish-backend";
+import { transformVhost } from "../addons/firewall/action";
+import { SITE_LOG_DIR } from "../lib/site-vhost";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -288,7 +290,7 @@ test("site nginx logs move to a root-owned directory with ~/logs/nginx linked to
 
   expect(template(f)).not.toContain("{{nginx_access_log}}");
   expect(template(f)).not.toContain("{{nginx_error_log}}");
-  expect(template(f)).toContain(`  access_log ${managedDir}/access.log cloudflare;\n  error_log ${managedDir}/error.log;`);
+  expect(template(f)).toContain(`  access_log ${managedDir}/access.log cloudflare;\n  include /etc/nginx/cloudflare/ips;\n  error_log ${managedDir}/error.log;`);
   expect(vhost(f)).toContain(`  access_log ${managedDir}/access.log cloudflare;\n  include /etc/nginx/cloudflare/ips;\n  error_log ${managedDir}/error.log;`);
   expect(varnishBackendsActive(f.options)).toBe(true);
 
@@ -485,4 +487,109 @@ test("switching off leaves nothing aside when every log was copied back in full"
   expect(existsSync(join(f.dir, "nginx-logs"))).toBe(false);
   expect(existsSync(join(f.dir, "nginx-logs-kept"))).toBe(false);
   expect(readFileSync(join(f.dir, "home", "shop", "logs", "nginx", "access.log"), "utf8")).toBe("a request\n");
+});
+
+const CF = "include /etc/nginx/cloudflare/ips;";
+
+/** A Cloudflare-only fixture on the stock log placeholders, with CloudPanel's own render of a stored vhost. */
+function cloudflareFixture(on: boolean) {
+  const f = fixture();
+  const stored = "server {\n  server_name shop.example.com;\n  {{root}}\n  {{nginx_access_log}}\n  {{nginx_error_log}}\n  location / {\n    {{varnish_proxy_pass}}\n  }\n}";
+  const set = (column: string, value: unknown) => {
+    const db = new Database(f.db);
+    db.query(`UPDATE site SET ${column} = ? WHERE domain_name = 'shop.example.com'`).run(value as string);
+    db.close();
+  };
+  const db = new Database(f.db);
+  db.exec("ALTER TABLE site ADD COLUMN allow_traffic_from_cloudflare_only INTEGER DEFAULT 0;");
+  db.close();
+  const render = (cloudflare: boolean) => {
+    const path = join(f.dir, "sites-enabled", "shop.example.com.conf");
+    writeFileSync(path, `${template(f).replaceAll("{{root}}", "root /home/shop/htdocs/shop.example.com;")
+      .replaceAll("{{nginx_access_log}}", `access_log /home/shop/logs/nginx/access.log ${cloudflare ? `cloudflare;\n  ${CF}` : "main;"}`)
+      .replaceAll("{{nginx_error_log}}", "error_log /home/shop/logs/nginx/error.log;")
+      .replaceAll("{{varnish_proxy_pass}}", "proxy_pass http://127.0.0.1:6081;")}\n`);
+    chmodSync(path, 0o644);
+  };
+  const row = (cloudflare: boolean) => set("allow_traffic_from_cloudflare_only", cloudflare ? 1 : 0);
+  set("vhost_template", stored);
+  row(on);
+  render(on);
+  const count = (text: string) => text.split(CF).length - 1;
+  const state = () => [count(template(f)), count(vhost(f)), /access\.log cloudflare;/.test(template(f)), /access\.log cloudflare;/.test(vhost(f))];
+  return { f, stored, set, row, render, state };
+}
+const ON = [1, 1, true, true];
+const OFF = [0, 0, false, false];
+
+test("a Cloudflare-only site keeps its include in the stored vhost, so CloudPanel rendering it again keeps the block", () => {
+  const c = cloudflareFixture(true);
+  installVarnishBackends(c.f.options);
+  expect(c.state()).toEqual(ON);
+  c.render(true);
+  syncVarnishBackends(c.f.options);
+  expect(c.state()).toEqual(ON);
+  expect(installVarnishBackends(c.f.options)).toBe(false);
+
+  const plain = cloudflareFixture(false);
+  installVarnishBackends(plain.f.options);
+  expect(plain.state()).toEqual(OFF);
+});
+
+test("a vhost an earlier release left without the include gets it back in both places", () => {
+  const c = cloudflareFixture(true);
+  installVarnishBackends(c.f.options);
+  c.set("vhost_template", template(c.f).replace(`\n  ${CF}`, ""));
+  c.render(true);
+  expect(c.state()).toEqual([0, 0, true, true]);
+  // The sync before the next reload already blocks again; repair also mends the stored one.
+  syncVarnishBackends(c.f.options);
+  expect(c.state()).toEqual([0, 1, true, true]);
+  expect(installVarnishBackends(c.f.options)).toBe(true);
+  expect(c.state()).toEqual(ON);
+});
+
+test("CloudPanel's own Cloudflare form, which changes only the row, reaches the rendered vhost before the reload and the stored one on repair", () => {
+  const c = cloudflareFixture(false);
+  installVarnishBackends(c.f.options);
+  for (const [on, want] of [[true, ON], [false, OFF], [true, ON]] as const) {
+    c.row(on);
+    c.render(on);
+    syncVarnishBackends(c.f.options);
+    expect(c.state().slice(1, 2)).toEqual(want.slice(1, 2));
+    expect(c.state()[3]).toBe(want[3]);
+    installVarnishBackends(c.f.options);
+    expect(c.state()).toEqual([...want]);
+  }
+});
+
+test("the sync a reload runs leaves a change alone whose row and stored vhost are not committed yet", () => {
+  for (const on of [true, false]) {
+    const c = cloudflareFixture(!on);
+    installVarnishBackends(c.f.options);
+    // What Firewall writes to disk before it reloads; its transaction commits after.
+    const logs = join(c.f.dir, "nginx-logs");
+    const next = transformVhost(vhost(c.f).replaceAll(logs, SITE_LOG_DIR), "shop", on).replaceAll(SITE_LOG_DIR, logs);
+    writeFileSync(join(c.f.dir, "sites-enabled", "shop.example.com.conf"), next);
+    syncVarnishBackends(c.f.options);
+    expect(vhost(c.f)).toBe(next);
+  }
+});
+
+test("switching off restores the log placeholder without leaving the include beside it", () => {
+  for (const on of [true, false]) {
+    const c = cloudflareFixture(on);
+    const before = vhost(c.f);
+    installVarnishBackends(c.f.options);
+    removeVarnishBackends(c.f.options);
+    expect(template(c.f)).toBe(c.stored);
+    expect(vhost(c.f)).toBe(before);
+  }
+  // Toggled in between, both ways.
+  const c = cloudflareFixture(false);
+  installVarnishBackends(c.f.options);
+  c.row(true);
+  removeVarnishBackends(c.f.options);
+  expect(template(c.f)).toBe(c.stored);
+  expect(vhost(c.f).split(CF).length - 1).toBe(1);
 });
