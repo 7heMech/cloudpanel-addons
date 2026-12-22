@@ -323,8 +323,11 @@ describe("addon boundaries, model validation, and admin enforcement", () => {
     }
     expect(() => parseRedirect({ source: "old.example.com", target: "ftp://example.com" }))
       .toThrow("http or https URL");
-    // A bare "?" or "#" would swallow the kept path.
-    for (const target of ["https://example.com/?", "https://example.com/#"]) {
+    // A bare "?" or "#", which 2.1 saved, would swallow the kept path.
+    for (const target of ["https://example.com/?", "https://example.com/#", "https://example.com/?#"]) {
+      expect(parseRedirect({ source: "old.example.com", target, keepPath: true }).target).toBe("https://example.com");
+    }
+    for (const target of ["https://example.com/?a=1", "https://example.com/#top"]) {
       expect(() => parseRedirect({ source: "old.example.com", target, keepPath: true })).toThrow();
     }
     expect(() => parseRedirect({ source: "old.example.com", target: "https://example.com", status: 303 }))

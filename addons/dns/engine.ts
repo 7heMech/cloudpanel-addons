@@ -241,6 +241,14 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
 }
 
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
+/** The records that lead a visitor somewhere. */
+const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
+
+/** The wildcard that gives `name` an address; one that only carries TXT or MX gives none. */
+function addressWildcard(name: string, zone: string, records: readonly { type: string; name: string }[]): string | null {
+  const source = wildcardSource(name, zone, records);
+  return source?.records.some((record) => WEB_TYPES.has(record.type)) ? source.wildcard : null;
+}
 
 export class DnsRun {
   readonly connections: ConnectionReport[] = [];
@@ -872,9 +880,9 @@ export class DnsRun {
   /** Says when a site's mail records end the wildcard that is all that gives it an address, as any record at or below its name does. */
   private noteWildcardEnds(domain: string, zone: string, diff: Diff, records: DnsRecord[], plan: SitePlan): void {
     const created = diff.ops.filter((op) => op.action === "create").map((op) => op.record);
-    const source = created.length ? wildcardSource(domain, zone, records) : null;
-    if (!source || wildcardSource(domain, zone, [...records, ...created])) return;
-    plan.changes.push({ action: "note", subject: source.wildcard, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
+    const source = created.length ? addressWildcard(domain, zone, records) : null;
+    if (!source || addressWildcard(domain, zone, [...records, ...created])) return;
+    plan.changes.push({ action: "note", subject: source, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
   }
 
   private recordChange(op: RecordOp, diff?: Diff, proxy = true): Change {
@@ -1156,10 +1164,14 @@ export class DnsRun {
    */
   async giveAddresses(domains: string[], names: string[]): Promise<void> {
     const scope = new Set(domains);
+    // Two roles may want the same record, which the first one's write settles.
+    const given = new Set<string>();
+    const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
     for (const plan of this.planAll(domains, true)) {
       if (!scope.has(plan.domain) || plan.mode !== "enforce" || plan.problems.length || !plan.zone) continue;
       const ops = this.diffs.get(plan.domain)!.ops
-        .filter((op) => op.action === "create" && ADDRESS_TYPES.has(op.record.type) && names.includes(op.record.name));
+        .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && names.includes(op.record.name) && !given.has(key(op.record)));
+      for (const op of ops) given.add(key(op.record));
       try {
         await this.applyRecords(this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!, ops, plan.domain, this.diffs.get(plan.domain));
       } catch (error) {
@@ -1429,7 +1441,7 @@ export class DnsRun {
   /** The names whose addresses `domain`'s last plan keeps, by a record of their own or a wildcard. */
   addressNames(domain: string): string[] {
     const diff = this.diffs.get(domain);
-    return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name)] : [];
+    return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name)] : [];
   }
 
   /** The records `domain`'s last plan creates, and the DKIM ones that follow once Mailcow has the key. */
@@ -1445,9 +1457,8 @@ export class DnsRun {
     if (!target || !records) return [];
     const zone = target.ref.zone.name;
     const after = [...records, ...added];
-    const addressed = new Set(added.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name));
-    const answered = (name: string, list: { type: string; name: string }[]) => wildcardSource(name, zone, list)?.records.some((record) => ADDRESS_TYPES.has(record.type)) ?? false;
-    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && answered(name, records) && !answered(name, after));
+    const addressed = new Set(added.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name));
+    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && addressWildcard(name, zone, records) && !addressWildcard(name, zone, after));
   }
 
   /** Adds one validated verification TXT record for `domain` and logs the write. */

@@ -98,7 +98,7 @@ in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
 id alone, and nothing records which key root saw under each id, so none is
 pinned: update drops them, keeping their ids so a sign-in with one is told
 the command, names each account whose passkeys root must allow again, and the
-grant still opens with the code. An update that fails puts 2.1's file back.
+grant still opens with the code. An update that fails puts 2.1's file back, less anyone denied meanwhile.
 `allow` or `deny` for anyone does the same for a 2.1 grant update has not
 reached.
 

@@ -125,7 +125,7 @@ function redirShowDetail(source) {
       zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');
     if (plan.replacedBy && !plan.problems.length) {
       html += '<div class="notice">CloudPanel has the site ' + escHtml(plan.replacedBy) + ', which replaces this redirect. ' +
-        (!redirState.automatic ? 'Delete it, or turn on Automatic, to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + '</div>';
+        (!redirState.automatic ? 'Delete it, or turn on Automatic' + (plan.held ? ' and review it' : '') + ', to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + '</div>';
     }
     if (plan.held && !plan.replacedBy && !plan.problems.length) {
       html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you review and confirm the changes below.</div>';

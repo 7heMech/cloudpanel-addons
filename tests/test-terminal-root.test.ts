@@ -438,6 +438,13 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   // An update that fails gives 2.1 its own file back.
   migrateRootGrants(() => {}, paths.rootAccess, `${base}/locks/grants.lock`)!();
   expect(readFileSync(paths.rootAccess.grants, "utf8")).toBe(before);
+  // Less anyone root denied while it ran.
+  const undo = migrateRootGrants(() => {}, paths.rootAccess, `${base}/locks/grants.lock`)!;
+  const migrated = JSON.parse(readFileSync(paths.rootAccess.grants, "utf8"));
+  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: migrated.users.filter((grant: { user: string }) => grant.user !== "bob") }), { mode: 0o600 });
+  undo();
+  expect(JSON.parse(readFileSync(paths.rootAccess.grants, "utf8")).users).toEqual(JSON.parse(before).users.filter((grant: { user: string }) => grant.user !== "bob"));
+  writeFileSync(paths.rootAccess.grants, before, { mode: 0o600 });
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
   expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [], legacyKeys: ["alice-key"] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
   expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);

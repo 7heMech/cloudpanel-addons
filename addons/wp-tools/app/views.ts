@@ -241,7 +241,7 @@ function newSiteRow(job: WpJobView): string {
     ? `<ul class="wp-plugin-list">${result.plugins.map(newSitePlugin).join("")}</ul>`
     : `<ul class="wp-plugin-list">${job.plugins.map((plugin) => `<li><span class="wp-plugin-name">${esc(plugin.name)}</span></li>`).join("")}</ul>`;
   const twoFactor = result?.twoFactor?.status === "failed"
-    ? `<div class="wp-error">Two-factor sign-in is not on: ${esc(result.twoFactor.error)}</div>` : "";
+    ? `<div class="wp-error">Two-factor setup failed: ${esc(result.twoFactor.error)}</div>` : "";
   const state = job.state === "failed"
     ? `<span class="badge state-failed">Failed</span><div class="wp-error">${esc(job.error)}</div>`
     : `<span class="hint">${when(job.finishedAt)}</span>`;

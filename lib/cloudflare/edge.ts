@@ -599,6 +599,8 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
       }
       const curIps = key === "skip" ? extractSkipIps(existing.expression) : null;
       const removed = curIps ? curIps.filter((ip) => !defaults.skipFirewallIps.includes(ip)) : [];
+      const lowers = key === "skip" && !(existing.enabled && curIps && defaults.skipFirewallIps.every((ip) => curIps.includes(ip))
+        && sameSkipParams(existing.action_parameters, spec.rule.action_parameters));
       changes.push({
         kind: "rule",
         target: key,
@@ -607,7 +609,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         detail: spec.label,
         before: describeExistingRule(existing, key),
         conflict: true,
-        ...(key === "skip" ? { lowers: true as const } : {}),
+        ...(lowers ? { lowers: true as const } : {}),
         ...(removed.length > 0 ? { destructive: true as const } : {}),
         reason: `Conflicts with existing rule “${ruleName(existing)}” in Cloudflare`,
         phase,

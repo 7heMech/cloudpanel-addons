@@ -2204,6 +2204,11 @@ function movePreserved(from: string, to: string, relative: string, user: string)
     && moveRoot(user, origin, destination) ? "moved" : "failed";
 }
 
+/** Records how far the switch got; a rollback goes on when even that cannot be written. */
+function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
+  try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
+}
+
 export function rollbackPromote(ctx: PromoteContext): void {
   warnLine(`promote failed during '${ctx.step}', unwinding`);
   for (const name of ["srcPassword", "dstPassword", "mfa", "targetMfa", "cookies-src", "cookies-dst", ".api-req", ".api-out"]) {
@@ -2220,9 +2225,9 @@ export function rollbackPromote(ctx: PromoteContext): void {
     // stageRoot, and a discard path of ".discard" would be relative to nothing.
     const discard = `${ctx.prevRoot}.discard`;
     if (moveRoot(ctx.dstUser, ctx.dstRoot, discard)) {
-      jobSet(ctx.dir, "swap", "moved");
+      noteSwap(ctx, "moved");
       if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) {
-        jobSet(ctx.dir, "swap", "rolled-back");
+        noteSwap(ctx, "rolled-back");
         ctx.swapped = false;
       }
     }
@@ -2234,7 +2239,7 @@ export function rollbackPromote(ctx: PromoteContext): void {
       try { removeNoFollow(discard); } catch (error) { warnLine(`could not remove ${discard}: ${errorMessage(error)}`); }
     }
   } else if (ctx.prevRoot && pathExists(ctx.prevRoot) && !pathExists(ctx.dstRoot)) {
-    if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) jobSet(ctx.dir, "swap", "rolled-back");
+    if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) noteSwap(ctx, "rolled-back");
     else warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
   }
   if (ctx.stageRoot) asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
@@ -2334,10 +2339,10 @@ export function switchOver(ctx: PromoteContext, moved: string[]): void {
   ctx.prevRoot = join(dirname(ctx.dstRoot), `.clp-stager-prev-${ctx.target}-${ctx.id}`);
   jobSet(ctx.dir, "liveRoot", ctx.dstRoot);
   jobSet(ctx.dir, "prevRoot", ctx.prevRoot);
+  jobSet(ctx.dir, "preserved", JSON.stringify(moved));
   if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
   jobSet(ctx.dir, "swap", "moved");
   if (!moveRoot(ctx.dstUser, ctx.stageRoot, ctx.dstRoot)) failJob(ctx, `could not put the new release in place at ${ctx.dstRoot}`);
-  jobSet(ctx.dir, "swap", "done");
   ctx.swapped = true;
   ctx.stageRoot = "";
 
@@ -2349,11 +2354,10 @@ export function switchOver(ctx: PromoteContext, moved: string[]): void {
     } else if (outcome === "moved") {
       ctx.movedPreserved.push(relative);
       logLine(`kept the live site's own ${relative}`);
-    } else if (pathExists(join(ctx.dstRoot, relative))) {
-      // Only reachable if the path appeared between the strip above and here.
-      asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.dstRoot, relative)]);
     }
+    // An absent one may be a second name, through a link, for what just moved: nothing is deleted there.
   }
+  jobSet(ctx.dir, "swap", "done");
 }
 
 function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string): void {
@@ -2499,6 +2503,27 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
 }
 
 /**
+ * Moves the uploads a promote that died after its second rename left in the
+ * previous root. What the site got since is linked in beside them first.
+ */
+function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boolean {
+  let preserved: unknown;
+  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return false; }
+  if (!Array.isArray(preserved)) return false;
+  const user = userOfRoot(liveRoot);
+  const left = preserved.filter((relative): relative is string => typeof relative === "string" && pathExists(join(prevRoot, relative)));
+  for (const relative of left) {
+    const [from, to] = [join(prevRoot, relative), join(liveRoot, relative)];
+    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlPn", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
+      warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
+      return false;
+    }
+  }
+  jobSet(dir, "swap", "done");
+  return left.length > 0;
+}
+
+/**
  * Put back a document root whose promote died between the two renames. The
  * window is one rename wide, but a site with no document root is the worst
  * state this addon can leave behind.
@@ -2513,7 +2538,11 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
     if (!liveRoot || !prevRoot) continue;
-    if (pathExists(liveRoot) || !pathExists(prevRoot)) continue;
+    if (!pathExists(prevRoot)) continue;
+    if (pathExists(liveRoot)) {
+      if (finishPreserved(dir, liveRoot, prevRoot)) recovered++;
+      continue;
+    }
     warnLine(`restoring ${liveRoot}: a promote was interrupted while switching it over`);
     if (moveRoot(userOfRoot(liveRoot), prevRoot, liveRoot)) {
       jobSet(dir, "swap", "rolled-back");
@@ -2536,6 +2565,8 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
     if (jobGet(dir, "kind") !== "promote") continue;
     if (isActiveJobState(jobGet(dir, "state"))) continue;
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
+    // An unfinished switch may still have the site's uploads there.
+    if (jobGet(dir, "swap") === "moved") continue;
     const prevRoot = jobGet(dir, "prevRoot");
     if (!prevRoot || !prevRoot.includes("/.clp-stager-prev-")) continue;
     if (!isDirectory(prevRoot)) continue;

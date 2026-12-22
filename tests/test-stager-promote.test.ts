@@ -9,7 +9,7 @@
 import { describe, expect, it, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -145,6 +145,83 @@ test("uploads that cannot be moved stop the promote, and the live site comes bac
       expect(read("wp-content/uploads/a.jpg")).toBe("a");
       expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
       expect(readdirSync(htdocs)).toEqual(["live.example.test"]);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("uploads two names reach through a link are moved once and never deleted", () => {
+  for (const [link, target] of [["public/wp-content", "../wp-content"], ["wp-content", "public/wp-content"]] as const) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+    try {
+      withRunuser(root, () => {
+        const { ctx, read } = assembled(root);
+        for (const base of [ctx.dstRoot, ctx.stageRoot]) {
+          rmSync(join(base, link), { recursive: true, force: true });
+          mkdirSync(join(base, "public"), { recursive: true });
+          symlinkSync(target, join(base, link));
+          mkdirSync(join(base, link === "wp-content" ? target : "wp-content"), { recursive: true });
+        }
+        const [uploads, name] = link === "wp-content" ? ["public/wp-content/uploads", "b"] : ["wp-content/uploads", "a"];
+        switchOver(ctx, UPLOADS);
+        expect(read(`${uploads}/${name}.jpg`)).toBe(name);
+        expect(read(`${link}/uploads/${name}.jpg`)).toBe(name);
+        rollbackPromote(ctx);
+        expect(read("index.php")).toBe("old");
+        expect(read(`${uploads}/${name}.jpg`)).toBe(name);
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a job folder that cannot be written does not keep the live site from coming back", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, read } = assembled(root);
+      switchOver(ctx, UPLOADS);
+      rmSync(ctx.dir, { recursive: true });
+      rollbackPromote(ctx);
+      expect(read("index.php")).toBe("old");
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("repair moves the uploads a promote cut off after its switch left behind, and keeps ones added since", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, read } = assembled(root);
+      const id = "20260916T090000Z-aabbcc";
+      const paths = { jobsDir: join(root, "jobs") } as unknown as StagerActionPaths;
+      const prevRoot = join(root, "htdocs", `.clp-stager-prev-live.example.test-${id}`);
+      renameSync(ctx.dstRoot, prevRoot);
+      renameSync(ctx.stageRoot, ctx.dstRoot);
+      mkdirSync(join(ctx.dstRoot, "wp-content/uploads"), { recursive: true });
+      writeFileSync(join(ctx.dstRoot, "wp-content/uploads/new.jpg"), "new");
+      const dir = join(paths.jobsDir, id);
+      writeJob(dir, {
+        kind: "promote", source: "stg.example.test", target: "live.example.test", state: "failed", swap: "moved",
+        preserved: JSON.stringify(UPLOADS), liveRoot: ctx.dstRoot, prevRoot, createdAt: "2026-09-16T09:00:00Z",
+      });
+      const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      utimesSync(dir, old, old);
+      process.env.FAIL_MOVE = "uploads";
+      expect(recoverInterruptedPromotions(paths)).toBe(0);
+      expect(dropExpiredPromoteRoots(paths)).toBe(0);
+      delete process.env.FAIL_MOVE;
+      expect(recoverInterruptedPromotions(paths)).toBe(1);
+      expect(read("index.php")).toBe("new");
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("wp-content/uploads/new.jpg")).toBe("new");
+      expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
+      expect(recoverInterruptedPromotions(paths)).toBe(0);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

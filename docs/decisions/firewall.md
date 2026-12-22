@@ -161,9 +161,9 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 2. **Approve once via `edge-save` with `approve: true` then `edge-confirm`.**
    Root builds a 15-minute review with random token and SHA-256 plan digest
    covering target zone, ruleset, and rule IDs plus live rule states.
-   Approving needs every saved connection readable and at least one zone read,
-   so no zone gets defaults its review did not show; a later change to approved
-   defaults needs one connection. Confirming re-reads Cloudflare, checks config
+   Approving needs every saved connection readable and, where they list zones,
+   at least one zone read, so no zone gets defaults its review did not show; a
+   later change to approved defaults needs one connection. Confirming re-reads Cloudflare, checks config
    hash and digest, applies non-blocked zones, sets `approved:
    true` with `approvedDigest`, and logs writes. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.

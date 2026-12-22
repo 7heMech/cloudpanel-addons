@@ -204,7 +204,8 @@ function checkAccess(panelUser: string, paths: RootAccessPaths, session: string)
  * Update's half: a grant 2.1 wrote names its passkeys by credential id alone,
  * and nothing records which key root saw under each, so none is pinned. The
  * grant keeps its 2FA code, and update names each account root must allow
- * again for its passkeys. Returns what puts 2.1's file back, for an update that fails.
+ * again for its passkeys. Returns what puts 2.1's file back, for an update
+ * that fails, less anyone root denied meanwhile.
  */
 export function migrateRootGrants(warn: (line: string) => void,
   paths: Pick<RootAccessPaths, "grants" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): (() => void) | null {
@@ -214,7 +215,12 @@ export function migrateRootGrants(warn: (line: string) => void,
     const before = snapshotFile(paths.grants, paths.rootUid)!;
     for (const grant of grants) if (grant.keys?.length) warn(legacyKeysWarning(grant.user));
     writeRootGrants(grants, paths.grants, paths.rootUid);
-    return () => restoreFile(before);
+    return () => withFileLockSync(lock, 15, "another terminal root change is still running", () => {
+      const now = new Set(readRootGrants(paths.grants, paths.rootUid).map((grant) => grant.user));
+      const users = (JSON.parse(before.text) as { users: { user?: unknown }[] }).users;
+      const kept = users.filter((grant) => now.has(String(grant?.user)));
+      restoreFile(kept.length === users.length ? before : { ...before, text: `${JSON.stringify({ users: kept }, null, 2)}\n` });
+    });
   });
 }
 

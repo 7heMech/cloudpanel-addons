@@ -470,6 +470,36 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(readEdgeConfig(env.options).defaults.skipFirewallIps).toEqual(["198.51.100.66"]);
   });
 
+  test("a zone the change leaves alone does not ask for step-up, nor does taking addresses off someone else's rule", async () => {
+    const env = makeEnv();
+    const blocked = env.cf.zone("blocked.com", env.agency);
+    const raised = env.cf.zone("raised.com", env.agency);
+    env.cf.settings.set(`${blocked.id}:ssl`, "strict");
+    env.cf.settings.set(`${raised.id}:ssl`, "flexible");
+    const acme = 'starts_with(http.request.uri.path, "/.well-known/acme-challenge/")';
+    env.cf.rulesets.set(`${blocked.id}:http_config_settings`, { id: hexId(), rules: [1, 2].map((n) => ({
+      id: hexId(), ref: `theirs_${n}`, action: "set_config", enabled: true, expression: `${acme} and http.host ne "${n}.blocked.com"`, action_parameters: { ssl: "off" },
+    })) } as never);
+    await env.connect();
+    const as = { ...env.options, env: { CLP_ADDONS_STEP_UP: "0" } };
+    const review = (await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, as)).review!;
+    await confirmCloudflareEdge(review.token, as);
+    expect(env.cf.settings.get(`${blocked.id}:ssl`)).toBe("strict");
+    expect(env.cf.settings.get(`${raised.id}:ssl`)).toBe("full");
+
+    const skip = (rule: object) => planZoneEdge({ ...DEFAULT_EDGE_DEFAULTS, acmeFullSsl: false, skipFirewallIps: ["203.0.113.7"] }, {
+      settings: { ssl: "strict", always_use_https: "on" },
+      rulesets: { http_request_firewall_custom: { id: hexId(), rules: [{
+        id: hexId(), ref: "theirs", action: "skip", enabled: true, expression: "ip.src in {198.51.100.4 203.0.113.7}", description: "Theirs",
+        action_parameters: { phases: ["http_request_firewall_managed", "http_request_sbfm"] }, ...rule,
+      }] } },
+    }).changes.map((change) => [change.target, change.conflict, change.lowers]);
+    expect(skip({})).toEqual([["skip", true, undefined]]);
+    for (const more of [{ enabled: false }, { expression: "ip.src in {198.51.100.4}" }, { action_parameters: { phases: ["http_request_sbfm"] } }]) {
+      expect(skip(more)).toEqual([["skip", true, true]]);
+    }
+  });
+
   test("an address new zones would let skip the WAF needs step-up where no zone changes now", async () => {
     const env = makeEnv();
     await env.connect();

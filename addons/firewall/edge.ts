@@ -391,10 +391,11 @@ function isApprovedActive(config: EdgeConfig): boolean {
  * Refuses what protects a zone less without step-up. An address new to the
  * skip list counts even where no zone changes now, since new zones take it
  * unasked; a downgrade of theirs waits for its own review, which asks here.
+ * A zone with an error or a conflict is not written, so it does not count.
  */
 function refuseLoweringWithoutStepUp(config: EdgeConfig, next: EdgeDefaults, evaluated: readonly EvaluatedZone[], options: EdgeOptions): void {
   const inForce = isApprovedActive(config) ? config.defaults.skipFirewallIps : [];
-  if (next.skipFirewallIps.every((ip) => inForce.includes(ip)) && !evaluated.some((entry) => entry.changes.some((change) => change.lowers))) return;
+  if (next.skipFirewallIps.every((ip) => inForce.includes(ip)) && !evaluated.some((entry) => !entry.error && !entry.conflicts.length && entry.changes.some((change) => change.lowers))) return;
   const held = stepUpHeld(options.env ?? process.env, LOWER_STEP_UP_WORDING.prompt);
   if (held) throw held;
 }

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -446,7 +446,12 @@ describe("safeguards", () => {
     expect(attachedNames(fake)).not.toContain("clp-addons-open-panel");
     server.options.fetch = fake.fetchAs(SERVER);
     now += 20 * 60_000;
-    expect(await syncHetzner("repair", server.options)).toContain("clp-addons-open-panel attached");
+    setSystemTime(now);
+    try {
+      expect(await syncHetzner("repair", server.options)).toContain("clp-addons-open-panel attached");
+    } finally {
+      setSystemTime();
+    }
     expect(attachedNames(fake)).toContain("clp-addons-open-panel");
     expect(hetznerGateClosed(server.options)).toBe(false);
   });

@@ -164,8 +164,10 @@ rollback.
 On failure, a clone removes the site, database, temporary vhost template, and
 Instatic instance it created, and a promote puts the live document root back.
 The repair pass marks interrupted jobs as failed, restores an interrupted
-vhost change or an interrupted promote, and removes expired records and the
-document roots a promote replaced.
+vhost change, and removes expired records and the document roots a promote
+replaced. A promote interrupted before the release was live is undone; one
+interrupted after it gets the live site's uploads moved across, with any added
+since kept. Until then the replaced root, which holds them, is not removed.
 
 Stager does not delete completed staging sites. Delete them from CloudPanel's
 site settings when they are no longer needed.
