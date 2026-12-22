@@ -23,7 +23,6 @@ export const MAINTENANCE_ADDON = defineAddon({
   stateDirMode: 0o711,
   handler: handle,
   action: runMaintenanceAction,
-  delegatable: true,
   // A site deleted from CloudPanel leaves its state behind, and a site created
   // again under its name would otherwise come back serving the 503 page.
   panelBlock: {

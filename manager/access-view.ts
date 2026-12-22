@@ -3,14 +3,20 @@
 import { esc } from "../lib/app-http";
 import { sectionShellHtml, type SectionTab } from "../lib/app-ui";
 import {
-  ACCESS_LEVELS, DELEGATABLE_ADDONS, DELEGATED_ADDON_META, accessLevelLabel, isDelegatedRole,
-  roleLabel, roleMayDelegateAddon, type AccessLevel, type DelegatableAddon, type EffectiveAccess,
+  ACCESS_LEVELS, accessLevelLabel, isDelegatedRole,
+  roleLabel, roleMayDelegateAddon, type AccessLevel, type EffectiveAccess,
 } from "../lib/delegated-access";
+import {
+  DELEGATABLE_ADDONS, DELEGATED_ADDONS, PREVIEWABLE_ADDONS, SITE_TAB_ADDONS, type DelegatableAddon,
+} from "../lib/delegated-addons";
 import type { AccessAdminView, AccessUserRow } from "./action";
 
-export const PREVIEWABLE_ADDONS: readonly DelegatableAddon[] = DELEGATABLE_ADDONS.filter(
-  (addon) => DELEGATED_ADDON_META[addon].previewable,
-);
+/** `DNS, Git Deploy, and Stager`, from the addons' own titles. */
+export function addonTitles(addons: readonly DelegatableAddon[], word: "and" | "or"): string {
+  const titles = addons.map((addon) => DELEGATED_ADDONS[addon].title);
+  if (titles.length < 3) return titles.join(` ${word} `);
+  return `${titles.slice(0, -1).join(", ")}, ${word} ${titles.at(-1)}`;
+}
 
 function levelBadge(level: AccessLevel): string {
   const tone = level === "write" ? "tone-ok" : level === "read" ? "tone-info" : "";
@@ -59,7 +65,7 @@ function actionListHtml(items: readonly string[]): string {
 function roleDefaultsPanel(view: AccessAdminView): string {
   const enabledSet = new Set(view.enabled);
   const rows = DELEGATABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const enabled = enabledSet.has(addon);
     const smLevel = view.policy.roles.ROLE_SITE_MANAGER[addon];
     const userLevel = view.policy.roles.ROLE_USER[addon];
@@ -136,7 +142,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       <dl class="access-locations">
         <div>
           <dt>Site tabs</dt>
-          <dd>DNS, Git Deploy, Maintenance Mode, and Staging appear inside CloudPanel's site pages.</dd>
+          <dd>${esc(addonTitles(SITE_TAB_ADDONS, "and"))} appear inside CloudPanel's site pages.</dd>
         </div>
         <div>
           <dt>Instatic CMS</dt>
@@ -152,7 +158,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
 }
 
 function userOverrideSelect(user: AccessUserRow, addon: DelegatableAddon, view: AccessAdminView): string {
-  const meta = DELEGATED_ADDON_META[addon];
+  const meta = DELEGATED_ADDONS[addon];
   const role = isDelegatedRole(user.role) ? user.role : null;
   if (!role || !roleMayDelegateAddon(role, addon)) {
     return `<div class="access-override-cell">
@@ -177,13 +183,12 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
   const enabledSet = new Set(view.enabled);
   const ownedSites = user.sites === "all" ? view.sites : user.sites;
   const ownedSet = new Set(ownedSites.map((domain) => domain.toLowerCase()));
-  const visibleTabs = DELEGATABLE_ADDONS.filter((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
-    return meta.tabSlug && enabledSet.has(addon) && user.effective[addon].level !== "off";
-  }).map((addon) => DELEGATED_ADDON_META[addon].title);
+  const visibleTabs = SITE_TAB_ADDONS
+    .filter((addon) => enabledSet.has(addon) && user.effective[addon].level !== "off")
+    .map((addon) => DELEGATED_ADDONS[addon].title);
 
   const grantRows = DELEGATABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const eff = user.effective[addon];
     const enabled = enabledSet.has(addon);
     const caveat = !enabled && eff.level !== "off" ? " · Addon disabled (takes effect when enabled)" : "";
@@ -203,7 +208,7 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
       : "No sites assigned in CloudPanel.";
 
   const previewAddonOptions = PREVIEWABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const eff = user.effective[addon].level;
     const tag = !enabledSet.has(addon) ? "disabled" : eff === "off" ? "Off" : accessLevelLabel(eff);
     return `<option value="${addon}">${esc(meta.title)} (${esc(tag)})</option>`;
@@ -339,7 +344,7 @@ export function accessPreviewBanner(meta: AccessPreviewMeta, allowed: boolean): 
     <div class="access-preview-banner-main">
       <div>
         <div class="access-preview-title">
-          <strong>Previewing ${esc(DELEGATED_ADDON_META[meta.addon].title)} on <span class="mono">${esc(meta.domain)}</span></strong>
+          <strong>Previewing ${esc(DELEGATED_ADDONS[meta.addon].title)} on <span class="mono">${esc(meta.domain)}</span></strong>
           ${statusBadge}
         </div>
         <p class="hint">As <span class="mono">${esc(meta.userName)}</span> (${esc(roleLabel(meta.role))}${meta.active ? "" : ", inactive"} · ${esc(sourceLabel(meta.effective, meta.role))}). Read-only preview: no changes can be made here.</p>
@@ -353,7 +358,7 @@ export function accessPreviewDenied(meta: AccessPreviewMeta, reasons: string[]):
   const items = reasons.map((reason) => `<li>${esc(reason)}</li>`).join("");
   return `${accessPreviewBanner(meta, false)}
   <div class="card access-preview-denied">
-    <h2>This account cannot open ${esc(DELEGATED_ADDON_META[meta.addon].title)} on ${esc(meta.domain)}</h2>
+    <h2>This account cannot open ${esc(DELEGATED_ADDONS[meta.addon].title)} on ${esc(meta.domain)}</h2>
     <p class="hint">CloudPanel hides the tab and the root gateway refuses requests for this combination:</p>
     <ul class="access-denied-reasons">${items}</ul>
   </div>`;

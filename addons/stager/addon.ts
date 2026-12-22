@@ -15,8 +15,6 @@ export const STAGER_ADDON = defineAddon({
   targets: STAGER_TARGETS,
   handler: handle,
   action: runStagerAction,
-  // Site Manager only (enforced in lib/delegated-access.ts, gateway, action, and UI).
-  delegatable: true,
   // A clone killed by an OOM, a `systemctl stop` or a reboot leaves its target
   // stuck `running` for ever, and only prune clears that.
   repair: {

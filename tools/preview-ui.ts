@@ -3,7 +3,8 @@
 import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
-import { defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
+import { STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
 import GIT_VIEWS_CSS from "../addons/git/app/views.css" with { type: "text" };
@@ -59,7 +60,6 @@ import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MENU_ONLY_CLASS } from "../lib/row-actions";
 
 /** The `site.type` values Stager's own Twig condition offers a Clone for. */
-const CLONABLE_TYPES = ["php", "static", "reverse-proxy"];
 import {
   WP_TOOLS_TARGETS, newSiteDoneSnippet as wpToolsNewSiteDone, newSiteFormSnippet as wpToolsNewSiteForm, siteInfoSnippet as wpToolsSiteInfo,
 } from "../addons/wp-tools/inject/targets";
@@ -1776,7 +1776,7 @@ function panelSitesStub(state: PanelTweaksState, dark: boolean): string {
                     <td>${site.type.toUpperCase()}</td>
                     <td class="text-end">${twigForSite(TERMINAL_SITES_ACTION.snippet("/addons/terminal"), site.domain)}<a href="/site/${site.domain}/settings">Manage</a>${WORDPRESS_APPLICATIONS.includes(site.application)
                       ? `<a href="#" class="clp-wp-tools" data-clp-domain="${site.domain}">WP Login</a>`
-                      : ""}${CLONABLE_TYPES.includes(site.type) ? `<a class="${MENU_ONLY_CLASS}" href="/addons/stager/new?source=${site.domain}">Clone</a>` : ""}</td>
+                      : ""}${(STAGER_SITE_TYPES as readonly string[]).includes(site.type) ? `<a class="${MENU_ONLY_CLASS}" href="/addons/stager/new?source=${site.domain}">Clone</a>` : ""}</td>
                   </tr>`).join("\n");
   return `<!doctype html>
 <html lang="en"${dark ? ' class="dark"' : ""}>
@@ -2291,8 +2291,8 @@ let previewJobNumber = 0;
 let previewAccessPolicy: AccessPolicy = {
   ...defaultAccessPolicy(),
   roles: {
-    ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "write", instatic: "write", stager: "write" },
-    ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+    ROLE_SITE_MANAGER: { ...allOffAccessPolicy().roles.ROLE_SITE_MANAGER, dns: "read", git: "write", maintenance: "write", instatic: "write", stager: "write" },
+    ROLE_USER: { ...allOffAccessPolicy().roles.ROLE_USER, dns: "read" },
   },
   users: {
     bob: { dns: "write", maintenance: "read" },

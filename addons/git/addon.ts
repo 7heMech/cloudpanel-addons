@@ -15,10 +15,6 @@ export const GIT_ADDON = defineAddon({
   targets: GIT_TARGETS,
   handler: handle,
   action: runGitAction,
-  // Site-scoped deployment work is delegatable per role and per user under
-  // /addons/access (defaulting to Site Write for Site Managers and Off for Users).
-  // Everything this addon runs touches only the site's own user via runuser.
-  delegatable: true,
   // Push-to-deploy: the token in the URL is the credential, and only root can read it.
   preGate: { prefix: GIT_HOOK_PREFIX, handle: handleGitHook },
   // Job-record expiry and stale-job recovery. A deployment killed by a reboot

@@ -171,20 +171,20 @@ function renderAddonTs(name: string, kind: AddonKind, title: string): string {
   const description = kind === "site"
     ? `Manage per-site ${title} settings from CloudPanel.`
     : `Manage ${title} settings for this server from CloudPanel.`;
-  const delegatableLine = kind === "site" ? "  delegatable: true,\n" : "";
+  const site = kind === "site";
 
   return `import { defineAddon } from "../../lib/addon-definition";
 import { run${pascal}Action } from "./action";
 import { handle } from "./app/index";
-
+${site ? `import { ${screaming}_TARGETS } from "./inject/targets";\n` : ""}
 export const ${screaming}_ADDON = defineAddon({
   name: ${JSON.stringify(name)},
   title: ${JSON.stringify(title)},
   description: ${JSON.stringify(description)},
-  targets: [],
+  targets: ${site ? `${screaming}_TARGETS` : "[]"},
   handler: handle,
   action: run${pascal}Action,
-${delegatableLine}});
+});
 `;
 }
 
@@ -321,7 +321,6 @@ export async function execute${pascal}Action(
 
   const paths: ${pascal}ActionPaths = { ...DEFAULT_${screaming}_PATHS, ...options.paths };
 
-  // Register "${name}" in DELEGATABLE_ADDONS in lib/delegated-access.ts before building.
   authorizeDelegatedAction({
     addon: ${JSON.stringify(name)},
     asUser: delegated.asUser,
@@ -443,13 +442,14 @@ export async function run${pascal}Action(
 `;
 }
 
-function renderServiceTs(name: string, kind: AddonKind): string {
+function renderServiceTs(name: string, kind: AddonKind, title: string): string {
   const pascal = pascalCase(name);
   const camel = camelCase(name);
 
   if (kind === "site") {
-    return `import { createAddonAction } from "../../../lib/gateway-client";
-import type { ${pascal}VerbResults } from "../verbs";
+    return `import { createAddonAction, unwrapAction } from "../../../lib/gateway-client";
+import { fetchSiteContext, type SiteContext } from "../../../lib/site-context";
+import type { ${pascal}SiteState, ${pascal}VerbResults } from "../verbs";
 
 // Register "${name}" in ADDON_VERBS in lib/gateway-protocol.ts before building.
 const run = createAddonAction<${JSON.stringify(name)}, ${pascal}VerbResults>(${JSON.stringify(name)}, {
@@ -457,9 +457,11 @@ const run = createAddonAction<${JSON.stringify(name)}, ${pascal}VerbResults>(${J
 });
 
 export const ${camel}Service = {
-  status(domain: string, previewUser?: string) {
+  async site(domain: string, previewUser?: string): Promise<{ state: ${pascal}SiteState; context: SiteContext }> {
+    // Root answers first, so a site that is not the caller's reads as refused.
     const args = [\`--domain=\${domain}\`, ...(previewUser ? [\`--preview-user=\${previewUser}\`] : [])];
-    return run("status", args);
+    const state = unwrapAction(await run("status", args), ${JSON.stringify(`${title} state is unavailable`)});
+    return { state, context: await fetchSiteContext(domain) };
   },
 
   save(domain: string, enabled: boolean) {
@@ -501,7 +503,7 @@ export const { layout, fragment } = createAddonChrome({ base: BASE, css: STYLE, 
 export function overviewView(): string {
   return \`<div class="page-heading"><div><h1>\${esc(${JSON.stringify(title)})}</h1>
     <p>Open a site in CloudPanel to view or change its \${esc(${JSON.stringify(title)})} settings.</p></div></div>
-    <div class="card"><div class="empty">Select a site with <code>?domain=example.com</code> to inspect it.</div></div>\`;
+    <div class="card"><div class="empty">No sites use it yet.</div></div>\`;
 }
 
 export function siteView(state: ${pascal}SiteState, access: { canWrite: boolean }): string {
@@ -551,41 +553,21 @@ function renderIndexTs(name: string, kind: AddonKind, title: string): string {
   const camel = camelCase(name);
 
   if (kind === "site") {
-    return `import {
-  actionReply, authContext, createAddonApp, jsonResponse, newCsrfToken, validateDomain,
-} from "../../../lib/app-http";
-import { unwrapAction } from "../../../lib/gateway-client";
+    return `import { actionReply, authContext, jsonResponse, validateDomain } from "../../../lib/app-http";
+import { createSiteAddonApp } from "../../../lib/site-pages";
 import { ${camel}Service } from "./service";
 import { fragment, layout, overviewView, siteView } from "./views";
 
-export const handle = createAddonApp({
-  page: {
+export const handle = createSiteAddonApp({
+  pages: {
+    addon: ${JSON.stringify(name)},
     title: ${JSON.stringify(title)},
     layout,
-    admin: ({ auth }) => authContext(auth).admin,
-    render: async ({ auth, url }) => {
-      const { admin, canWrite } = authContext(auth);
-      const rawDomain = url.searchParams.get("domain");
-      if (!rawDomain) {
-        if (!admin) throw new Error("Administrator access is required");
-        return overviewView();
-      }
-      const domain = validateDomain(rawDomain);
-      if (!domain) throw new Error("That is not a valid hostname.");
-      const state = unwrapAction(await ${camel}Service.status(domain), ${JSON.stringify(`${title} state is unavailable`)});
-      return siteView(state, { canWrite });
-    },
-  },
-  get: {
-    "/fragment": async ({ auth, url }) => {
-      const { canWrite } = authContext(auth);
-      const domain = validateDomain(url.searchParams.get("domain") ?? "");
-      if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
-      const result = await ${camel}Service.status(domain);
-      if (!result.ok || !result.data) return jsonResponse(result, 400);
-      return jsonResponse(fragment(\`\${${JSON.stringify(title)}} - \${domain}\`, siteView(result.data, { canWrite })), {
-        csrf: newCsrfToken(),
-      });
+    fragment,
+    overview: () => overviewView(),
+    site: async (domain, { canWrite }) => {
+      const { state, context } = await ${camel}Service.site(domain);
+      return { title: \`\${${JSON.stringify(title)}}: \${domain}\`, content: siteView(state, { canWrite }), context };
     },
   },
   post: {
@@ -635,20 +617,41 @@ export const handle = createAddonApp({
 `;
 }
 
+function renderTargetsTs(name: string): string {
+  return `import type { AddonTarget } from "../../../lib/addon-target";
+import { siteTabTarget } from "../../../lib/site-tab-target";
+
+// Needs ${JSON.stringify(name)} in DELEGATED_ADDONS in lib/delegated-addons.ts, with a siteTab.
+export const ${screamingSnake(name)}_TARGETS: AddonTarget[] = [siteTabTarget(${JSON.stringify(name)})];
+`;
+}
+
+/** The entry `--kind=site` needs in lib/delegated-addons.ts, to paste and word. */
+export function delegatedAddonEntry(name: string, title: string): string {
+  return `  ${/^[a-z]+$/.test(name) ? name : JSON.stringify(name)}: {
+    title: ${JSON.stringify(title)},
+    summary: "One line for the Access page.",
+    readActions: ["What Read shows"],
+    writeActions: ["What Site Write changes"],
+    siteTab: { label: ${JSON.stringify(title)} },
+  },`;
+}
+
 export function planAddonFiles(options: Pick<NewAddonOptions, "name" | "kind" | "title">): PlannedFile[] {
   const base = `addons/${options.name}`;
   return [
     { path: `${base}/addon.ts`, content: renderAddonTs(options.name, options.kind, options.title) },
     { path: `${base}/verbs.ts`, content: renderVerbsTs(options.name, options.kind) },
     { path: `${base}/action.ts`, content: renderActionTs(options.name, options.kind) },
-    { path: `${base}/app/service.ts`, content: renderServiceTs(options.name, options.kind) },
+    { path: `${base}/app/service.ts`, content: renderServiceTs(options.name, options.kind, options.title) },
     { path: `${base}/app/views.ts`, content: renderViewsTs(options.name, options.kind, options.title) },
     { path: `${base}/app/views.css`, content: renderViewsCss(options.name) },
     { path: `${base}/app/index.ts`, content: renderIndexTs(options.name, options.kind, options.title) },
+    ...(options.kind === "site" ? [{ path: `${base}/inject/targets.ts`, content: renderTargetsTs(options.name) }] : []),
   ];
 }
 
-export function wiringChecklist(name: string, kind: AddonKind): string {
+export function wiringChecklist(name: string, kind: AddonKind, title = defaultTitle(name)): string {
   const pascal = pascalCase(name);
   const screaming = screamingSnake(name);
   const lines = [
@@ -660,9 +663,10 @@ export function wiringChecklist(name: string, kind: AddonKind): string {
   ];
   if (kind === "site") {
     lines.push(
-      `  *  lib/delegated-access.ts  Add "${name}" to DELEGATABLE_ADDONS, DELEGATED_ADDON_META, and the policy maps so authorizeDelegatedAction() accepts it, then update the delegated access fixtures in tests/test-delegated-*.test.ts, tests/test-dns-delegated.test.ts, and tools/preview-ui.ts.`,
-      `  *  lib/site-context.ts      Add { slug: "${name}", label, url: mountPath("${name}") } to ADDON_SITE_TABS so the site-tab strip and embed loader include it.`,
-      `  *  addons/${name}/inject    Add a site-tabs target (following addons/maintenance/inject/ or addons/dns/inject/nameservers.ts) so CloudPanel renders the tab.`,
+      `  5. lib/delegated-addons.ts  Add this to the table; it grants access, draws the site tab, and lists it on the Access page:`,
+      "",
+      delegatedAddonEntry(name, title),
+      "",
     );
   }
   lines.push(
@@ -707,7 +711,7 @@ if (import.meta.main) {
     console.log(heading);
     for (const file of files) console.log(`  ${file.path}`);
     console.log("");
-    console.log(wiringChecklist(options.name, options.kind));
+    console.log(wiringChecklist(options.name, options.kind, options.title));
   } catch (error) {
     console.error(`[new:addon] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

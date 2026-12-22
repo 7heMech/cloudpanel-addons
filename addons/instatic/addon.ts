@@ -29,10 +29,6 @@ export const INSTATIC_ADDON = defineAddon({
   targets: INSTATIC_TARGETS,
   handler: handle,
   action: runInstaticAction,
-  // Delegatable per role and per user under /addons/access (defaults to Site
-  // Write for Site Managers and Off for Users). Creating and deleting sites
-  // always requires Site Manager or Administrator.
-  delegatable: true,
   commands: { "instatic-mail": { root: true, enabledOnly: true, run: runInstaticMail } },
   // The network exists once a container has been started on it.
   activate: () => { keepMailBridge(); },

@@ -359,8 +359,8 @@ is enabled in root-owned `0600`
 reconciliation because Twig gates the markup. ZIP uploads remain admin-only.
 
 Routes `GET /api/plugin-search`, `POST /api/new-site`, and
-`GET /api/new-site-status` live in `selfScopedRoutes`; WP Tools' mount is never
-`delegatable`. Root verifies the switch and an active `ROLE_SITE_MANAGER`
+`GET /api/new-site-status` live in `selfScopedRoutes`; WP Tools is never in
+`DELEGATED_ADDONS`. Root verifies the switch and an active `ROLE_SITE_MANAGER`
 account in CloudPanel's database, never trusting session state alone. Site
 managers cannot upload ZIPs, can supersede only their own waiting jobs, and
 their jobs wait for a new `AUTOINCREMENT` `SITE_WORDPRESS_CREATE` event log row

@@ -403,9 +403,9 @@ Key layout patterns:
   their owning card, or a dedicated top card if the page lacks one, refresh
   from the server on completion, and reload after an update so new assets load.
 
-Site-scoped pages render in site mode using `lib/site-context.ts`, the single
-source for site tab order, per-type conditions, and routes shared by the shell
-and injected Twig. Standalone tool windows such as Terminal use
+Site-scoped pages render in site mode using `lib/site-context.ts`. An addon's
+tab, its label and its site types come from `lib/delegated-addons.ts`, for the
+shell's strip and the injected Twig alike. Standalone tool windows such as Terminal use
 `renderToolWindow` without header, nav, or footer.
 
 Site tabs for DNS, Git, Maintenance, and Staging mount directly inside

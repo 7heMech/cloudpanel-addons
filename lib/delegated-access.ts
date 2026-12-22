@@ -8,6 +8,7 @@
 import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "./action";
+import { DELEGATABLE_ADDONS, DELEGATED_ADDONS, isDelegatableAddon, SITE_TAB_ADDONS, type DelegatableAddon } from "./delegated-addons";
 import { addonStateDir, LOCK_DIR, ROOT_UID, SERVICE_GROUP } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
@@ -15,23 +16,11 @@ import { withPanelDb } from "./panel-db";
 import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
 import { isTrustedDirectory, readTrustedJsonFile } from "./trusted-file";
 
-/**
- * The only addons that may ever be delegated to non-administrators.
- * Server-wide addons (System Tweaks, Firewall, Resource Limits, SMTP Relay,
- * Terminal, Manager), Redirects, Panel Tweaks, Security Keys and WP Tools
- * are never accepted here.
- */
-export const DELEGATABLE_ADDONS = ["dns", "git", "maintenance", "instatic", "stager"] as const;
-export type DelegatableAddon = (typeof DELEGATABLE_ADDONS)[number];
-
 export const ACCESS_LEVELS = ["off", "read", "write"] as const;
 export type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
 export const DELEGATED_ROLES = ["ROLE_SITE_MANAGER", "ROLE_USER"] as const;
 export type DelegatedRole = (typeof DELEGATED_ROLES)[number];
-
-/** Addons that only Site Managers (never CloudPanel Users) may be granted. */
-export const SITE_MANAGER_ONLY_ADDONS: readonly DelegatableAddon[] = ["stager"];
 
 export const ACCESS_FILE = `${addonStateDir("manager")}/access.json`;
 export const ACCESS_LOCK = `${LOCK_DIR}/access.lock`;
@@ -55,112 +44,6 @@ export interface EffectiveAccess {
   source: AccessSource;
 }
 
-export interface DelegatedAddonMeta {
-  addon: DelegatableAddon;
-  title: string;
-  summary: string;
-  readActions: readonly string[];
-  writeActions: readonly string[];
-  scopeNote?: string;
-  siteManagerOnly?: true;
-  userNote?: string;
-  /** Site tab slug in lib/site-context.ts when this addon mounts inside /site/<domain>/. */
-  tabSlug?: string;
-  /** Whether /addons/access/preview can render a read-only site view for this addon. */
-  previewable?: true;
-}
-
-export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> = {
-  dns: {
-    addon: "dns",
-    title: "DNS",
-    summary: "Zone status, DNS sync, SSL retries, and verification TXT records.",
-    readActions: [
-      "HTTP and Mail role names",
-      "Zone status, nameservers, and site records",
-      "SSL status and site diagnostics",
-    ],
-    writeActions: [
-      "Sync assigned DNS roles",
-      "Retry Let's Encrypt on a self-signed site",
-      "Add or remove safe verification TXT records",
-    ],
-    tabSlug: "dns",
-    previewable: true,
-  },
-  git: {
-    addon: "git",
-    title: "Git Deploy",
-    summary: "Repository, deploys, keys, webhooks, and a post-deploy shell command.",
-    readActions: [
-      "Repository, branch, post-deploy command, and public deploy key",
-      "Deployment output",
-    ],
-    writeActions: [
-      "Configure the repository and deploy",
-      "Set a post-deploy shell command, run as the site user",
-      "Generate or replace deploy keys",
-      "Turn push webhooks on or off, and view or rotate the secret URL",
-      "Disconnect Git Deploy",
-    ],
-    tabSlug: "git",
-    previewable: true,
-  },
-  maintenance: {
-    addon: "maintenance",
-    title: "Maintenance Mode",
-    summary: "Per-site switch, bypass IPs, and custom page. Global stays admin-only.",
-    readActions: [
-      "Site maintenance state and per-site bypass IPs",
-      "Maintenance page preview",
-    ],
-    writeActions: [
-      "Toggle site maintenance mode",
-      "Edit per-site bypass IPs",
-      "Edit or reset the site's custom page",
-    ],
-    scopeNote: "Global maintenance stays administrator-only.",
-    tabSlug: "maintenance",
-    previewable: true,
-  },
-  instatic: {
-    addon: "instatic",
-    title: "Instatic CMS",
-    summary: "Owned instances, updates, and snapshots. Creating or deleting needs Site Manager.",
-    readActions: [
-      "Owned Instatic instances and container status",
-      "Logs and jobs",
-    ],
-    writeActions: [
-      "Start, stop, restart, update, recreate, and snapshot owned instances",
-      "Create and delete Instatic sites (Site Manager or Administrator; deleting also removes the CloudPanel site)",
-    ],
-    userNote: "Users manage assigned Instatic sites only. Creating and deleting Instatic sites requires Site Manager.",
-  },
-  stager: {
-    addon: "stager",
-    title: "Stager",
-    summary: "Staging clones and live promotions. Site Manager only.",
-    readActions: [
-      "Staging copies and promotion history on sites",
-    ],
-    writeActions: [
-      "Clone sites to staging",
-      "Promote staging copies back to live",
-      "See generated database passwords, hidden at Read",
-    ],
-    scopeNote: "Instatic sites also need Instatic CMS Site Write to clone, promote, or show their Instatic passwords.",
-    siteManagerOnly: true,
-    userNote: "Site Manager only. Stager creates new CloudPanel sites, which Users cannot open.",
-    tabSlug: "stager",
-    previewable: true,
-  },
-};
-
-export function isDelegatableAddon(addon: string): addon is DelegatableAddon {
-  return (DELEGATABLE_ADDONS as readonly string[]).includes(addon);
-}
-
 export function isAccessLevel(value: unknown): value is AccessLevel {
   return typeof value === "string" && (ACCESS_LEVELS as readonly string[]).includes(value);
 }
@@ -178,7 +61,7 @@ export function primaryDelegatedRole(roles: readonly string[] | null | undefined
 }
 
 export function roleMayDelegateAddon(role: DelegatedRole, addon: DelegatableAddon): boolean {
-  return !(role === "ROLE_USER" && SITE_MANAGER_ONLY_ADDONS.includes(addon));
+  return !(role === "ROLE_USER" && DELEGATED_ADDONS[addon].siteManagerOnly);
 }
 
 export function levelSatisfies(actual: AccessLevel, required: "read" | "write"): boolean {
@@ -198,29 +81,22 @@ export function roleLabel(role: string): string {
   return role;
 }
 
+function perAddon<T>(value: (addon: DelegatableAddon) => T): Record<DelegatableAddon, T> {
+  return Object.fromEntries(DELEGATABLE_ADDONS.map((addon) => [addon, value(addon)])) as Record<DelegatableAddon, T>;
+}
+
 /**
- * Backwards-compatible defaults when access.json does not exist yet:
- * Git Deploy and Instatic keep Site Write for Site Managers so upgrades break
- * nothing; newly delegated addons and CloudPanel Users start at Off.
+ * The policy while access.json does not exist, and what a saved policy that
+ * does not name an addon reads as: each addon's `siteManagerDefault`, and Off
+ * for CloudPanel Users. Git Deploy and Instatic keep the access Site Managers
+ * had before grants existed.
  */
 export function defaultAccessPolicy(): AccessPolicy {
   return {
     version: 1,
     roles: {
-      ROLE_SITE_MANAGER: {
-        dns: "off",
-        git: "write",
-        maintenance: "off",
-        instatic: "write",
-        stager: "off",
-      },
-      ROLE_USER: {
-        dns: "off",
-        git: "off",
-        maintenance: "off",
-        instatic: "off",
-        stager: "off",
-      },
+      ROLE_SITE_MANAGER: perAddon((addon) => DELEGATED_ADDONS[addon].siteManagerDefault ?? "off"),
+      ROLE_USER: perAddon(() => "off"),
     },
     users: Object.create(null),
   };
@@ -230,10 +106,7 @@ export function defaultAccessPolicy(): AccessPolicy {
 export function allOffAccessPolicy(): AccessPolicy {
   return {
     version: 1,
-    roles: {
-      ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
-      ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
-    },
+    roles: { ROLE_SITE_MANAGER: perAddon(() => "off"), ROLE_USER: perAddon(() => "off") },
     users: Object.create(null),
   };
 }
@@ -287,7 +160,7 @@ export function parseAccessPolicy(
         throw new InvalidAccessPolicyError(`invalid access level for ${role}.${addon}`);
       }
       if (!roleMayDelegateAddon(role, addon) && level !== "off") {
-        throw new InvalidAccessPolicyError(`${DELEGATED_ADDON_META[addon].title} cannot be granted to CloudPanel Users`);
+        throw new InvalidAccessPolicyError(`${DELEGATED_ADDONS[addon].title} cannot be granted to CloudPanel Users`);
       }
       roles[role][addon] = level;
     }
@@ -326,7 +199,7 @@ export function parseAccessPolicy(
           throw new InvalidAccessPolicyError(`invalid access level for ${userName}.${addon}`);
         }
         if (userRole && isDelegatedRole(userRole) && !roleMayDelegateAddon(userRole, addon) && level !== "off") {
-          throw new InvalidAccessPolicyError(`${DELEGATED_ADDON_META[addon].title} cannot be granted to CloudPanel User '${userName}'`);
+          throw new InvalidAccessPolicyError(`${DELEGATED_ADDONS[addon].title} cannot be granted to CloudPanel User '${userName}'`);
         }
         overrides[addon] = level;
       }
@@ -383,13 +256,7 @@ export function effectiveRoleGrants(
   role: string | null,
   user: string,
 ): Record<DelegatableAddon, EffectiveAccess> {
-  return {
-    dns: effectiveAddonAccess(state, role, user, "dns"),
-    git: effectiveAddonAccess(state, role, user, "git"),
-    maintenance: effectiveAddonAccess(state, role, user, "maintenance"),
-    instatic: effectiveAddonAccess(state, role, user, "instatic"),
-    stager: effectiveAddonAccess(state, role, user, "stager"),
-  };
+  return perAddon((addon) => effectiveAddonAccess(state, role, user, addon));
 }
 
 export function effectiveLevelMap(
@@ -398,13 +265,7 @@ export function effectiveLevelMap(
   user: string,
 ): Record<DelegatableAddon, AccessLevel> {
   const grants = effectiveRoleGrants(state, role, user);
-  return {
-    dns: grants.dns.level,
-    git: grants.git.level,
-    maintenance: grants.maintenance.level,
-    instatic: grants.instatic.level,
-    stager: grants.stager.level,
-  };
+  return perAddon((addon) => grants[addon].level);
 }
 
 /**
@@ -420,9 +281,7 @@ export function visibleAddonTabSlugs(
   if (!user) return [];
   const role = primaryDelegatedRole(roles);
   const grants = effectiveLevelMap(state, role, user);
-  return DELEGATABLE_ADDONS
-    .filter((addon) => DELEGATED_ADDON_META[addon].tabSlug && grants[addon] !== "off")
-    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  return SITE_TAB_ADDONS.filter((addon) => grants[addon] !== "off");
 }
 
 function groupGid(name: string): number | null {
@@ -626,7 +485,7 @@ export function authorizeDelegatedAction(options: AuthorizeDelegatedOptions): De
   const eff = effectiveAddonAccess(state, account.role, targetUser, options.addon);
   const required = preview ? "read" : (options.writeRequired ? "write" : "read");
   if (!levelSatisfies(eff.level, required)) {
-    failAction(preview ? `${targetUser} does not have ${DELEGATED_ADDON_META[options.addon].title} access` : "access denied");
+    failAction(preview ? `${targetUser} does not have ${DELEGATED_ADDONS[options.addon].title} access` : "access denied");
   }
   const owns = (domain: string): boolean =>
     account.owned === "all" || account.owned!.has(domain) || account.owned!.has(domain.toLowerCase());

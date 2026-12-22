@@ -1,3 +1,4 @@
+import { STAGER_SITE_TYPES } from "../../../lib/delegated-addons";
 import { fetchSiteContext, type SiteContext } from "../../../lib/site-context";
 import { readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
 import { createAddonAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
@@ -24,8 +25,7 @@ export function expandTarget(input: string, source: string): string {
   return t.indexOf(".") === -1 ? t + "." + source.replace(/^www\./, "") : t;
 }
 
-/** Kept in step with CLONABLE_TYPES in addons/stager/action.ts. */
-type SiteType = "php" | "static" | "reverse-proxy";
+type SiteType = (typeof STAGER_SITE_TYPES)[number];
 
 export interface SiteSummary {
   domain: string;
@@ -200,9 +200,8 @@ export const stagerService = {
     return {
       context,
       jobs,
-      // Mirrors CLONABLE in the injected Twig and CLONABLE_TYPES in the action,
-      // which refuses a reverse proxy not backed by an Instatic instance.
-      clonable: ["php", "static", "reverse-proxy"].includes(context.type),
+      // The action also refuses a reverse proxy not backed by an Instatic instance.
+      clonable: (STAGER_SITE_TYPES as readonly string[]).includes(context.type),
     };
   },
 };

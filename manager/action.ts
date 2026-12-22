@@ -31,9 +31,10 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB } from "../lib/paths";
 import { withPanelDb, withoutStandIns } from "../lib/panel-db";
 import { listPanelUsers, PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../lib/panel-users";
 import {
-  DELEGATABLE_ADDONS, DELEGATED_ADDON_META, effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
-  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
+  effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
+  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type EffectiveAccess,
 } from "../lib/delegated-access";
+import { DELEGATABLE_ADDONS, SITE_TAB_ADDONS, type DelegatableAddon } from "../lib/delegated-addons";
 import { validateDomain } from "../lib/app-http";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -421,14 +422,9 @@ function buildMyAccessView(user: string, domain: string, options: CreateJobOptio
   }
   const admin = role === "ROLE_ADMIN";
   const grants = effectiveLevelMap(state, role, user);
-  const tabs = enabledList
-    .filter((addon) => {
-      const slug = DELEGATED_ADDON_META[addon].tabSlug;
-      if (!slug) return false;
-      if (domain && domainOwned === false) return false;
-      return admin || grants[addon] !== "off";
-    })
-    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  const tabs = domainOwned === false
+    ? []
+    : SITE_TAB_ADDONS.filter((addon) => enabledList.includes(addon) && (admin || grants[addon] !== "off"));
   return {
     user,
     role,
