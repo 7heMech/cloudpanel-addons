@@ -31,7 +31,7 @@ export type LockDirection = "on" | "newer";
  * `enabled-no`, arguments other than a single `--enabled yes`;
  * `older`, decided by the action, which alone knows the version running now;
  * `raise-access`, decided by the action, which alone knows the current delegated access policy;
- * `lower`, decided by the action, which alone knows the level in force now;
+ * `lower`, decided by the action, which alone knows what is in force now;
  * `disable-lockable`, disabling an addon root could lock.
  */
 export type StepUpRule =

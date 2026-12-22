@@ -441,6 +441,45 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.rulesets.get(`${safeZone.id}:http_config_settings`)!.rules).toEqual([]);
   });
 
+  test("lowering a zone, or letting another address skip the WAF, needs step-up; raising does not", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("example.com", env.agency);
+    env.cf.settings.set(`${zone.id}:ssl`, "flexible");
+    await env.connect();
+    const as = (level: "0" | "1") => ({ ...env.options, env: { CLP_ADDONS_STEP_UP: level } });
+    const refused = async (promise: Promise<unknown>) => promise.then(() => null, (error) => error.data);
+    const save = async (defaults: Partial<EdgeDefaults>) =>
+      (await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ...defaults } }, as("0"))).review!.token;
+
+    await confirmCloudflareEdge(await save({}), as("0"));
+    expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("strict");
+
+    const writes = env.cf.writes().length;
+    for (const lower of [{ ssl: "off" as const }, { alwaysHttps: false }, { skipFirewallIps: ["198.51.100.66"] }]) {
+      expect(await refused(confirmCloudflareEdge(await save(lower), as("0")))).toEqual({ stepUp: true });
+    }
+    expect(env.cf.writes()).toHaveLength(writes);
+    // The same review goes through once the session confirmed.
+    const token = await save({ skipFirewallIps: ["198.51.100.66", "198.51.100.67"] });
+    expect(await refused(confirmCloudflareEdge(token, as("0")))).toEqual({ stepUp: true });
+    await confirmCloudflareEdge(token, as("1"));
+    expect(readEdgeConfig(env.options).defaults.skipFirewallIps).toEqual(["198.51.100.66", "198.51.100.67"]);
+
+    // Taking an address off again protects more.
+    await confirmCloudflareEdge(await save({ skipFirewallIps: ["198.51.100.66"] }), as("0"));
+    expect(readEdgeConfig(env.options).defaults.skipFirewallIps).toEqual(["198.51.100.66"]);
+  });
+
+  test("an address new zones would let skip the WAF needs step-up where no zone changes now", async () => {
+    const env = makeEnv();
+    await env.connect();
+    const save = (level: "0" | "1") => saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["198.51.100.66"] } },
+      { ...env.options, env: { CLP_ADDONS_STEP_UP: level } });
+    expect(await save("0").then(() => null, (error) => error.data)).toEqual({ stepUp: true });
+    expect(readEdgeConfig(env.options).approved).toBe(false);
+    expect((await save("1")).notice).toContain("approved");
+  });
+
   test("stale review digest re-prompts instead of applying changed state, and pause stops automatic enforcement", async () => {
     const env = makeEnv();
     const zone = env.cf.zone("shift.example", env.agency);

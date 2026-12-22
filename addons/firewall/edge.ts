@@ -31,6 +31,7 @@ import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../../lib/paths";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
+import { LOWER_STEP_UP_WORDING, stepUpHeld } from "../../lib/root-locks";
 import { readState, writeState } from "../../lib/root-state";
 
 const REVIEW_TTL_MS = 15 * 60_000;
@@ -58,6 +59,8 @@ export interface EdgeOptions {
   paths?: Partial<EdgePaths>;
   fetch?: ApiFetch;
   now?: () => number;
+  /** Where the gateway says whether the session passed step-up. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface EdgeZoneChoice {
@@ -382,6 +385,18 @@ function withEdgeLock<T>(paths: EdgePaths, body: () => Promise<T>): Promise<T> {
 
 function isApprovedActive(config: EdgeConfig): boolean {
   return config.approved && config.approvedDigest === edgeDefaultsDigest(config.defaults);
+}
+
+/**
+ * Refuses what protects a zone less without step-up. An address new to the
+ * skip list counts even where no zone changes now, since new zones take it
+ * unasked; a downgrade of theirs waits for its own review, which asks here.
+ */
+function refuseLoweringWithoutStepUp(config: EdgeConfig, next: EdgeDefaults, evaluated: readonly EvaluatedZone[], options: EdgeOptions): void {
+  const inForce = isApprovedActive(config) ? config.defaults.skipFirewallIps : [];
+  if (next.skipFirewallIps.every((ip) => inForce.includes(ip)) && !evaluated.some((entry) => entry.changes.some((change) => change.lowers))) return;
+  const held = stepUpHeld(options.env ?? process.env, LOWER_STEP_UP_WORDING.prompt);
+  if (held) throw held;
 }
 
 function toChangeView(change: PlannedEdgeChange): EdgeChangeView {
@@ -1071,6 +1086,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
 
     // When approving or updating defaults with zero zone changes and zero conflicts, approve directly.
     if (!hasAnyChangeOrConflict) {
+      refuseLoweringWithoutStepUp(config, nextDefaults, evaluated, options);
       clearPending(paths);
       const knownZones = [...new Set([...config.knownZones, ...evaluated.map((entry) => entry.discovered.zoneKey)])].sort();
       writeEdgeConfig(paths, {
@@ -1224,6 +1240,7 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
     if (fresh.review.blocked) {
       failAction("Resolve the conflicting rules in Cloudflare before applying");
     }
+    refuseLoweringWithoutStepUp(config, pending.nextDefaults, evaluated, options);
 
     const nowIso = new Date(now()).toISOString();
     const cause = pending.kind === "approve" ? "Approved defaults"

@@ -159,7 +159,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    covering target zone, ruleset, and rule IDs plus live rule states.
    Confirming re-reads Cloudflare, checks config hash and digest, refuses if no
    connection is readable or saved, applies non-blocked zones, sets `approved:
-   true` with `approvedDigest`, and logs writes.
+   true` with `approvedDigest`, and logs writes. A change that protects a zone
+   less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic inheritance.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` automatically apply safe
    defaults to new zones without per-site review.

@@ -194,7 +194,7 @@ test("switching on never asks, with or without a session", async () => {
   // Only root knows whether a level raises Panel access, so the gateway runs it and hands on the refusal for a lowering.
   const panelAccess = await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" });
   expect(panelAccess.argv).not.toBeNull();
-  expect(stepUpHeld(panelAccess.env)?.message).toBe("Switching this off needs the panel session that asks for it.");
+  expect(stepUpHeld(panelAccess.env)?.message).toBe("Lowering this protection needs the panel session that asks for it.");
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns"] })).argv).not.toBeNull();
   // A session on any other admin verb is still refused rather than ignored.
   expect((await ask({ kind: "action", addon: "system-tweaks", verb: "state", sessionId: "live" })).reply).toEqual({ ok: false, error: "invalid verb" });
@@ -374,7 +374,7 @@ test("a root lock still wins over a fresh step-up", async () => {
 
 test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {
   const request = { kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "open"], input: "{}", sessionId: "live" };
-  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: STEP_UP_PROMPT, data: { stepUp: true } });
+  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: "Confirm with your 2FA code or a passkey to lower this protection.", data: { stepUp: true } });
   confirm();
   expect((await ask(request)).env.CLP_ADDONS_STEP_UP).toBe("1");
 });

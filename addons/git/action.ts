@@ -588,8 +588,9 @@ function readPublicKey(paths: GitActionPaths, user: string): string {
   try {
     // O_NOFOLLOW, and every check made on the descriptor that was opened: a
     // symlink or a file swapped in between a stat and a read would otherwise
-    // decide what this prints into the panel.
-    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    // decide what this prints into the panel. O_NONBLOCK, so a FIFO there
+    // does not hold the fleet page.
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.uid !== expected || stat.size > MAX_PUBLIC_KEY_BYTES) return "";
     const text = readFileSync(fd, "utf8").trim();
@@ -633,11 +634,13 @@ function generateKey(paths: GitActionPaths, user: string, domain: string, replac
 
 /* ------------------------------------------------------------------ commits */
 
+const COMMIT_READ_SECONDS = 3;
 const COMMIT_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%s";
 
 function readCommit(paths: GitActionPaths, user: string, path: string): GitCommit | null {
   if (!isDirectory(join(path, ".git"))) return null;
-  const result = runAsSiteUser(paths, user, "git", ["-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`]);
+  // The site user can make git wait forever, as with a FIFO for HEAD, and every site's page would wait with it.
+  const result = runAsSiteUser(paths, user, "timeout", ["--signal=KILL", String(COMMIT_READ_SECONDS), "git", "-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`]);
   if (!result.ok) return null;
   const [hash, shortHash, author, committedAt, ...subject] = result.stdout.split("");
   if (!hash || !shortHash) return null;
