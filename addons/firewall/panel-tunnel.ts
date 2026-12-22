@@ -6,8 +6,8 @@
  * See "Cloudflare Tunnel" in docs/decisions/firewall.md.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { failAction } from "../../lib/action";
 import { aptInstall, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -22,7 +22,7 @@ import type { PermissionName } from "../../lib/cloudflare/tokens";
 import {
   customDomain, gatePaths, reviewOf, unwind, withPanelGateLocks, type GateOptions, type GateReply, type GateReview, type PanelHere, type Undo,
 } from "./panel-gate";
-import { readGate } from "./panel-gate-state";
+import { lockedHost, readGate } from "./panel-gate-state";
 import { apiFor, connections, findZone, missingPermissions, type Found } from "./panel-cloudflare";
 
 /** What the token must hold: the tunnel itself, and the domain's record. */
@@ -112,13 +112,31 @@ const recordText = (record: { type: string; content: string }) => `${record.type
 
 // --- cloudflared on this server ---------------------------------------------
 
+function trustedBinary(path: string, rootUid: number): boolean {
+  let current = path;
+  for (let hops = 0; hops < 16; hops++) {
+    const stat = lstatSync(current);
+    if (stat.uid !== rootUid) return false;
+    if (!stat.isSymbolicLink()) return stat.isFile() && (stat.mode & 0o022) === 0;
+    current = resolve(dirname(current), readlinkSync(current));
+  }
+  return false;
+}
+
 function binaryOf(paths: TunnelPaths): string | null {
   return paths.binaries.find((path) => {
-    try {
-      const stat = lstatSync(path);
-      return stat.isSymbolicLink() || (stat.isFile() && stat.uid === paths.rootUid && (stat.mode & 0o022) === 0);
-    } catch { return false; }
+    try { return trustedBinary(path, paths.rootUid); }
+    catch { return false; }
   }) ?? null;
+}
+
+/** Setting up a tunnel while Panel access is locked to another domain leaves 8443 refusing `hostname`, and Remove is blocked while locked. */
+function lockConflict(hostname: string, options: TunnelOptions): string | null {
+  const gate = readGate(gatePaths(options.gate ?? {}));
+  if (!gate.on) return null;
+  const host = lockedHost(gate);
+  if (host === hostname) return null;
+  return `Panel access is locked to ${host || "another domain"}, so port 8443 would refuse ${hostname}. Set Panel access to Open first.`;
 }
 
 /** Why the installed `cloudflared` cannot run the tunnel, or null. */
@@ -261,8 +279,8 @@ const savedRecord = ({ type, name, content, proxied, ttl, priority, comment }: C
 
 /** The domain's records as they were; a record someone has since pointed elsewhere is left alone. False when nothing pointed at the tunnel. */
 async function restoreRecords(api: CloudflareApi, state: TunnelState): Promise<boolean> {
-  const target = `${state.tunnelId}${TUNNEL_DOMAIN}`;
-  const ours = (await api.recordsAt(state.zoneId, state.hostname)).filter((record) => record.type === "CNAME" && record.content === target);
+  const target = `${state.tunnelId}${TUNNEL_DOMAIN}`.toLowerCase();
+  const ours = (await api.recordsAt(state.zoneId, state.hostname)).filter((record) => record.type === "CNAME" && record.content.toLowerCase() === target);
   if (!ours.length) return false;
   await api.swapRecords(state.zoneId, ours.map((record) => record.id), state.records);
   return true;
@@ -274,8 +292,18 @@ async function apiOf(state: TunnelState, options: TunnelOptions): Promise<Cloudf
   const made = list.find((connection) => connection.id === state.connectionId);
   if (made) return apiFor(made, apiOptions(options));
   const { candidates } = await findZone(state.hostname, list, apiOptions(options));
-  return candidates.find(({ zone }) => zone.id === state.zoneId && zone.account.id === state.accountId)?.api
-    ?? failAction(`No Cloudflare connection reaches the zone of ${state.hostname}, where the tunnel is. Connect one first.`);
+  const matching = candidates.filter(({ zone }) => zone.id === state.zoneId && zone.account.id === state.accountId);
+  if (!matching.length) {
+    failAction(`No Cloudflare connection reaches the zone of ${state.hostname}, where the tunnel is. Connect one first.`);
+  }
+  const held = await Promise.allSettled(matching.map(({ api, zone }) => missingPermissions(api, zone, TUNNEL_PERMISSIONS)));
+  const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
+  if (ready !== -1) return matching[ready]!.api;
+  if (held.every((entry) => entry.status === "fulfilled")) {
+    const missing = (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing;
+    failAction(`No Cloudflare connection for ${state.hostname} holds ${missing.join(" and ")}. Update a token in Cloudflare first.`);
+  }
+  return matching[0]!.api;
 }
 
 interface TunnelCheck { problems: string[]; warnings: string[]; found: Found | null; records: CfRecord[]; editUrl: string | null; connect?: boolean }
@@ -286,6 +314,8 @@ async function check(hostname: string, options: TunnelOptions): Promise<TunnelCh
   const problems: string[] = [];
   const warnings: string[] = [];
   const result: TunnelCheck = { problems, warnings, found: null, records: [], editUrl: null };
+  const conflict = lockConflict(hostname, options);
+  if (conflict) problems.push(conflict);
   const binary = binaryOf(paths);
   const old = binary && versionProblem(binary, options.run ?? systemRun);
   if (old) problems.push(old);
@@ -455,6 +485,8 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
   if (state) failAction("An earlier Cloudflare Tunnel was not removed completely. Remove it first.");
   const hostname = customDomain(gatePaths(options.gate ?? {}))
     ?? failAction("CloudPanel needs a custom domain in a Cloudflare zone. Add it in Admin → Settings.");
+  const conflict = lockConflict(hostname, options);
+  if (conflict) failAction(conflict);
   const { problems, warnings, found, records } = await check(hostname, options);
   if (problems.length) failAction(`The tunnel cannot be set up yet. ${problems.join(" ")}`);
   const review = setUpReview(hostname, found!.zone.account.name || found!.zone.account.id, records, !binaryOf(paths), warnings);

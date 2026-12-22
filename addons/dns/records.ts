@@ -160,7 +160,7 @@ function rowClaims(type: string, name: string, content: string): Claim {
  * The records `profile` wants for one site. SPF rows are returned as written
  * here and merged with what is published once the zone has been read.
  */
-export function renderProfile(profile: Profile, vars: SiteVars): Rendered {
+export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
   const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], problems: [] };
   const sub = subdomainPart(vars.domain, vars.zone);
   const zoneSuffix = `.${vars.zone}`;
@@ -173,6 +173,7 @@ export function renderProfile(profile: Profile, vars: SiteVars): Rendered {
       rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): Mailcow's DKIM selector is not known; check the Mailcow settings`);
       continue;
     }
+    if (skipNames?.has(name)) continue;
     if (!dnsName(name) || (name !== vars.zone && !name.endsWith(zoneSuffix))) {
       rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): ${name || "its name"} is not a name in the ${vars.zone} zone`);
       continue;

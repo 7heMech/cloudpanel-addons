@@ -44,6 +44,11 @@ export function readGate(paths: { stateFile: string; rootUid: number }): GateSta
   return { ...raw, on, level: undefined };
 }
 
+/** The one name 8443 answers for while locked. */
+export function lockedHost(state: GateState): string {
+  return (state.level === "domain" ? state.domain : state.hostname) ?? "";
+}
+
 /** Whether either locked level is in force, which closes 8443 at Hetzner and netcup too. */
 export function panelGateOn(options: { paths?: { stateFile?: string; rootUid?: number } } = {}): boolean {
   return readGate({ stateFile: options.paths?.stateFile ?? PANEL_GATE_STATE, rootUid: options.paths?.rootUid ?? ROOT_UID }).on;

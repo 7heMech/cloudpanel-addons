@@ -345,9 +345,11 @@ function netcupCard(view: FirewallPageState["netcup"]): string {
   return providerCard("netcup", "", signInButtons, connectedBody("netcup", view, `This server is ${esc(view.serverName)} at netcup.`), NETCUP_DIALOG);
 }
 
-function panelGateAttention(view: FirewallPageState["panelGate"]): "bad" | "warn" | undefined {
+export function panelGateAttention(view: FirewallPageState["panelGate"]): "bad" | "warn" | undefined {
   if ("error" in view) return "bad";
-  if ((view.on && view.drift.length > 0) || view.leftover) return "warn";
+  const tunnel = view.tunnel;
+  const tunnelWarn = Boolean(tunnel && (tunnel.state === "down" || tunnel.state === "unfinished" || (tunnel.state === "on" && tunnel.problems.length > 0)));
+  if ((view.on && view.drift.length > 0) || view.leftover || tunnelWarn) return "warn";
   return undefined;
 }
 

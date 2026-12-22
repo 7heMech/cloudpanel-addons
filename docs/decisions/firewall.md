@@ -484,8 +484,10 @@ or the domain's record already points at one.
   `cloudflared` is used as it is and stays after removal, and `--config /dev/null`
   keeps an operator's own config out. `TUNNEL_GRACE_PERIOD` is 5 seconds, as its
   default of 30 outlasts the guard on stopping it.
-- **At a locked level** it can be set up too: 8443 already admits this server at the
-  domain, and the card then offers to apply the new way in.
+- **At a locked level** for the same domain it can be set up too: 8443 already
+  admits this server at that domain, and under Only through its domain the card
+  then offers to apply the new way in. While Panel access is locked to another
+  domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
   name elsewhere, and is refused at a locked level. It holds Panel access's locks,
   so no level locks to a tunnel that is going.

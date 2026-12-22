@@ -36,7 +36,7 @@ import {
 } from "./panel-gate-nginx";
 import type { PanelTunnelView } from "./panel-tunnel";
 import { apiFor, connections, findZone, missingPermissions, type Found } from "./panel-cloudflare";
-import { PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
+import { lockedHost, PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
 import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
@@ -115,11 +115,6 @@ const runOf = (options: GateOptions) => options.run ?? ((command: string, args: 
 
 function levelOf(state: GateState): PanelLevel {
   return !state.on ? "open" : state.level === "domain" ? "domain" : "access";
-}
-
-/** The one name 8443 answers for while locked. */
-function lockedHost(state: GateState): string {
-  return (state.level === "domain" ? state.domain : state.hostname) ?? "";
 }
 
 /** A state with no level-2 fields, for Open or Cloudflare Access. */

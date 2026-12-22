@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult } from "../lib/command";
@@ -7,7 +7,7 @@ import type { GateReview } from "../addons/firewall/panel-gate";
 import {
   keepPanelTunnel, panelTunnelActionNeeded, panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions,
 } from "../addons/firewall/panel-tunnel";
-import { panelGateCard } from "../addons/firewall/app/views";
+import { panelGateAttention, panelGateCard } from "../addons/firewall/app/views";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
 const uid = process.getuid!();
@@ -349,5 +349,81 @@ describe("the card", () => {
     writeFileSync(join(b.dir, "custom-domain"), "new.example.com\n");
     writeFileSync(join(b.dir, "sites", "custom-domain.conf"), "server {\n  listen 443 ssl;\n  server_name new.example.com;\n}\n");
     expect((await card(b)).html).toContain("custom domain is now new.example.com, and the tunnel still serves cp.example.com");
+  });
+
+  test("setting up is refused while Panel access is locked to another domain, and allowed for the same domain", async () => {
+    const b = box();
+    writeFileSync(b.options.gate!.paths!.stateFile!, JSON.stringify({ on: true, level: "domain", domain: "other.example.net", route: "direct", custom: false }), { mode: 0o600 });
+    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toContain("Panel access is locked to other.example.net");
+    const lockedCard = await card(b);
+    expect(lockedCard.tunnel!.problems[0]).toContain("Panel access is locked to other.example.net");
+    expect(lockedCard.html).toContain('disabled onclick="setPanelTunnel(true)"');
+    // Locking to the same custom domain still allows tunnel setup.
+    b.lock(true);
+    await change(b, true);
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+  });
+
+  test("untrusted or dangling cloudflared symlinks are ignored, while a root-owned symlink to a safe binary works", async () => {
+    const b = box();
+    const alt = join(b.dir, "bin", "cloudflared-real");
+    const writable = join(b.dir, "bin", "cloudflared-777");
+    const dangling = join(b.dir, "bin", "cloudflared-dangling");
+    const badLink = join(b.dir, "bin", "cloudflared-bad");
+    const goodLink = join(b.dir, "bin", "cloudflared-good");
+    writeFileSync(alt, "", { mode: 0o755 });
+    writeFileSync(writable, "", { mode: 0o777 });
+    chmodSync(writable, 0o777);
+    symlinkSync(join(b.dir, "bin", "missing"), dangling);
+    symlinkSync(writable, badLink);
+    symlinkSync(alt, goodLink);
+    const seen: string[] = [];
+    const probeOptions: TunnelOptions = {
+      ...b.options,
+      paths: { ...b.paths, binaries: [dangling, badLink, goodLink] },
+      run: (command, args) => { if (args[0] === "--version") seen.push(command); return b.options.run!(command, args); },
+    };
+    const view = await panelTunnelView(undefined, probeOptions);
+    expect(view?.problems).toEqual([]);
+    expect(seen).toEqual([goodLink]);
+  });
+
+  test("removing matches an uppercase tunnel CNAME and picks a fallback connection that holds Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    // Uppercase the published CNAME target as Cloudflare may return.
+    const cname = b.cf.recordsOf("example.com").find((record) => record.type === "CNAME")!;
+    cname.content = String(cname.content).toUpperCase();
+    // Replace the original connection with a DNS-only connection ahead of a full-permission connection.
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    const full = "cf-full-token-0123456789abcdefghij";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    b.cf.token(full, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read", "Cloudflare Tunnel Write"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly, c: full } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }, { id: "c", label: "Full" }] }), { mode: 0o600 });
+    await change(b, false);
+    untouched(b);
+  });
+
+  test("removing refuses before changing DNS when no fallback connection holds Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }] }), { mode: 0o600 });
+    expect(await refusal(change(b, false))).toContain("Cloudflare Tunnel: Edit");
+    expect(b.running).toBe(true);
+    expect(b.cf.tunnels.size).toBe(1);
+    expect(b.at()[0]!.type).toBe("CNAME");
+  });
+
+  test("Server access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
+    const base = { level: "open" as const, on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
+    expect(panelGateAttention({ ...base, tunnel: { state: "off", hostname: HOST, problems: ["lacks permission"] } })).toBeUndefined();
+    expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: [] } })).toBeUndefined();
+    expect(panelGateAttention({ ...base, tunnel: { state: "down", hostname: HOST, problems: [] } })).toBe("warn");
+    expect(panelGateAttention({ ...base, tunnel: { state: "unfinished", hostname: HOST, problems: [] } })).toBe("warn");
+    expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: ["moved"] } })).toBe("warn");
   });
 });
