@@ -56,17 +56,20 @@ fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
 `tools/build.ts` compiles `cli/index.ts` ahead of time (`aot: true`) into one
-trimmed binary for the host. Trim keeps only the `en` locale and removes the
-unused runtime features in `TRIM_OPTIONS`; `noopDebugPlugin` stubs `tuf-js`'s
-`debug` dependency so it does not block trimming. The binary omits function
-source text and disables `.env` and `bunfig.toml` autoloading.
+trimmed binary for the host. Trim removes ICU/Intl (`"intl"`) and the other
+unused runtime features in `TRIM_OPTIONS`; server code uses `lib/compare.ts`
+and `lib/timezone.ts` instead of `localeCompare` and `Intl.DateTimeFormat`, and
+`noopDebugPlugin` stubs `tuf-js`'s `debug` dependency so it does not block
+trimming. The binary omits function source text and disables `.env` and
+`bunfig.toml` autoloading.
 
 CI and releases run typecheck, tests, build, and `bun run smoke:binary`
 (`tools/smoke-binary.ts`) on both x64 and arm64 Linux runners (`ubuntu-24.04`
 and `ubuntu-24.04-arm`). The smoke check asserts that `bun:ffi.dlopen` is the
-only trim blocker, checks that no repo file uses a removed feature, enforces the
-64 MiB size budget, exercises `bun:ffi` and default-locale `Intl` in a trimmed
-probe, and runs the binary from a directory with hostile `.env` and
+only trim blocker, checks that no repo file uses a removed feature (including
+`intl`), enforces the 58 MiB size budget, exercises `bun:ffi` and intl-free
+timezone and sorting helpers in a trimmed probe under `de_DE.UTF-8` and
+`tr_TR.UTF-8`, and runs the binary from a directory with hostile `.env` and
 `bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
 install a build whose architecture is not the box's. Script a page runs is
 shipped as its own `.client.js` text rather than read back from a server

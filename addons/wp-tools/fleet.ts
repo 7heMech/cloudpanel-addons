@@ -1,3 +1,5 @@
+import { compareAscii } from "../../lib/compare";
+
 interface FleetState<T> {
   sites: Record<string, T>;
 }
@@ -24,5 +26,5 @@ export function leastRecentlyChecked<S extends { domain: string }>(
   sites: S[],
   records: Record<string, { checkedAt: string } | undefined>,
 ): S[] {
-  return [...sites].sort((a, b) => (records[a.domain]?.checkedAt ?? "").localeCompare(records[b.domain]?.checkedAt ?? ""));
+  return [...sites].sort((a, b) => compareAscii(records[a.domain]?.checkedAt ?? "", records[b.domain]?.checkedAt ?? ""));
 }

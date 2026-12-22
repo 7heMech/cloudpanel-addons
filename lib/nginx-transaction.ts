@@ -59,7 +59,7 @@ export function trustedVhost(path: string, expectedUid: NginxFileOwner, groupWri
   }
   return {
     path,
-    content: readFileSync(path, "utf8"),
+    content: String(readFileSync(path, "utf8")),
     mode: stat.mode & 0o777,
     uid: stat.uid,
     gid: stat.gid,

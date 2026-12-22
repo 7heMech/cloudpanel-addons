@@ -1,3 +1,4 @@
+import type { BunPlugin } from "bun";
 import { accessSync, constants, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,7 +8,7 @@ import { DEV_VERSION } from "../lib/version";
 import { minifyAssetsPlugin } from "./browser-assets";
 import { hostCompileTarget, noopDebugPlugin, TRIM_OPTIONS } from "./build";
 
-const MAX_BINARY_BYTES = 64 * 1024 * 1024;
+const MAX_BINARY_BYTES = 58 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
 // shared subsystems (e.g. fetch tagging s3), even though the feature is unused.
@@ -62,15 +63,63 @@ async function checkTrimGate(workDir: string): Promise<void> {
     if (!match) continue;
     const [, feature, file] = match;
     if (!feature || !file || !removed.has(feature)) continue;
-    if (!REPO_PREFIXES.some((prefix) => file.startsWith(prefix))) continue;
+    const isRepo = REPO_PREFIXES.some((prefix) => file.startsWith(prefix));
+    if (!isRepo && feature !== "intl") continue;
     if (!ALLOWED_REMOVED_FALSE_POSITIVES.has(`${feature}@${file}`)) {
       usedRemoved.push(`${feature} at ${file} (${line})`);
     }
   }
   if (usedRemoved.length > 0) {
-    fail(`repo code uses feature(s) stripped by TRIM_OPTIONS.remove:\n${usedRemoved.map((line) => `  - ${line}`).join("\n")}`);
+    fail(`compiled graph uses feature(s) stripped by TRIM_OPTIONS.remove:\n${usedRemoved.map((line) => `  - ${line}`).join("\n")}`);
   }
   console.log(`[smoke:binary] trim gate ok (1 allowed blocker: ${ALLOWED_TRIM_BLOCKER}, 0 removed-feature uses)`);
+}
+
+const SERVER_INTL_CALL_RE = /\b(?:Intl\s*\.|localeCompare\s*\(|toLocale(?:String|DateString|TimeString|LowerCase|UpperCase)\s*\()/g;
+
+/** Replaces embedded browser text assets so only server-executed JS is scanned for removed Intl APIs. */
+function stubBrowserAssetsPlugin(): BunPlugin {
+  return {
+    name: "stub-browser-assets",
+    setup(build) {
+      build.onLoad({ filter: /(?:\.client\.js|\.css|\/vendor\/.*)$/ }, () => ({
+        contents: "",
+        loader: "text",
+      }));
+    },
+  };
+}
+
+/**
+ * Verifies neither repo server code nor bundled dependencies reference `Intl.*`,
+ * `localeCompare`, or `toLocale*`, which abort or throw when `intl` is trimmed
+ * even when Bun's trim explain omits a source location.
+ */
+async function checkNoServerIntl(): Promise<void> {
+  const version = process.env.VERSION;
+  const define: Record<string, string> = version
+    ? { "process.env.CLP_ADDONS_VERSION": JSON.stringify(version) }
+    : {};
+  const result = await Bun.build({
+    entrypoints: ["cli/index.ts"],
+    target: "bun",
+    minify: { whitespace: true, identifiers: false, syntax: false },
+    define,
+    plugins: [stubBrowserAssetsPlugin(), noopDebugPlugin()],
+    throw: true,
+  });
+  const code = await result.outputs[0]!.text();
+  const hits: string[] = [];
+  for (const match of code.matchAll(SERVER_INTL_CALL_RE)) {
+    const start = Math.max(0, match.index! - 40);
+    const end = Math.min(code.length, match.index! + 60);
+    hits.push(`${match[0].trim()} -> ${code.slice(start, end).replace(/\s+/g, " ")}`);
+    if (hits.length >= 10) break;
+  }
+  if (hits.length > 0) {
+    fail(`server bundle references Intl/locale APIs stripped by trim.remove=["intl"]:\n${hits.map((h) => `  - ${h}`).join("\n")}`);
+  }
+  console.log("[smoke:binary] server bundle intl scan ok (0 Intl/localeCompare/toLocale* calls)");
 }
 
 function checkBinarySize(binaryPath: string): void {
@@ -127,17 +176,22 @@ function assertRun(
 
 /**
  * Compiles and runs a small probe with the exact `TRIM_OPTIONS` to verify
- * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, default-locale `Intl`,
- * and disabled `.env` autoload) actually work in the trimmed AOT runtime.
+ * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, timezone resolution
+ * without ICU/Intl, and disabled `.env` autoload) work under non-English
+ * locales in the trimmed AOT runtime.
  */
 async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>): Promise<void> {
   const probeSrc = join(workDir, "probe.ts");
   const probeBin = join(workDir, "probe");
   const lockFile = join(workDir, "probe.lock");
+  const comparePath = resolve("lib/compare.ts");
+  const timezonePath = resolve("lib/timezone.ts");
   writeFileSync(
     probeSrc,
     `import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
+import { compareAscii, compareNatural } from ${JSON.stringify(comparePath)};
+import { systemTimezone } from ${JSON.stringify(timezonePath)};
 
 if (process.env.CLP_ADDONS_SMOKE_POISON !== undefined) {
   throw new Error("dotenv poisoned process.env");
@@ -154,9 +208,10 @@ try {
 } finally {
   closeSync(fd);
 }
-const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const tz = systemTimezone();
 if (tz !== "Europe/Berlin") throw new Error("unexpected timezone: " + tz);
-if ("b".localeCompare("a") <= 0) throw new Error("localeCompare failed");
+if (compareAscii("b", "a") <= 0) throw new Error("compareAscii failed");
+if (compareNatural("PHP 8.2", "PHP 8.10") >= 0) throw new Error("compareNatural failed");
 console.log("PROBE_OK");
 `,
   );
@@ -174,10 +229,12 @@ console.log("PROBE_OK");
     throw: true,
   });
 
-  assertRun("trimmed runtime probe", runBinary(probeBin, [], { cwd: workDir, env }), 0, (stdout) => {
-    return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
-  });
-  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, Intl de_DE fallback, dotenv isolated)");
+  for (const locale of ["de_DE.UTF-8", "tr_TR.UTF-8"]) {
+    assertRun(`trimmed runtime probe (${locale})`, runBinary(probeBin, [], { cwd: workDir, env: { ...env, LANG: locale, LC_ALL: locale } }), 0, (stdout) => {
+      return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
+    });
+  }
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, intl-free timezone/sort, dotenv isolated)");
 }
 
 async function main(): Promise<void> {
@@ -187,6 +244,7 @@ async function main(): Promise<void> {
 
   try {
     await checkTrimGate(workDir);
+    await checkNoServerIntl();
     checkBinarySize(binaryPath);
 
     // Hostile working directory: disabled dotenv/bunfig autoload must ignore

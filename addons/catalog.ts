@@ -24,23 +24,6 @@ import { SECURITY_KEYS_ADDON } from "./security-keys/addon";
  * before DNS, so a site that replaces a redirect gets its DNS at once, and DNS
  * before SMTP Relay. Keep it deliberate.
  */
-const DEFINITIONS: AddonDefinition[] = [
-  SYSTEM_TWEAKS_ADDON,
-  FIREWALL_ADDON,
-  REDIRECTS_ADDON,
-  DNS_ADDON,
-  SECURITY_KEYS_ADDON,
-  PANEL_TWEAKS_ADDON,
-  RESOURCE_LIMITS_ADDON,
-  SMTP_ADDON,
-  WP_TOOLS_ADDON,
-  STAGER_ADDON,
-  MAINTENANCE_ADDON,
-  GIT_ADDON,
-  INSTATIC_ADDON,
-  TERMINAL_ADDON,
-];
-
 function specOf(definition: AddonDefinition): AddonSpec {
   return {
     ...definition,
@@ -49,18 +32,33 @@ function specOf(definition: AddonDefinition): AddonSpec {
   };
 }
 
-export const ADDONS: Record<string, AddonSpec> = Object.fromEntries(
-  DEFINITIONS.map((definition) => [definition.name, specOf(definition)]),
-);
+export const ADDONS: Record<string, AddonSpec> = {
+  "system-tweaks": specOf(SYSTEM_TWEAKS_ADDON),
+  firewall: specOf(FIREWALL_ADDON),
+  redirects: specOf(REDIRECTS_ADDON),
+  dns: specOf(DNS_ADDON),
+  "security-keys": specOf(SECURITY_KEYS_ADDON),
+  "panel-tweaks": specOf(PANEL_TWEAKS_ADDON),
+  "resource-limits": specOf(RESOURCE_LIMITS_ADDON),
+  smtp: specOf(SMTP_ADDON),
+  "wp-tools": specOf(WP_TOOLS_ADDON),
+  stager: specOf(STAGER_ADDON),
+  maintenance: specOf(MAINTENANCE_ADDON),
+  git: specOf(GIT_ADDON),
+  instatic: specOf(INSTATIC_ADDON),
+  terminal: specOf(TERMINAL_ADDON),
+};
 
-export const ADDON_NAMES: string[] = DEFINITIONS.map((definition) => definition.name);
+const ADDON_SPECS: AddonSpec[] = Object.values(ADDONS);
+
+export const ADDON_NAMES: string[] = Object.keys(ADDONS);
 
 export function addonEnabled(spec: AddonSpec): boolean {
   return existsSync(spec.configFile);
 }
 
 export function enabledAddons(): AddonSpec[] {
-  return Object.values(ADDONS).filter(addonEnabled);
+  return ADDON_SPECS.filter(addonEnabled);
 }
 
 /** The stable release `version` belongs to: 2.2.0-rc.3 is on the 2.2.0 line. */
@@ -114,7 +112,7 @@ export function addonHandler(name: string): AddonHandler | undefined {
 
 export function templateWatchPaths(): string[] {
   const paths = new Set<string>();
-  for (const spec of Object.values(ADDONS)) {
+  for (const spec of ADDON_SPECS) {
     for (const target of spec.targets) paths.add(`${TEMPLATES_DIR}/${target.template}`);
   }
   return [...paths].sort();

@@ -24,6 +24,7 @@
 // addon's snippet in one pass.
 
 import { writeFileAtomic } from "../lib/atomic-write";
+import { compareAscii } from "../lib/compare";
 import { tryRun } from "../lib/command";
 import {
   existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync, realpathSync,
@@ -341,7 +342,7 @@ function renderFile(
   const afters = list.filter((inj) => !inj.target.anchorBefore);
 
   for (const inj of [...befores].sort((a, b) =>
-    a.addon.localeCompare(b.addon) || a.target.slug.localeCompare(b.target.slug)
+    compareAscii(a.addon, b.addon) || compareAscii(a.target.slug, b.target.slug)
   )) {
     const anchor = inj.target.anchorBefore!;
     const at = rendered.indexOf(anchor);
@@ -354,7 +355,7 @@ function renderFile(
   }
 
   for (const inj of [...afters].sort((a, b) =>
-    b.addon.localeCompare(a.addon) || b.target.slug.localeCompare(a.target.slug)
+    compareAscii(b.addon, a.addon) || compareAscii(b.target.slug, a.target.slug)
   )) {
     const anchor = inj.target.anchorAfter;
     if (!anchor) {

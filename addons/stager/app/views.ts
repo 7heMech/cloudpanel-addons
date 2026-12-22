@@ -4,6 +4,7 @@ import type { SanitizedSite } from "../../../lib/snapshot-reader";
 // served to an operator whose session can create CloudPanel sites.
 
 import { esc } from "../../../lib/app-http";
+import { compareAscii } from "../../../lib/compare";
 import {
   createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
   whenText,
@@ -117,7 +118,7 @@ export function siteStagingView(
 ): string {
   const canWrite = options.canWrite !== false;
   const preview = options.preview === true;
-  const newest = (a: JobView, b: JobView) => b.createdAt.localeCompare(a.createdAt);
+  const newest = (a: JobView, b: JobView) => compareAscii(b.createdAt, a.createdAt);
   const clonesFrom = jobs.filter((j) => j.kind !== "promote" && j.source === domain);
   // A site cloned twice is the second clone.
   const cloneOf = jobs

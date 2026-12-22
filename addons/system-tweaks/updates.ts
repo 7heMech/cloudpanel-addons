@@ -12,6 +12,8 @@
  * this file meant to say.
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { compareAscii } from "../../lib/compare";
+import { systemTimezone } from "../../lib/timezone";
 import { basename, dirname, join } from "node:path";
 import { failAction } from "../../lib/action";
 import { commandOutput } from "../../lib/command";
@@ -367,7 +369,7 @@ const COMPONENT_ORDER = ["main", "restricted", "universe", "multiverse", "contri
 
 function byComponent(a: string, b: string): number {
   const rank = (component: string) => (COMPONENT_ORDER.indexOf(component) + 1) || COMPONENT_ORDER.length + 1;
-  return rank(a) - rank(b) || a.localeCompare(b);
+  return rank(a) - rank(b) || compareAscii(a, b);
 }
 
 function compareVersions(a: string, b: string): number {
@@ -558,7 +560,7 @@ export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
     rebootTime: scalar(config, "Unattended-Upgrade::Automatic-Reboot-Time"),
     rebootWithUsers: scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers") === ""
       || truthy(scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers")),
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: systemTimezone(),
     timer,
     coverage: coverageOf(policy.ok ? parsePolicy(policy.stdout) : [], allowedPatterns(config), distro),
     lastRun: lastRun(ctx),
@@ -582,7 +584,7 @@ export function effectiveReboot(options: UpdatesOptions = {}): Pick<UpdateSettin
 
 function readOptional(path: string): string | null {
   try {
-    return readFileSync(path, "utf8");
+    return String(readFileSync(path, "utf8"));
   } catch {
     return null;
   }

@@ -405,7 +405,7 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
     const status = readState<{ trackedManagedRules?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
     const raw = status?.trackedManagedRules;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map(String) : []]));
+      tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map((key) => String(key)) : []]));
     }
   } catch { /* no cleanup known */ }
   const cleanup = pendingRuleCleanup(defaults, tracked);

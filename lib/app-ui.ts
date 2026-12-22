@@ -1,4 +1,5 @@
 import { esc, escJs } from "./app-http";
+import { compareNatural } from "./compare";
 import { panelLogos, type PanelLogos } from "./panel-logos";
 import { shadowStyle, type EmbedFragment } from "./shadow-embed";
 import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./site-context";
@@ -122,7 +123,7 @@ export function filterWord(prefix: string, label: string): string {
 }
 
 export function valueFilters(group: string, prefix: string, labels: string[]): FleetFilter[] {
-  const distinct = [...new Set(labels.filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const distinct = [...new Set(labels.filter(Boolean))].sort(compareNatural);
   return distinct.length < 2 ? [] : distinct.map((label) => ({ value: filterWord(prefix, label), label, group }));
 }
 

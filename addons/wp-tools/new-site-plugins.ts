@@ -210,7 +210,11 @@ export function claimUploads(uploadsDir: string, ids: string[]): StagedUpload[] 
     if (!meta?.plugin || meta.claimed) throw new Error("an uploaded plugin is no longer waiting; upload it again");
     return { id, meta };
   });
-  for (const { id, meta } of found) saveMeta(uploadDir(uploadsDir, id), { ...meta, claimed: true });
+  for (const { id, meta } of found) {
+    saveMeta(uploadDir(uploadsDir, id), {
+      createdAt: meta.createdAt, parts: meta.parts, received: meta.received, plugin: meta.plugin, claimed: true,
+    });
+  }
   return found.map(({ id, meta }) => ({ id, ...meta.plugin! }));
 }
 
@@ -232,7 +236,11 @@ export function releaseUploads(uploadsDir: string, ids: string[]): void {
   for (const id of ids) {
     const dir = uploadDir(uploadsDir, id);
     const meta = readMeta(dir);
-    if (meta?.claimed) saveMeta(dir, { ...meta, claimed: false });
+    if (meta?.claimed) {
+      saveMeta(dir, {
+        createdAt: meta.createdAt, parts: meta.parts, received: meta.received, plugin: meta.plugin, claimed: false,
+      });
+    }
   }
 }
 

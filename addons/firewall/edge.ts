@@ -13,6 +13,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { failAction } from "../../lib/action";
+import { compareAscii } from "../../lib/compare";
 import type { ActionNeeded, SetupCheck } from "../../lib/addon-definition";
 import { connectionPermissions } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfRuleset, type CfZone } from "../../lib/cloudflare/api";
@@ -324,7 +325,7 @@ function updateTrackedManagedRules(
     else map.delete(zoneId);
   }
   const out: Record<string, EdgeRuleKey[]> = {};
-  for (const [zoneId, set] of [...map.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [zoneId, set] of [...map.entries()].sort(([a], [b]) => compareAscii(a, b))) {
     if (set.size > 0) out[zoneId] = [...set].sort();
   }
   return out;
@@ -479,7 +480,7 @@ async function discoverZones(
   const selected: DiscoveredZone[] = [];
   const ambiguous: AmbiguousZone[] = [];
 
-  for (const [zoneName, list] of [...candidatesByName.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [zoneName, list] of [...candidatesByName.entries()].sort(([a], [b]) => compareAscii(a, b))) {
     const choice = config.zoneChoices[zoneName];
     if (choice) {
       const matched = list.find((entry) => entry.connection.id === choice.connectionId && entry.zone.id === choice.zoneId);
@@ -973,7 +974,7 @@ export async function checkCloudflareEdge(
     const zoneStatuses = [
       ...finalEvaluated.map((entry) => zoneStatusOf(entry, approved)),
       ...discovery.ambiguous.map(ambiguousStatusOf),
-    ].sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+    ].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
 
     const nextKnown = [...known].sort();
     if (nextKnown.join(",") !== config.knownZones.join(",")) {
@@ -1084,7 +1085,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
       writeEdgeStatus(paths, {
         version: 1,
         checkedAt: nowIso,
-        zones: evaluated.map((entry) => zoneStatusOf(entry, true)).sort((a, b) => a.zoneName.localeCompare(b.zoneName)),
+        zones: evaluated.map((entry) => zoneStatusOf(entry, true)).sort((a, b) => compareAscii(a.zoneName, b.zoneName)),
         trackedManagedRules: updateTrackedManagedRules(
           status,
           evaluated,
@@ -1273,11 +1274,11 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
       : [
         ...afterEvaluated.map((entry) => zoneStatusOf(entry, true)),
         ...discovery.ambiguous.map(ambiguousStatusOf),
-      ].sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+      ].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
     if (pending.kind === "zone" && !status.zones.some((zone) => zone.zoneKey === pending.zoneKey)) {
       const added = updatedMap.get(pending.zoneKey!);
       if (added) nextZoneStatuses.push(added);
-      nextZoneStatuses.sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+      nextZoneStatuses.sort((a, b) => compareAscii(a.zoneName, b.zoneName));
     }
 
     writeEdgeStatus(paths, {

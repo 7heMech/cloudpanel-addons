@@ -8,6 +8,7 @@
  * same plan saves and applies them.
  */
 import { LOCK_DIR, addonConfigFile, addonStateDir, PANEL_DB, PANEL_IDENTITY_PATH } from "../../lib/paths";
+import { compareAscii } from "../../lib/compare";
 import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
@@ -798,7 +799,7 @@ class Action {
       sites: [
         ...sites.map((site) => view(site.domain, site.type, site.id)),
         ...dnsOnly.map((domain) => view(domain, "domain", null)),
-      ].sort((a, b) => a.domain.localeCompare(b.domain)),
+      ].sort((a, b) => compareAscii(a.domain, b.domain)),
       connections: [
         ...policy.connections.map((connection): DnsConnectionView => {
           const { stored, base } = baseConnectionView(connection.id, "cloudflare", connection.label);
@@ -1306,7 +1307,7 @@ class Action {
     const verificationTxt: VerificationTxtRecord[] = (zoneState?.state.records ?? [])
       .filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys))
       .map((entry) => ({ id: entry.id, name: entry.name, content: entry.content, ttl: entry.ttl }))
-      .sort((a, b) => a.name.localeCompare(b.name) || a.content.localeCompare(b.content));
+      .sort((a, b) => compareAscii(a.name, b.name) || compareAscii(a.content, b.content));
 
     const pendingChanges = (plan?.changes ?? []).filter((change) => change.action !== "note" && !change.waits).length;
     const waitingChanges = (plan?.changes ?? []).filter((change) => change.waits).length;

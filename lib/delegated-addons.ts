@@ -130,7 +130,7 @@ export const DELEGATABLE_ADDONS = Object.keys(TABLE) as DelegatableAddon[];
 /** Addons with a site tab, by name: the order the injector gives snippets that share an anchor. */
 export const SITE_TAB_ADDONS = DELEGATABLE_ADDONS
   .filter((addon): addon is SiteTabAddon => DELEGATED_ADDONS[addon].siteTab !== undefined)
-  .sort((a, b) => a.localeCompare(b));
+  .sort();
 
 export const PREVIEWABLE_ADDONS = DELEGATABLE_ADDONS
   .filter((addon): addon is PreviewableAddon => DELEGATED_ADDONS[addon].previewable === true);

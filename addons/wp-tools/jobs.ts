@@ -97,7 +97,9 @@ export function activeWpJobs(jobsDir: string): WpJobs {
   const jobs: WpJobs = { varnish: null, mainwp: null };
   for (const id of listJobIds(jobsDir)) {
     const view = wpJobView(jobsDir, id);
-    if (view && view.policy !== "plugins" && active(view.state) && !jobs[view.policy]) jobs[view.policy] = view;
+    if (!view || !active(view.state)) continue;
+    if (view.policy === "varnish" && !jobs.varnish) jobs.varnish = view;
+    else if (view.policy === "mainwp" && !jobs.mainwp) jobs.mainwp = view;
   }
   return jobs;
 }

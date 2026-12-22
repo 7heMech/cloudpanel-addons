@@ -16,7 +16,7 @@ bun run new:addon my-addon --dry-run           # preview planned files without w
 The scaffolder creates `addons/<name>/` with `addon.ts`, `verbs.ts`, `action.ts`, and `app/{service.ts,views.ts,views.css,index.ts}`, plus `inject/targets.ts` for a site addon.
 It never edits shared registry files on its own. Wire the new addon in four places:
 
-1. `addons/catalog.ts`: import `<NAME>_ADDON` and add it to `DEFINITIONS` in catalog order (server and panel addons first, site tools after; enforced by `tests/test-addon-catalog.test.ts`).
+1. `addons/catalog.ts`: import `<NAME>_ADDON` and add `"<name>": specOf(<NAME>_ADDON)` to `ADDONS` in catalog order (server and panel addons first, site tools after; enforced by `tests/test-addon-catalog.test.ts`).
 2. `lib/gateway-protocol.ts`: import `<NAME>_VERBS` and add `<name>` to `ADDON_VERBS`.
 3. `cli/addon-dispatch.ts`: add `<name>` to `CLI_ADDON_NAMES` and `CLI_ACTION_LOADERS` (and `CLI_COMMAND_SPECS` if the addon declares top-level CLI commands).
 4. `tools/preview-ui.ts`: add sample fixtures and routes for `/addons/<name>/` so `bun run preview:ui` and `bun run preview:shot` render the addon.

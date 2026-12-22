@@ -43,8 +43,18 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const loose = stock.filter((site) => site.categoryId === null).length;
   const stockMb = stock.reduce((sum, site) => sum + worst(site), 0);
   const fix = loose === stock.length ? "give them a category" : loose ? "give them a category, or put them back in theirs," : "put them back in their category";
-  const biggest = [...Map.groupBy(counted.filter((site) => !stock.includes(site)), (site) => site.categoryName ?? "")]
-    .map(([name, list]) => [name, list.reduce((sum, site) => sum + worst(site), 0)] as const).sort((a, b) => b[1] - a[1])[0];
+  const categoryTotals = new Map<string, number>();
+  for (const site of counted) {
+    if (stock.includes(site)) continue;
+    const name = site.categoryName ?? "";
+    categoryTotals.set(name, (categoryTotals.get(name) ?? 0) + worst(site));
+  }
+  let biggestName = "";
+  let biggestMb = -1;
+  for (const [name, total] of categoryTotals) {
+    if (total > biggestMb) { biggestName = name; biggestMb = total; }
+  }
+  const biggest = biggestMb >= 0 ? ([biggestName, biggestMb] as const) : undefined;
   const why = servicesMb >= plan.ramMb
     ? esc("The services alone take more than RAM: choose another profile, or give Varnish or Memcached less.")
     : stock.length

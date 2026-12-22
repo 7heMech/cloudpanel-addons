@@ -176,11 +176,11 @@ export function listedPermissions(
   const requirePanelGate = options.requirePanelGate === true;
   const requireRedirects = options.requireRedirects === true;
   const requirePanelTunnel = options.requirePanelTunnel === true;
-  const all = Object.entries(PERMISSIONS) as [PermissionName, PermissionDef][];
   const required: ListedPermission[] = [];
   const optional: ListedPermission[] = [];
 
-  for (const [name, permission] of all) {
+  for (const name of Object.keys(PERMISSIONS) as PermissionName[]) {
+    const permission: PermissionDef = PERMISSIONS[name];
     if (permission.consumer === "shared") {
       const usedFor = permission.usedFor(edge);
       if (usedFor) required.push({ name, permission, usedFor, optional: false });

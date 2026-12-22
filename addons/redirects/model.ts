@@ -5,6 +5,7 @@
  * from the saved policy.
  */
 import { ActionFailure, failAction } from "../../lib/action";
+import { compareAscii } from "../../lib/compare";
 import { booleanFlag as flag, cloudflareId, connectionId, dnsName, hostname } from "../../lib/dns-name";
 
 export { cloudflareId, connectionId, dnsName, hostname };
@@ -128,7 +129,7 @@ export function parseRedirects(value: unknown): Redirect[] {
     if (seen.has(redirect.source)) failAction(`${redirect.source} is listed as a redirect twice`);
     seen.add(redirect.source);
   }
-  return redirects.sort((a, b) => a.source.localeCompare(b.source));
+  return redirects.sort((a, b) => compareAscii(a.source, b.source));
 }
 
 export function parsePolicy(value: unknown): Policy {

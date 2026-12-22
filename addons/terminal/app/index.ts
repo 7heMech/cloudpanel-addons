@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { errorMessage } from "../../../lib/errors";
+import { compareAscii } from "../../../lib/compare";
 import {
   contentSecurityPolicy, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyResponse, policyHeaders, safeDecodePathSegment, validateDomain, readBody, readMutation,
 } from "../../../lib/app-http";
@@ -86,7 +87,7 @@ export async function handle(
   if (method === "GET" && path === "/") {
     try {
       const [info, root] = await Promise.all([fetchPanelInfo(), rootAccessOf(auth?.user, panelSessionId(req), true)]);
-      const sites = [...info.sites].sort((a, b) => a.domain.localeCompare(b.domain));
+      const sites = [...info.sites].sort((a, b) => compareAscii(a.domain, b.domain));
       return htmlResponse(layout("Terminal", dashboardView(sites, root, auth?.user ?? ""), { notice: updateNotice, admin: true }), { csrf: newCsrfToken() });
     } catch (error) {
       const message = errorMessage(error);

@@ -656,7 +656,7 @@ export function wiringChecklist(name: string, kind: AddonKind, title = defaultTi
   const screaming = screamingSnake(name);
   const lines = [
     "Next wiring steps:",
-    `  1. addons/catalog.ts        Import ${screaming}_ADDON from "./${name}/addon" and add it to DEFINITIONS in catalog order (server/panel addons first, site tools after; checked by tests/test-addon-catalog.test.ts).`,
+    `  1. addons/catalog.ts        Import ${screaming}_ADDON from "./${name}/addon" and add "${name}": specOf(${screaming}_ADDON) to ADDONS in catalog order (server/panel addons first, site tools after; checked by tests/test-addon-catalog.test.ts).`,
     `  2. lib/gateway-protocol.ts  Import ${screaming}_VERBS from "../addons/${name}/verbs" and add "${name}": ${screaming}_VERBS to ADDON_VERBS.`,
     `  3. cli/addon-dispatch.ts    Add "${name}" to CLI_ADDON_NAMES and CLI_ACTION_LOADERS (run${pascal}Action).`,
     `  4. tools/preview-ui.ts      Add a sample route and fixture for /addons/${name}/ so preview:ui and preview:shot cover it.`,

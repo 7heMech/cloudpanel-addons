@@ -9,6 +9,7 @@
  * serves the redirect.
  */
 import { isIP } from "node:net";
+import { compareAscii } from "../../lib/compare";
 import type { TokenAccess } from "../../lib/cloudflare/access";
 import { CloudflareApi, type Verified, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
 import {
@@ -1096,7 +1097,7 @@ export class RedirectsRun {
       }
     }
     return {
-      redirects: [...redirects.values()].sort((a, b) => a.source.localeCompare(b.source)),
+      redirects: [...redirects.values()].sort((a, b) => compareAscii(a.source, b.source)),
       notes: [...failed].map(([error, names]) => `${names.length === 1 ? names[0] : `${names.length} zones`} could not be read: ${error}`),
     };
   }

@@ -13,6 +13,7 @@ import { ActionFailure, failAction } from "../../lib/action";
 import { writeOrRemove } from "../../lib/atomic-write";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import { withFileLock } from "../../lib/file-lock";
 import { addonStateDir, LOCK_DIR } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
@@ -283,7 +284,7 @@ export function publicAddresses(): string[] {
       if (!entry.internal && isPublicAddress(entry.address)) found.add(entry.address);
     }
   }
-  return [...found].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || a.localeCompare(b));
+  return [...found].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || compareAscii(a, b));
 }
 
 export function interfaceMacs(): string[] {
@@ -990,7 +991,7 @@ async function rewrite(api: NetcupApi, userId: number, policy: NetcupPolicy, des
  */
 function cloudflareOnly(role: CloudRole, rules: NetcupRule[] | undefined, ranges: string[]): boolean {
   const cloudflare = ranges.map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
-  const ports = CLOUD_ROLES[role].ports.map(String);
+  const ports = CLOUD_ROLES[role].ports.map((port) => String(port));
   const sources = new Map<string, Set<string>>();
   const icmp = { ICMP: false, ICMPv6: false };
   const ntp = new Set<string>();
