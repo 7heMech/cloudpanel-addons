@@ -299,7 +299,10 @@ function sessionSeen(binding: string, session: ParsedPanelSession, now = Date.no
     return known.at;
   }
   if (seenSessions.size >= MAX_SEEN_SESSIONS) {
-    for (const [stale, entry] of seenSessions) if (entry.expires * 1000 <= now) seenSessions.delete(stale);
+    for (const stale of seenSessions.keys()) {
+      const entry = seenSessions.get(stale);
+      if (entry && entry.expires * 1000 <= now) seenSessions.delete(stale);
+    }
     // Still full: the oldest go first, and their next sighting counts as their first.
     for (const stale of seenSessions.keys()) {
       if (seenSessions.size < MAX_SEEN_SESSIONS) break;

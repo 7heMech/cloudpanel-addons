@@ -110,9 +110,8 @@ export function noopDebugPlugin(): BunPlugin {
  * these unused features conservatively unless listed in `remove`.
  */
 export const TRIM_OPTIONS: Bun.TrimOptions = {
-  locales: ["en"],
   remove: [
-    "interpreter", "test", "image", "temporal", "archive",
+    "intl", "interpreter", "test", "image", "temporal", "archive",
     "redis", "s3", "http3", "macros", "fs-router",
   ],
 };

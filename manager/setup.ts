@@ -115,10 +115,13 @@ export function remoteBackupsCheck(config: Record<string, string>): SetupCheck {
 }
 
 function panelConfig(panelDb: string): Record<string, string> {
-  return withPanelDb(panelDb, (db) => Object.fromEntries(
-    db.query<{ key: string; value: unknown }, []>("SELECT key, value FROM config WHERE key LIKE 'remote_backup_%'").all()
-      .map((row) => [row.key, String(row.value ?? "")]),
-  ));
+  return withPanelDb(panelDb, (db) => {
+    const out: Record<string, string> = {};
+    for (const row of db.query<{ key: string; value: unknown }, []>("SELECT key, value FROM config WHERE key LIKE 'remote_backup_%'").all()) {
+      out[row.key] = String(row.value ?? "");
+    }
+    return out;
+  });
 }
 
 export const CORE_SETUP: SetupStep[] = [

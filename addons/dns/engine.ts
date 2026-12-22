@@ -748,7 +748,12 @@ export class DnsRun {
         const rendered = render(resolved.name, createProvider);
         const ctx = this.siblingContext(siblings, zoneKey, site.domain);
         // A new zone is empty, so everything the profile wants (other than what a sibling's wildcard covers) is a record to create.
-        const diff = diffRecords(rendered, [], { allowWildcard: true, ...ctx });
+        const diff = diffRecords(rendered, [], {
+          allowWildcard: true,
+          siblingLayer: ctx?.siblingLayer,
+          zoneRecords: ctx?.zoneRecords,
+          zoneClaims: ctx?.zoneClaims,
+        });
         plan.problems.push(...diff.problems);
         this.noteWildcard(plan, diff, site.domain);
         this.checkPanelAddress(site, diff, plan);
@@ -772,7 +777,13 @@ export class DnsRun {
     const rendered = render(resolved.ref.zone.name, provider, tunneled);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
-    const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
+    const diff = diffRecords(rendered, state.records, {
+      allowWildcard: true,
+      publishedIndex,
+      siblingLayer: ctx?.siblingLayer,
+      zoneRecords: ctx?.zoneRecords,
+      zoneClaims: ctx?.zoneClaims,
+    });
     this.diffs.set(site.domain, diff);
     if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);

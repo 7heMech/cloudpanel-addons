@@ -3,6 +3,7 @@
 // an operator whose session can create and delete sites.
 
 import { esc, escJs } from "../../../lib/app-http";
+import { compareAscii } from "../../../lib/compare";
 import {
   ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
   whenText,
@@ -43,7 +44,7 @@ export function pendingCreations(jobs: InstaticJobView[], instances: InstanceVie
   return [...newestJobs(jobs).values()]
     .filter((job) => job.kind !== "update")
     .filter((job) => active(job) || (job.state === "failed" && !instances.some((i) => i.domain === job.domain)))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => compareAscii(b.createdAt, a.createdAt));
 }
 
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };

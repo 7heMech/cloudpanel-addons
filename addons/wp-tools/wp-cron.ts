@@ -367,7 +367,9 @@ export async function syncWpCron(run: WpCronRun, options: WpOptions & { now?: ()
   }
 
   const wordpress = run.sites.filter((site) => site.wordpress);
-  for (const [index, site] of leastRecentlyChecked(wordpress, state.sites).entries()) {
+  const ordered = leastRecentlyChecked(wordpress, state.sites);
+  for (let index = 0; index < ordered.length; index++) {
+    const site = ordered[index]!;
     const previous = state.sites[site.domain];
     if (previous?.status === "multisite") continue;
     const before = JSON.stringify(previous ?? null);

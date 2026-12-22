@@ -4,6 +4,7 @@
  * two-factor setup it had then. See docs/decisions/terminal.md#root.
  */
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import { addonStateDir, CONFIG_DIR, LOCK_DIR, PANEL_DB } from "../../lib/paths";
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync } from "node:fs";
@@ -84,7 +85,7 @@ function writeRootGrants(grants: StoredGrant[], file = ROOT_GRANTS_FILE, rootUid
   if (mkdirSync(dir, { recursive: true })) chmodSync(dir, 0o755);
   // Written into a directory the reader refuses, the list would lock everyone out.
   if (!isTrustedDirectory(lstatSync(dir), rootUid)) fatal(`${dir} must be root's alone to hold the root terminal list: chown root:root and chmod 755 it`);
-  const users = [...grants].sort((a, b) => a.user.localeCompare(b.user)).map(({ user, id, mfa, passkeys, keys, legacyKeys = keys }) =>
+  const users = [...grants].sort((a, b) => compareAscii(a.user, b.user)).map(({ user, id, mfa, passkeys, keys, legacyKeys = keys }) =>
     ({ user, id, mfa, passkeys, ...legacyKeys?.length ? { legacyKeys } : {} }));
   writeFileAtomic(file, `${JSON.stringify({ users }, null, 2)}\n`, { mode: 0o600, owner: { uid: rootUid, gid: process.getgid?.() ?? 0 } });
 }

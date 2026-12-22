@@ -62,6 +62,12 @@ function readObject(path: string, rootUid: number): Record<string, unknown> {
   }
 }
 
+function readMap(path: string, rootUid: number, into = new Map<string, unknown>()): Map<string, unknown> {
+  const obj = readObject(path, rootUid);
+  for (const [key, value] of Object.entries(obj)) into.set(key, value);
+  return into;
+}
+
 /** Every host a redirect answers for. */
 export function coveredHosts(redirect: RedirectDomain): string[] {
   return redirect.hosts ?? standInHosts(redirect.source);
@@ -73,9 +79,13 @@ export function coveredHosts(redirect: RedirectDomain): string[] {
  */
 export function readRedirectDomains(paths: RedirectDomainPaths): RedirectDomain[] {
   const policy = readObject(paths.policyFile ?? REDIRECTS_POLICY_FILE, paths.rootUid);
-  const standIns = paths.standInsFile !== undefined
-    ? readObject(paths.standInsFile, paths.rootUid)
-    : { ...readObject(LEGACY_DNS_STAND_INS_FILE, paths.rootUid), ...readObject(STAND_INS_FILE, paths.rootUid) };
+  const standIns = new Map<string, unknown>();
+  if (paths.standInsFile !== undefined) {
+    readMap(paths.standInsFile, paths.rootUid, standIns);
+  } else {
+    readMap(LEGACY_DNS_STAND_INS_FILE, paths.rootUid, standIns);
+    readMap(STAND_INS_FILE, paths.rootUid, standIns);
+  }
   const seen = new Set<string>();
   const domains: RedirectDomain[] = [];
   for (const entry of Array.isArray(policy.redirects) ? policy.redirects : []) {
@@ -84,16 +94,12 @@ export function readRedirectDomains(paths: RedirectDomainPaths): RedirectDomain[
     const source = host(raw.source);
     if (!source || seen.has(source) || typeof raw.target !== "string") continue;
     seen.add(source);
-    const record = standIns[source];
+    const record = standIns.get(source);
     const standInRecord = record && typeof record === "object" && !Array.isArray(record) ? record as Record<string, unknown> : null;
     const hosts = hostList(standInRecord?.hosts) ?? hostList(raw.hosts);
-    domains.push({
-      source,
-      target: raw.target,
-      mode: raw.mode === "local" ? "local" : "auto",
-      standIn: standInRecord !== null,
-      ...hosts && { hosts },
-    });
+    domains.push(hosts !== undefined
+      ? { source, target: raw.target, mode: raw.mode === "local" ? "local" : "auto", standIn: standInRecord !== null, hosts }
+      : { source, target: raw.target, mode: raw.mode === "local" ? "local" : "auto", standIn: standInRecord !== null });
   }
   return domains;
 }

@@ -7,7 +7,7 @@ import { DEV_VERSION } from "../lib/version";
 import { minifyAssetsPlugin } from "./browser-assets";
 import { hostCompileTarget, noopDebugPlugin, TRIM_OPTIONS } from "./build";
 
-const MAX_BINARY_BYTES = 64 * 1024 * 1024;
+const MAX_BINARY_BYTES = 58 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
 // shared subsystems (e.g. fetch tagging s3), even though the feature is unused.
@@ -127,17 +127,22 @@ function assertRun(
 
 /**
  * Compiles and runs a small probe with the exact `TRIM_OPTIONS` to verify
- * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, default-locale `Intl`,
- * and disabled `.env` autoload) actually work in the trimmed AOT runtime.
+ * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, timezone resolution
+ * without ICU/Intl, and disabled `.env` autoload) work under non-English
+ * locales in the trimmed AOT runtime.
  */
 async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>): Promise<void> {
   const probeSrc = join(workDir, "probe.ts");
   const probeBin = join(workDir, "probe");
   const lockFile = join(workDir, "probe.lock");
+  const comparePath = resolve("lib/compare.ts");
+  const timezonePath = resolve("lib/timezone.ts");
   writeFileSync(
     probeSrc,
     `import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
+import { compareAscii, compareNatural } from ${JSON.stringify(comparePath)};
+import { systemTimezone } from ${JSON.stringify(timezonePath)};
 
 if (process.env.CLP_ADDONS_SMOKE_POISON !== undefined) {
   throw new Error("dotenv poisoned process.env");
@@ -154,9 +159,10 @@ try {
 } finally {
   closeSync(fd);
 }
-const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+const tz = systemTimezone();
 if (tz !== "Europe/Berlin") throw new Error("unexpected timezone: " + tz);
-if ("b".localeCompare("a") <= 0) throw new Error("localeCompare failed");
+if (compareAscii("b", "a") <= 0) throw new Error("compareAscii failed");
+if (compareNatural("PHP 8.2", "PHP 8.10") >= 0) throw new Error("compareNatural failed");
 console.log("PROBE_OK");
 `,
   );
@@ -174,10 +180,12 @@ console.log("PROBE_OK");
     throw: true,
   });
 
-  assertRun("trimmed runtime probe", runBinary(probeBin, [], { cwd: workDir, env }), 0, (stdout) => {
-    return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
-  });
-  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, Intl de_DE fallback, dotenv isolated)");
+  for (const locale of ["de_DE.UTF-8", "tr_TR.UTF-8"]) {
+    assertRun(`trimmed runtime probe (${locale})`, runBinary(probeBin, [], { cwd: workDir, env: { ...env, LANG: locale, LC_ALL: locale } }), 0, (stdout) => {
+      return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
+    });
+  }
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, intl-free timezone/sort, dotenv isolated)");
 }
 
 async function main(): Promise<void> {

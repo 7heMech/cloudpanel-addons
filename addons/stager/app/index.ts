@@ -20,12 +20,12 @@ import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy } from "..
  * was rolled back, so its port is free.
  */
 function portsSinceSnapshot(jobs: JobView[], snapshotTakenAt: string): number[] {
-  const taken = Date.parse(snapshotTakenAt);
+  const taken = Number(Date.parse(snapshotTakenAt));
   return jobs
     .filter((j) => j.port > 0 && j.state !== "failed")
     .filter((j) => {
       if (j.state === "queued" || j.state === "running") return true;
-      const finished = Date.parse(j.finishedAt);
+      const finished = Number(Date.parse(j.finishedAt));
       return Number.isNaN(finished) || Number.isNaN(taken) || finished >= taken;
     })
     .map((j) => j.port);

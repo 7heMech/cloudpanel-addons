@@ -12,6 +12,7 @@
  * header. Postfix cannot fix a From on another domain without a milter.
  */
 import { LOCK_DIR, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { compareAscii } from "../../lib/compare";
 import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync,
@@ -218,9 +219,9 @@ function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
     profiles: policy.profiles,
     defaultProfileId: policy.defaultProfileId && ids.has(policy.defaultProfileId) ? policy.defaultProfileId : null,
     assignments: Object.fromEntries(Object.entries(policy.assignments)
-      .filter(([, id]) => ids.has(id)).sort(([a], [b]) => a.localeCompare(b))),
+      .filter(([, id]) => ids.has(id)).sort(([a], [b]) => compareAscii(a, b))),
     grants: Object.fromEntries(Object.entries(policy.grants)
-      .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => a.localeCompare(b))),
+      .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => compareAscii(a, b))),
     knownSiteIds: [...new Set(policy.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
   };
 }
@@ -500,7 +501,7 @@ function postfixMaps(routes: Route[], origin: string): Record<ManagedMap, string
   }
   // A regexp table stops at its first match, so exact addresses come before whole domains.
   const ordered = [...claimed].sort(([a], [b]) =>
-    a.startsWith("@") === b.startsWith("@") ? a.localeCompare(b) : a.startsWith("@") ? 1 : -1);
+    a.startsWith("@") === b.startsWith("@") ? compareAscii(a, b) : a.startsWith("@") ? 1 : -1);
   const lines = (entries: string[]) => entries.map((entry) => `${entry}\n`).join("");
   const relays = ordered.filter(([, profile]) => profile.relay);
   return {

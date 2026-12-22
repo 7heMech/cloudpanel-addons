@@ -135,11 +135,7 @@ export function parseAccessPolicy(
   }
   if (!isPlainObject(raw.roles)) throw new InvalidAccessPolicyError("access policy must include roles");
 
-  const defaults = defaultAccessPolicy();
-  const roles = {
-    ROLE_SITE_MANAGER: { ...defaults.roles.ROLE_SITE_MANAGER },
-    ROLE_USER: { ...defaults.roles.ROLE_USER },
-  };
+  const roles = defaultAccessPolicy().roles;
 
   for (const roleKey of Object.keys(raw.roles)) {
     if (!isDelegatedRole(roleKey)) throw new InvalidAccessPolicyError(`unsupported role '${roleKey}'`);

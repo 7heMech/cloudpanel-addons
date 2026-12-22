@@ -1316,10 +1316,17 @@ export function rewriteWpConfig(content: string, target: string, db: { name: str
 }
 
 const DOTENV_KEYS = ["DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as const;
+const DOTENV_LINE_RES: Record<(typeof DOTENV_KEYS)[number], RegExp> = {
+  DB_DATABASE: /^([ \t]*(?:export[ \t]+)?)DB_DATABASE[ \t]*=.*$/gm,
+  DB_USERNAME: /^([ \t]*(?:export[ \t]+)?)DB_USERNAME[ \t]*=.*$/gm,
+  DB_PASSWORD: /^([ \t]*(?:export[ \t]+)?)DB_PASSWORD[ \t]*=.*$/gm,
+};
 
 /** A `.env` line setting `key`, with or without `export` in front. */
 function dotenvLine(key: (typeof DOTENV_KEYS)[number]): RegExp {
-  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=.*$`, "gm");
+  const re = DOTENV_LINE_RES[key];
+  re.lastIndex = 0;
+  return re;
 }
 
 /** Why a `.env` cannot be pointed at the clone's database by its three DB_ keys, if it cannot. */

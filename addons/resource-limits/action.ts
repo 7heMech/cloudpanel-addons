@@ -19,6 +19,7 @@
  * the running pool disagree about the same site.
  */
 import { LOCK_DIR, addonConfigFile, addonStateDir, PANEL_DB } from "../../lib/paths";
+import { compareAscii } from "../../lib/compare";
 import {
   resourceMemoryState, restartResourceMysql, setResourceMemory, type ResourceMemoryOptions, type ResourceMemoryState,
 } from "./memory-settings";
@@ -605,7 +606,7 @@ function stablePolicy(value: Policy): Policy {
     assignments: Object.fromEntries(
       Object.entries(value.assignments)
         .filter(([, id]) => ids.has(id))
-        .sort(([a], [b]) => a.localeCompare(b)),
+        .sort(([a], [b]) => compareAscii(a, b)),
     ),
     knownSiteIds: [...new Set(value.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
   };

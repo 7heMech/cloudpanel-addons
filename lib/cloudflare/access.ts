@@ -166,7 +166,8 @@ function reachOf(list: Grant[], reached: Reached): string {
 /** A permission a policy on resources not understood could change is left out: the page shows it as not known. */
 export function readAccess(owner: TokenOwner, list: Grant[], reached: Reached): TokenAccess {
   const coverage: Partial<Record<PermissionName, Coverage>> = {};
-  for (const [name, permission] of Object.entries(PERMISSIONS) as [PermissionName, PermissionDef][]) {
+  for (const name of Object.keys(PERMISSIONS) as PermissionName[]) {
+    const permission: PermissionDef = PERMISSIONS[name];
     const found = permission.scope === "user" ? { held: "yes" as const } : coverageOf(list, permission, reached);
     if (!uncertain(list, permission, found.held)) coverage[name] = found;
   }

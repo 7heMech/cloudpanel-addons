@@ -186,7 +186,7 @@ const DROP_IN = "zz-clp-addons-memory.conf";
 const OOM_DROP_IN = "zz-clp-addons-oom.conf";
 
 function text(path: string): string | null {
-  try { return readFileSync(path, "utf8"); } catch { return null; }
+  try { return String(readFileSync(path, "utf8")); } catch { return null; }
 }
 
 function put(path: string, content: string | null): boolean {

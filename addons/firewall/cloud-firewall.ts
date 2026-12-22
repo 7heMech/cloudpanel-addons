@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { Resolver } from "node:dns/promises";
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { failAction } from "../../lib/action";
+import { compareAscii } from "../../lib/compare";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
@@ -232,7 +233,7 @@ export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean): Ser
   }
   if (!webCloudflare) for (const anyone of ANYONE) add("udp", 443, 443, parseCidr(anyone)!);
   return [...groups.values()]
-    .sort((a, b) => a.protocol.localeCompare(b.protocol) || a.from - b.from || a.to - b.to)
+    .sort((a, b) => compareAscii(a.protocol, b.protocol) || a.from - b.from || a.to - b.to)
     .map((group) => ({
       protocol: group.protocol,
       port: group.from === group.to ? String(group.from) : `${group.from}-${group.to}`,

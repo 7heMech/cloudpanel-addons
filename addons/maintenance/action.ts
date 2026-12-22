@@ -1,4 +1,5 @@
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import {
   LOCK_DIR, PANEL_DB, addonStateDir, MAINTENANCE_INCLUDE_PATH, DISTRO_NGINX_SITES_DIR, NGINX_GLOBAL_SETTINGS,
   PANEL_IDENTITY_PATH,
@@ -263,7 +264,7 @@ function bypasses(path: string): string[] {
     .filter((name) => name.startsWith("bypass_") && safeRegularFile(join(path, name), 0))
     .map((name) => name.slice("bypass_".length))
     .filter((ip) => isIP(ip) !== 0)
-    .sort((a, b) => a.localeCompare(b));
+    .sort(compareAscii);
 }
 
 async function replaceBypasses(
@@ -324,7 +325,7 @@ function writeBypasses(
     10,
     `another maintenance update is running for ${domain}`,
     async () => {
-      const ips = [...new Set(next(bypasses(dir)))].sort((a, b) => a.localeCompare(b));
+      const ips = [...new Set(next(bypasses(dir)))].sort(compareAscii);
       if (ips.length > MAX_BYPASS_IPS) failAction(`at most ${MAX_BYPASS_IPS} bypass addresses are allowed`);
       const stage = mkdtempSync(join(dir, ".bypass-stage-"));
       try {
@@ -576,8 +577,8 @@ async function toggleMany(
   await purgeVarnishMany(updated, options);
   return {
     enabled,
-    updated: updated.sort((a, b) => a.localeCompare(b)),
-    failed: failed.sort((a, b) => a.domain.localeCompare(b.domain)),
+    updated: updated.sort(compareAscii),
+    failed: failed.sort((a, b) => compareAscii(a.domain, b.domain)),
   };
 }
 
