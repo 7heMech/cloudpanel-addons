@@ -428,8 +428,9 @@ one scrollable row.
 
 Administrators see a Setup link in the header, replacing the root shell
 shortcut on phones until Setup is finished or hidden. `/addons/setup` renders
-one card with three goal paths, Panel domain & sign-in, Secure this server, and
-Automate & run sites, showing per-step status segments and legend totals
+one card with three goal paths, Secure this server, Panel domain & sign-in, and
+Automate & run sites, in that order because hardening needs no domain or
+account elsewhere, showing per-step status segments and legend totals
 without fraction counts, an inline active step, and a hairline Guides directory
 in `manager/setup-guides.ts` below. The Addons page hides its own Setup button
 whenever the header link is visible.
@@ -486,7 +487,8 @@ pages lacks.
 
 - **After an install or update** it pops up once per administrator while usage
   sharing is unanswered or Action needed or an open step is new since they last
-  dealt with it: consent first, then the open items, each opening Setup at it.
+  dealt with it: consent first, then the open items, each opening Setup at it,
+  with the steps of an addon still off under one Enable row.
   Its answers, consent included, name the release and administrator they were
   shown for, and one from before an update or another account's sign-in is
   refused with a reload hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while

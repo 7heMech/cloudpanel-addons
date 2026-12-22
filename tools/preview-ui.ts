@@ -2657,7 +2657,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
   const action = page.get("action");
   const scenario = action === "only" ? "done" : page.get("setup");
   const fresh = scenario === "fresh" || scenario === "tunnel";
-  const enabledAddons = previewEnabled ?? ["system-tweaks", "firewall", "dns", "panel-tweaks", "resource-limits", "smtp", "wp-tools"];
+  const enabledAddons = previewEnabled ?? (page.has("empty") ? [] : null) ?? ["system-tweaks", "firewall", "dns", "panel-tweaks", "resource-limits", "smtp", "wp-tools"];
   const shareParam = page.get("share");
   if (trackShareParam && shareParam !== setupPreviewPrefs.usageSharingParam) {
     setupPreviewPrefs.usageSharingParam = shareParam;
@@ -2720,6 +2720,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     } else if (scenario === "done" || scenario === "fallback") {
       mapped = { ...mapped, state: "done", blockedBy: undefined, reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
+    if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
     if ((mapped.state === "todo" || mapped.state === "blocked") && setupPreviewPrefs.skipped.has(mapped.id)) {
       mapped = { ...mapped, state: "skipped" };
     }

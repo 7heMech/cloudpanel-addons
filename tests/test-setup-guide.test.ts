@@ -147,6 +147,23 @@ describe("what the pop-up shows", () => {
     expect(html).not.toInclude("/addons/x/");
   });
 
+  test("the steps of an addon still off share one row, and a lone one keeps its own title", () => {
+    const off = { name: "system-tweaks", title: "System Tweaks", enabled: false };
+    const html = firstRunHtml(view({ steps: [
+      stepItem("cert", "todo", { addon: off }), stepItem("jails", "todo", { addon: off }), stepItem("skipped", "skipped", { addon: off }),
+      stepItem("keys", "todo", { addon: { name: "security-keys", title: "Security Keys", enabled: false } }),
+      stepItem("on-1", "todo", { addon: { name: "dns", title: "DNS", enabled: true } }), stepItem("on-2", "todo", { addon: { name: "dns", title: "DNS", enabled: true } }),
+    ] }), "2.2.0");
+    expect(html).toInclude("<strong>Enable System Tweaks</strong><small>Title cert, Title jails</small>");
+    expect([...html.matchAll(/setup#([\w-]+)/g)].map((match) => match[1])).toEqual(["cert", "keys", "on-1", "on-2"]);
+    expect(html).toInclude("<strong>Title keys</strong><small>Reason keys</small>");
+  });
+
+  test("a fresh server is offered its hardening before anything that needs a domain", () => {
+    const html = firstRunHtml(view({ steps: [stepItem("connect", "todo", { level: "domain" }), stepItem("backups", "todo", { level: "sites" }), stepItem("cert")] }), "2.2.0");
+    expect([...html.matchAll(/setup#([\w-]+)/g)].map((match) => match[1])).toEqual(["cert", "connect", "backups"]);
+  });
+
   test("a long list ends with how many more Setup has, and nothing to show is empty", () => {
     const many = view({ steps: Array.from({ length: 8 }, (_, n) => stepItem(`s${n}`)) });
     expect(firstRunHtml(many, "2.2.0")).toInclude("And 2 more in Setup.");

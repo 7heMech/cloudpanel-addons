@@ -3,7 +3,7 @@
 // And the bar on a page Setup sent them to, with the way back.
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { actionKey, orderPathSteps, type SetupView } from "./setup";
+import { actionKey, orderPathSteps, type SetupItem, type SetupView } from "./setup";
 import { MARK, USAGE_ASK_HTML, USAGE_PRIVACY, WARN_ICON, usagePayloadHtml } from "./setup-view";
 
 const MAX_ROWS = 6;
@@ -13,17 +13,27 @@ const GO_ICON = '<svg class="guide-go" viewBox="0 0 12 12" aria-hidden="true"><p
 
 interface Row { id: string; title: string; reason: string; warn: boolean }
 
+/** One row a step, except that the steps an addon still off would take on share one, since enabling it comes first for all of them. */
+function stepRows(steps: SetupItem[]): Row[] {
+  const offOf = (step: SetupItem) => step.addon && !step.addon.enabled ? step.addon : null;
+  return steps.flatMap((step): Row[] => {
+    const off = offOf(step);
+    const shared = off ? steps.filter((other) => offOf(other)?.name === off.name) : [];
+    if (!off || shared.length < 2) return [{ id: step.id, title: step.title, reason: step.reason, warn: false }];
+    return shared[0] === step ? [{ id: step.id, title: `Enable ${off.title}`, reason: shared.map((other) => other.title).join(", "), warn: false }] : [];
+  });
+}
+
 /** Action needed first, then open steps in Setup's order, the ones not listed before ahead of the rest. */
 function openRows(view: SetupView): Row[] {
   const seen = new Set(view.firstRun?.seen ?? []);
   const levels = Object.keys(SETUP_LEVELS) as SetupLevel[];
   const steps = levels.flatMap((level) => orderPathSteps(view.steps.filter((step) => step.level === level)))
-    .filter((step) => step.state === "todo")
-    .map((step) => ({ id: step.id, title: step.title, reason: step.reason, warn: false }));
+    .filter((step) => step.state === "todo");
   return [
     ...view.actions.map((item) => ({ id: actionKey(item.id), title: item.title, reason: item.reason, warn: true })),
-    ...steps.filter((step) => !seen.has(step.id)),
-    ...steps.filter((step) => seen.has(step.id)),
+    ...stepRows(steps.filter((step) => !seen.has(step.id))),
+    ...stepRows(steps.filter((step) => seen.has(step.id))),
   ];
 }
 
