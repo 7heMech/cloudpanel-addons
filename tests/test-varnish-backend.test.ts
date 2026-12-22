@@ -152,6 +152,42 @@ test("a site whose stored vhost brings the placeholder back is not in force unti
   expect(varnishBackendsActive(f.options)).toBe(true);
 });
 
+test("a staging copy an earlier Stager left without a backend, logging into its source's folder, is repaired", () => {
+  const f = fixture();
+  const own = (user: string) => join(f.dir, "nginx-logs", user);
+  const copy = (domain: string, body: string) => {
+    const stored = body.replace("{{varnish_proxy_pass}}", INCLUDE_LINE(f.dir, domain))
+      .replace("  {{root}}\n", `  {{root}}\n  access_log ${own("shop")}/access.log main;\n  error_log ${own("shop")}/error.log;\n`);
+    const db = new Database(f.db);
+    db.query("INSERT INTO site (domain_name, user, varnish_cache, vhost_template) VALUES (?, ?, 0, ?)").run(domain, domain.split(".")[0]!, stored);
+    db.close();
+    const path = join(f.dir, "sites-enabled", `${domain}.conf`);
+    writeFileSync(path, `${stored.replaceAll("{{root}}", `root /srv/${domain};`)}\n`);
+    chmodSync(path, 0o644);
+    return () => readFileSync(path, "utf8");
+  };
+  const lost = copy("copy.example.com", TEMPLATE);
+  // Its location names a backend of its own, and Nginx takes only one.
+  const other = copy("other.example.com", TEMPLATE.replace("    {{varnish_proxy_pass}}", "    proxy_pass http://127.0.0.1:9000;\n    {{varnish_proxy_pass}}"));
+
+  installVarnishBackends(f.options);
+  for (const text of [lost(), template(f, "copy.example.com")]) {
+    expect(text).toContain("proxy_pass http://127.0.0.1:8080;");
+    expect(text).not.toContain("/varnish/");
+    expect(text).toContain(`access_log ${own("copy")}/access.log main;`);
+    expect(text).toContain(`error_log ${own("copy")}/error.log;`);
+    expect(text).not.toContain(own("shop"));
+  }
+  expect(other()).toContain(INCLUDE_LINE(f.dir, "other.example.com"));
+  expect(other()).not.toContain("127.0.0.1:8080");
+  expect(installVarnishBackends(f.options)).toBe(false);
+
+  removeVarnishBackends(f.options);
+  expect(lost()).toContain("proxy_pass http://127.0.0.1:8080;");
+  expect(lost()).toContain("access_log /home/copy/logs/nginx/access.log main;");
+  expect(template(f, "copy.example.com")).toContain("proxy_pass http://127.0.0.1:8080;");
+});
+
 test("a rendered vhost that differs from its stored one keeps its line until CloudPanel renders it", () => {
   const f = fixture();
   const drifted = rendered("proxy_pass http://127.0.0.1:6081;").replace("listen 8080;", "listen 8080;\n  # an edit by hand");

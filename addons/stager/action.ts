@@ -11,7 +11,8 @@ import {
 import { basename, dirname, join } from "node:path";
 import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { learnVhostMapContent, renderVhostBodyResult } from "../../lib/site-vhost";
+import { regularText } from "../../lib/trusted-file";
+import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
   diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
   JobFailure, jobCommonFields, jobDir, jobGet, jobSet, jobTimestamp, listJobIds, markJobRunning, pruneJobs,
@@ -619,8 +620,8 @@ function readVhostPair(paths: StagerActionPaths, source: string, target: string)
 function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
   const pair = readVhostPair(paths, source, target);
   if (!pair || !pair[0] || !pair[1]) return false;
-  const left = vhostShape(pair[0], source);
-  const right = vhostShape(pair[1], target);
+  const left = vhostShape(withCloudPanelPlaceholders(pair[0], source), source);
+  const right = vhostShape(withCloudPanelPlaceholders(pair[1], target), target);
   if (!left || !right) return false;
   return left.split(source).join(target).split(srcUser).join(stgUser) !== right;
 }
@@ -657,7 +658,7 @@ function dropVhostStage(ctx: RunContext): void {
 
 export function vhostTemplateBodyFromContent(body: string, source: string, target: string): string | null {
   if (!body) return null;
-  let candidate = foldServerName(stripRedirectBlock(body), source, "{{server_name}}");
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(body, source)), source, "{{server_name}}");
   candidate = replaceHostname(candidate, source, target);
   return candidate || null;
 }
@@ -672,14 +673,48 @@ function vhostTemplateBody(paths: StagerActionPaths, source: string, target: str
   return vhostTemplateBodyFromContent(body, source, target);
 }
 
-function buildVhostTemplate(ctx: RunContext): boolean {
+const VARNISH_PLACEHOLDER = "{{varnish_proxy_pass}}";
+/** What CloudPanel falls back to for a site without a cache of its own. */
+const GENERIC_VARNISH = { cacheLifetime: "604800", controller: "generic", excludes: [], excludedParams: ["__SID", "noCache"] };
+
+/** A site's root inside its own directory, such as `public`, or "". */
+function subRootOf(root: string, domain: string): string {
+  return root.startsWith(`${domain}/`) ? root.slice(domain.length + 1).replace(/\/+$/, "") : "";
+}
+
+/** Varnish settings CloudPanel keeps with a template; "Generic" stands in for one without any. */
+function varnishSettingsOf(paths: StagerActionPaths, template: string): unknown {
+  try {
+    const row = queryPanel(paths, (db) => db.query<{ settings: string }, [string]>(
+      `SELECT varnish_cache_settings AS settings FROM vhost_template
+        WHERE name IN (?1, 'Generic') AND varnish_cache_settings <> '' ORDER BY name = ?1 DESC LIMIT 1`,
+    ).get(template));
+    if (row) return JSON.parse(row.settings);
+  } catch {}
+  return GENERIC_VARNISH;
+}
+
+/**
+ * CloudPanel reads a template's root directory and whether its sites have
+ * Varnish from a first line of `#` and JSON. Without it a copy is served from
+ * its site directory, where a framework keeps its `.env`, and has no backend.
+ */
+export function vhostTemplateFile(body: string, subRoot: string, varnish: () => unknown): string {
+  const settings = {
+    ...(subRoot && { rootDirectory: subRoot }),
+    ...(body.includes(VARNISH_PLACEHOLDER) && { varnishCacheSettings: varnish() }),
+  };
+  return `${Object.keys(settings).length ? `#${JSON.stringify(settings)}\n` : ""}${body}\n`;
+}
+
+function buildVhostTemplate(ctx: RunContext, baseTemplate: string): boolean {
   const candidate = vhostTemplateBody(ctx.paths, ctx.source, ctx.target);
   if (!candidate) return false;
   const stage = makeClpStage(ctx.paths);
   if (!stage) return false;
   const file = join(stage, "vhost.tpl");
   try {
-    writeFileSync(file, `${candidate}\n`, { mode: 0o640 });
+    writeFileSync(file, vhostTemplateFile(candidate, subRootOf(ctx.srcRoot, ctx.source), () => varnishSettingsOf(ctx.paths, baseTemplate)), { mode: 0o640 });
     const owner = runCommand("chown", ["root:clp", file]);
     if (!owner.ok) throw new Error("chown failed");
     chmodSync(file, 0o640);
@@ -834,18 +869,9 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
   const nameLine = generatedServerName(targetBody, target);
   if (!nameLine) return null;
 
-  let candidate = foldServerName(stripRedirectBlock(sourceBody), source, nameLine);
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(sourceBody, source)), source, nameLine);
   candidate = replaceHostname(candidate, source, target);
-  const targetAccess = /^[ \t]*(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/m.exec(targetBody)?.[1]
-    ?? (targetBody.includes("{{nginx_access_log}}") ? "{{nginx_access_log}}" : null);
-  const targetError = /^[ \t]*(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/m.exec(targetBody)?.[1]
-    ?? (targetBody.includes("{{nginx_error_log}}") ? "{{nginx_error_log}}" : null);
-  if (targetAccess) {
-    candidate = candidate.replace(/^([ \t]*)access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;/gm, `$1${targetAccess}`);
-  }
-  if (targetError) {
-    candidate = candidate.replace(/^([ \t]*)error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;/gm, `$1${targetError}`);
-  }
+  for (const [placeholder, line] of managedVhostLines(targetBody, target)) candidate = candidate.replaceAll(placeholder, line);
   const lines = candidate.split("\n");
   while (lines.length && /^\s*$/.test(lines[0]!)) lines.shift();
   candidate = lines.join("\n").replace(/\n+$/g, "");
@@ -1871,7 +1897,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         baseTemplate = "Generic";
         vhostTemplate = baseTemplate;
       }
-      if (buildVhostTemplate(ctx) && vhostTemplateOk(ctx.templateFile, ctx.source, ctx.target)) {
+      if (buildVhostTemplate(ctx, baseTemplate) && vhostTemplateOk(ctx.templateFile, ctx.source, ctx.target)) {
         const candidate = `clp-stager-${id}`;
         const added = runCommand(paths.clpctl, ["vhost-template:add", `--name=${candidate}`, `--file=${ctx.templateFile}`]);
         forwardCommandOutput(added);
@@ -1968,6 +1994,16 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         if (templateReject) ctx.notes.push(`CloudPanel's own template route was not taken either: ${templateReject}`);
       }
       dropVhostStage(ctx);
+    }
+    if (ctx.srcType !== "reverse-proxy") {
+      const wanted = subRootOf(ctx.srcRoot, ctx.source);
+      if (subRootOf(siteRow(paths, ctx.target)?.root ?? "", ctx.target) !== wanted) {
+        try {
+          moveSiteRoot(siteVhostPaths(paths), ctx.target, join(ctx.target, wanted));
+        } catch (error) {
+          failJob(ctx, `the copy could not be served from ${ctx.source}'s root directory, so no files were copied: ${errorMessage(error)}`);
+        }
+      }
     }
     if (baseMissing) ctx.notes.push(`${ctx.source} names a vhost template the panel no longer has, so ${baseTemplate} was used instead`);
 
@@ -2066,18 +2102,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       }
     }
 
-    let stagingRoot = "";
-    try {
-      stagingRoot = queryPanel(paths, (db) => {
-        const result = db.query("SELECT root_directory FROM site WHERE domain_name = ?;").get(ctx.target) as { root_directory?: unknown } | null;
-        return typeof result?.root_directory === "string" ? result.root_directory : "";
-      });
-    } catch {
-      failJob(ctx, "cannot read the panel database");
-    }
-    if (ctx.srcRoot && stagingRoot && removePathPrefix(ctx.srcRoot, ctx.source) !== removePathPrefix(stagingRoot, ctx.target)) {
-      ctx.notes.push(`the source's root directory is '${ctx.srcRoot}' but the clone's is '${stagingRoot}'; set it in Site -> Settings`);
-    }
     if (ctx.vhostCarried && vhostDiffers(paths, ctx.source, ctx.target, ctx.srcUser, ctx.stgUser)) {
       ctx.notes.push(`${ctx.source}'s vhost still differs from the clone's after carrying it across. Compare them in Site -> Vhost`);
     }
@@ -2647,6 +2671,51 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
   emitStagerOk(paths, { jobs });
 }
 
+const siteVhostPaths = (paths: StagerActionPaths) =>
+  ({ panelDb: paths.panelDb, sqlite3: paths.sqlite3, nginxVhostDir: paths.nginxVhostDir, tempDir: paths.tempDir });
+
+/** Nothing of the site's own answers in its site directory: CloudPanel's placeholder page, or no page. */
+function noPageIn(directory: string): boolean {
+  if (existsSync(join(directory, "index.html"))) return false;
+  if (!existsSync(join(directory, "index.php"))) return true;
+  return regularText(join(directory, "index.php"))?.includes("Hello World :-)") ?? false;
+}
+
+/**
+ * Copies made before 2.2 got neither their source's root directory nor its
+ * backend: a framework's copy serves the directory its `.env` is in, and one
+ * whose source has Varnish answers 403. The copy's own template says which
+ * root it needs.
+ */
+export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): string[] {
+  type Copy = { domain: string; user: string; root: string; varnish: number; body: string; sub: string };
+  let copies: Copy[];
+  try {
+    copies = queryPanel(paths, (db) => db.query<Copy, []>(
+      `SELECT s.domain_name AS domain, s.user, s.root_directory AS root, s.varnish_cache AS varnish, s.vhost_template AS body,
+              COALESCE(t.root_directory, '') AS sub
+         FROM site s LEFT JOIN vhost_template t ON t.name = s.application
+        WHERE s.type = 'php' AND s.user LIKE 'addon-%' AND s.vhost_template <> ''`,
+    ).all());
+  } catch {
+    return [];
+  }
+  return copies.flatMap(({ domain, user, root, varnish, body, sub }) => {
+    const directory = join(homeRoot, user, "htdocs", domain);
+    const lostRoot = root === domain && /^[\w-]+(?:\/[\w-]+)*$/.test(sub) && isDirectory(join(directory, sub)) && noPageIn(directory);
+    const next = Number(varnish) === 1 ? body : body.replaceAll(VARNISH_PLACEHOLDER, "proxy_pass http://127.0.0.1:8080;");
+    if (!lostRoot && next === body) return [];
+    try {
+      if (lostRoot) moveSiteRoot(siteVhostPaths(paths), domain, join(domain, sub));
+      if (next !== body) replaceSiteVhost(siteVhostPaths(paths), domain, next);
+      return [domain];
+    } catch (error) {
+      warnLine(`could not repair the copy ${domain}: ${errorMessage(error)}`);
+      return [];
+    }
+  });
+}
+
 function cmdPrune(paths: StagerActionPaths): void {
   const promotionsRecovered = recoverInterruptedPromotions(paths);
   const rootsRemoved = dropExpiredPromoteRoots(paths);
@@ -2667,6 +2736,8 @@ function cmdPrune(paths: StagerActionPaths): void {
     }
   } catch {
   }
+  const copiesRepaired = repairCopies(paths);
+  if (copiesRepaired.length) logLine(`served from the right root directory and backend again: ${copiesRepaired.join(", ")}`);
   emitStagerOk(paths, { removed, stuck, vhostsRecovered, promotionsRecovered, rootsRemoved });
 }
 

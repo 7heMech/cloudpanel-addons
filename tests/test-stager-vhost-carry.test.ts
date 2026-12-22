@@ -16,8 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import {
-  carryVhost, composeVhostBodyContent, learnVhostMapContent, recoverCarriedVhosts,
-  renderVhostBodyResult, vhostBackupPath, vhostTemplateBodyFromContent,
+  carryVhost, composeVhostBodyContent, learnVhostMapContent, recoverCarriedVhosts, repairCopies,
+  renderVhostBodyResult, vhostBackupPath, vhostTemplateBodyFromContent, vhostTemplateFile,
 } from "../addons/stager/action";
 
 const repo = join(import.meta.dir, "..");
@@ -69,6 +69,37 @@ describe("building the carried-over template", () => {
 
   test("the clone's own name is not mangled into a double prefix", () => {
     expect(build()).not.toInclude("stg.stg.example.com");
+  });
+
+  test("the lines System Tweaks points at the source's own paths become placeholders again", () => {
+    const managed = `server {
+  server_name shop.example.com;
+  access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;
+  error_log /var/log/clp-addons-nginx/shop/error.log;
+  location / {
+    include /etc/nginx/clp-addons-varnish/shop.example.com.conf;
+  }
+}`;
+    expect(vhostTemplateBodyFromContent(managed, "shop.example.com", "stg.example.com")?.trimEnd()).toBe(`server {
+  {{server_name}}
+  {{nginx_access_log}}
+  {{nginx_error_log}}
+  location / {
+    {{varnish_proxy_pass}}
+  }
+}`);
+    // Written straight onto a site that exists, they become that site's own, or stay placeholders CloudPanel filled there.
+    const stock = managed.replaceAll("shop.example.com", "stg.example.com").replaceAll("nginx/shop/", "nginx/stg/").replace("cloudflare;", "main;");
+    expect(composeVhostBodyContent(managed, stock, "shop.example.com", "stg.example.com")).toBe(stock);
+    const plain = "server {\n  server_name stg.example.com;\n  {{nginx_access_log}}\n  {{varnish_proxy_pass}}\n}";
+    expect(composeVhostBodyContent(managed, plain, "shop.example.com", "stg.example.com")).toContain("    {{varnish_proxy_pass}}\n");
+  });
+
+  test("the template tells CloudPanel the source's root directory and that its sites have Varnish", () => {
+    const varnish = { controller: "wordpress" };
+    expect(vhostTemplateFile("server {\n  {{varnish_proxy_pass}}\n}", "public", () => varnish))
+      .toBe('#{"rootDirectory":"public","varnishCacheSettings":{"controller":"wordpress"}}\nserver {\n  {{varnish_proxy_pass}}\n}\n');
+    expect(vhostTemplateFile("server {\n}", "", () => varnish)).toBe("server {\n}\n");
   });
 
   test("CloudPanel's other placeholders survive untouched", () => {
@@ -264,27 +295,87 @@ describe("learning what CloudPanel substituted into a vhost", () => {
     const TARGET_RENDERED = "server {\n  server_name stg.example.com;\n  root /home/stg/htdocs/stg.example.com;\n}\n";
     const COMPOSED = "server {\n  server_name stg.example.com;\n  {{root}}\n  location /custom { return 204; }\n}";
 
+    function stubCommands(dir: string, fail: { nginxTest?: boolean; reload?: boolean } = {}): string {
+      const bin = `${dir}/bin`;
+      mkdirSync(bin, { recursive: true });
+      const stub = (name: string, body: string) => writeFileSync(`${bin}/${name}`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      stub("chown", "exit 0");
+      stub("nginx", fail.nginxTest ? "exit 1" : "exit 0");
+      stub("systemctl", fail.reload ? "exit 1" : "exit 0");
+      stub("runuser", 'shift 3\nexec "$@"');
+      // CloudPanel's sqlite3 CLI, with its readfile() inlined for bun:sqlite.
+      writeFileSync(`${bin}/sqlite3.ts`, `
+        import { Database } from "bun:sqlite";
+        import { readFileSync } from "node:fs";
+        const [path, statement] = process.argv.slice(2);
+        const sql = statement.replace(/readfile\\('((?:[^']|'')*)'\\)/g, (_, file) => "'" + readFileSync(file.replaceAll("''", "'"), "utf8").replaceAll("'", "''") + "'");
+        new Database(path).exec(sql);
+      `);
+      stub("sqlite3", `exec "${process.execPath}" "${bin}/sqlite3.ts" "$@"`);
+      return bin;
+    }
+
+    test("copies an earlier version served from their site directory, or without a backend, are repaired", () => {
+      const dir = mkdtempSync(`${tmpdir()}/clp-stager-repair-`);
+      const oldPath = process.env.PATH;
+      try {
+        const bin = stubCommands(dir);
+        process.env.PATH = `${bin}:${oldPath ?? ""}`;
+        mkdirSync(`${dir}/vhosts`);
+        mkdirSync(`${dir}/tmp`);
+        const db = new Database(`${dir}/panel.db`);
+        db.run("CREATE TABLE site (domain_name TEXT, type TEXT, user TEXT, root_directory TEXT, application TEXT, varnish_cache INTEGER, vhost_template TEXT, updated_at TEXT)");
+        db.run("CREATE TABLE vhost_template (name TEXT, root_directory TEXT)");
+        db.run("INSERT INTO vhost_template VALUES ('Laravel 13', 'public'), ('WordPress', NULL)");
+        const add = (domain: string, user: string, application: string, index: string, varnish = 0) => {
+          const body = `server {\n  server_name ${domain};\n  {{root}}\n  location / {\n    {{varnish_proxy_pass}}\n    proxy_redirect off;\n  }\n}`;
+          db.query("INSERT INTO site VALUES (?, 'php', ?, ?, ?, ?, ?, '')").run(domain, user, domain, application, varnish, body);
+          mkdirSync(`${dir}/home/${user}/htdocs/${domain}/public`, { recursive: true });
+          writeFileSync(`${dir}/home/${user}/htdocs/${domain}/index.php`, index);
+          writeFileSync(`${dir}/vhosts/${domain}.conf`,
+            `${body.replace("{{root}}", `root /home/${user}/htdocs/${domain};`).replace("{{varnish_proxy_pass}}", varnish ? "proxy_pass http://127.0.0.1:6081;" : "")}\n`);
+        };
+        const placeholder = "<?php echo 'Hello World :-)'; ?>";
+        add("copy.example.com", "addon-copy", "Laravel 13", placeholder);
+        add("blog.example.com", "addon-blog", "WordPress", "<?php // the site's own");
+        // CloudPanel's stored vhost and its file need not match, as after Cloudflare-only.
+        add("edited.example.com", "addon-edited", "Laravel 13", placeholder, 1);
+        writeFileSync(`${dir}/vhosts/edited.example.com.conf`, "server {\n  root /home/addon-edited/htdocs/edited.example.com;\n  include /etc/nginx/cloudflare/ips;\n}\n");
+        // Its own front page is in the site directory, so that is where its source is served from.
+        add("moved.example.com", "addon-moved", "Laravel 13", "<?php // the site's own", 1);
+        add("live.example.com", "live", "Laravel 13", placeholder);
+        db.close();
+        const paths = {
+          lockDir: "", dataBaseDir: "", jobsDir: "", clpctl: "", panelIdentityFile: "", instaticDataDir: "", actionBinary: "",
+          panelDb: `${dir}/panel.db`, nginxVhostDir: `${dir}/vhosts`, tempDir: `${dir}/tmp`, sqlite3: `${bin}/sqlite3`,
+        };
+        expect(repairCopies(paths, `${dir}/home`)).toEqual(["copy.example.com", "blog.example.com", "edited.example.com"]);
+        const conf = (domain: string) => readFileSync(`${dir}/vhosts/${domain}.conf`, "utf8");
+        expect(conf("copy.example.com")).toContain("root /home/addon-copy/htdocs/copy.example.com/public;");
+        expect(conf("copy.example.com")).toContain("    proxy_pass http://127.0.0.1:8080;\n");
+        expect(conf("blog.example.com")).toContain("root /home/addon-blog/htdocs/blog.example.com;");
+        expect(conf("blog.example.com")).toContain("    proxy_pass http://127.0.0.1:8080;\n");
+        expect(conf("edited.example.com")).toContain("root /home/addon-edited/htdocs/edited.example.com/public;\n  include");
+        const check = new Database(`${dir}/panel.db`, { readonly: true });
+        expect(check.query("SELECT domain_name AS domain, root_directory AS root FROM site ORDER BY rowid").all()).toEqual([
+          { domain: "copy.example.com", root: "copy.example.com/public" }, { domain: "blog.example.com", root: "blog.example.com" },
+          { domain: "edited.example.com", root: "edited.example.com/public" },
+          { domain: "moved.example.com", root: "moved.example.com" }, { domain: "live.example.com", root: "live.example.com" },
+        ]);
+        check.close();
+        expect(repairCopies(paths, `${dir}/home`)).toEqual([]);
+      } finally {
+        if (oldPath === undefined) delete process.env.PATH;
+        else process.env.PATH = oldPath;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     function carry(fail: { nginxTest?: boolean; reload?: boolean } = {}): { ok: boolean; reason: string; row: string; conf: string; leftovers: string[] } {
       const dir = mkdtempSync(`${tmpdir()}/clp-stager-carry-`);
       const oldPath = process.env.PATH;
       try {
-        const bin = `${dir}/bin`;
-        mkdirSync(bin, { recursive: true });
-        const stub = (name: string, body: string) => writeFileSync(`${bin}/${name}`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-        stub("chown", "exit 0");
-        stub("nginx", fail.nginxTest ? "exit 1" : "exit 0");
-        stub("systemctl", fail.reload ? "exit 1" : "exit 0");
-        stub("runuser", 'shift 3\nexec "$@"');
-        // CloudPanel's sqlite3 CLI, with its readfile() inlined for bun:sqlite.
-        writeFileSync(`${bin}/sqlite3.ts`, `
-          import { Database } from "bun:sqlite";
-          import { readFileSync } from "node:fs";
-          const [path, statement] = process.argv.slice(2);
-          const sql = statement.replace(/readfile\\('((?:[^']|'')*)'\\)/g, (_, file) => "'" + readFileSync(file.replaceAll("''", "'"), "utf8").replaceAll("'", "''") + "'");
-          new Database(path).exec(sql);
-        `);
-        stub("sqlite3", `exec "${process.execPath}" "${bin}/sqlite3.ts" "$@"`);
-
+        const bin = stubCommands(dir, fail);
         const panelDb = `${dir}/panel.db`;
         const db = new Database(panelDb);
         db.run("CREATE TABLE site (domain_name TEXT, type TEXT, application TEXT, vhost_template TEXT, updated_at TEXT)");

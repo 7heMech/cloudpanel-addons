@@ -8,7 +8,11 @@ Node.js, Python, and other reverse proxy backends are excluded.
 
 For PHP sites, Stager copies the document root, exports and imports the first
 CloudPanel database, carries the source Nginx configuration when it can be
-validated, and writes the new database credentials into supported application
+validated (turning System Tweaks' root-owned Varnish and log lines back into
+CloudPanel placeholders and writing CloudPanel's `#{"rootDirectory",...}`
+template header so copies keep their source's subdirectory root and Varnish
+flag, failing the clone before copying files if the target root cannot match),
+and writes the new database credentials into supported application
 configuration: a `wp-config.php` or `.env` in the copy or in its root directory,
 such as `public`; `export` in front of a `.env` key is kept. Until that is rewritten the copy names the live database, and
 the WP-CLI step that follows would rewrite the live site's URLs. So a source
@@ -164,8 +168,9 @@ rollback.
 On failure, a clone removes the site, database, temporary vhost template, and
 Instatic instance it created, and a promote puts the live document root back.
 The repair pass marks interrupted jobs as failed, restores an interrupted
-vhost change, and removes expired records and the document roots a promote
-replaced. A promote interrupted before the release was live is undone; one
+vhost change, repairs PHP copies made by earlier releases that were served from
+their site directory or lacked a Varnish backend, and removes expired records
+and the document roots a promote replaced. A promote interrupted before the release was live is undone; one
 interrupted after it gets the live site's uploads moved across, with any added
 since kept. Until then the replaced root, which holds them, is not removed.
 
