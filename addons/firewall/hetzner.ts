@@ -557,11 +557,14 @@ interface Step { what: string; run: () => Promise<void>; undo: (api: HetznerApi)
  * back what the earlier ones did, with time of its own; one it may still carry
  * out puts back only what came off, since taking off what went on could close
  * what the plan keeps open. `gateClosed` is recorded before anything changes,
- * and put back only once nothing did.
+ * and put back only once nothing did. It is also recorded while the plan's open
+ * firewall for 8443 has yet to go on, so repair still adds it when the change
+ * stops half way and an attached firewall closes the port.
  */
 async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: CloudflareRanges | null, gateClosed: boolean): Promise<void> {
   const before = readSync(ctx.paths).gateClosed;
-  if (gateClosed) writeSync(ctx.paths, { gateClosed: true });
+  const owes8443 = plan.open.has("panel") && !ctx.open.panel;
+  if (gateClosed || owes8443) writeSync(ctx.paths, { gateClosed: true });
   const attached = new Set(ctx.attached.map((firewall) => firewall.name));
   const adding = (wanted: Wanted): Step => {
     let firewall: HetznerFirewall | null = null;
@@ -617,9 +620,9 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
         failAction(`${failure}. Putting back what the change had done failed too (${failed.join("; ")}); attached to this server now: ${[...attached].join(", ") || "nothing"}.`);
       }
       if (!refused) {
-        failAction(`${failure}. Hetzner may still carry it out${done.some((each) => each.attaches) ? ", so what the change attached stays" : ""}; reload the page in a minute to see what is attached.`);
+        failAction(`${failure}. Hetzner may still carry it out${done.some((each) => each.attaches) ? ", so what the change attached stays" : ""}; reload the page in a minute to see what is attached.${owes8443 && !attached.has(CLOUD_ROLES.panel.open) ? " Port 8443 may be closed until the next repair opens it." : ""}`);
       }
-      if (gateClosed) writeSync(ctx.paths, { gateClosed: before });
+      if (gateClosed || owes8443) writeSync(ctx.paths, { gateClosed: before });
       failAction(`${failure}. ${done.length ? "What the change had already done was put back." : "Nothing was attached or taken off."}`);
     }
   }

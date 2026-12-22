@@ -262,7 +262,8 @@ policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
 API Tokens: Read or Account API Tokens: Read. Partial checks and transient
 429 or 5xx failures keep the previous read. Without self-read permission, the
 connection still works and displays permissions Cloudflare refused; partial
-checks accumulate refusals until a full check clears them, and refusals always
+checks accumulate refusals, and a full check clears those of permissions it saw
+work, so one addon's check never clears what another found. Refusals always
 override policy reads.
 
 Policies are stored in `status.json` as allow and deny grants and evaluated

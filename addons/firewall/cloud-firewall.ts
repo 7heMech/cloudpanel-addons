@@ -692,7 +692,7 @@ export interface PlanContext<F> {
   rulesStandIn: (webCloudflare: boolean) => F | null;
   /** The Panel gate is on, so no firewall of the addon's admits 8443. */
   gateOn: boolean;
-  /** Only the gate keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
+  /** Only the gate, or a change that stopped half way, keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
   gateClosed: boolean;
   /** The provider may still be carrying out an earlier change, which what it shows may not include yet. */
   pending?: boolean;

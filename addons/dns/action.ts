@@ -663,7 +663,7 @@ class Action {
   private withEarlier(run: DnsRun, earlier: ConnectionReport[], domains: string[] | "all"): ConnectionReport[] {
     return run.reports().map((report) => {
       const before = earlier.find((entry) => entry.id === report.id);
-      const { token: fresh, refused: seen, ...rest } = report;
+      const { token: fresh, refused: seen, allowed: _allowed, ...rest } = report;
       const stale = !fresh || (!fresh.readable && fresh.transient);
       const token = !report.active ? undefined : stale && before?.token ? before.token : fresh;
       const refused = [...new Set([...domains === "all" ? [] : before?.refused ?? [], ...seen ?? []])];

@@ -99,6 +99,7 @@ export interface DnsProvider {
     options?: { comment?: string; onApplied?: (op: RecordOp, records: DnsRecord[]) => void },
   ): Promise<DnsRecord[]>;
   refusedPermissions?(): string[];
+  allowedPermissions?(): string[];
 }
 
 /** Normalizes a desired record to what `provider` supports before diffing. */

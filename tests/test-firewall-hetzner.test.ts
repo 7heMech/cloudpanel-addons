@@ -433,6 +433,36 @@ describe("safeguards", () => {
     expect(await followGateHetzner(server.options)).toBe("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
   });
 
+  test("a switch Hetzner carries out late leaves 8443 for repair to open while Panel access is Open", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    const first = await setHetznerSites(true, undefined, server.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    let now = Date.now();
+    server.options.now = () => now;
+    server.options.fetch = stillRunning(fake, (url, body) => url.endsWith("/firewalls") && body.includes('"clp-addons-cloudflare-web"'));
+    expect(await refusal(setHetznerSites(true, first.review.digest, server.options, first.review.typed)))
+      .toEndWith("Port 8443 may be closed until the next repair opens it.");
+    expect(attachedNames(fake)).not.toContain("clp-addons-open-panel");
+    server.options.fetch = fake.fetchAs(SERVER);
+    now += 20 * 60_000;
+    expect(await syncHetzner("repair", server.options)).toContain("clp-addons-open-panel attached");
+    expect(attachedNames(fake)).toContain("clp-addons-open-panel");
+    expect(hetznerGateClosed(server.options)).toBe(false);
+  });
+
+  test("a refused switch records nothing about 8443", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    const first = await setHetznerSites(true, undefined, server.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    const api = fake.fetchAs(SERVER);
+    server.options.fetch = async (url, init) => init?.method === "POST" && url.endsWith("/firewalls") && String(init.body).includes('"clp-addons-cloudflare-web"')
+      ? new Response(JSON.stringify({ error: { code: "invalid_input", message: "no" } }), { status: 422 }) : api(url, init);
+    expect(await refusal(setHetznerSites(true, first.review.digest, server.options, first.review.typed))).toContain("What the change had already done was put back.");
+    expect(hetznerGateClosed(server.options)).toBe(false);
+  });
+
   test("SSH another firewall already closed is not the switch's doing, so nothing asks for a name", async () => {
     const fake = new FakeHetzner(TOKEN);
     fake.firewall("office", [ssh(), anyone("8443")], [SERVER]);
@@ -1380,6 +1410,7 @@ describe("off Hetzner Cloud", () => {
     const html = dashboardView({
       sites: [], autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
+      forgeable: false,
       protocols: { enabled: true, available: true, protocols: {}, udpPorts: [], closed: [] },
       panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
       hetzner: { state: "absent" },
@@ -1407,6 +1438,7 @@ describe("the Server access tab", () => {
   const page = (hetzner: Parameters<typeof dashboardView>[0]["hetzner"]) => dashboardView({
     sites: [], autoEnableNewSites: false,
     visitorIp: { enabled: true, applied: true, problem: "" },
+    forgeable: false,
     protocols: { enabled: true, available: true, protocols: {}, udpPorts: [], closed: [] },
     panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
     hetzner,

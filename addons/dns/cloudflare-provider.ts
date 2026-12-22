@@ -82,4 +82,8 @@ export class CloudflareDnsProvider implements DnsProvider {
   refusedPermissions(): string[] {
     return [...this.api.refused];
   }
+
+  allowedPermissions(): string[] {
+    return [...this.api.allowed];
+  }
 }

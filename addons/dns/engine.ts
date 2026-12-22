@@ -69,6 +69,8 @@ export interface ConnectionReport {
   token?: TokenAccess;
   /** Permissions Cloudflare refused the token, by label. */
   refused?: string[];
+  /** Permissions the run saw work, never stored. */
+  allowed?: string[];
 }
 
 interface ZoneRef {
@@ -379,8 +381,10 @@ export class DnsRun {
   /** Each connection's report, with the permissions Cloudflare refused it during this run. */
   reports(): ConnectionReport[] {
     return this.connections.map((report) => {
-      const refused = this.providers.get(report.id)?.refusedPermissions?.() ?? [];
-      return refused.length ? { ...report, refused } : report;
+      const provider = this.providers.get(report.id);
+      const refused = provider?.refusedPermissions?.() ?? [];
+      const allowed = provider?.allowedPermissions?.() ?? [];
+      return { ...report, ...(refused.length ? { refused } : {}), ...(allowed.length ? { allowed } : {}) };
     });
   }
 

@@ -236,6 +236,17 @@ describe("signing in", () => {
     expect(view.state === "connected" && view.serverName).toBe("cp-len");
   });
 
+  test("a server also on a cloud vLAN is matched by the interface that holds its public address", async () => {
+    const fake = new FakeNetcup();
+    fake.servers[0]!.vlanMac = "aa:bb:cc:00:00:99";
+    const server = box(fake, ADDRESS);
+    server.options.macs = () => ["aa:bb:cc:00:00:99", fake.servers[0]!.mac];
+    await connectNetcup(server.options);
+    fake.granted = true;
+    await pollNetcup(server.options);
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "netcup.json"), "utf8")).mac).toBe(fake.servers[0]!.mac);
+  });
+
   test("without an id in userinfo, the user id is the one this account's logs name under the signed-in username", async () => {
     const fake = new FakeNetcup();
     fake.userinfoId = false;

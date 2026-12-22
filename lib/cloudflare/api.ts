@@ -305,6 +305,9 @@ export class CloudflareApi {
   /** Permissions Cloudflare refused this token, by label. */
   readonly refused = new Set<string>();
 
+  /** Permissions a call that needs them went through with, by label. */
+  readonly allowed = new Set<string>();
+
   constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
     this.http = new ProviderHttp("Cloudflare", API, { Authorization: `Bearer ${token}` }, fetcher, backoff);
   }
@@ -312,7 +315,9 @@ export class CloudflareApi {
   /** Cloudflare refuses a permission the token lacks with a bare "Authentication error"; name the permission instead. */
   private async needs<T>(permission: string, run: () => Promise<T>): Promise<T> {
     try {
-      return await run();
+      const result = await run();
+      this.allowed.add(permission);
+      return result;
     } catch (error) {
       if (!(error instanceof ProviderError) || error.status !== 403) throw error;
       this.refused.add(permission);
@@ -671,6 +676,7 @@ export class CloudflareApi {
   async createZone(accountId: string, name: string): Promise<CfZone> {
     try {
       const { result } = await this.call("/zones", "POST", { name, account: { id: id(accountId) }, type: "full" });
+      this.allowed.add(PERMISSIONS.zone.label);
       return parseZone(result);
     } catch (error) {
       // Cloudflare names the internal permission, which the token form does not show.

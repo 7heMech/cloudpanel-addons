@@ -470,7 +470,8 @@ function matchesAddress(entry: NetcupInterface, addresses: Cidr[]): boolean {
 }
 
 /**
- * This server in the account: MAC across all candidates first, falling back to
+ * This server in the account: MAC across all candidates first, preferring an
+ * interface that also holds a public address over a private VLAN's, falling back to
  * non-routed addresses only when no MAC matches anywhere. Disabled servers and
  * a 4xx from one server's interfaces are skipped so one bad server never breaks
  * the search.
@@ -490,7 +491,8 @@ async function findServer(api: NetcupApi, addresses: string[], macs: string[]): 
       if (error instanceof NetcupError && error.status >= 400 && error.status < 500 && error.status !== 401) return null;
       throw error;
     }
-    const macHit = interfaces.find((entry) => ourMacs.includes(entry.mac.toLowerCase()));
+    const macHits = interfaces.filter((entry) => ourMacs.includes(entry.mac.toLowerCase()));
+    const macHit = macHits.find((entry) => matchesAddress(entry, ours)) ?? macHits[0];
     if (macHit) return { serverId: server.id, mac: macHit.mac.toLowerCase(), serverName: server.nickname || server.name };
     if (!byAddress) {
       const addrHit = interfaces.find((entry) => matchesAddress(entry, ours));
@@ -1291,7 +1293,8 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
     clean = (text) => auth.clean(api.clean(text));
     const userId = await userIdOf(paths, api, auth, access, stored.serverId);
     const read = await readFirewall(paths, options, api, true);
-    if (!("missing" in read)) line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel, dropsAnyway(read.firewall, read.target.serverId, stored.dropsAnyway));
+    if ("missing" in read || !read.firewall.active) return null;
+    line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel, dropsAnyway(read.firewall, read.target.serverId, stored.dropsAnyway));
   } catch (error) {
     throw new Error(signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`);
   }
@@ -1376,7 +1379,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
           if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
           rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
-          if (panel) writeSync(paths, { rulesHash: panel.hash });
+          if (panel && firewall.active) writeSync(paths, { rulesHash: panel.hash });
           if (firewall.active) {
             try {
               const [now, all] = await Promise.all([api.firewall(target.serverId, target.mac), api.policies(userId)]);

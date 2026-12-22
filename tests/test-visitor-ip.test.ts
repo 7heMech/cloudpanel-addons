@@ -69,6 +69,14 @@ test("on points the log formats and PHP at the map, and off gives every file bac
   expect(applyVisitorIp(true, b.options)).toBe(true);
   expect(readFileSync(b.paths.maps, "utf8")).toContain("104.16.0.0/13 cloudflare;");
 
+  // A list that came down empty or went missing keeps the last good one, and says so.
+  for (const broken of [() => writeFileSync(b.paths.cloudflareIps, "deny all;\n"), () => rmSync(b.paths.cloudflareIps)]) {
+    broken();
+    expect(applyVisitorIp(true, b.options)).toBe(false);
+    expect(readFileSync(b.paths.maps, "utf8")).toContain("104.16.0.0/13 cloudflare;");
+    expect(visitorIpStatus(b.options).problem).toContain("has no addresses");
+  }
+
   expect(applyVisitorIp(false, b.options)).toBe(true);
   expect(readFileSync(b.paths.nginxConf, "utf8")).toBe(NGINX);
   expect(readFileSync(b.paths.fastcgiParams, "utf8")).toBe(FASTCGI);

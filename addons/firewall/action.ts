@@ -29,6 +29,7 @@ import {
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
 import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
+import { realIpStatus, type RealIpOptions } from "../system-tweaks/real-ip";
 import { setVisitorIpEnabled, visitorIpState, type VisitorIpOptions, type VisitorIpState } from "./visitor-ip";
 
 const POLICY_VERSION = 1;
@@ -58,6 +59,7 @@ interface FirewallActionOptions {
   tunnel?: TunnelOptions;
   edge?: EdgeOptions;
   visitorIp?: VisitorIpOptions;
+  realIp?: RealIpOptions;
   cloudflare?: CloudflareStoreOptions;
   input?: string;
   emitReply?: boolean;
@@ -329,7 +331,7 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
 }
 
 async function listState(paths: CloudflareActionPaths, options: FirewallActionOptions): Promise<{
-  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
+  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
   netcup: NetcupView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
 }> {
   const { protocols, hetzner, gate } = options;
@@ -349,6 +351,7 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
       })),
       autoEnableNewSites: policy.autoEnableNewSites,
       visitorIp,
+      forgeable: realIpStatus({ paths: { ...options.realIp?.paths, panelConf: null } }).trustsAnyAddress,
       protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus({ ...protocols, gate }), (error) => ({ error })),
       hetzner: await hetznerState,
       netcup: await netcupState,

@@ -75,7 +75,7 @@ describe("Cloudflare edge planner (lib/cloudflare/edge.ts)", () => {
       alwaysHttps: true,
       acmeFullSsl: true,
       webmailFullSsl: false,
-      skipFirewallIps: ["203.0.113.7", "2001:DB8::1", "203.0.113.7"],
+      skipFirewallIps: ["203.0.113.7", "2001:DB8:0:0::1", "2001:db8::1", "203.0.113.7", "::ffff:203.0.113.7"],
     })).toEqual({
       ssl: "strict",
       alwaysHttps: true,
@@ -635,6 +635,57 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("strict");
   });
 
+  test("with one connection down, nothing is approved and a new zone waits for it", async () => {
+    const env = makeEnv();
+    const account2 = env.cf.account("Secondary");
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [account2] });
+    env.cf.zone("one.example", env.agency);
+    await env.connect(TOKEN, "Agency");
+    await env.connect(TOKEN_2, "Secondary");
+    let down = true;
+    const options: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => down && (new Headers(init?.headers).get("authorization") ?? "").includes(TOKEN_2)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 500, message: "Upstream outage" }] }), { status: 503 })
+        : env.cf.fetch(address, init),
+    };
+    const approve = () => saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, options);
+    await expect(approve()).rejects.toThrow("Fix or remove that connection first");
+    down = false;
+    const review = await approve();
+    down = true;
+    await expect(confirmCloudflareEdge(review.review!.token, options)).rejects.toThrow("Fix or remove that connection first");
+    down = false;
+    await confirmCloudflareEdge(review.review!.token, options);
+
+    const added = env.cf.zone("two.example", env.agency);
+    const ssl = () => env.cf.settings.get(`${added.id}:ssl`);
+    const before = ssl();
+    down = true;
+    await checkCloudflareEdge(options);
+    expect(ssl()).toBe(before);
+    expect(edgePageView(options).zones.find((zone) => zone.zoneName === "two.example")!.status).toBe("pending");
+    down = false;
+    await checkCloudflareEdge(options);
+    expect(ssl()).toBe("strict");
+  });
+
+  test("defaults cannot be approved while no zone can be read", async () => {
+    const env = makeEnv();
+    env.cf.zone("one.example", env.agency);
+    await env.connect();
+    const options: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => String(address).includes("/settings/")
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 500, message: "Upstream outage" }] }), { status: 500 })
+        : env.cf.fetch(address, init),
+    };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, options);
+    expect(review!.blocked).toBe(true);
+    await expect(confirmCloudflareEdge(review!.token, options)).rejects.toThrow("No Cloudflare zone could be read");
+    expect(readEdgeConfig(options).approved).toBe(false);
+  });
+
   test("disambiguates duplicate zone names across two Cloudflare accounts", async () => {
     const env = makeEnv();
     const account2 = env.cf.account("Secondary");
@@ -728,6 +779,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       sites: [],
       autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
+      forgeable: false,
       protocols: { available: true, enabled: true, protocols: {}, udpPorts: [], closed: [] },
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
@@ -870,6 +922,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       sites: [],
       autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
+      forgeable: false,
       protocols: { available: true, enabled: true, protocols: {}, udpPorts: [], closed: [] },
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },

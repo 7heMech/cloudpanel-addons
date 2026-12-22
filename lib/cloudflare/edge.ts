@@ -8,6 +8,7 @@ import { isIP } from "node:net";
 import { failAction } from "../action";
 import { compareAscii } from "../compare";
 import { booleanFlag } from "../dns-name";
+import { canonicalIp } from "../ip-address";
 import type { CfRuleset, RuleWrite } from "./api";
 
 export const SSL_MODES = ["off", "flexible", "full", "strict"] as const;
@@ -100,7 +101,7 @@ const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as co
 
 function anyIp(value: unknown): string {
   if (typeof value !== "string" || !isIP(value.trim())) failAction(`${String(value)} is not an IP address`);
-  return value.trim().toLowerCase();
+  return canonicalIp(value.trim());
 }
 
 export function parseEdgeDefaults(value: unknown): EdgeDefaults {
@@ -260,13 +261,13 @@ function normalizeExpression(expression: string): string {
   return expression.replace(/\s+/g, " ").trim();
 }
 
-/** Parses `ip.src in {a b}` expressions into a sorted, lowercased IP list; returns null for any other expression. */
+/** Parses `ip.src in {a b}` expressions into a sorted IP list, one spelling per address; returns null for any other expression. */
 export function extractSkipIps(expression: string): string[] | null {
   const match = /^ip\.src\s+in\s+\{([^}]*)\}$/.exec(normalizeExpression(expression));
   if (!match) return null;
   const tokens = match[1]!.trim().split(/\s+/).filter(Boolean);
   if (!tokens.length || tokens.some((token) => !isIP(token))) return null;
-  return [...new Set(tokens.map((token) => token.toLowerCase()))].sort();
+  return [...new Set(tokens.map(canonicalIp))].sort();
 }
 
 function paramsObject(value: unknown): Record<string, unknown> {

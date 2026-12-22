@@ -12,7 +12,10 @@ setting, switching the vhost access log between `main` and `cloudflare` and
 adding or removing `include /etc/nginx/cloudflare/ips;` from CloudPanel's IP
 list. Those rules check `$remote_addr`, which stock Nginx before `nginx-common`
 1.30.6-2 allows forging via `X-Real-IP`;
-[System Tweaks](system-tweaks.md#forged-visitor-ips) closes that by default.
+[System Tweaks](system-tweaks.md#forged-visitor-ips) closes that by default,
+and the card warns while `nginx.conf` still allows it. A Cloudflare Tunnel
+connects from loopback, which the list does not hold, so a site reached through
+one stops answering.
 
 Bulk updates hold one exclusive addon lock and one immediate SQLite
 transaction, sharing trusted regular-file checks, owned atomic replacement,
@@ -67,7 +70,8 @@ On internal hops, `$clp_visitor_ip` falls back to `X-Real-IP` set by the front
 server, while `nginx.conf` stops trusting `127.0.0.1` via `#clp-addons:hop ` so
 tunnel visitors' `X-Real-IP` on 80 and 443 is ignored. Because the map cannot
 distinguish the front server from another local client on port 8080, tunnels
-must target port 80 or 443.
+must target port 80 or 443. While CloudPanel's list has no addresses, as after a
+bad download, the last map stays and the card says so.
 
 `nginx.conf` points `main` and `cloudflare` log formats and `fastcgi_params`
 points `REMOTE_ADDR` at `$clp_visitor_ip`. Error logs, `allow` and `deny`,
@@ -157,13 +161,17 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 2. **Approve once via `edge-save` with `approve: true` then `edge-confirm`.**
    Root builds a 15-minute review with random token and SHA-256 plan digest
    covering target zone, ruleset, and rule IDs plus live rule states.
-   Confirming re-reads Cloudflare, checks config hash and digest, refuses if no
-   connection is readable or saved, applies non-blocked zones, sets `approved:
+   Approving needs every saved connection readable and at least one zone read,
+   so no zone gets defaults its review did not show; a later change to approved
+   defaults needs one connection. Confirming re-reads Cloudflare, checks config
+   hash and digest, applies non-blocked zones, sets `approved:
    true` with `approvedDigest`, and logs writes. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.
-3. **Automatic inheritance.** While `approved` and `approvedDigest` match,
-   `edge-check`, 15-minute repair, and `newSites` automatically apply safe
-   defaults to new zones without per-site review.
+3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
+   `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
+   zones and to zones changed in Cloudflare since, without per-site review. A
+   zone not seen before waits while any connection cannot be read, as that one
+   may hold a zone of the same name.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
@@ -622,7 +630,9 @@ locked level, no addon firewall or policy admits TCP 8443:
 comes off. At Open, `clp-addons-open-panel` goes where no operator
 firewall covers 8443 and it was reachable, or already there, or only Panel
 access kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
-case. It is written before the provider change and put back only when the
+case. At Hetzner it also records an open firewall for 8443 the change has yet to
+attach, so a Cloudflare firewall that lands late does not leave 8443 closed at
+Open: repair attaches it. It is written before the provider change and put back only when the
 provider refuses it, so a change the provider may still finish keeps it. It
 counts only while an addon firewall or policy is attached, and is cleared once
 8443 has followed Panel access to Open, or once none of the addon's are

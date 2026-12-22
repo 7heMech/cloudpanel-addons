@@ -335,8 +335,8 @@ export class RedirectsRun {
 
   reports(): CloudflareConnectionReport[] {
     return this.connections.map((report) => {
-      const refused = [...(this.apis.get(report.id)?.refused ?? [])];
-      return refused.length ? { ...report, refused } : report;
+      const api = this.apis.get(report.id);
+      return api ? { ...report, refused: [...api.refused], allowed: [...api.allowed] } : report;
     });
   }
 
