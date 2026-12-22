@@ -24,7 +24,7 @@ import { runCommand, type CommandResult } from "../../lib/command";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { CLI_BIN, DISTRO_NGINX_SITES_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
-import { learnVhostMapContent, renderVhostBodyResult } from "../../lib/site-vhost";
+import { learnVhostMapContent, renderVhostBodyResult, SITE_LOG_DIR, SITE_VARNISH_DIR } from "../../lib/site-vhost";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedDirectory, present, regularText, trustedText } from "../../lib/trusted-file";
@@ -42,8 +42,8 @@ const DEFAULT_VARNISH_BACKEND_PATHS = {
   homeRoot: "/home",
   passwdFile: "/etc/passwd",
   vhostDir: DISTRO_NGINX_SITES_DIR,
-  includeDir: "/etc/nginx/clp-addons-varnish",
-  logDir: "/var/log/clp-addons-nginx",
+  includeDir: SITE_VARNISH_DIR,
+  logDir: SITE_LOG_DIR,
   logrotateDir: "/etc/logrotate.d",
   dropIn: `${SYSTEMD_DIR}/nginx.service.d/zz-clp-addons-varnish.conf`,
   unit: "nginx.service",
@@ -140,15 +140,15 @@ function usesInclude(site: Site, paths: VarnishBackendPaths): boolean {
 
 /** Whether nginx opens this site's logs: its stored or rendered vhost names them, or ~/logs/nginx exists. */
 function usesLogs(site: Site, paths: VarnishBackendPaths): boolean {
-  const homeLogs = `/home/${site.user}/logs/nginx/`;
-  const managedLogs = `${paths.logDir}/${site.user}/`;
   const rendered = regularText(join(paths.vhostDir, `${site.domain}.conf`)) ?? "";
+  const hasLogLines = (text: string) => {
+    const { access, error } = logLinePatterns(site, paths, "both");
+    return access.test(text) || error.test(text);
+  };
   return site.template.includes(ACCESS_LOG_PLACEHOLDER)
     || site.template.includes(ERROR_LOG_PLACEHOLDER)
-    || site.template.includes(homeLogs)
-    || site.template.includes(managedLogs)
-    || rendered.includes(homeLogs)
-    || rendered.includes(managedLogs)
+    || hasLogLines(site.template)
+    || hasLogLines(rendered)
     || present(join(paths.homeRoot, site.user, "logs", "nginx"));
 }
 
@@ -570,9 +570,13 @@ function expectedDropIn(ctx: Context): string {
   return varnishDropIn(ctx.paths.bin, startPre, reload);
 }
 
-/** CloudPanel's access and error log lines for this site, in its home or root's directory. */
+/**
+ * CloudPanel's access and error log lines for this site, in its home or root's
+ * directory. Any folder in root's counts: earlier releases of Stager left a
+ * copy's logs in its source's.
+ */
 function logLinePatterns(site: Site, paths: VarnishBackendPaths, dirs: "both" | "root"): { access: RegExp; error: RegExp } {
-  const root = `${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}`;
+  const root = `${RegExp.escape(paths.logDir)}/[^/\\s;]+`;
   const dir = dirs === "both" ? `(?:/home/${RegExp.escape(site.user)}/logs/nginx|${root})` : root;
   return {
     access: new RegExp(`^([ \\t]*)access_log[ \\t]+${dir}/access\\.log[ \\t]+(?:main|cloudflare)[ \\t]*;`, "gm"),
@@ -592,8 +596,51 @@ function pointLogsAtRoot(content: string, site: Site, paths: VarnishBackendPaths
     .replace(error, `$1${siteErrorLogLine(paths.logDir, site.user)}`);
 }
 
+/** Direct body of the Nginx block enclosing `before` / `after`, skipping nested `{ ... }` blocks. */
+function enclosingBlockBody(before: string, after: string): string {
+  let prefix = "";
+  let depth = 0;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i]!;
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      prefix = ch + prefix;
+    }
+  }
+  let suffix = "";
+  depth = 0;
+  for (let i = 0; i < after.length; i++) {
+    const ch = after[i]!;
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      suffix += ch;
+    }
+  }
+  return `${prefix}\n${suffix}`;
+}
+
+/**
+ * Whether `token` (our Varnish include or CloudPanel's `{{varnish_proxy_pass}}`
+ * placeholder) is all a site has for a backend while CloudPanel says it has no
+ * Varnish, so the site answers 403. Earlier releases of Stager made copies like that.
+ */
+function lostBackend(site: Site, token: string): boolean {
+  if (site.varnish || !site.template.includes(token)) return false;
+  const sentinel = "\0VARNISH_TOKEN\0";
+  const parts = site.template.replaceAll(token, sentinel).replace(/\{\{\w+\}\}/g, "").split(sentinel);
+  return parts.slice(1).every((after, index) => !/^[ \t]*proxy_pass\s/m.test(enclosingBlockBody(parts[index]!, after)));
+}
+
 function rewriteTemplate(site: Site, paths: VarnishBackendPaths, enabled: boolean): string {
   const line = varnishIncludeLine(paths.includeDir, site.domain);
+  if (lostBackend(site, line)) site = { ...site, template: site.template.replaceAll(line, NO_VARNISH) };
+  if (lostBackend(site, VARNISH_PLACEHOLDER)) site = { ...site, template: site.template.replaceAll(VARNISH_PLACEHOLDER, NO_VARNISH) };
   if (enabled) {
     return pointLogsAtRoot(site.template
       .replaceAll(VARNISH_PLACEHOLDER, line)
@@ -621,9 +668,14 @@ function stageVhosts(db: Database, changes: NginxChange[], paths: VarnishBackend
     if (enabled && existsSync(path)) {
       let backup: ReturnType<typeof trustedVhost> | null = null;
       try { backup = trustedVhost(path, paths.vhostUid); } catch { /* left for CloudPanel to render */ }
+      const rooted = pointLogsAtRoot(site.template, site, paths);
       const learned = backup
         ? (learnVhostMapContent(site.template, backup.content).map
-          ?? (site.template.includes(line) ? learnVhostMapContent(site.template.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map : null))
+          ?? (rooted !== site.template ? learnVhostMapContent(rooted, backup.content).map : null)
+          ?? (site.template.includes(line)
+            ? (learnVhostMapContent(site.template.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map
+              ?? (rooted !== site.template ? learnVhostMapContent(rooted.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map : null))
+            : null))
         : null;
       let rendered = learned ? renderVhostBodyResult(template, learned).value : null;
       if (rendered !== null && learned?.get("nginx_access_log")?.includes("include /etc/nginx/cloudflare/ips;") && !rendered.includes("include /etc/nginx/cloudflare/ips;")) {
@@ -631,18 +683,19 @@ function stageVhosts(db: Database, changes: NginxChange[], paths: VarnishBackend
       }
       if (backup) {
         // A rendered vhost whose placeholders cannot be read back still gets root's log paths.
-        const next = pointLogsAtRoot(rendered !== null ? rendered + (backup.content.endsWith("\n") ? "\n" : "") : backup.content, site, paths);
+        const kept = lostBackend(site, line) ? backup.content.replaceAll(line, NO_VARNISH) : backup.content;
+        const next = pointLogsAtRoot(rendered !== null ? rendered + (backup.content.endsWith("\n") ? "\n" : "") : kept, site, paths);
         if (next !== backup.content) changes.push({ backup, content: next });
       }
     }
     if (!enabled) {
       const current = regularText(path);
       const managedAccess = new RegExp(
-        `^([ \\t]*access_log[ \\t]+)${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}(/access\\.log[ \\t]+(?:main|cloudflare)[ \\t]*;)`,
+        `^([ \\t]*access_log[ \\t]+)${RegExp.escape(paths.logDir)}/[^/\\s;]+(/access\\.log[ \\t]+(?:main|cloudflare)[ \\t]*;)`,
         "gm",
       );
       const managedError = new RegExp(
-        `^([ \\t]*error_log[ \\t]+)${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}(/error\\.log[ \\t]*;)`,
+        `^([ \\t]*error_log[ \\t]+)${RegExp.escape(paths.logDir)}/[^/\\s;]+(/error\\.log[ \\t]*;)`,
         "gm",
       );
       if (current !== null && (current.includes(line) || managedAccess.test(current) || managedError.test(current))) {
@@ -650,7 +703,7 @@ function stageVhosts(db: Database, changes: NginxChange[], paths: VarnishBackend
         const backup = trustedVhost(path, paths.vhostUid);
         const backend = varnishBackend(site.varnish, readVarnishSettings(paths.homeRoot, site.user));
         const next = backup.content
-          .replaceAll(line, backend.line)
+          .replaceAll(line, lostBackend(site, line) ? NO_VARNISH : backend.line)
           .replace(managedAccess, `$1/home/${site.user}/logs/nginx$2`)
           .replace(managedError, `$1/home/${site.user}/logs/nginx$2`);
         changes.push({ backup, content: next });

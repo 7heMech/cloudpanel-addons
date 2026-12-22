@@ -162,7 +162,7 @@ async function setSelectedSites(enabled) {
   const accepted = await confirmAction({
     title: enabled ? 'Allow only Cloudflare to reach ' + subject + '?' : 'Let any address reach ' + subject + ' again?',
     text: enabled
-      ? 'A site not proxied through Cloudflare stops answering its visitors.'
+      ? 'A site not proxied through Cloudflare, or reached through a Cloudflare Tunnel, stops answering its visitors.'
       : 'These sites accept traffic from any address again.',
     confirmLabel: enabled ? 'Enable' : 'Disable',
     danger: enabled,

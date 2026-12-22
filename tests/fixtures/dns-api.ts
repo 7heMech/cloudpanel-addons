@@ -229,6 +229,10 @@ export class FakeCloudflare {
       tunnel.config = body!.config;
       return this.ok({ tunnel_id: tunnel.id, version: 1, config: body!.config });
     }
+    if (rest === "/connections" && method === "DELETE") {
+      tunnel.connected = false;
+      return this.ok({});
+    }
     if (!rest && method === "GET") return this.ok(shown(tunnel));
     if (!rest && method === "DELETE") {
       if (tunnel.connected) return this.error(400, 1022, "Cannot delete tunnel because it has active connections.");

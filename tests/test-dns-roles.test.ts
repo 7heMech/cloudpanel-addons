@@ -374,9 +374,13 @@ describe("DNS-only domains", () => {
     env.sites.push(site(40, "old.example.org", { createdAt: START }));
     // Before DNS adopts the site, removing the domain would drop the Mail role the site inherits.
     await expect(env.act("remove-domain", { domain: "old.example.org" })).rejects.toThrow("is a CloudPanel site now");
+    // Changing a wildcard already in its zone waits for review, as for any new site.
+    env.cf.record("old.example.org", { type: "A", name: "*.old.example.org", content: "198.51.100.9" });
     const synced = await env.act<{ joined: string[] }>("sync-sites");
-    expect(synced.joined).toEqual([]);
+    expect(synced.joined).toEqual(["old.example.org"]);
+    expect(env.records("old.example.org")).toContain("A *.old.example.org 198.51.100.9");
     const state = await env.act("list");
+    expect(state.sites.find((s) => s.domain === "old.example.org")!.plan!.held).toBe(true);
     expect(state.sites.filter((s) => s.domain === "old.example.org")).toEqual([
       expect.objectContaining({ type: "php", httpProfileId: "web", mailProfileId: "google" }),
     ]);
@@ -603,7 +607,8 @@ describe("v1 to v2 policy migration", () => {
       version: 1,
       automatic: false,
       createIn: null,
-      profiles: [v1Web, v1WebMailcow],
+      // As 2.1 seeded it: only webmail was for the apex alone.
+      profiles: [v1Web, { ...v1WebMailcow, records: [...webPreset.records, ...mailcowPreset.records.map((row) => ({ ...row, apexOnly: row.name === "webmail.{domain}" }))] }],
       defaultProfileId: "web",
       assignments: { "example.com": "web" },
       redirects: [],

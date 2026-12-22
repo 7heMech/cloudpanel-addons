@@ -8,6 +8,7 @@ import { isIP } from "node:net";
 import { failAction } from "../action";
 import { compareAscii } from "../compare";
 import { booleanFlag } from "../dns-name";
+import { canonicalIp } from "../ip-address";
 import type { CfRuleset, RuleWrite } from "./api";
 
 export const SSL_MODES = ["off", "flexible", "full", "strict"] as const;
@@ -100,7 +101,7 @@ const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as co
 
 function anyIp(value: unknown): string {
   if (typeof value !== "string" || !isIP(value.trim())) failAction(`${String(value)} is not an IP address`);
-  return value.trim().toLowerCase();
+  return canonicalIp(value.trim());
 }
 
 export function parseEdgeDefaults(value: unknown): EdgeDefaults {
@@ -260,13 +261,13 @@ function normalizeExpression(expression: string): string {
   return expression.replace(/\s+/g, " ").trim();
 }
 
-/** Parses `ip.src in {a b}` expressions into a sorted, lowercased IP list; returns null for any other expression. */
+/** Parses `ip.src in {a b}` expressions into a sorted IP list, one spelling per address; returns null for any other expression. */
 export function extractSkipIps(expression: string): string[] | null {
   const match = /^ip\.src\s+in\s+\{([^}]*)\}$/.exec(normalizeExpression(expression));
   if (!match) return null;
   const tokens = match[1]!.trim().split(/\s+/).filter(Boolean);
   if (!tokens.length || tokens.some((token) => !isIP(token))) return null;
-  return [...new Set(tokens.map((token) => token.toLowerCase()))].sort();
+  return [...new Set(tokens.map(canonicalIp))].sort();
 }
 
 function paramsObject(value: unknown): Record<string, unknown> {
@@ -366,6 +367,8 @@ export interface PlannedEdgeChange {
   before?: string;
   /** True for SSL downgrades, turning Always Use HTTPS off, removing skip IPs, or deleting managed rules. */
   destructive?: true;
+  /** True when the change protects the zone less, which the web needs step-up for: SSL downgrades, turning Always Use HTTPS off, and letting an address skip the WAF. */
+  lowers?: true;
   /** True when a managed rule was disabled/modified or a single-purpose foreign rule conflicts. */
   conflict?: true;
   /** Human-readable explanation when destructive or conflict is true. */
@@ -436,7 +439,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         before,
         setting: "ssl",
         value: wanted.value,
-        ...(destructive ? { destructive: true as const, reason: `Downgrades SSL/TLS mode from ${before} to ${wanted.label}` } : {}),
+        ...(destructive ? { destructive: true as const, lowers: true as const, reason: `Downgrades SSL/TLS mode from ${before} to ${wanted.label}` } : {}),
       });
     } else {
       const before = liveValue === "on" ? "On" : liveValue === "off" ? "Off" : liveValue;
@@ -450,7 +453,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         before,
         setting: "always_use_https",
         value: wanted.value,
-        ...(destructive ? { destructive: true as const, reason: "Turns off Always Use HTTPS for the whole zone" } : {}),
+        ...(destructive ? { destructive: true as const, lowers: true as const, reason: "Turns off Always Use HTTPS for the whole zone" } : {}),
       });
     }
   }
@@ -514,6 +517,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
       }
       if (sameEdgeRule(existing, spec.rule, key)) continue;
       let destructive: true | undefined;
+      let lowers: true | undefined = key === "skip" ? true : undefined;
       let conflict: true | undefined;
       let reason: string | undefined;
       if (!existing.enabled) {
@@ -525,6 +529,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
           conflict = true;
           reason = `Managed WAF skip rule “${ruleName(existing)}” was edited in Cloudflare`;
         } else {
+          if (defaults.skipFirewallIps.every((ip) => curIps.includes(ip))) lowers = undefined;
           const removed = curIps.filter((ip) => !defaults.skipFirewallIps.includes(ip));
           if (removed.length > 0) {
             destructive = true;
@@ -543,6 +548,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         detail: spec.label,
         before: describeExistingRule(existing, key),
         ...(destructive ? { destructive } : {}),
+        ...(lowers ? { lowers } : {}),
         ...(conflict ? { conflict } : {}),
         ...(reason ? { reason } : {}),
         phase,
@@ -576,6 +582,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         action: "create",
         subject: spec.subject,
         detail: spec.label,
+        ...(key === "skip" ? { lowers: true as const } : {}),
         phase,
         ...(ruleset ? { rulesetId: ruleset.id } : {}),
         rule: spec.rule,
@@ -592,6 +599,8 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
       }
       const curIps = key === "skip" ? extractSkipIps(existing.expression) : null;
       const removed = curIps ? curIps.filter((ip) => !defaults.skipFirewallIps.includes(ip)) : [];
+      const lowers = key === "skip" && !(existing.enabled && curIps && defaults.skipFirewallIps.every((ip) => curIps.includes(ip))
+        && sameSkipParams(existing.action_parameters, spec.rule.action_parameters));
       changes.push({
         kind: "rule",
         target: key,
@@ -600,6 +609,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
         detail: spec.label,
         before: describeExistingRule(existing, key),
         conflict: true,
+        ...(lowers ? { lowers: true as const } : {}),
         ...(removed.length > 0 ? { destructive: true as const } : {}),
         reason: `Conflicts with existing rule “${ruleName(existing)}” in Cloudflare`,
         phase,

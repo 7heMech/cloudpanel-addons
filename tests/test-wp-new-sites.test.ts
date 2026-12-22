@@ -166,6 +166,12 @@ test("repair makes the baseline once, so the watcher's first wake is not every s
   expect((await event()).added).toEqual(["new.example.com"]);
 });
 
+test("a new WooCommerce site waits for its WordPress like any other", async () => {
+  await event();
+  addSite("woo.example.com", "woo", { application: "WooCommerce" });
+  expect(await event()).toMatchObject({ added: ["woo.example.com"], waiting: ["woo.example.com"] });
+});
+
 test("a new WordPress site is checked once CloudPanel hands its configuration to the site user", async () => {
   await event();
   const waiting = WP_TOOLS_ADDON.newSites!.resumePending!;

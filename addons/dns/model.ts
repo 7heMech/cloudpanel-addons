@@ -425,9 +425,9 @@ function standardMailcowRecords(records: RecordTemplate[]): boolean {
     && summary[0] === "MX|{domain}|{mailcow.host}|10|false|1|false"
     && summary[1] === "TXT|{domain}|v=spf1 mx ~all||false|1|false"
     && summary[2] === "TXT|{mailcow.selector}._domainkey.{domain}|{mailcow.dkim}||false|1|false"
-    && summary[3] === "CNAME|autoconfig.{domain}|{mailcow.host}||false|1|true"
-    && summary[4] === "CNAME|autodiscover.{domain}|{mailcow.host}||false|1|true"
-    && summary[5] === "SRV|_autodiscover._tcp.{domain}|0 443 {mailcow.host}|0|false|1|true"
+    && summary[3] === "CNAME|autoconfig.{domain}|{mailcow.host}||false|1|false"
+    && summary[4] === "CNAME|autodiscover.{domain}|{mailcow.host}||false|1|false"
+    && summary[5] === "SRV|_autodiscover._tcp.{domain}|0 443 {mailcow.host}|0|false|1|false"
     && summary[6] === "CNAME|webmail.{domain}|{mailcow.host}||true|1|true";
 }
 

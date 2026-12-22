@@ -503,7 +503,7 @@ export function setRuleProtocol(body: Record<string, unknown>, options: Firewall
   const protocol = body.protocol as FirewallProtocol;
   const key = typeof body.portRange === "string" && typeof body.source === "string" ? ruleKey(body.portRange, body.source) : null;
   if (!key) failAction("Port Range must be a port or a range such as 8000-8100, and Source an address or a CIDR");
-  if (protocol === "udp" && key.startsWith(`${PANEL_PORT} `)) {
+  if (protocol === "udp" && ufwPort(key.split(" ")[0]!) === PANEL_PORT) {
     failAction(`CloudPanel itself is on port ${PANEL_PORT}, which UDP alone would close to TCP; choose TCP and UDP`);
   }
   const now = (options.now ?? Date.now)();

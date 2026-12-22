@@ -49,7 +49,8 @@ function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void):
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
-    prepareStepUp(log.warn, updatedFrom);
+    const grants = prepareStepUp(log.warn, updatedFrom);
+    if (grants) renames.push({ from: "terminal", to: "terminal", config: null, stateMoved: false, undo: grants });
     startUnits({ beforeManagerRestart });
     // Addon upkeep, such as a changed guard System Tweaks installs, would
     // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.
@@ -127,17 +128,25 @@ function suggestLock(): void {
 
 /** The release Resource Limits came in, as PHP Resources renamed. */
 const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
+/** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
+const DNS_SPLIT_SINCE = "2.2.0-rc.3";
+const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
 
 /**
  * Why going from `current` to `target` must wait, or null. A release before
  * Resource Limits knows neither its config nor the MySQL, Redis and OOM
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
+ * One before the DNS split likewise leaves Firewall's and Redirects' work in
+ * place, and its DNS stops on a policy it cannot read.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
-  return compareSemver(current, RESOURCE_LIMITS_SINCE) >= 0 && compareSemver(target, RESOURCE_LIMITS_SINCE) < 0
-    && enabled.includes("resource-limits")
-    ? `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`
-    : null;
+  const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
+  if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
+    return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
+  }
+  const split = before(DNS_SPLIT_SINCE) ? DNS_SPLIT_ADDONS.filter((name) => enabled.includes(name)) : [];
+  if (!split.length) return null;
+  return `clp-addons ${target} cannot read what ${current} saved for DNS, Firewall and Redirects; run clp-addons disable ${split.join(" ")} first, and leave DNS off until you update again`;
 }
 
 async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void> {
@@ -156,8 +165,8 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   const current = CLI_VERSION.replace(/^v/, "");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
 
-  // Without --version an update only moves forward, whatever GitHub lists.
-  if (typeof flags.version !== "string" && compareSemver(target, current) < 0) {
+  // Without a named version an update only moves forward, whatever GitHub lists.
+  if (requested === "latest" && compareSemver(target, current) < 0) {
     log.ok(`clp-addons ${current} is up to date; the newest published release is ${target}`);
     suggestLock();
     return;

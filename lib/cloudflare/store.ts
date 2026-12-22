@@ -274,6 +274,8 @@ export interface CloudflareConnectionReport {
   error: string | null;
   token?: TokenAccess;
   refused?: string[];
+  /** Permissions the pass saw work, never stored: a full pass clears earlier refusals of these only. */
+  allowed?: string[];
 }
 
 export interface CloudflareConnectionView {
@@ -620,7 +622,8 @@ export async function verifyCloudflareToken(
 
 /**
  * Merges fresh connection reports (such as from a DNS pass) into the shared
- * status.json without losing reports from connections the pass did not touch.
+ * status.json without losing reports from connections the pass did not touch,
+ * or refusals of permissions it did not use, which another addon found.
  * `checked` holds the token each report was made with; a report for a
  * connection whose token was replaced since is dropped.
  */
@@ -639,10 +642,10 @@ export function recordCloudflareReports(
       const before = store.reports.find((entry) => entry.id === connection.id);
       const next = fresh.find((entry) => entry.id === connection.id);
       if (!next || checked[connection.id] !== store.tokens[connection.id]) return before ? [before] : [];
-      const { token: freshToken, refused: seen, ...rest } = next;
+      const { token: freshToken, refused: seen, allowed, ...rest } = next;
       const stale = !freshToken || (!freshToken.readable && freshToken.transient);
       const token = !next.active ? undefined : stale && before?.token ? before.token : freshToken;
-      const refused = [...new Set([...fullPass ? [] : before?.refused ?? [], ...seen ?? []])];
+      const refused = [...new Set([...(before?.refused ?? []).filter((label) => !fullPass || !allowed?.includes(label)), ...seen ?? []])];
       return [{ ...rest, label: connection.label, ...(token ? { token } : {}), ...(refused.length ? { refused } : {}) }];
     });
     writeStatus(resolved, merged, Math.max(store.backoffUntil, backoffUntil));

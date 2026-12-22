@@ -8,7 +8,11 @@ Node.js, Python, and other reverse proxy backends are excluded.
 
 For PHP sites, Stager copies the document root, exports and imports the first
 CloudPanel database, carries the source Nginx configuration when it can be
-validated, and writes the new database credentials into supported application
+validated (turning System Tweaks' root-owned Varnish and log lines back into
+CloudPanel placeholders and writing CloudPanel's `#{"rootDirectory",...}`
+template header so copies keep their source's subdirectory root and Varnish
+flag, failing the clone before copying files if the target root cannot match),
+and writes the new database credentials into supported application
 configuration: a `wp-config.php` or `.env` in the copy or in its root directory,
 such as `public`; `export` in front of a `.env` key is kept. Until that is rewritten the copy names the live database, and
 the WP-CLI step that follows would rewrite the live site's URLs. So a source
@@ -105,7 +109,7 @@ addon's.
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-and the `wp-config.php` and `.env` in its root directory, such as `public`:
+in its site directory and in its root directory, such as `public`:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
@@ -114,6 +118,9 @@ one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
 gigabytes, so it is moved onto the new root after the switch instead: the cost
 is a rename rather than a second copy, and a moment without it costs images.
+Uploads that cannot be moved, such as ones root owns, fail the promote and put
+the live root back; a rollback that cannot move them back keeps the release
+that holds them.
 The retained copy therefore holds the replaced code and the site's
 configuration, but not its uploads. The live database is dumped first even
 though it is not written to, because promoted code can migrate it on its first
@@ -124,8 +131,9 @@ through Instatic's export and import APIs. The live instance's own content is
 exported first and kept with the job. It keeps its container, port, key, users
 and integration secrets; the operator must publish it once afterwards.
 
-Every read, write, removal and move inside a site's document root runs as that
-site's user: both trees belong to site users, and root acting by path there
+Every read, write, removal and move inside a site's document root, and every
+rename of the root itself, runs as that site's user; a retired root is removed
+through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's
@@ -160,8 +168,11 @@ rollback.
 On failure, a clone removes the site, database, temporary vhost template, and
 Instatic instance it created, and a promote puts the live document root back.
 The repair pass marks interrupted jobs as failed, restores an interrupted
-vhost change or an interrupted promote, and removes expired records and the
-document roots a promote replaced.
+vhost change, repairs PHP copies made by earlier releases that were served from
+their site directory or lacked a Varnish backend, and removes expired records
+and the document roots a promote replaced. A promote interrupted before the release was live is undone; one
+interrupted after it gets the live site's uploads moved across, with any added
+since kept. Until then the replaced root, which holds them, is not removed.
 
 Stager does not delete completed staging sites. Delete them from CloudPanel's
 site settings when they are no longer needed.

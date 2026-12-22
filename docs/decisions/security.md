@@ -230,7 +230,8 @@ lock (`clp-addons lock firewall`), keeping tunnel IP forgery closed while
 leaving site and cloud-firewall rules editable by administrators. Upgrading
 from an installation where System Tweaks was locked carries the lock to
 Firewall when the visitor-IP preference migrates, so `set-visitor-ip` remains
-locked without freezing Firewall's other switches.
+locked without freezing Firewall's other switches. If System Tweaks was disabled,
+visitor IPs migrate switched off and no lock is carried.
 
 So a panel lock can only freeze protections on. While locked, the panel can
 switch a protection on, enable the addon or move the panel's PHP to a newer
@@ -272,7 +273,9 @@ So on an unlocked addon, everything the lock would refuse needs a fresh second
 factor from the session that asks: a System Tweaks protection or Firewall's
 Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
-Cloudflare-only firewall, lowering Panel access, a site's Cloudflare only or its
+Cloudflare-only firewall, lowering Panel access, a Cloudflare edge review that
+lowers the SSL/TLS mode, turns Always Use HTTPS off or lets another address skip
+the WAF, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
 packages, asks too, though no lock holds them. Raising delegated non-admin
 access via `manager:access-save` (`raise-access`) also requires step-up, while
@@ -294,10 +297,10 @@ step-up verb with the request's CloudPanel session (`gatewaySession` in
 `lib/gateway-client.ts`); the gateway checks it is an active administrator's
 and whether it passed step-up in the last five minutes, and refuses a request
 without one. The panel's PHP (`older`), delegated access saves
-(`raise-access`) and Panel access (`lower`) are the rules the gateway cannot
+(`raise-access`), and Panel access and the edge defaults (`lower`) are the rules the gateway cannot
 decide alone, so it passes its answer to the action in `CLP_ADDONS_STEP_UP`,
 and each action refuses a move to an older PHP version, a widened access
-policy or a lower Panel access level without it. A
+policy, a lower Panel access level or a lowered zone without it. A
 root shell is held to neither.
 
 The factor is a passkey from Security Keys, while that addon is on, or a
@@ -307,7 +310,10 @@ session and the sign-in on it, a code from a step after the sign-in's, each step
 a guess budget the account shares with the root terminal. A success holds for
 five minutes for that panel session and the sign-in on it, not the account:
 the hold is keyed by the session's digest and CloudPanel's sign-in stamp, so
-signing in again on the same session id ends it. The refusal carries
+signing in again on the same session id ends it. It also records the `user.id`
+and the factor it was passed with, and every weakening request looks at the
+ledger first, so it ends as well once root resets the ledger or that factor no
+longer counts. The refusal carries
 `data.stepUp`, and the page's `call()` opens the prompt, the root terminal's
 markup in a dialog, then sends the request again. When no code would count,
 the prompt offers only the passkey.
@@ -342,8 +348,8 @@ and factor first seen now, so a factor an intruder added does not count
 either, and replaces a ledger or directory root does not own alone, which
 refuses every step-up the same way, as does one that does not parse.
 `clp-addons step-up trust <user>` then makes an account root vouches for, and
-its current factors, count at once, and gives back its guess budget; the code
-it used last stays used. When `/var/lib/clp-addons` itself is not root's
+its current factors, count at once, ends the step-ups it passed, and gives back
+its guess budget; the code it used last stays used. When `/var/lib/clp-addons` itself is not root's
 alone, the refusal says to make it so. `clp-addons step-up` lists each
 administrator's factors, with when each was first seen and each passkey's name
 and registration time, so root sees what `trust` would approve, and a passkey
@@ -371,7 +377,10 @@ which only root or the panel's user can mint a token for, never writes one, and
 neither does a login from before TOTP was turned on. CloudPanel serves both
 sessions; without the addon, the gateway keeps refusing them. On a
 normal CloudPanel installation it also rechecks the user's active status and
-role in CloudPanel's database for every request.
+role in CloudPanel's database for every request, and that the `user.id` and
+password hash in the session are still that user's. CloudPanel ends the sessions
+of a deleted account or a changed password only when they next open one of its
+pages, and leaves the file until then.
 
 Expiry is the session's own `u + l` metadata. CloudPanel leaves
 `session.cookie_lifetime` at 0, so `l` is 0 and the bound is whenever PHP's

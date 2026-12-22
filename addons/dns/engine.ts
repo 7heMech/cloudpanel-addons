@@ -25,7 +25,7 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
+  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
 import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
@@ -69,6 +69,8 @@ export interface ConnectionReport {
   token?: TokenAccess;
   /** Permissions Cloudflare refused the token, by label. */
   refused?: string[];
+  /** Permissions the run saw work, never stored. */
+  allowed?: string[];
 }
 
 interface ZoneRef {
@@ -238,7 +240,21 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
   return byZone.size ? { indexed: true, byZone } : undefined;
 }
 
+/** The records a planned change adds or removes in a zone. */
+export interface ZoneDelta {
+  added: { type: string; name: string }[];
+  removedIds?: ReadonlySet<string>;
+}
+
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
+/** The records that lead a visitor somewhere. */
+const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
+
+/** The wildcard that gives `name` an address; one that only carries TXT or MX gives none. */
+function addressWildcard(name: string, zone: string, records: readonly { type: string; name: string }[]): string | null {
+  const source = wildcardSource(name, zone, records);
+  return source?.records.some((record) => WEB_TYPES.has(record.type)) ? source.wildcard : null;
+}
 
 export class DnsRun {
   readonly connections: ConnectionReport[] = [];
@@ -379,8 +395,10 @@ export class DnsRun {
   /** Each connection's report, with the permissions Cloudflare refused it during this run. */
   reports(): ConnectionReport[] {
     return this.connections.map((report) => {
-      const refused = this.providers.get(report.id)?.refusedPermissions?.() ?? [];
-      return refused.length ? { ...report, refused } : report;
+      const provider = this.providers.get(report.id);
+      const refused = provider?.refusedPermissions?.() ?? [];
+      const allowed = provider?.allowedPermissions?.() ?? [];
+      return { ...report, ...(refused.length ? { refused } : {}), ...(allowed.length ? { allowed } : {}) };
     });
   }
 
@@ -494,10 +512,12 @@ export class DnsRun {
 
   private async loadMail(domains: string[]): Promise<void> {
     if (!this.mailcow || this.context.panelOnly) return;
+    const pending = [...new Set(domains)].filter((domain) => !this.mail.has(domain));
+    if (!pending.length) return;
     const api = this.mailcow;
     const settings = this.context.policy.mailcow;
     await Promise.all([
-      ...domains.map(async (domain) => {
+      ...pending.map(async (domain) => {
         try {
           const [exists, dkim] = await Promise.all([api.hasDomain(domain), api.dkim(domain)]);
           this.mail.set(domain, { exists, dkim });
@@ -788,6 +808,7 @@ export class DnsRun {
     if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
+    if (!http && !site.dnsOnly && !site.panel) this.noteWildcardEnds(site.domain, resolved.ref.zone.name, diff, state.records, plan);
     if (!tunneled.has(site.domain)) this.checkPanelAddress(site, diff, plan);
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
@@ -864,6 +885,14 @@ export class DnsRun {
     }
   }
 
+  /** Says when a site's mail records end the wildcard that is all that gives it an address, as any record at or below its name does. */
+  private noteWildcardEnds(domain: string, zone: string, diff: Diff, records: DnsRecord[], plan: SitePlan): void {
+    const created = diff.ops.filter((op) => op.action === "create").map((op) => op.record);
+    const source = created.length ? addressWildcard(domain, zone, records) : null;
+    if (!source || addressWildcard(domain, zone, [...records, ...created])) return;
+    plan.changes.push({ action: "note", subject: source, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
+  }
+
   private recordChange(op: RecordOp, diff?: Diff, proxy = true): Change {
     const subject = `${op.record.type} ${op.record.name}`;
     const opts = { proxy };
@@ -888,12 +917,12 @@ export class DnsRun {
     }
     for (const group of byZone.values()) {
       if (group.length < 2) continue;
-      // Only pairs sharing at least one wanted record name can clash.
+      // Only pairs sharing at least one claimed record name can clash.
       const byName = new Map<string, number[]>();
       for (let i = 0; i < group.length; i++) {
-        const wanted = this.diffs.get(group[i]!.domain)!.wanted;
-        for (let k = 0; k < wanted.length; k++) {
-          const name = wanted[k]!.name;
+        const { claims } = this.diffs.get(group[i]!.domain)!;
+        for (let k = 0; k < claims.length; k++) {
+          const name = claims[k]!.name;
           let indices = byName.get(name);
           if (!indices) {
             indices = [i];
@@ -1025,7 +1054,10 @@ export class DnsRun {
     for (const name of right.wanted.map((record) => record.name)) {
       if (names.has(name) && atName(left, name) !== atName(right, name)) return name;
     }
-    return null;
+    // One that wants nothing at a name it speaks for, such as under a wildcard, would delete the other's record there.
+    const deletes = (diff: Diff, other: Diff) => other.wanted.find((record) =>
+      claimedBy(record, diff.claims) && !diff.waitingDkim.includes(record.name) && !diff.wanted.some((own) => own.name === record.name));
+    return (deletes(left, right) ?? deletes(right, left))?.name ?? null;
   }
 
   // -------------------------------------------------------------------------
@@ -1131,6 +1163,37 @@ export class DnsRun {
         }
       }
     }));
+  }
+
+  /**
+   * Creates the addresses the given sites and DNS-only domains want at `names`,
+   * before a write that ends their wildcard. Nothing else of theirs changes: no
+   * other record, zone or Mailcow domain. Provider errors propagate so the
+   * caller aborts the write that would end the wildcard.
+   */
+  async giveAddresses(domains: string[], names: string[], zoneKey?: string): Promise<void> {
+    const scope = new Set(domains);
+    const nameSet = new Set(names);
+    // Two roles may want the same record, which the first one's write settles.
+    const given = new Set<string>();
+    const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
+    for (const plan of this.planAll(domains, true)) {
+      if (!scope.has(plan.domain) || plan.mode !== "enforce" || plan.problems.length || !plan.zone) continue;
+      const planKey = zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id);
+      if (zoneKey && planKey !== zoneKey) continue;
+      const state = this.zones.get(planKey);
+      const provider = this.providers.get(plan.zone.connectionId ?? "");
+      const profile = this.profileOf(plan.domain);
+      if (!state?.records || !provider || !profile) continue;
+      const tunneled = this.tunneledPanelNames(state.records);
+      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
+      const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
+      if (diff.problems.length) continue;
+      const ops = diff.ops
+        .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && nameSet.has(op.record.name) && !given.has(key(op.record)));
+      for (const op of ops) given.add(key(op.record));
+      await this.applyRecords(state, ops, plan.domain, diff);
+    }
   }
 
   private async createZones(plans: SitePlan[]): Promise<void> {
@@ -1352,6 +1415,12 @@ export class DnsRun {
     return resolved.kind === "zone" ? resolved.ref.zone.name : null;
   }
 
+  /** The unique key of the zone `domain` resolves to after `discover()`, or null when there is no single one. */
+  zoneKeyOf(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "zone" ? zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id) : null;
+  }
+
   /**
    * Loads the zone covering `domain` even when the site has no DNS role assigned,
    * so delegated site views and verification TXT actions can inspect the zone.
@@ -1391,12 +1460,75 @@ export class DnsRun {
     return target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
   }
 
-  /** Adds one validated verification TXT record for `domain` and logs the write. */
-  async addVerificationTxt(
+  /** The names whose web addresses (A, AAAA, CNAME) `domain`'s roles would serve in its resolved zone, without calling Mailcow. */
+  webNames(domain: string): string[] {
+    const profile = this.profileOf(domain);
+    if (!profile) return [];
+    const resolved = this.resolve(domain);
+    if (resolved.kind !== "zone") return [];
+    const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
+    const tunneled = state?.records ? this.tunneledPanelNames(state.records) : undefined;
+    const base = this.vars(domain, resolved.ref.zone.name, profile);
+    const rendered = renderProfile(profile, {
+      ...base,
+      ipv4: base.ipv4 ?? "0.0.0.0",
+      ipv6: base.ipv6 ?? "::",
+    }, tunneled);
+    return [...new Set(rendered.records.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name))];
+  }
+
+  /** The names whose addresses `domain`'s last plan keeps, by a record of their own or a wildcard. */
+  addressNames(domain: string): string[] {
+    const diff = this.diffs.get(domain);
+    return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name)] : [];
+  }
+
+  /** The records `domain`'s last plan adds or removes in its zone, plus DKIM records waiting for Mailcow's key. */
+  plannedDelta(domain: string, allowRecordName?: (name: string) => boolean): ZoneDelta {
+    const diff = this.diffs.get(domain);
+    const records = this.zoneStateFor(domain)?.state.records;
+    if (!diff || !records) return { added: [] };
+    const scoped = this.held.has(domain) ? diff.ops.filter((op) => pointsOwnName(domain, op, records)) : diff.ops;
+    const ops = allowRecordName
+      ? scoped.filter((op) => allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)))
+      : scoped;
+    const added: { type: string; name: string }[] = [];
+    const removedIds = new Set<string>();
+    for (const op of ops) {
+      if (op.action === "create") {
+        added.push({ type: op.record.type, name: op.record.name });
+      } else if (op.action === "delete") {
+        if (op.current) removedIds.add(op.current.id);
+      } else if (op.action === "update") {
+        if (op.current) removedIds.add(op.current.id);
+        added.push({ type: op.record.type, name: op.record.name });
+      }
+    }
+    for (const name of diff.waitingDkim) {
+      if (!allowRecordName || allowRecordName(name)) added.push({ type: "TXT", name });
+    }
+    return { added, removedIds };
+  }
+
+  /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `delta` is applied. */
+  uncoveredBy(domain: string, delta: ZoneDelta, names: string[]): string[] {
+    const target = this.zoneStateFor(domain);
+    const records = target?.state.records;
+    if (!target || !records) return [];
+    const zone = target.ref.zone.name;
+    const removed = delta.removedIds;
+    const kept = removed?.size ? records.filter((record) => !removed.has(record.id)) : records;
+    const after = [...kept, ...delta.added];
+    const addressed = new Set(delta.added.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name));
+    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && addressWildcard(name, zone, records) && !addressWildcard(name, zone, after));
+  }
+
+  /** Validates that `record` can be added as a verification TXT for `domain`, without writing. */
+  async checkVerificationTxt(
     domain: string,
     record: { name: string; content: string },
     profileTxtKeys: ReadonlySet<string>,
-  ): Promise<DnsRecord[]> {
+  ): Promise<{ ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider }> {
     const target = await this.requireSiteZoneRecords(domain);
     const existing = target.state.records.filter((entry) => isSafeVerificationTxtRecord(entry, domain, profileTxtKeys));
     if (existing.some((entry) => txtRecordKey(entry.name, entry.content) === txtRecordKey(record.name, record.content))) {
@@ -1405,6 +1537,16 @@ export class DnsRun {
     if (existing.length >= MAX_VERIFICATION_TXT_RECORDS) {
       failAction(`At most ${MAX_VERIFICATION_TXT_RECORDS} verification TXT records may exist for ${domain}`);
     }
+    return target;
+  }
+
+  /** Adds one validated verification TXT record for `domain` and logs the write. */
+  async addVerificationTxt(
+    domain: string,
+    record: { name: string; content: string },
+    profileTxtKeys: ReadonlySet<string>,
+  ): Promise<DnsRecord[]> {
+    const target = await this.checkVerificationTxt(domain, record, profileTxtKeys);
     const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
     const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
     return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, "Verification TXT via CloudPanel DNS");
@@ -1432,10 +1574,10 @@ export class DnsRun {
  * records yet (such as a missing `*.{domain}` wildcard).
  */
 function pointsOwnName(domain: string, op: RecordOp, published: readonly DnsRecord[]): boolean {
-  const own = op.record.name === domain || op.record.name === `www.${domain}`;
-  if (op.action === "create") return own || !published.some((record) => record.name === op.record.name);
   const address = (type: string | undefined) => type === "A" || type === "AAAA" || type === "CNAME";
-  return own && address(op.record.type) && (!op.current || address(op.current.type));
+  const own = (op.record.name === domain || op.record.name === `www.${domain}`) && address(op.record.type);
+  if (op.action === "create") return own || !published.some((record) => record.name === op.record.name);
+  return own && (!op.current || address(op.current.type));
 }
 
 /** Whether a new site's certificate can be requested now, and if not, why. */

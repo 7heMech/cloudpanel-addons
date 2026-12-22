@@ -21,9 +21,9 @@ beforeAll(() => {
     .replace('a:2:{s:16:"mfaAuthenticated";b:1;', "a:1:{")
     .replace("\u0000App\\Entity\\User\u0000mfa\";b:1;", "\u0000App\\Entity\\User\u0000mfa\";b:0;"));
   const db = new Database(`${dir}/panel.sqlite`);
-  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT)");
+  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
   // An ordinary panel user: these verbs are for every account, not only admins.
-  db.query("INSERT INTO user VALUES (?, ?, ?, ?, ?)").run("redacted_user", "ROLE_USER", 1, 1, "SECRET1");
+  db.query("INSERT INTO user (user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?)").run("redacted_user", "ROLE_USER", 1, 1, "SECRET1");
   db.close();
 });
 

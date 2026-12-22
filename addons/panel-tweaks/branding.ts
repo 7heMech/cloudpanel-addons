@@ -114,9 +114,16 @@ function imageType(bytes: Buffer): "svg" | "png" | "jpg" | "ico" | null {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
   if (bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))) return "ico";
-  const text = bytes.toString("utf8").replace(/^﻿/, "").trimStart();
-  if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!doctype svg[^>]*>\s*)?<svg[\s>]/i.test(text)) return "svg";
-  return null;
+  const text = bytes.toString("utf8");
+  let at = /^\uFEFF?\s*(?:<\?xml[^>]*>\s*)?/i.exec(text)![0].length;
+  // One comment at a time: a pattern repeating them backtracks for minutes on a crafted file.
+  while (text.startsWith("<!--", at)) {
+    const end = text.indexOf("-->", at + 4);
+    if (end === -1) return null;
+    at = end + 3;
+    while (/\s/.test(text.charAt(at))) at++;
+  }
+  return /^(?:<!doctype svg[^>]*>\s*)?<svg[\s>]/i.test(text.slice(at)) ? "svg" : null;
 }
 
 const ACCEPTED: Record<LogoSlot, string[]> = {

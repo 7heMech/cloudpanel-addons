@@ -94,8 +94,11 @@ function swap(content: string, file: keyof typeof EDITS, on: boolean): string {
   return text;
 }
 
-function mapsContent(paths: Paths): string {
-  return `${MAPS_MARKER}\n${cloudflareVisitorMaps("clp_visitor", cloudflareRanges(paths.cloudflareIps), "$remote_addr")}`;
+/** The map for Cloudflare's list; `current` is kept while the list has no addresses, so a bad download does not turn visitor IPs off. */
+function mapsContent(paths: Paths, current: string | null): string {
+  const ranges = cloudflareRanges(paths.cloudflareIps);
+  if (!ranges.length && current?.startsWith(`${MAPS_MARKER}\n`)) return current;
+  return `${MAPS_MARKER}\n${cloudflareVisitorMaps("clp_visitor", ranges, "$remote_addr")}`;
 }
 
 const read = readIfPresent;
@@ -115,8 +118,9 @@ export function visitorIpStatus(options: VisitorIpOptions = {}): VisitorIpStatus
   try {
     const maps = read(paths.maps);
     if (maps !== null && !maps.startsWith(`${MAPS_MARKER}\n`)) return { applied: false, problem: `${paths.maps} was not written by clp-addons; move it away, then run clp-addons repair` };
-    let applied = maps === mapsContent(paths);
-    const unknown: string[] = [];
+    let applied = maps === mapsContent(paths, maps);
+    const unknown = maps !== null && !cloudflareRanges(paths.cloudflareIps).length
+      ? [`CloudPanel's Cloudflare list ${paths.cloudflareIps} has no addresses, so changes to Cloudflare's network are missed`] : [];
     for (const file of ["nginxConf", "fastcgiParams"] as const) {
       const { content } = trustedVhost(paths[file], paths.rootUid);
       for (const edit of EDITS[file]) {
@@ -143,7 +147,7 @@ function apply(on: boolean, options: VisitorIpOptions, reload: boolean, files: r
   const edited = swapped.filter(({ content, result }) => result !== content).map(({ file }) => file);
   // Off keeps the map while a file still names it, so Nginx can load it.
   const named = !on && swapped.some(({ result }) => result.includes(VISITOR_IP));
-  const maps = on || named ? mapsContent(paths) : null;
+  const maps = on || named ? mapsContent(paths, existing) : null;
   const mapsChange = reload && !foreign && maps !== existing;
   // Nothing to change opens no transaction, so a file it would not touch is never checked.
   if (edited.length === 0 && !mapsChange) return false;

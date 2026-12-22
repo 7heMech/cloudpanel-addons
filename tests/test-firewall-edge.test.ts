@@ -75,7 +75,7 @@ describe("Cloudflare edge planner (lib/cloudflare/edge.ts)", () => {
       alwaysHttps: true,
       acmeFullSsl: true,
       webmailFullSsl: false,
-      skipFirewallIps: ["203.0.113.7", "2001:DB8::1", "203.0.113.7"],
+      skipFirewallIps: ["203.0.113.7", "2001:DB8:0:0::1", "2001:db8::1", "203.0.113.7", "::ffff:203.0.113.7"],
     })).toEqual({
       ssl: "strict",
       alwaysHttps: true,
@@ -441,6 +441,75 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.rulesets.get(`${safeZone.id}:http_config_settings`)!.rules).toEqual([]);
   });
 
+  test("lowering a zone, or letting another address skip the WAF, needs step-up; raising does not", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("example.com", env.agency);
+    env.cf.settings.set(`${zone.id}:ssl`, "flexible");
+    await env.connect();
+    const as = (level: "0" | "1") => ({ ...env.options, env: { CLP_ADDONS_STEP_UP: level } });
+    const refused = async (promise: Promise<unknown>) => promise.then(() => null, (error) => error.data);
+    const save = async (defaults: Partial<EdgeDefaults>) =>
+      (await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ...defaults } }, as("0"))).review!.token;
+
+    await confirmCloudflareEdge(await save({}), as("0"));
+    expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("strict");
+
+    const writes = env.cf.writes().length;
+    for (const lower of [{ ssl: "off" as const }, { alwaysHttps: false }, { skipFirewallIps: ["198.51.100.66"] }]) {
+      expect(await refused(confirmCloudflareEdge(await save(lower), as("0")))).toEqual({ stepUp: true });
+    }
+    expect(env.cf.writes()).toHaveLength(writes);
+    // The same review goes through once the session confirmed.
+    const token = await save({ skipFirewallIps: ["198.51.100.66", "198.51.100.67"] });
+    expect(await refused(confirmCloudflareEdge(token, as("0")))).toEqual({ stepUp: true });
+    await confirmCloudflareEdge(token, as("1"));
+    expect(readEdgeConfig(env.options).defaults.skipFirewallIps).toEqual(["198.51.100.66", "198.51.100.67"]);
+
+    // Taking an address off again protects more.
+    await confirmCloudflareEdge(await save({ skipFirewallIps: ["198.51.100.66"] }), as("0"));
+    expect(readEdgeConfig(env.options).defaults.skipFirewallIps).toEqual(["198.51.100.66"]);
+  });
+
+  test("a zone the change leaves alone does not ask for step-up, nor does taking addresses off someone else's rule", async () => {
+    const env = makeEnv();
+    const blocked = env.cf.zone("blocked.com", env.agency);
+    const raised = env.cf.zone("raised.com", env.agency);
+    env.cf.settings.set(`${blocked.id}:ssl`, "strict");
+    env.cf.settings.set(`${raised.id}:ssl`, "flexible");
+    const acme = 'starts_with(http.request.uri.path, "/.well-known/acme-challenge/")';
+    env.cf.rulesets.set(`${blocked.id}:http_config_settings`, { id: hexId(), rules: [1, 2].map((n) => ({
+      id: hexId(), ref: `theirs_${n}`, action: "set_config", enabled: true, expression: `${acme} and http.host ne "${n}.blocked.com"`, action_parameters: { ssl: "off" },
+    })) } as never);
+    await env.connect();
+    const as = { ...env.options, env: { CLP_ADDONS_STEP_UP: "0" } };
+    const review = (await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, as)).review!;
+    await confirmCloudflareEdge(review.token, as);
+    expect(env.cf.settings.get(`${blocked.id}:ssl`)).toBe("strict");
+    expect(env.cf.settings.get(`${raised.id}:ssl`)).toBe("full");
+
+    const skip = (rule: object) => planZoneEdge({ ...DEFAULT_EDGE_DEFAULTS, acmeFullSsl: false, skipFirewallIps: ["203.0.113.7"] }, {
+      settings: { ssl: "strict", always_use_https: "on" },
+      rulesets: { http_request_firewall_custom: { id: hexId(), rules: [{
+        id: hexId(), ref: "theirs", action: "skip", enabled: true, expression: "ip.src in {198.51.100.4 203.0.113.7}", description: "Theirs",
+        action_parameters: { phases: ["http_request_firewall_managed", "http_request_sbfm"] }, ...rule,
+      }] } },
+    }).changes.map((change) => [change.target, change.conflict, change.lowers]);
+    expect(skip({})).toEqual([["skip", true, undefined]]);
+    for (const more of [{ enabled: false }, { expression: "ip.src in {198.51.100.4}" }, { action_parameters: { phases: ["http_request_sbfm"] } }]) {
+      expect(skip(more)).toEqual([["skip", true, true]]);
+    }
+  });
+
+  test("an address new zones would let skip the WAF needs step-up where no zone changes now", async () => {
+    const env = makeEnv();
+    await env.connect();
+    const save = (level: "0" | "1") => saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["198.51.100.66"] } },
+      { ...env.options, env: { CLP_ADDONS_STEP_UP: level } });
+    expect(await save("0").then(() => null, (error) => error.data)).toEqual({ stepUp: true });
+    expect(readEdgeConfig(env.options).approved).toBe(false);
+    expect((await save("1")).notice).toContain("approved");
+  });
+
   test("stale review digest re-prompts instead of applying changed state, and pause stops automatic enforcement", async () => {
     const env = makeEnv();
     const zone = env.cf.zone("shift.example", env.agency);
@@ -596,6 +665,57 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("strict");
   });
 
+  test("with one connection down, nothing is approved and a new zone waits for it", async () => {
+    const env = makeEnv();
+    const account2 = env.cf.account("Secondary");
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [account2] });
+    env.cf.zone("one.example", env.agency);
+    await env.connect(TOKEN, "Agency");
+    await env.connect(TOKEN_2, "Secondary");
+    let down = true;
+    const options: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => down && (new Headers(init?.headers).get("authorization") ?? "").includes(TOKEN_2)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 500, message: "Upstream outage" }] }), { status: 503 })
+        : env.cf.fetch(address, init),
+    };
+    const approve = () => saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, options);
+    await expect(approve()).rejects.toThrow("Fix or remove that connection first");
+    down = false;
+    const review = await approve();
+    down = true;
+    await expect(confirmCloudflareEdge(review.review!.token, options)).rejects.toThrow("Fix or remove that connection first");
+    down = false;
+    await confirmCloudflareEdge(review.review!.token, options);
+
+    const added = env.cf.zone("two.example", env.agency);
+    const ssl = () => env.cf.settings.get(`${added.id}:ssl`);
+    const before = ssl();
+    down = true;
+    await checkCloudflareEdge(options);
+    expect(ssl()).toBe(before);
+    expect(edgePageView(options).zones.find((zone) => zone.zoneName === "two.example")!.status).toBe("pending");
+    down = false;
+    await checkCloudflareEdge(options);
+    expect(ssl()).toBe("strict");
+  });
+
+  test("defaults cannot be approved while no zone can be read", async () => {
+    const env = makeEnv();
+    env.cf.zone("one.example", env.agency);
+    await env.connect();
+    const options: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => String(address).includes("/settings/")
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 500, message: "Upstream outage" }] }), { status: 500 })
+        : env.cf.fetch(address, init),
+    };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, options);
+    expect(review!.blocked).toBe(true);
+    await expect(confirmCloudflareEdge(review!.token, options)).rejects.toThrow("No Cloudflare zone could be read");
+    expect(readEdgeConfig(options).approved).toBe(false);
+  });
+
   test("disambiguates duplicate zone names across two Cloudflare accounts", async () => {
     const env = makeEnv();
     const account2 = env.cf.account("Secondary");
@@ -689,6 +809,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       sites: [],
       autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
+      forgeable: false,
       protocols: { available: true, enabled: true, protocols: {}, udpPorts: [], closed: [] },
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
@@ -831,6 +952,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       sites: [],
       autoEnableNewSites: false,
       visitorIp: { enabled: true, applied: true, problem: "" },
+      forgeable: false,
       protocols: { available: true, enabled: true, protocols: {}, udpPorts: [], closed: [] },
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
@@ -891,6 +1013,12 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     // Unapproved defaults do not raise Setup Action needed for token edge permissions yet.
     expect(edgeActionNeeded(env.options)).toEqual([]);
 
+    // Defaults moved from DNS raise one until they are approved.
+    mkdirSync(join(env.dir, "firewall"), { recursive: true });
+    const configFile = join(env.dir, "firewall", "cloudflare-edge.json");
+    writeFileSync(configFile, JSON.stringify({ ...readEdgeConfig(env.options), migrationNote: "Moved from DNS." }), { mode: 0o600 });
+    expect(edgeActionNeeded(env.options).map((item) => item.title)).toEqual(["Cloudflare edge defaults need approval"]);
+
     // Save defaults with skipFirewallIps and approve.
     const review = await saveCloudflareEdge({
       approve: true,
@@ -910,6 +1038,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(afterSkip[0]!.access!.rows.find((row) => row.label === "Zone WAF: Edit")?.optional).toBeUndefined();
 
     const actions = edgeActionNeeded(env.options);
+    expect(actions.map((item) => item.title)).not.toContain("Cloudflare edge defaults need approval");
     expect(actions.some((item) => item.title.includes("Cloudflare token needs") && item.reason.includes("Zone Settings: Edit") && item.reason.includes("Zone WAF: Edit"))).toBe(true);
   });
 });
@@ -930,12 +1059,11 @@ describe("Upgrade migration from DNS profile zone options", () => {
       edgeConfig: join(dir, "firewall", "cloudflare-edge.json"),
       visitorIpState: join(dir, "firewall", "visitor-ip.json"),
       rootUid: uid,
-      now: () => Date.parse("2026-11-27T12:00:00Z"),
     };
     return { dir, paths };
   }
 
-  test("migrates active DNS zone options as approved when DNS was Automatic, enables Firewall safely, and rolls back cleanly", () => {
+  test("migrates active DNS zone options unapproved with a note, enables Firewall safely where DNS applied them, and rolls back cleanly", () => {
     const { paths } = setupMigrationDir();
     writeFileSync(paths.dnsConfig, "enabled\n");
     writeFileSync(join(paths.cloudflareStateDir, "connections.json"), JSON.stringify({
@@ -967,8 +1095,9 @@ describe("Upgrade migration from DNS profile zone options", () => {
 
     // Unused profile's flexible SSL did not pollute active consensus.
     const migrated = readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
-    expect(migrated.approved).toBe(true);
-    expect(migrated.migrationNote).toBeNull();
+    // DNS wrote only its own sites' zones, so no other zone may change before an administrator approves.
+    expect(migrated.approved).toBe(false);
+    expect(migrated.migrationNote).toContain("changes nothing until you approve them");
     expect(migrated.defaults).toEqual({
       ssl: "strict",
       alwaysHttps: true,
@@ -991,6 +1120,34 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(existsSync(paths.edgeConfig)).toBe(false);
     expect(existsSync(paths.firewallConfig)).toBe(false);
     expect(existsSync(paths.visitorIpState)).toBe(false);
+  });
+
+  test("a migration cut short before DNS's own copy is cleaned runs again and still enables Firewall", () => {
+    const { paths } = setupMigrationDir();
+    writeFileSync(paths.dnsConfig, "enabled\n");
+    writeFileSync(join(paths.cloudflareStateDir, "connections.json"), JSON.stringify({
+      version: 1, connections: [{ id: "cf-1111aaaa", label: "Agency" }],
+    }), { mode: 0o600 });
+    const legacy = JSON.stringify({
+      version: 1, automatic: true, defaultProfileId: "web", assignments: {},
+      profiles: [{ id: "web", name: "Web", records: [], mailcow: false, zone: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] } }],
+    });
+    writeFileSync(paths.dnsPolicy, legacy, { mode: 0o600 });
+    const seen: boolean[] = [];
+    const enable = () => {
+      seen.push(existsSync(paths.edgeConfig), readFileSync(paths.dnsPolicy, "utf8") === legacy);
+      writeFileSync(paths.firewallConfig, "enabled\n", { mode: 0o640 });
+    };
+    migrateCloudflareEdgeFromDns(enable, paths);
+    // Firewall is enabled while the DNS copy is still whole, and before Firewall has one of its own.
+    expect(seen).toEqual([false, true]);
+
+    // Killed right after enabling: the next repair finds Firewall enabled and moves the rest.
+    writeFileSync(paths.dnsPolicy, legacy, { mode: 0o600 });
+    rmSync(paths.edgeConfig);
+    migrateCloudflareEdgeFromDns(() => { throw new Error("already enabled"); }, { ...paths, firewallWasEnabled: true });
+    expect(readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } }).defaults.ssl).toBe("strict");
+    expect(cloudflareEdgeMigrationPending(paths)).toBe(false);
   });
 
   test("leaves disagreeing SSL/Always-HTTPS unset and unapproved with a migration note so live zones are never changed", () => {
@@ -1091,7 +1248,7 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(migrated.migrationNote).toContain("different WAF skip lists");
   });
 
-  test("does not approve a combined WAF skip list when legacy profiles listed different IPs, or none beside some", () => {
+  test("says when a WAF skip list was combined from profiles that listed different IPs, or none beside some", () => {
     const migrate = (lists: string[][]) => {
       const { paths } = setupMigrationDir();
       writeFileSync(paths.dnsConfig, "enabled\n");
@@ -1112,17 +1269,15 @@ describe("Upgrade migration from DNS profile zone options", () => {
       return readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
     };
     const different = migrate([["203.0.113.7"], ["198.51.100.9"]]);
-    expect(different.approved).toBe(false);
     expect(different.defaults.skipFirewallIps).toEqual(["198.51.100.9", "203.0.113.7"]);
     expect(different.migrationNote).toContain("different WAF skip lists");
-    expect(migrate([["203.0.113.7"], []]).approved).toBe(false);
+    expect(migrate([["203.0.113.7"], []]).migrationNote).toContain("different WAF skip lists");
     const same = migrate([["203.0.113.7"], ["203.0.113.7"]]);
-    expect(same.approved).toBe(true);
-    expect(same.migrationNote).toBeNull();
+    expect(same.migrationNote).not.toContain("different WAF skip lists");
     const spelled = migrate([["2001:db8::1"], ["2001:0DB8:0:0:0:0:0:1"]]);
-    expect(spelled.approved).toBe(true);
+    expect(spelled.migrationNote).not.toContain("different WAF skip lists");
     expect(spelled.defaults.skipFirewallIps).toEqual(["2001:db8::1"]);
-    expect(migrate([[], []]).approved).toBe(true);
+    expect(migrate([[], []]).migrationNote).not.toContain("different WAF skip lists");
   });
 
   test("does not approve migrated defaults when DNS was disabled even if policy.json had automatic: true", () => {
@@ -1180,8 +1335,8 @@ describe("Upgrade migration from DNS profile zone options", () => {
     const undo = migrateCloudflareEdgeFromDns(() => {}, { ...paths, firewallWasEnabled: true });
     expect(undo).not.toBeNull();
     const migrated = readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
-    expect(migrated.approved).toBe(true);
-    expect(migrated.migrationNote).toBeNull();
+    expect(migrated.approved).toBe(false);
+    expect(migrated.migrationNote).not.toContain("disagreed");
     expect(migrated.defaults).toEqual({
       ssl: "full",
       alwaysHttps: true,

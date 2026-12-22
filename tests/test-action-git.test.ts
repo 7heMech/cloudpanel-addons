@@ -353,6 +353,24 @@ test("a failing post-deploy command fails the job with the files already deploye
   }
 });
 
+test("a FIFO a site user puts in place of HEAD or the public key does not hold the fleet page", async () => {
+  const fx = fixture();
+  try {
+    expect((await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: "git@example.test:a/b.git", branch: "main" }))).ok).toBe(true);
+    git(fx.siteDir, "init", "-q");
+    rmSync(join(fx.siteDir, ".git", "HEAD"));
+    const ssh = join(fx.root, "home", USER, ".ssh");
+    rmSync(join(ssh, "clp-addons-deploy.pub"));
+    execFileSync("mkfifo", [join(fx.siteDir, ".git", "HEAD"), join(ssh, "clp-addons-deploy.pub")]);
+    const started = performance.now();
+    const reply = await action(fx, ["sites"]);
+    expect(performance.now() - started).toBeLessThan(6_000);
+    expect(reply.data.sites).toMatchObject([{ domain: DOMAIN, publicKey: "", commit: null }]);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}, 15_000);
+
 test("the deploy key is generated as the site user and only its public half is reported", async () => {
   const fx = fixture();
   try {

@@ -259,6 +259,20 @@ test("recordCloudflareReports drops a report checked with a superseded token and
   expect(JSON.stringify(view)).not.toContain(SECOND_TOKEN);
 });
 
+test("a full pass clears only the refusals of permissions it saw work", async () => {
+  const { paths, cf, agency } = makeStore();
+  cf.token(USER_TOKEN, { owner: "user", accounts: [agency] });
+  const saved = await saveCloudflareConnection({ token: USER_TOKEN, label: "Primary" }, { paths, fetch: cf.fetch });
+  const record = (report: object, full: boolean) => recordCloudflareReports([{ ...saved.report, ...report }], 0, full, { [saved.id]: USER_TOKEN }, paths);
+  const stored = () => readCloudflareStore(paths).reports[0]!;
+  await record({ refused: ["Zone WAF: Edit", "DNS: Edit"] }, true);
+  await record({ allowed: ["DNS: Edit"] }, false);
+  expect(stored().refused).toEqual(["Zone WAF: Edit", "DNS: Edit"]);
+  await record({ allowed: ["DNS: Edit"] }, true);
+  expect(stored().refused).toEqual(["Zone WAF: Edit"]);
+  expect(stored()).not.toHaveProperty("allowed");
+});
+
 test("saveCloudflareConnection rolls back secrets.json if writing connections.json fails so retries work", async () => {
   const { paths, cf } = makeStore();
   mkdirSync(paths.stateDir, { recursive: true });

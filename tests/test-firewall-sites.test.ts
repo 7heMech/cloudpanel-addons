@@ -107,6 +107,7 @@ test("dashboard puts the sites first, with the summary in their header and the n
   const html = dashboardView({
     autoEnableNewSites: true,
     visitorIp,
+    forgeable: false,
     sites: [site('"><script>alert(1)</script>.example.test', false), site("a.example.test", true), site("b.example.test", true)],
     protocols,
     hetzner,
@@ -127,13 +128,13 @@ test("dashboard puts the sites first, with the summary in their header and the n
   expect(html).not.toContain("<script>alert(1)</script>");
   // Under six sites the table fits on a screen and needs no search.
   expect(html).not.toContain('id="fleet-find"');
-  expect(dashboardView({ autoEnableNewSites: true, visitorIp, sites: [], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare })).toContain("No sites found in CloudPanel.");
+  expect(dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare })).toContain("No sites found in CloudPanel.");
   expect(() => new Function(CLIENT_JS)).not.toThrow();
 });
 
 test("six sites bring a search and an Off only toggle", () => {
   const sites = ["a", "b", "c", "d", "e", "f"].map((name, index) => site(`${name}.example.test`, index % 2 === 0));
-  const html = dashboardView({ autoEnableNewSites: false, visitorIp, sites, protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const html = dashboardView({ autoEnableNewSites: false, visitorIp, forgeable: false, sites, protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('id="fleet-find"');
   expect(html).toContain('<label class="btn cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label><span class="hint" id="fleet-summary"');
   expect(html).not.toContain("fleet-show-menu");
@@ -145,15 +146,21 @@ test("six sites bring a search and an Off only toggle", () => {
   expect(html).toContain("6 sites · 3 Cloudflare only");
 });
 
+test("the page says when forged visitor IPs get past Cloudflare only", () => {
+  const page = (forgeable: boolean) => dashboardView({ autoEnableNewSites: true, visitorIp, forgeable, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  expect(page(true)).toContain("/addons/system-tweaks/#tweak-blockForgedRealIp");
+  expect(page(false)).not.toContain("blockForgedRealIp");
+});
+
 test("the switch column ends where the table ends, as the Maintenance table does", () => {
-  const html = dashboardView({ autoEnableNewSites: true, visitorIp, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const html = dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>');
   expect(html).toContain('<td class="action-cell" data-label="Cloudflare only">');
   expect(html).toContain('<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>');
 });
 
 test("the Protocols card switches the protocols and names the UDP ports they open", () => {
-  const view = (status: Parameters<typeof dashboardView>[0]["protocols"]) => dashboardView({ autoEnableNewSites: false, visitorIp, sites: [], protocols: status, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const view = (status: Parameters<typeof dashboardView>[0]["protocols"]) => dashboardView({ autoEnableNewSites: false, visitorIp, forgeable: false, sites: [], protocols: status, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   const open = view({ available: true, enabled: true, protocols: { 5: "udp" }, udpPorts: ["53", "3478-3479"], closed: [] });
   expect(open).toContain(`CloudPanel's <a href="/admin/firewall">Firewall</a> page`);
   expect(open).toContain("UDP ports open: 53, 3478-3479.");
@@ -336,7 +343,7 @@ test("enabling the selection warns that sites not behind Cloudflare stop answeri
   await client.setSelectedSites(true);
 
   expect(offered.title).toBe("Allow only Cloudflare to reach 1 site?");
-  expect(offered.text).toBe("A site not proxied through Cloudflare stops answering its visitors.");
+  expect(offered.text).toBe("A site not proxied through Cloudflare, or reached through a Cloudflare Tunnel, stops answering its visitors.");
   expect(offered.danger).toBe(true);
   expect(offered.details).toBeUndefined();
   expect(requests).toEqual([{ domains: ["on.example.test", "off.example.test"], enabled: true }]);

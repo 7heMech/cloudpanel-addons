@@ -23,6 +23,11 @@ describe("merging a profile's SPF into what a domain publishes", () => {
     expect(mergeSpf("v=spf1 mx ~all", ["v=spf1 a"])).toEqual({ ok: true, value: "v=spf1 a mx", changed: true });
   });
 
+  test("a profile's own redirect= is never dropped from the merge", () => {
+    expect(mergeSpf("v=spf1 redirect=_spf.example.net", ["v=spf1 mx ~all"]).ok).toBe(false);
+    expect(mergeSpf("v=spf1 redirect=_spf.example.net", ["v=spf1 mx redirect=_spf.example.net"])).toMatchObject({ ok: true, changed: false });
+  });
+
   test("duplicate SPF records that end alike become one record with every sender", () => {
     expect(mergeSpf("v=spf1 mx ~all", ["v=spf1 include:a.example ~all", "v=spf1 include:b.example ~all"]))
       .toEqual({ ok: true, value: "v=spf1 include:a.example include:b.example mx ~all", changed: true });

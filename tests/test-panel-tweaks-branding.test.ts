@@ -88,6 +88,17 @@ test("an image is stored by its content, checked by its bytes, and the old one r
   await expect(act(["set-branding"], { logo: { slot: "nope", data: PNG } })).rejects.toThrow("logo.slot");
 });
 
+test("an SVG may open with comments and a doctype, and a crafted run of comments is refused at once", async () => {
+  const data = (svg: string) => ({ logo: { slot: "markLight", data: Buffer.from(svg).toString("base64") } });
+  for (const start of ["<!-- a --> <!-- b -->\n", '\uFEFF <?xml version="1.0"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC "x">\n']) {
+    expect((await act<SetBrandingResult>(["set-branding"], data(`${start}<svg xmlns="http://www.w3.org/2000/svg"></svg>`))).branding.logos.markLight).toEndWith(".svg");
+  }
+  const started = performance.now();
+  await expect(act(["set-branding"], data(`<!--${"--><!--".repeat(70_000)}`))).rejects.toThrow("must be SVG");
+  await expect(act(["set-branding"], data(`${"<!---->".repeat(70_000)}<html>`))).rejects.toThrow("must be SVG");
+  expect(performance.now() - started).toBeLessThan(2_000);
+});
+
 test("an SVG that could run anything is refused", async () => {
   for (const svg of [
     '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',

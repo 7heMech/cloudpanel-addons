@@ -390,7 +390,10 @@ the stable update command also preserves explicit downgrades to releases from
 before the handoff existed. A downgrade from 2.1 to an earlier release waits
 until Resource Limits is disabled: those releases know neither its config nor
 the MySQL, Redis and OOM drop-ins it leaves, so nothing could change or remove
-them. Merely moving the restart would not be sufficient:
+them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
+disabled: earlier releases cannot read DNS's saved policy and do not know the
+other two, whose rules and redirects would stay with nothing managing them.
+Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `restarting background services`
 immediately before the manager service is restarted. The browser treats the

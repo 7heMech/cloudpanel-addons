@@ -125,6 +125,11 @@ export function mergeSpf(required: string, existing: string[]): SpfMerge {
     return { ok: false, problem: `${existing.length} SPF records end differently; keep one of them in Cloudflare first` };
   }
 
+  const redirect = wanted.modifiers.find((term) => term.key.startsWith("redirect="));
+  if (redirect && !current[0]!.modifiers.some((term) => term.key === redirect.key)) {
+    return { ok: false, problem: `The profile's SPF ends in ${redirect.text}, which cannot be merged into the SPF already published; change one of them` };
+  }
+
   const mechanisms = new Map<string, string>();
   for (const spf of [...current, wanted]) {
     for (const term of spf.mechanisms) if (!mechanisms.has(term.key)) mechanisms.set(term.key, term.text);

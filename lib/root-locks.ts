@@ -80,8 +80,17 @@ export const ACCESS_STEP_UP_WORDING: StepUpWording = {
   ledgerRefusal: "delegated access cannot be raised from the panel",
 };
 
+export const LOWER_STEP_UP_WORDING: StepUpWording = {
+  subject: "Lowering this protection",
+  action: "lowering protections",
+  prompt: "Confirm with your 2FA code or a passkey to lower this protection.",
+  ledgerRefusal: "no protection can be lowered from the panel",
+};
+
 export function stepUpWording(addon: string, verb: string): StepUpWording {
-  return stepUpRule(addon, verb) === "raise-access" ? ACCESS_STEP_UP_WORDING : DEFAULT_STEP_UP_WORDING;
+  const rule = stepUpRule(addon, verb);
+  if (rule === "raise-access") return ACCESS_STEP_UP_WORDING;
+  return rule === "lower" ? LOWER_STEP_UP_WORDING : DEFAULT_STEP_UP_WORDING;
 }
 
 /**

@@ -35,12 +35,14 @@ import {
   servedName, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
 import type { PanelTunnelView } from "./panel-tunnel";
-import { apiFor, connections, findZone, missingPermissions, type Found } from "./panel-cloudflare";
+import { connectionFor, connections, findZone, missingPermissions, pointsAtTunnel, type Found } from "./panel-cloudflare";
 import { lockedHost, PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
 import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
 const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "accessIdentity"];
+/** What checking and deleting it needs. */
+const KEEP_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps"];
 /** Names the Access objects the gate owns, so a run that lost its state finds them again; one pair per hostname in an account. */
 const markerFor = (hostname: string) => `CloudPanel ${hostname} (clp-addons panel gate)`;
 const PANEL_ROLES = ["ROLE_ADMIN", "ROLE_SITE_MANAGER", "ROLE_USER"];
@@ -401,8 +403,30 @@ interface GateCheck {
   connect?: boolean;
 }
 
-/** Everything turning the gate on decides from: local files, then what Cloudflare says. Writes nothing. */
-async function check(options: GateOptions): Promise<GateCheck> {
+/**
+ * Why Cloudflare Access cannot take a hostname that points at a Cloudflare
+ * Tunnel, or null. Only Cloudflare's proxy presents the client certificate
+ * the custom-domain vhost would ask for, so the tunnel has to go straight to
+ * 8443, which a request that came through it without that vhost's mark shows.
+ */
+function tunnelMisfit(paths: GatePaths, hostname: string, seen: PanelSeen | null): string | null {
+  const key = readHopKey(paths);
+  if (seen?.host === hostname) {
+    let content: string;
+    try { content = trustedVhost(paths.customDomainVhost, paths.rootUid).content; } catch { return null; /* reported with the vhost */ }
+    if (!key || !seen.peer || !hasHopMark(content, key)) {
+      const misfit = hopMarkMisfit(content);
+      return misfit ? `${misfit}, so Cloudflare Access cannot tell where ${hostname}'s Cloudflare Tunnel ends.` : NOT_MARKED;
+    }
+  }
+  const through = seen?.host === hostname && seen.ray && seen.peer !== null && LOOPBACK.has(normalizeMappedIpv4(seen.peer));
+  if (!through) return `${hostname} points at a Cloudflare Tunnel. Open this page at ${hostname} to show where the tunnel ends.`;
+  return trustedHop(seen.hop, key) === null ? null
+    : `${hostname}'s Cloudflare Tunnel ends at port 443, which Cloudflare Access would close to it. Point the tunnel at https://localhost:8443 with No TLS Verify on.`;
+}
+
+/** Everything turning the gate on decides from: local files, then what Cloudflare says, then how `seen` came in. Writes nothing. */
+async function check(options: GateOptions, seen: PanelSeen | null): Promise<GateCheck> {
   const paths = gatePaths(options);
   const problems: string[] = [];
   const notes: string[] = [];
@@ -446,9 +470,11 @@ async function check(options: GateOptions): Promise<GateCheck> {
   result.found = found;
   const { api, zone, connection } = found;
   const [records, mode] = await Promise.allSettled([api.recordsAt(zone.id, hostname), api.setting(zone.id, "ssl")]);
+  let serving: { type: string; content: string }[] = [];
   if (records.status === "rejected") problems.push(`${hostname}'s records could not be read: ${errorMessage(records.reason)}`);
   else {
     const proxyable = records.value.filter((record) => ["A", "AAAA", "CNAME"].includes(record.type));
+    serving = proxyable;
     if (proxyable.length) {
       if (proxyable.some((record) => !record.proxied)) problems.push(`${hostname} is not proxied through Cloudflare. Turn on the orange cloud for its record.`);
     } else if (records.value.length || hostname === zone.name) {
@@ -458,6 +484,7 @@ async function check(options: GateOptions): Promise<GateCheck> {
       try {
         const wildcard = wildcardSource(hostname, zone.name, await api.records(zone.id));
         const covered = wildcard ? wildcard.records.filter((record) => ["A", "AAAA", "CNAME"].includes(record.type)) : [];
+        serving = covered;
         if (!covered.length) problems.push(`${hostname} has no A, AAAA or CNAME record in Cloudflare.`);
         else if (covered.some((record) => !record.proxied)) {
           problems.push(`${hostname} is covered by ${wildcard!.wildcard}, which is not proxied through Cloudflare. Turn on the orange cloud for its record.`);
@@ -467,6 +494,10 @@ async function check(options: GateOptions): Promise<GateCheck> {
       }
     }
   }
+  // The request also shows a tunnel the record only leads to through another name.
+  const throughVhost = seen?.host === hostname && seen.ray && LOOPBACK.has(trustedHop(seen.hop, readHopKey(paths)) ?? "");
+  const misfit = serving.some(pointsAtTunnel) || throughVhost ? tunnelMisfit(paths, hostname, seen) : null;
+  if (misfit) problems.push(misfit);
   if (permissions.status === "rejected") problems.push(`The token's permissions could not be read: ${errorMessage(permissions.reason)}`);
   else {
     const { missing, owner } = permissions.value;
@@ -760,26 +791,34 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
 }
 
 /** Deletes what Cloudflare still has of the gate; what fails stays recorded for the next repair. */
-async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: GateOptions, fallback?: Found): Promise<string[]> {
+async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: GateOptions): Promise<string[]> {
   if (!leftIn(state)) {
     if (state.leftover) writeGate(paths, { ...state, leftover: undefined });
     return [];
   }
-  const connection = connections(paths).find((entry) => entry.id === state.connectionId);
-  // Another Cloudflare connection that reaches the same zone and account can delete them too.
-  const api = connection ? apiFor(connection, options)
-    : fallback && fallback.zone.id === state.zoneId && fallback.zone.account.id === state.accountId ? fallback.api : null;
-  if (!api || !state.zoneId || !state.accountId) return ["no Cloudflare connection reaches the zone they are in"];
+  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+  if (!("api" in reached) || !state.zoneId || !state.accountId) {
+    return ["lacks" in reached && reached.lacks ? `no Cloudflare connection for that zone holds ${reached.lacks.join(" and ")}` : "no Cloudflare connection reaches the zone they are in"];
+  }
+  const { api } = reached;
   const failures: string[] = [];
-  const step = async (label: string, run: () => Promise<unknown>, done: () => void) => {
-    try { await run(); done(); } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); }
+  const step = async (label: string, run: () => Promise<unknown>, done: () => void = () => {}): Promise<boolean> => {
+    try { await run(); done(); return true; } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); return false; }
   };
+  // A run cut off right after making an application saved its policy alone, which Cloudflare keeps while the application uses it.
+  const unsaved = async (domain: string, name: string) =>
+    (await api.accessApps(state.accountId!, domain)).find((entry) => entry.domain === domain && entry.name === name)?.id;
+  const { hostname } = state;
+  const acmeKnown = !hostname || !state.acmePolicyId || await step("Let's Encrypt bypass application", async () => {
+    state.acmeAppId ??= await unsaved(`${hostname}${ACME_PATH}`, acmeMarkerFor(hostname));
+  });
+  const appKnown = !hostname || !state.policyId || await step("Access application", async () => { state.appId ??= await unsaved(hostname, markerFor(hostname)); });
   if (state.acmeAppId) await step("Let's Encrypt bypass application", () => api.deleteAccessApp(state.accountId!, state.acmeAppId!), () => { delete state.acmeAppId; });
-  if (state.acmePolicyId && !state.acmeAppId) {
+  if (state.acmePolicyId && acmeKnown && !state.acmeAppId) {
     await step("Let's Encrypt bypass policy", () => api.deleteAccessPolicy(state.accountId!, state.acmePolicyId!), () => { delete state.acmePolicyId; });
   }
   if (state.appId) await step("Access application", () => api.deleteAccessApp(state.accountId!, state.appId!), () => { delete state.appId; });
-  if (state.policyId && !state.appId) await step("Access policy", () => api.deleteAccessPolicy(state.accountId!, state.policyId!), () => { delete state.policyId; });
+  if (state.policyId && appKnown && !state.appId) await step("Access policy", () => api.deleteAccessPolicy(state.accountId!, state.policyId!), () => { delete state.policyId; });
   if (state.certId && state.hostname && asksForCertificate(paths)) {
     failures.push("origin pulls: kept, as the custom domain's vhost still asks for the certificate");
   } else if (state.certId && state.hostname) {
@@ -1009,7 +1048,7 @@ async function switchGate(
   if (level === "open") return switchOpen(paths, state, confirm, followers, options);
   if (level === "domain") return switchDomain(paths, state, planDomain(paths, seen), confirm, followers, options);
   if (current === "access") return { notice: "Cloudflare Access is already on." };
-  const found = await check(options);
+  const found = await check(options, seen);
   if (found.problems.length) failAction(`Cloudflare Access cannot be turned on yet. ${found.problems.join(" ")}`);
   const hostname = found.hostname!;
   if (current === "domain" && state.domain !== hostname) refuseWithoutStepUp(options);
@@ -1020,7 +1059,7 @@ async function switchGate(
     if (current === "open") nginxOff(paths, options);
     else applyCustomDomain(customDomainEdit(state, servedBy(paths)), options);
     // Turning on starts a new record, so what an earlier gate left must be gone from Cloudflare first.
-    const failures = await cleanUpCloudflare(paths, state, options, found.found!);
+    const failures = await cleanUpCloudflare(paths, state, options);
     if (failures.length) {
       failAction(`Cloudflare still has the Access application or origin-pull certificate of an earlier Cloudflare Access, which could not be deleted: ${failures.join("; ")}. ${LEFTOVER_BY_HAND(state.hostname)}`);
     }
@@ -1125,7 +1164,8 @@ export async function panelGateOffLocally(options: GateOptions = {}): Promise<st
  * watcher, which also sees CloudPanel rewrite its custom-domain vhost and its
  * list of Cloudflare's ranges, and repair. It never picks another level or
  * way in, and touches no custom-domain vhost once CloudPanel moved that
- * domain. At Open it keeps only the line that tells the panel who connected.
+ * domain. At Open it keeps only the line that tells the panel who connected,
+ * and opens an 8443 that a change cut off half way left locked.
  */
 export function keepPanelGateNginx(options: GateOptions = {}): string | null {
   const paths = gatePaths(options);
@@ -1134,6 +1174,7 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
     const changed: string[] = [];
     const vhost = existsSync(paths.customDomainVhost);
     if (!state.on) {
+      if (applyPanelGate(false, null, options)) changed.push("port 8443 open");
       if (vhost && applyCustomDomain(null, options)) changed.push("the custom domain's vhost as Open has it");
     } else {
       if (applyPanelGate(true, lockedHost(state), options)) changed.push("port 8443 loopback only");
@@ -1156,9 +1197,13 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
 
 /** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. */
 async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<{ drift: string[]; synced: boolean }> {
-  const connection = connections(paths).find((entry) => entry.id === state.connectionId);
-  if (!connection) return { drift: ["The Cloudflare connection Cloudflare Access was turned on with is gone, so Cloudflare cannot be checked."], synced: false };
-  const api = apiFor(connection, options);
+  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+  if (!("api" in reached)) {
+    return { drift: [reached.lacks
+      ? `No Cloudflare connection for ${state.hostname} holds ${reached.lacks.join(" and ")}, so Cloudflare cannot be checked.`
+      : "The Cloudflare connection Cloudflare Access was turned on with is gone, so Cloudflare cannot be checked."], synced: false };
+  }
+  const { connection, api } = reached;
   const drift: string[] = [];
   let synced = false;
   const zone = { id: state.zoneId!, name: "", status: "active", nameServers: [], account: { id: state.accountId!, name: "" } };
@@ -1351,6 +1396,6 @@ export async function panelGateView(options: GateOptions = {}, seen: PanelSeen |
     else here = { problem: plan, elsewhere: plan === STRAIGHT_TO_8443 };
   } catch (error) { here = { problem: errorMessage(error), elsewhere: false }; }
   if (summary.level === "access") return { ...summary, here, pending: undefined };
-  const found = await check(options);
+  const found = await check(options, seen);
   return { ...summary, here, hostname: found.hostname, problems: found.problems, editUrl: found.editUrl, connect: found.connect, pending: undefined };
 }

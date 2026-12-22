@@ -88,8 +88,8 @@ interface PanelBlock {
 
 /** The Setup checklist's goal-oriented paths, in the order its tabs show them. */
 export const SETUP_LEVELS = {
-  domain: "Panel domain & sign-in",
   secure: "Secure this server",
+  domain: "Panel domain & sign-in",
   sites: "Automate & run sites",
 } as const;
 export type SetupLevel = keyof typeof SETUP_LEVELS;

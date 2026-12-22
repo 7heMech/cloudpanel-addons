@@ -236,6 +236,17 @@ describe("signing in", () => {
     expect(view.state === "connected" && view.serverName).toBe("cp-len");
   });
 
+  test("a server also on a cloud vLAN is matched by the interface that holds its public address", async () => {
+    const fake = new FakeNetcup();
+    fake.servers[0]!.vlanMac = "aa:bb:cc:00:00:99";
+    const server = box(fake, ADDRESS);
+    server.options.macs = () => ["aa:bb:cc:00:00:99", fake.servers[0]!.mac];
+    await connectNetcup(server.options);
+    fake.granted = true;
+    await pollNetcup(server.options);
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "netcup.json"), "utf8")).mac).toBe(fake.servers[0]!.mac);
+  });
+
   test("without an id in userinfo, the user id is the one this account's logs name under the signed-in username", async () => {
     const fake = new FakeNetcup();
     fake.userinfoId = false;
@@ -493,6 +504,59 @@ describe("safeguards", () => {
       "Could not put clp-addons-cloudflare-web on this server: netcup: Validation error. (userPolicies: A maximum of 500 firewall rules can be applied). Nothing on this server was changed.",
     );
     expect(fake.userPolicies()).toEqual(["ssh"]);
+  });
+
+  /** Changes the interface in SCP as soon as netcup answers a request `at` matches, as an operator there would. */
+  function meanwhile(server: Box, at: (method: string, path: string) => boolean, change: () => void): void {
+    const inner = server.options.fetch!;
+    let done = false;
+    server.options.fetch = async (url, init) => {
+      const reply = await inner(url, init);
+      if (!done && at(init.method ?? "GET", new URL(url).pathname)) { done = true; change(); }
+      return reply;
+    };
+  }
+  const creates = (method: string, path: string) => method === "POST" && path.endsWith("/firewall-policies");
+
+  test("a policy put on in SCP while the switch is prepared stays, and the switch says to try again", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    meanwhile(server, creates, () => fake.policy("office", [ssh("5432")], [SERVER]));
+    expect(await refusal(turn(server, true))).toBe("This server's policies changed in netcup meanwhile; try again. No policy was put on or taken off this server.");
+    expect(fake.userPolicies()).toEqual(["ssh", "office"]);
+    await turn(server, true);
+    expect(fake.userPolicies()).toEqual(["ssh", "office", "clp-addons-cloudflare-web"]);
+  });
+
+  test("a firewall switched off in SCP while the switch is prepared is not switched back on", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    meanwhile(server, creates, () => { fake.servers[0]!.firewall.active = false; });
+    expect(await refusal(turn(server, true))).toContain("changed in netcup meanwhile");
+    expect(fake.servers[0]!.firewall.active).toBe(false);
+  });
+
+  test("repair keeps a policy put on in SCP while it runs, and finishes on the next pass", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons; Cloudflare's list of ${Math.floor(Date.now() / 1000)}`);
+    const server = await connected(fake);
+    meanwhile(server, creates, () => fake.policy("office", [], [SERVER]));
+    expect(await refusal(syncNetcup("repair", server.options))).toContain("changed in netcup meanwhile");
+    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "office"]);
+    await syncNetcup("repair", server.options);
+    expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "office", "clp-addons-rules-512345"]);
+  });
+
+  test("a failed second read of the policies writes nothing and says so", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    meanwhile(server, creates, () => { fake.firewallReadStatus = 503; });
+    expect(await refusal(turn(server, true))).toEndWith("No policy was put on or taken off this server.");
+    expect(fake.userPolicies()).toEqual(["ssh"]);
+    expect(JSON.parse(readFileSync(join(server.dir, "state", "netcup.json"), "utf8")).pendingAt).toBeUndefined();
   });
 
   test("a write netcup is still applying is reported as taken, within the gateway's time", async () => {

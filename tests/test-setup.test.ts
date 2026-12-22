@@ -213,12 +213,12 @@ describe("collecting the checklist", () => {
       ],
     });
     expect(items.map((item) => [item.id, item.state, item.reason])).toEqual([
-      ["broken", "todo", "Could not be checked: unreadable"],
-      ["hand-made", "done", "by hand"],
-      ["hand-missing", "todo", "Addon B is off"],
       ["skip-me", "skipped", "x"],
       ["done-anyway", "done", "y"],
       ["never-run", "todo", "Addon B is off"],
+      ["broken", "todo", "Could not be checked: unreadable"],
+      ["hand-made", "done", "by hand"],
+      ["hand-missing", "todo", "Addon B is off"],
       ["core", "todo", "core"],
       ["late", "done", "ok"],
     ]);
@@ -293,7 +293,7 @@ describe("collecting the checklist", () => {
     changeSetupPrefs("admin", { hidden: true }, file);
     expect(setupShows(await setupView("admin", file, source))).toBe(false);
     changeSetupPrefs("ops", { skip: "dns-connection" }, file);
-    expect(await setupView("ops", file, source)).toMatchObject({ steps: [{ id: "dns-connection", state: "skipped" }, { id: "other" }] });
+    expect(await setupView("ops", file, source)).toMatchObject({ steps: [{ id: "other" }, { id: "dns-connection", state: "skipped" }] });
     expect(setupShows(await setupView("ops", file, source))).toBe(false);
   });
 
@@ -327,9 +327,9 @@ describe("collecting the checklist", () => {
     const blocked = await setupSteps({}, source);
     // Same-path dependent is placed right below its prerequisite regardless of catalog order.
     expect(blocked.map((entry) => [entry.id, entry.state])).toEqual([
+      ["gate", "blocked"],
       ["connect", "todo"],
       ["same-branch", "blocked"],
-      ["gate", "blocked"],
       ["normal-na", "na"],
     ]);
     expect(blocked.find((entry) => entry.id === "gate")!.blockedBy).toEqual([{ id: "connect", title: "connect" }]);
@@ -346,9 +346,9 @@ describe("collecting the checklist", () => {
     connected = true;
     const ready = await setupSteps({}, source);
     expect(ready.map((entry) => [entry.id, entry.state])).toEqual([
+      ["gate", "todo"],
       ["connect", "done"],
       ["same-branch", "todo"],
-      ["gate", "todo"],
       ["normal-na", "na"],
     ]);
     expect(ready.find((entry) => entry.id === "gate")!.blockedBy).toBeUndefined();

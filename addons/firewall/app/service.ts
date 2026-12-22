@@ -18,6 +18,8 @@ export interface FirewallPageState {
   sites: CloudflareSiteView[];
   autoEnableNewSites: boolean;
   visitorIp: VisitorIpState;
+  /** Whether Nginx takes any client's word for its address, which Cloudflare only then checks. */
+  forgeable: boolean;
   protocols: FirewallStatus | { error: string };
   hetzner: HetznerView;
   netcup: NetcupView;

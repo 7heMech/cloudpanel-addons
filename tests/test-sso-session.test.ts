@@ -45,7 +45,7 @@ const NATIVE_MFA_KEY = "s:20:\"\u0000App\\Entity\\User\u0000mfa\";";
 function mutateToken(from: string, to: string): Buffer {
   const delta = Buffer.byteLength(to) - Buffer.byteLength(from);
   const changed = withReplacement(authenticated(), from, to);
-  return delta === 0 ? changed : withReplacement(changed, "s:1253:\"", `s:${1253 + delta}:\"`);
+  return delta === 0 ? changed : withReplacement(changed, "s:1255:\"", `s:${1255 + delta}:\"`);
 }
 
 function userMfaFalse(): Buffer {

@@ -2,7 +2,7 @@
 // `lock` marks the protections `clp-addons lock firewall` holds: while locked, the web may
 // only switch them on, and cannot disable the addon. `stepUp` marks what needs a fresh
 // second factor to switch off: those protections, Cloudflare-only sites and its new-site default,
-// the Cloudflare-only cloud firewalls, and any lowering of Panel access.
+// the Cloudflare-only cloud firewalls, and any lowering of Panel access or the edge defaults.
 export const FIREWALL_VERBS = {
   list: { web: "admin" },
   set: { web: "admin", stepUp: "enabled-no" },
@@ -24,8 +24,8 @@ export const FIREWALL_VERBS = {
   "panel-gate-cleanup": { web: false, why: "run by disable for what Cloudflare still has of Cloudflare Access and to reopen 8443 at Hetzner or netcup; repair does the same in-process" },
   "panel-tunnel": { web: "admin" },
   "edge-check": { web: "admin" },
-  "edge-save": { web: "admin" },
-  "edge-confirm": { web: "admin" },
+  "edge-save": { web: "admin", stepUp: "lower" },
+  "edge-confirm": { web: "admin", stepUp: "lower" },
   "edge-review-zone": { web: "admin" },
   "edge-zone-choice": { web: "admin" },
 } as const;
