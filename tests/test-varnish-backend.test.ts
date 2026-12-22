@@ -167,17 +167,27 @@ test("a staging copy an earlier Stager left without a backend, logging into its 
     return () => readFileSync(path, "utf8");
   };
   const lost = copy("copy.example.com", TEMPLATE);
-  // Its location names a backend of its own, and Nginx takes only one.
-  const other = copy("other.example.com", TEMPLATE.replace("    {{varnish_proxy_pass}}", "    proxy_pass http://127.0.0.1:9000;\n    {{varnish_proxy_pass}}"));
+  // A copy that still has {{varnish_proxy_pass}} with varnish_cache=0 is fixed on the same pass too (before stager repair runs).
+  const dbPlaceholder = new Database(f.db);
+  const phBody = TEMPLATE.replace("  {{root}}\n", `  {{root}}\n  access_log ${own("shop")}/access.log main;\n  error_log ${own("shop")}/error.log;\n`);
+  dbPlaceholder.query("INSERT INTO site (domain_name, user, varnish_cache, vhost_template) VALUES (?, ?, 0, ?)").run("ph.example.com", "ph", phBody);
+  dbPlaceholder.close();
+  writeFileSync(join(f.dir, "sites-enabled", "ph.example.com.conf"), `${phBody.replaceAll("{{root}}", "root /srv/ph.example.com;").replace("{{varnish_proxy_pass}}", "")}\n`);
+  chmodSync(join(f.dir, "sites-enabled", "ph.example.com.conf"), 0o644);
+  // Its location names a backend of its own (even with a nested if block between them), and Nginx takes only one.
+  const other = copy("other.example.com", TEMPLATE.replace("    {{varnish_proxy_pass}}", "    proxy_pass http://127.0.0.1:9000;\n    if ($arg_x) { add_header X-A 1; }\n    {{varnish_proxy_pass}}"));
+  writeFileSync(join(f.dir, "passwd"), `shop:x:${process.getuid!()}:${process.getgid!()}:x:/home/shop:/bin/sh\ncopy:x:${process.getuid!()}:${process.getgid!()}:x:/home/copy:/bin/sh\nph:x:${process.getuid!()}:${process.getgid!()}:x:/home/ph:/bin/sh\nother:x:${process.getuid!()}:${process.getgid!()}:x:/home/other:/bin/sh\n`);
 
   installVarnishBackends(f.options);
-  for (const text of [lost(), template(f, "copy.example.com")]) {
+  expect(existsSync(own("copy"))).toBe(true);
+  expect(existsSync(own("ph"))).toBe(true);
+  for (const text of [lost(), template(f, "copy.example.com"), readFileSync(join(f.dir, "sites-enabled", "ph.example.com.conf"), "utf8"), template(f, "ph.example.com")]) {
     expect(text).toContain("proxy_pass http://127.0.0.1:8080;");
     expect(text).not.toContain("/varnish/");
-    expect(text).toContain(`access_log ${own("copy")}/access.log main;`);
-    expect(text).toContain(`error_log ${own("copy")}/error.log;`);
     expect(text).not.toContain(own("shop"));
   }
+  expect(lost()).toContain(`access_log ${own("copy")}/access.log main;`);
+  expect(lost()).toContain(`error_log ${own("copy")}/error.log;`);
   expect(other()).toContain(INCLUDE_LINE(f.dir, "other.example.com"));
   expect(other()).not.toContain("127.0.0.1:8080");
   expect(installVarnishBackends(f.options)).toBe(false);

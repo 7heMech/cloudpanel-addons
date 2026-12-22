@@ -313,10 +313,10 @@ export class CloudflareApi {
   }
 
   /** Cloudflare refuses a permission the token lacks with a bare "Authentication error"; name the permission instead. */
-  private async needs<T>(permission: string, run: () => Promise<T>): Promise<T> {
+  private async needs<T>(permission: string, run: () => Promise<T>, recordAllowed = true): Promise<T> {
     try {
       const result = await run();
-      this.allowed.add(permission);
+      if (recordAllowed) this.allowed.add(permission);
       return result;
     } catch (error) {
       if (!(error instanceof ProviderError) || error.status !== 403) throw error;
@@ -327,8 +327,8 @@ export class CloudflareApi {
   }
 
   /** The envelope's `result`, or the API's own reason for refusing. */
-  private async call(path: string, method = "GET", body?: unknown): Promise<{ result: unknown; info: unknown; status: number }> {
-    const { status, json } = await this.http.request(path, method, body);
+  private async call(path: string, method = "GET", body?: unknown, timeoutMs?: number): Promise<{ result: unknown; info: unknown; status: number }> {
+    const { status, json } = await this.http.request(path, method, body, timeoutMs);
     const reply = json && typeof json === "object" ? json as Record<string, unknown> : {};
     if (reply.success === true && status < 400) return { result: reply.result, info: reply.result_info, status };
     const errors = Array.isArray(reply.errors) ? reply.errors as { code?: unknown; message?: unknown }[] : [];
@@ -456,7 +456,8 @@ export class CloudflareApi {
   }
 
   async setting(zoneId: string, setting: string): Promise<string> {
-    const { result } = await this.needs(PERMISSIONS.zoneSettings.label, () => this.call(`/zones/${id(zoneId)}/settings/${setting}`));
+    // A GET succeeds with Zone Settings: Read alone, so never mark Edit allowed from a read.
+    const { result } = await this.needs(PERMISSIONS.zoneSettings.label, () => this.call(`/zones/${id(zoneId)}/settings/${setting}`), false);
     return text(object(result).value, 40);
   }
 
@@ -632,8 +633,8 @@ export class CloudflareApi {
     await this.orNull(() => this.needs(PERMISSIONS.accessApps.label, () => this.call(`/accounts/${id(accountId)}/access/policies/${uuid(policyId)}`, "DELETE")));
   }
 
-  private async tunnel(accountId: string, rest = "", method = "GET", body?: unknown): Promise<unknown> {
-    return (await this.needs(PERMISSIONS.tunnel.label, () => this.call(`/accounts/${id(accountId)}/cfd_tunnel${rest}`, method, body))).result;
+  private async tunnel(accountId: string, rest = "", method = "GET", body?: unknown, timeoutMs?: number): Promise<unknown> {
+    return (await this.needs(PERMISSIONS.tunnel.label, () => this.call(`/accounts/${id(accountId)}/cfd_tunnel${rest}`, method, body, timeoutMs))).result;
   }
 
   /** A tunnel whose routes Cloudflare keeps, so the server needs only its token. */
@@ -670,12 +671,12 @@ export class CloudflareApi {
   }
 
   /** Clears stale connector sessions so Cloudflare lets a stopped tunnel be deleted straight away. */
-  async clearTunnelConnections(accountId: string, tunnelId: string): Promise<void> {
-    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}/connections`, "DELETE"));
+  async clearTunnelConnections(accountId: string, tunnelId: string, timeoutMs?: number): Promise<void> {
+    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}/connections`, "DELETE", undefined, timeoutMs));
   }
 
-  async deleteTunnel(accountId: string, tunnelId: string): Promise<void> {
-    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}`, "DELETE"));
+  async deleteTunnel(accountId: string, tunnelId: string, timeoutMs?: number): Promise<void> {
+    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}`, "DELETE", undefined, timeoutMs));
   }
 
   async createZone(accountId: string, name: string): Promise<CfZone> {

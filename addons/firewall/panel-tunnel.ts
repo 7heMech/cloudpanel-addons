@@ -343,11 +343,21 @@ async function waitConnected(api: CloudflareApi, state: TunnelState, options: Tu
 /** Cloudflare refuses to delete a tunnel while old connections linger even after `cloudflared` stops; clearing them lets it go straight away. */
 async function deleteTunnel(api: CloudflareApi, state: TunnelState, options: TunnelOptions, deadline = Infinity): Promise<void> {
   const now = options.now ?? Date.now;
+  const budget = () => {
+    if (!Number.isFinite(deadline)) return undefined;
+    const remaining = deadline - now();
+    if (remaining <= 0) failAction("deleting the tunnel in Cloudflare ran out of time.");
+    return Math.min(15_000, remaining);
+  };
   const tunnelId = state.tunnelId ?? (await api.tunnelNamed(state.accountId, state.name))?.id;
   if (!tunnelId) return;
   for (let poll = 1; ; poll++) {
-    await api.clearTunnelConnections(state.accountId, tunnelId);
-    try { return await api.deleteTunnel(state.accountId, tunnelId); } catch (error) {
+    try {
+      await api.clearTunnelConnections(state.accountId, tunnelId, budget());
+    } catch (error) {
+      if (!(error instanceof ProviderError) || (error.status !== 0 && error.status !== 400 && error.status < 500)) throw error;
+    }
+    try { return await api.deleteTunnel(state.accountId, tunnelId, budget()); } catch (error) {
       if (!(error instanceof ProviderError) || error.status !== 400 || poll === POLLS || now() + POLL_MS >= deadline) throw error;
     }
     await sleepOf(options)(POLL_MS);

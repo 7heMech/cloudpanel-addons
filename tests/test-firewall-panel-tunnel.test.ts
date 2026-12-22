@@ -280,7 +280,7 @@ describe("removing it", () => {
     expect(b.cf.tunnels.size).toBe(0);
   });
 
-  test("removing clears lingering Cloudflare connections before deleting the tunnel", async () => {
+  test("removing clears lingering Cloudflare connections before deleting the tunnel, and still deletes if clearing fails transiently", async () => {
     const b = box();
     await change(b, true);
     // Simulate a stale QUIC session that Cloudflare still reports after cloudflared stops.
@@ -292,6 +292,8 @@ describe("removing it", () => {
       }
       return result;
     };
+    // First /connections call fails with 500; retry still calls DELETE /connections and deletes cleanly.
+    b.cf.failOn = (method, path) => method === "DELETE" && path.endsWith("/connections");
     const { notice } = await change(b, false);
     expect(notice).toBe("The Cloudflare Tunnel is removed.");
     expect(b.cf.writes().some(({ method, path }) => method === "DELETE" && path.endsWith("/connections"))).toBe(true);

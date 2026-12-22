@@ -741,6 +741,32 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(env.cf.recordsOf("moved.example").map((record) => record.name).sort()).toEqual(["*.moved.example", "moved.example"]);
   });
 
+  test("reviewing a local redirect whose stand-in is about to gain www plans removing the spent www placeholder and rule in one pass", async () => {
+    const env = setup();
+    const zone = env.cf.zone("moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local", hosts: ["moved.example"] }));
+    expect(env.standIns.current["moved.example"]?.hosts).toEqual(["moved.example"]);
+
+    const records = env.cf.records.get(zone.id)!;
+    Object.assign(records.find((record) => record.name === "moved.example")!, { type: "A", content: "46.225.220.253" });
+    env.cf.record("moved.example", { type: "A", name: "*.moved.example", content: "46.225.220.253", proxied: true });
+
+    const review = await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local", hosts: ["moved.example", "www.moved.example"] });
+    expect(review.review!.blocked).toBe(false);
+    expect(review.review!.sites[0]!.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "update", subject: "Stand-in site" }),
+      expect.objectContaining({ action: "delete", subject: "AAAA www.moved.example" }),
+      expect.objectContaining({ action: "delete", subject: "Cloudflare redirect rule" }),
+    ]));
+    await env.confirmed(review);
+    expect(env.standIns.current["moved.example"]?.hosts).toEqual(["moved.example", "www.moved.example"]);
+    expect(env.redirectRules("moved.example")).toEqual([]);
+    expect(env.cf.recordsOf("moved.example").map((record) => record.name).sort()).toEqual(["*.moved.example", "moved.example"]);
+  });
+
   test("fails closed when Cloudflare cannot be read and cleans up leftover Cloudflare rules when deleting local or held redirects", async () => {
     const env = setup();
     await env.automatic();

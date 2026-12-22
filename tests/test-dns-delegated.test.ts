@@ -884,16 +884,27 @@ describe("delegated DNS review regressions", () => {
       const status = readState<{ backoff?: { mailcow?: number } }>(join(stateDir, "status.json"), uid(), () => ({}));
       expect(status.backoff?.mailcow ?? 0).toBe(0);
 
+      // Delegated refused siteTxtAdd on a non-Mailcow site also makes 0 Mailcow calls and writes no backoff.
+      mailcowCalls = 0;
+      rateLimitMailcow = true;
+      await expect(executeDnsAction(
+        ["site-txt-add", "--domain=mail.b.dev.example.com", "--as-user=bob"],
+        { ...opts, input: JSON.stringify({ name: "_check", content: "token=1" }) },
+      )).rejects.toThrow(REFUSED);
+      expect(mailcowCalls).toBe(0);
+      const statusAfterTxt = readState<{ backoff?: { mailcow?: number } }>(join(stateDir, "status.json"), uid(), () => ({}));
+      expect(statusAfterTxt.backoff?.mailcow ?? 0).toBe(0);
+
       // Admin siteSync affecting b.dev.example.com loads only b.dev.example.com (2 calls, not the other 15 Mailcow sites).
       rateLimitMailcow = false;
       mailcowCalls = 0;
       await executeDnsAction(["site-sync", "--domain=mail.b.dev.example.com"], opts);
       expect(mailcowCalls).toBe(2);
 
-      // siteTxtAdd loads each Mailcow site in the zone at most once (never doubled by wildcardEnds).
+      // siteTxtAdd loads only the requested site's Mailcow state (2 calls, not sibling Mailcow sites).
       mailcowCalls = 0;
       await executeDnsAction(["site-txt-add", "--domain=s0.example.com"], { ...opts, input: JSON.stringify({ name: "_check", content: "token=1" }) });
-      expect(mailcowCalls).toBe(17 * 2);
+      expect(mailcowCalls).toBe(2);
     });
   });
 

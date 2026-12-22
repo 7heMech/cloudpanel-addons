@@ -203,15 +203,26 @@ export function replaceSiteVhost(paths: SiteVhostPaths, domain: string, body: st
   putSiteVhost(paths, domain, { stored, previous }, { body, rendered: `${rendered.value}\n` });
 }
 
+/** Valid relative root directory segments under `/home/<user>/htdocs/`, matching `vhost-guard.php`. */
+function validRootDirectory(value: string): boolean {
+  if (!value || Buffer.byteLength(value) > 255 || value.startsWith("/") || value.endsWith("/")) return false;
+  return value.split("/").every((folder) => folder !== "" && folder !== "." && folder !== ".." && /^[A-Za-z0-9._~@+\u0080-\u{10FFFF}-]+$/u.test(folder));
+}
+
 /** Serves the site from `rootDirectory`, relative to its `htdocs`, as Site -> Settings does. */
 export function moveSiteRoot(paths: SiteVhostPaths, domain: string, rootDirectory: string): void {
+  const target = rootDirectory.replace(/\/+$/, "");
+  if (!validRootDirectory(target)) throw new Error(`the root directory '${rootDirectory}' for ${domain} is not valid`);
   const stored = storedVhost(paths.panelDb, domain);
   const storedRootDirectory = storedRoot(paths.panelDb, domain);
+  const currentRoot = (storedRootDirectory ?? "").replace(/\/+$/, "") || domain;
   const previous = readFileSync(join(paths.nginxVhostDir, `${domain}.conf`), "utf8");
   const rendered = previous.replace(
-    new RegExp(`^([ \\t]*root[ \\t]+/home/[^/\\s;]+/htdocs/)${RegExp.escape(storedRootDirectory ?? domain)}/?;`, "gm"), `$1${rootDirectory};`);
+    new RegExp(`^([ \\t]*root[ \\t]+/home/[^/\\s;]+/htdocs/)${RegExp.escape(currentRoot)}/?;`, "gm"),
+    (_, prefix: string) => `${prefix}${target};`,
+  );
   if (rendered === previous) throw new Error(`the vhost of ${domain} does not name its root directory`);
-  putSiteVhost(paths, domain, { stored, previous, storedRootDirectory }, { body: stored, rendered, rootDirectory });
+  putSiteVhost(paths, domain, { stored, previous, storedRootDirectory }, { body: stored, rendered, rootDirectory: target });
 }
 
 function putSiteVhost(
@@ -258,7 +269,9 @@ function writePanelVhost(paths: SiteVhostPaths, domain: string, body: string, ex
     const statement = `PRAGMA busy_timeout=5000; UPDATE site SET vhost_template = CAST(readfile(${sqlLiteral(file)}) AS TEXT)${root}, updated_at = datetime('now')`
       + ` WHERE domain_name = ${sqlLiteral(domain)} AND vhost_template = CAST(X'${Buffer.from(expected).toString("hex")}' AS TEXT);`;
     const updated = runCommand("runuser", ["-u", "clp", "--", paths.sqlite3, paths.panelDb, statement]);
-    if (!updated.ok || storedVhost(paths.panelDb, domain) !== body) throw new Error(`CloudPanel did not keep the vhost for ${domain}`);
+    if (!updated.ok || storedVhost(paths.panelDb, domain) !== body || (rootDirectory !== undefined && storedRoot(paths.panelDb, domain) !== rootDirectory)) {
+      throw new Error(`CloudPanel did not keep the vhost for ${domain}`);
+    }
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

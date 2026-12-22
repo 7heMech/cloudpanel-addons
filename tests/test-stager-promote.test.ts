@@ -20,6 +20,7 @@ import {
 import { handle } from "../addons/stager/app/index";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
+import { jobGet, pruneJobs } from "../lib/job-store";
 
 const repo = join(import.meta.dir, "..");
 
@@ -205,6 +206,7 @@ test("repair moves the uploads a promote cut off after its switch left behind, a
       renameSync(ctx.stageRoot, ctx.dstRoot);
       mkdirSync(join(ctx.dstRoot, "wp-content/uploads"), { recursive: true });
       writeFileSync(join(ctx.dstRoot, "wp-content/uploads/new.jpg"), "new");
+      writeFileSync(join(ctx.dstRoot, "wp-content/uploads/a.jpg"), "newer-a");
       const dir = join(paths.jobsDir, id);
       writeJob(dir, {
         kind: "promote", source: "stg.example.test", target: "live.example.test", state: "failed", swap: "moved",
@@ -215,10 +217,17 @@ test("repair moves the uploads a promote cut off after its switch left behind, a
       process.env.FAIL_MOVE = "uploads";
       expect(recoverInterruptedPromotions(paths)).toBe(0);
       expect(dropExpiredPromoteRoots(paths)).toBe(0);
+      // Unfinished swap=moved records stay out of pruneJobs expiry too.
+      expect(pruneJobs({
+        addon: "stager", jobsDir: paths.jobsDir, retentionDays: 14, stuckMessage: "stuck",
+        keep: (job) => jobGet(job, "kind") === "promote" && jobGet(job, "swap") === "moved",
+      }).removed).toBe(0);
+      expect(existsSync(dir)).toBe(true);
       delete process.env.FAIL_MOVE;
       expect(recoverInterruptedPromotions(paths)).toBe(1);
       expect(read("index.php")).toBe("new");
-      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("wp-content/uploads/a.jpg")).toBe("newer-a");
+      expect(read("wp-content/uploads/a.jpg.~1~")).toBe("a");
       expect(read("wp-content/uploads/new.jpg")).toBe("new");
       expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
       expect(recoverInterruptedPromotions(paths)).toBe(0);

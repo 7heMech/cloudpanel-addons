@@ -11,7 +11,7 @@
 // placeholder appearing twice must resolve identically both times.
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -19,6 +19,7 @@ import {
   carryVhost, composeVhostBodyContent, learnVhostMapContent, recoverCarriedVhosts, repairCopies,
   renderVhostBodyResult, vhostBackupPath, vhostTemplateBodyFromContent, vhostTemplateFile,
 } from "../addons/stager/action";
+import { moveSiteRoot } from "../lib/site-vhost";
 
 const repo = join(import.meta.dir, "..");
 
@@ -343,10 +344,20 @@ describe("learning what CloudPanel substituted into a vhost", () => {
         writeFileSync(`${dir}/vhosts/edited.example.com.conf`, "server {\n  root /home/addon-edited/htdocs/edited.example.com;\n  include /etc/nginx/cloudflare/ips;\n}\n");
         // Its own front page is in the site directory, so that is where its source is served from.
         add("moved.example.com", "addon-moved", "Laravel 13", "<?php // the site's own", 1);
+        // Symlinked site directory is ignored (never followed as root).
+        add("sym.example.com", "addon-sym", "Laravel 13", placeholder, 1);
+        rmSync(`${dir}/home/addon-sym/htdocs/sym.example.com`, { recursive: true, force: true });
+        mkdirSync(`${dir}/outside/public`, { recursive: true });
+        symlinkSync(`${dir}/outside`, `${dir}/home/addon-sym/htdocs/sym.example.com`);
+        // Active clone job for a site is skipped by repairCopies.
+        add("active.example.com", "addon-active", "Laravel 13", placeholder, 1);
+        mkdirSync(`${dir}/jobs/20261222T100000Z-active`, { recursive: true });
+        writeFileSync(`${dir}/jobs/20261222T100000Z-active/target`, "active.example.com\n");
+        writeFileSync(`${dir}/jobs/20261222T100000Z-active/state`, "running\n");
         add("live.example.com", "live", "Laravel 13", placeholder);
         db.close();
         const paths = {
-          lockDir: "", dataBaseDir: "", jobsDir: "", clpctl: "", panelIdentityFile: "", instaticDataDir: "", actionBinary: "",
+          lockDir: "", dataBaseDir: "", jobsDir: `${dir}/jobs`, clpctl: "", panelIdentityFile: "", instaticDataDir: "", actionBinary: "",
           panelDb: `${dir}/panel.db`, nginxVhostDir: `${dir}/vhosts`, tempDir: `${dir}/tmp`, sqlite3: `${bin}/sqlite3`,
         };
         expect(repairCopies(paths, `${dir}/home`)).toEqual(["copy.example.com", "blog.example.com", "edited.example.com"]);
@@ -360,10 +371,39 @@ describe("learning what CloudPanel substituted into a vhost", () => {
         expect(check.query("SELECT domain_name AS domain, root_directory AS root FROM site ORDER BY rowid").all()).toEqual([
           { domain: "copy.example.com", root: "copy.example.com/public" }, { domain: "blog.example.com", root: "blog.example.com" },
           { domain: "edited.example.com", root: "edited.example.com/public" },
-          { domain: "moved.example.com", root: "moved.example.com" }, { domain: "live.example.com", root: "live.example.com" },
+          { domain: "moved.example.com", root: "moved.example.com" },
+          { domain: "sym.example.com", root: "sym.example.com" },
+          { domain: "active.example.com", root: "active.example.com" },
+          { domain: "live.example.com", root: "live.example.com" },
         ]);
         check.close();
         expect(repairCopies(paths, `${dir}/home`)).toEqual([]);
+      } finally {
+        if (oldPath === undefined) delete process.env.PATH;
+        else process.env.PATH = oldPath;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("moveSiteRoot rejects path traversal or unsafe characters and handles trailing slashes in stored root_directory", () => {
+      const dir = mkdtempSync(`${tmpdir()}/clp-stager-root-`);
+      const oldPath = process.env.PATH;
+      try {
+        const bin = stubCommands(dir);
+        process.env.PATH = `${bin}:${oldPath ?? ""}`;
+        mkdirSync(`${dir}/vhosts`);
+        mkdirSync(`${dir}/tmp`);
+        const db = new Database(`${dir}/panel.db`);
+        db.run("CREATE TABLE site (domain_name TEXT, root_directory TEXT, vhost_template TEXT, updated_at TEXT)");
+        db.query("INSERT INTO site VALUES ('slash.example.com', 'slash.example.com/', 'server { {{root}} }', '')").run();
+        db.close();
+        writeFileSync(`${dir}/vhosts/slash.example.com.conf`, "server {\n  root /home/addon-s/htdocs/slash.example.com;\n}\n");
+        const paths = { panelDb: `${dir}/panel.db`, sqlite3: `${bin}/sqlite3`, nginxVhostDir: `${dir}/vhosts`, tempDir: `${dir}/tmp` };
+
+        expect(() => moveSiteRoot(paths, "slash.example.com", "slash.example.com/../../etc")).toThrow(/not valid/);
+        expect(() => moveSiteRoot(paths, "slash.example.com", "slash.example.com/a$&b")).toThrow(/not valid/);
+        moveSiteRoot(paths, "slash.example.com", "slash.example.com/public");
+        expect(readFileSync(`${dir}/vhosts/slash.example.com.conf`, "utf8")).toContain("root /home/addon-s/htdocs/slash.example.com/public;");
       } finally {
         if (oldPath === undefined) delete process.env.PATH;
         else process.env.PATH = oldPath;

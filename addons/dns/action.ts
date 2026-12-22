@@ -1571,7 +1571,9 @@ class Action {
       const candidateKey = run.zoneKeyOf(candidate);
       return !zoneKey || candidateKey === null || candidateKey === zoneKey;
     });
-    await run.load([...new Set([domain, ...inZone])]);
+    // Load only `domain` plus its zone: DKIM labels and values are already blocked
+    // as verification TXT records, so sibling Mailcow state is not needed here.
+    await run.load([domain]);
     await run.loadSiteZone(domain);
     const plans = run.planAll([domain], true);
     for (const candidate of new Set([domain, ...inZone])) {

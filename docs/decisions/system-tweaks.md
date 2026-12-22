@@ -286,10 +286,10 @@ and `~/logs/varnish-cache` as `su <site user> <site user>` and
 `create 0640 root <site user>`, and installs an `nginx.service` drop-in running
 `clp-addons sync-varnish` before start and reload. Those lines name one site's
 paths, so Stager turns them back into placeholders before making a copy. Repair
-fixes copies released versions made without that: an include that is a
-location's only backend on a site CloudPanel says has no Varnish becomes
-`proxy_pass http://127.0.0.1:8080;`, and log lines move to the site's own
-folder. All file access in user
+fixes copies released versions made without that: an include or
+`{{varnish_proxy_pass}}` placeholder that is a location's only backend on a site
+CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and
+log lines move to the site's own folder. All file access in user
 homes uses `O_NOFOLLOW` directory descriptors and fd-based `chown` and `chmod`,
 copying at most the last 64 MiB per single-link log file. Deleted sites' log
 directories purge once no database row or `sites-enabled` vhost references them

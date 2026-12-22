@@ -515,8 +515,9 @@ export function pruneJobs(options: {
   stuckMessage: string;
   warnStuck?: boolean;
   onStuck?: (id: string, state: string) => void;
+  keep?: (dir: string) => boolean;
 }): PruneJobsResult {
-  const { addon, jobsDir, retentionDays, stuckMessage, warnStuck, onStuck } = options;
+  const { addon, jobsDir, retentionDays, stuckMessage, warnStuck, onStuck, keep } = options;
   let removed = 0;
   let stuck = 0;
   // Only job ids, so nothing else that has found its way into the directory is
@@ -532,6 +533,7 @@ export function pruneJobs(options: {
       jobSet(dir, "state", "failed");
       stuck++;
     }
+    if (keep?.(dir)) continue;
     if (findOlderThan(dir, 24 * 60 * 60 * 1000, retentionDays)) {
       rmSync(dir, { recursive: true, force: true });
       removed++;

@@ -140,15 +140,15 @@ function usesInclude(site: Site, paths: VarnishBackendPaths): boolean {
 
 /** Whether nginx opens this site's logs: its stored or rendered vhost names them, or ~/logs/nginx exists. */
 function usesLogs(site: Site, paths: VarnishBackendPaths): boolean {
-  const homeLogs = `/home/${site.user}/logs/nginx/`;
-  const managedLogs = `${paths.logDir}/${site.user}/`;
   const rendered = regularText(join(paths.vhostDir, `${site.domain}.conf`)) ?? "";
+  const hasLogLines = (text: string) => {
+    const { access, error } = logLinePatterns(site, paths, "both");
+    return access.test(text) || error.test(text);
+  };
   return site.template.includes(ACCESS_LOG_PLACEHOLDER)
     || site.template.includes(ERROR_LOG_PLACEHOLDER)
-    || site.template.includes(homeLogs)
-    || site.template.includes(managedLogs)
-    || rendered.includes(homeLogs)
-    || rendered.includes(managedLogs)
+    || hasLogLines(site.template)
+    || hasLogLines(rendered)
     || present(join(paths.homeRoot, site.user, "logs", "nginx"));
 }
 
@@ -596,24 +596,51 @@ function pointLogsAtRoot(content: string, site: Site, paths: VarnishBackendPaths
     .replace(error, `$1${siteErrorLogLine(paths.logDir, site.user)}`);
 }
 
+/** Direct body of the Nginx block enclosing `before` / `after`, skipping nested `{ ... }` blocks. */
+function enclosingBlockBody(before: string, after: string): string {
+  let prefix = "";
+  let depth = 0;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i]!;
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      prefix = ch + prefix;
+    }
+  }
+  let suffix = "";
+  depth = 0;
+  for (let i = 0; i < after.length; i++) {
+    const ch = after[i]!;
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      suffix += ch;
+    }
+  }
+  return `${prefix}\n${suffix}`;
+}
+
 /**
- * Whether the include is all a site has for a backend while CloudPanel says it
- * has no Varnish, so the include is empty and the site answers 403. Earlier
- * releases of Stager made copies like that.
+ * Whether `token` (our Varnish include or CloudPanel's `{{varnish_proxy_pass}}`
+ * placeholder) is all a site has for a backend while CloudPanel says it has no
+ * Varnish, so the site answers 403. Earlier releases of Stager made copies like that.
  */
-function lostBackend(site: Site, line: string): boolean {
-  if (site.varnish || !site.template.includes(line)) return false;
-  const parts = site.template.replace(/\{\{\w+\}\}/g, "").split(line);
-  return parts.slice(1).every((after, index) => {
-    const before = parts[index]!;
-    return !/^\s*proxy_pass\s/m.test(before.slice(before.lastIndexOf("{") + 1))
-      && !/^\s*proxy_pass\s/m.test(after.slice(0, after.indexOf("}")));
-  });
+function lostBackend(site: Site, token: string): boolean {
+  if (site.varnish || !site.template.includes(token)) return false;
+  const sentinel = "\0VARNISH_TOKEN\0";
+  const parts = site.template.replaceAll(token, sentinel).replace(/\{\{\w+\}\}/g, "").split(sentinel);
+  return parts.slice(1).every((after, index) => !/^[ \t]*proxy_pass\s/m.test(enclosingBlockBody(parts[index]!, after)));
 }
 
 function rewriteTemplate(site: Site, paths: VarnishBackendPaths, enabled: boolean): string {
   const line = varnishIncludeLine(paths.includeDir, site.domain);
   if (lostBackend(site, line)) site = { ...site, template: site.template.replaceAll(line, NO_VARNISH) };
+  if (lostBackend(site, VARNISH_PLACEHOLDER)) site = { ...site, template: site.template.replaceAll(VARNISH_PLACEHOLDER, NO_VARNISH) };
   if (enabled) {
     return pointLogsAtRoot(site.template
       .replaceAll(VARNISH_PLACEHOLDER, line)
@@ -641,9 +668,14 @@ function stageVhosts(db: Database, changes: NginxChange[], paths: VarnishBackend
     if (enabled && existsSync(path)) {
       let backup: ReturnType<typeof trustedVhost> | null = null;
       try { backup = trustedVhost(path, paths.vhostUid); } catch { /* left for CloudPanel to render */ }
+      const rooted = pointLogsAtRoot(site.template, site, paths);
       const learned = backup
         ? (learnVhostMapContent(site.template, backup.content).map
-          ?? (site.template.includes(line) ? learnVhostMapContent(site.template.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map : null))
+          ?? (rooted !== site.template ? learnVhostMapContent(rooted, backup.content).map : null)
+          ?? (site.template.includes(line)
+            ? (learnVhostMapContent(site.template.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map
+              ?? (rooted !== site.template ? learnVhostMapContent(rooted.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map : null))
+            : null))
         : null;
       let rendered = learned ? renderVhostBodyResult(template, learned).value : null;
       if (rendered !== null && learned?.get("nginx_access_log")?.includes("include /etc/nginx/cloudflare/ips;") && !rendered.includes("include /etc/nginx/cloudflare/ips;")) {

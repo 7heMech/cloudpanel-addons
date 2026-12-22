@@ -5,13 +5,12 @@ import { STAGER_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { regularText } from "../../lib/trusted-file";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
   diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
@@ -28,7 +27,7 @@ import { dbNameFor, dbUserFor, siteUserFor, siteUserTaken } from "../../lib/site
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
-import { removeNoFollow } from "../../lib/no-follow";
+import { at, removeNoFollow } from "../../lib/no-follow";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -677,9 +676,13 @@ const VARNISH_PLACEHOLDER = "{{varnish_proxy_pass}}";
 /** What CloudPanel falls back to for a site without a cache of its own. */
 const GENERIC_VARNISH = { cacheLifetime: "604800", controller: "generic", excludes: [], excludedParams: ["__SID", "noCache"] };
 
-/** A site's root inside its own directory, such as `public`, or "". */
-function subRootOf(root: string, domain: string): string {
-  return root.startsWith(`${domain}/`) ? root.slice(domain.length + 1).replace(/\/+$/, "") : "";
+/** A site's safe root inside its own directory, such as `public`, `""` when none, or `null` when unsafe. */
+function subRootOf(root: string, domain: string): string | null {
+  if (!root.startsWith(`${domain}/`)) return "";
+  const sub = root.slice(domain.length + 1).replace(/\/+$/, "");
+  if (!sub) return "";
+  const safe = sub.split("/").every((part) => part !== "" && part !== "." && part !== ".." && /^[A-Za-z0-9._~@+\u0080-\u{10FFFF}-]+$/u.test(part));
+  return safe ? sub : null;
 }
 
 /** Varnish settings CloudPanel keeps with a template; "Generic" stands in for one without any. */
@@ -714,7 +717,7 @@ function buildVhostTemplate(ctx: RunContext, baseTemplate: string): boolean {
   if (!stage) return false;
   const file = join(stage, "vhost.tpl");
   try {
-    writeFileSync(file, vhostTemplateFile(candidate, subRootOf(ctx.srcRoot, ctx.source), () => varnishSettingsOf(ctx.paths, baseTemplate)), { mode: 0o640 });
+    writeFileSync(file, vhostTemplateFile(candidate, subRootOf(ctx.srcRoot, ctx.source) ?? "", () => varnishSettingsOf(ctx.paths, baseTemplate)), { mode: 0o640 });
     const owner = runCommand("chown", ["root:clp", file]);
     if (!owner.ok) throw new Error("chown failed");
     chmodSync(file, 0o640);
@@ -1997,6 +2000,9 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     }
     if (ctx.srcType !== "reverse-proxy") {
       const wanted = subRootOf(ctx.srcRoot, ctx.source);
+      if (wanted === null) {
+        failJob(ctx, `the source's root directory '${ctx.srcRoot}' is invalid, so no files were copied`);
+      }
       if (subRootOf(siteRow(paths, ctx.target)?.root ?? "", ctx.target) !== wanted) {
         try {
           moveSiteRoot(siteVhostPaths(paths), ctx.target, join(ctx.target, wanted));
@@ -2538,7 +2544,7 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
   const left = preserved.filter((relative): relative is string => typeof relative === "string" && pathExists(join(prevRoot, relative)));
   for (const relative of left) {
     const [from, to] = [join(prevRoot, relative), join(liveRoot, relative)];
-    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlPn", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
+    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
       warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
       return false;
     }
@@ -2674,11 +2680,73 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
 const siteVhostPaths = (paths: StagerActionPaths) =>
   ({ panelDb: paths.panelDb, sqlite3: paths.sqlite3, nginxVhostDir: paths.nginxVhostDir, tempDir: paths.tempDir });
 
-/** Nothing of the site's own answers in its site directory: CloudPanel's placeholder page, or no page. */
-function noPageIn(directory: string): boolean {
-  if (existsSync(join(directory, "index.html"))) return false;
-  if (!existsSync(join(directory, "index.php"))) return true;
-  return regularText(join(directory, "index.php"))?.includes("Hello World :-)") ?? false;
+const DIR_NOFOLLOW = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const FILE_NOFOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const PLACEHOLDER_READ_LIMIT = 4096;
+
+/**
+ * Verifies without following symlinks under `homeRoot` that `<user>/htdocs/<domain>/<sub>`
+ * is a real directory and that `<domain>` holds only CloudPanel's placeholder page (or no
+ * index page). Bounds `index.php` reads and uses `O_NONBLOCK` so a site user cannot hang
+ * or OOM root during repair.
+ */
+function copyNeedsSubRoot(homeRoot: string, user: string, domain: string, sub: string): boolean {
+  if (!/^[a-z][-a-z0-9_]*$/i.test(user)) return false;
+  if (!domain || domain === "." || domain === ".." || domain.includes("/")) return false;
+  if (!/^[\w-]+(?:\/[\w-]+)*$/.test(sub)) return false;
+
+  const stepDir = (parentFd: number, parts: string[]): number => {
+    let cur = parentFd;
+    let ownsCur = false;
+    try {
+      for (const part of parts) {
+        const next = openSync(at(cur, part), DIR_NOFOLLOW);
+        if (ownsCur) closeSync(cur);
+        cur = next;
+        ownsCur = true;
+      }
+      return cur;
+    } catch (error) {
+      if (ownsCur) closeSync(cur);
+      throw error;
+    }
+  };
+
+  let homeFd = -1;
+  let siteFd = -1;
+  try {
+    homeFd = openSync(homeRoot, constants.O_RDONLY | constants.O_DIRECTORY);
+    siteFd = stepDir(homeFd, [user, "htdocs", domain]);
+    const subFd = stepDir(siteFd, sub.split("/"));
+    closeSync(subFd);
+
+    try {
+      lstatSync(at(siteFd, "index.html"));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+
+    let indexFd = -1;
+    try {
+      indexFd = openSync(at(siteFd, "index.php"), FILE_NOFOLLOW);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    try {
+      if (!fstatSync(indexFd).isFile()) return false;
+      const buf = Buffer.allocUnsafe(PLACEHOLDER_READ_LIMIT);
+      const read = readSync(indexFd, buf, 0, PLACEHOLDER_READ_LIMIT, 0);
+      return buf.subarray(0, read).toString("utf8").includes("Hello World :-)");
+    } finally {
+      closeSync(indexFd);
+    }
+  } catch {
+    return false;
+  } finally {
+    if (siteFd !== -1) closeSync(siteFd);
+    if (homeFd !== -1) closeSync(homeFd);
+  }
 }
 
 /**
@@ -2701,8 +2769,8 @@ export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): stri
     return [];
   }
   return copies.flatMap(({ domain, user, root, varnish, body, sub }) => {
-    const directory = join(homeRoot, user, "htdocs", domain);
-    const lostRoot = root === domain && /^[\w-]+(?:\/[\w-]+)*$/.test(sub) && isDirectory(join(directory, sub)) && noPageIn(directory);
+    if (paths.jobsDir && isActiveJobState(jobStateFor(paths, domain))) return [];
+    const lostRoot = root === domain && copyNeedsSubRoot(homeRoot, user, domain, sub);
     const next = Number(varnish) === 1 ? body : body.replaceAll(VARNISH_PLACEHOLDER, "proxy_pass http://127.0.0.1:8080;");
     if (!lostRoot && next === body) return [];
     try {
@@ -2725,6 +2793,7 @@ function cmdPrune(paths: StagerActionPaths): void {
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
+    keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
   });
 
   const vhostsRecovered = recoverCarriedVhosts(paths);

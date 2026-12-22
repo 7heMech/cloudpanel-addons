@@ -631,7 +631,7 @@ export class RedirectsRun {
    * addresses as the source, is `spent` and goes with the rule when the
    * stand-in serves its host too.
    */
-  private leftoverRule(redirect: Redirect): { state: ZoneState & { ruleset: CfRuleset }; rule: CfRuleset["rules"][number]; waits: string[]; spent: CfRecord[] } | null {
+  private leftoverRule(redirect: Redirect, planned = false): { state: ZoneState & { ruleset: CfRuleset }; rule: CfRuleset["rules"][number]; waits: string[]; spent: CfRecord[] } | null {
     if (redirect.mode !== "local") return null;
     for (const tracked of this.liveTracked(redirect.source)) {
       const state = [...this.zones.values()].find((candidate) => candidate.ref.zone.id === tracked.zoneId);
@@ -644,7 +644,7 @@ export class RedirectsRun {
       const addresses = (name: string) => others.filter((record) => record.name === name && ["A", "AAAA", "CNAME"].includes(record.type)).map((record) => `${record.type} ${record.content}`).sort().join();
       const own = `*.${redirect.source}`;
       const current = this.context.standIns?.current[redirect.source];
-      const served = current ? current.hosts ?? standInHosts(redirect.source) : this.standInHostsFor(redirect);
+      const served = !planned && current ? current.hosts ?? standInHosts(redirect.source) : this.standInHostsFor(redirect);
       const spent = addresses(redirect.source) && addresses(redirect.source) === addresses(own)
         ? placeholders.filter((record) => record.name !== redirect.source && served.includes(record.name) && wildcardSource(record.name, state.ref.zone.name, others)?.wildcard === own) : [];
       return { state: { ...state, ruleset: state.ruleset }, rule: found.rule, waits: placeholders.filter((record) => !spent.includes(record)).map((record) => record.name), spent };
@@ -653,7 +653,7 @@ export class RedirectsRun {
   }
 
   private planLeftoverRule(redirect: Redirect, plan: RedirectPlan): void {
-    const leftover = this.leftoverRule(redirect);
+    const leftover = this.leftoverRule(redirect, true);
     if (!leftover) return;
     const zone = leftover.state.ref.zone.name;
     if (leftover.waits.length) {
