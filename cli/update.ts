@@ -165,8 +165,8 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   const current = CLI_VERSION.replace(/^v/, "");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
 
-  // Without --version an update only moves forward, whatever GitHub lists.
-  if (typeof flags.version !== "string" && compareSemver(target, current) < 0) {
+  // Without a named version an update only moves forward, whatever GitHub lists.
+  if (requested === "latest" && compareSemver(target, current) < 0) {
     log.ok(`clp-addons ${current} is up to date; the newest published release is ${target}`);
     suggestLock();
     return;
