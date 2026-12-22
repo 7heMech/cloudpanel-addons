@@ -240,13 +240,15 @@ function newSiteRow(job: WpJobView): string {
   const plugins = result?.plugins.length
     ? `<ul class="wp-plugin-list">${result.plugins.map(newSitePlugin).join("")}</ul>`
     : `<ul class="wp-plugin-list">${job.plugins.map((plugin) => `<li><span class="wp-plugin-name">${esc(plugin.name)}</span></li>`).join("")}</ul>`;
+  const twoFactor = result?.twoFactor?.status === "failed"
+    ? `<div class="wp-error">Two-factor sign-in is not on: ${esc(result.twoFactor.error)}</div>` : "";
   const state = job.state === "failed"
     ? `<span class="badge state-failed">Failed</span><div class="wp-error">${esc(job.error)}</div>`
     : `<span class="hint">${when(job.finishedAt)}</span>`;
   return `
               <tr>
                 <td class="site-cell">${esc(job.domains[0] ?? "")}${job.chosenBy ? `<div class="hint">chosen by ${esc(job.chosenBy)}</div>` : ""}</td>
-                <td data-label="Plugins">${plugins}</td>
+                <td data-label="Plugins">${plugins}${twoFactor}</td>
                 <td data-label="Finished">${state}</td>
               </tr>`;
 }
@@ -520,7 +522,7 @@ function newSitesAttention(data: WpDashboard): "bad" | undefined {
   for (const job of data.newSites ?? []) {
     if (job.state === "failed") return "bad";
     const result = job.result as NewSiteResult | null;
-    if (result?.plugins.some((plugin) => plugin.status === "failed")) return "bad";
+    if (result?.twoFactor?.status === "failed" || result?.plugins.some((plugin) => plugin.status === "failed")) return "bad";
   }
   return undefined;
 }

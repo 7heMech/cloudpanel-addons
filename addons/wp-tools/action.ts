@@ -615,7 +615,7 @@ async function queueReadyChecks(
       result.waiting.push(pending.domain);
       return true;
     }
-    if (site.row.type !== "php" || site.row.application?.toLowerCase() !== "wordpress") return false;
+    if (site.row.type !== "php" || !WORDPRESS_APPLICATIONS.includes(site.row.application ?? "")) return false;
     if (!pending.wordpress) {
       if (!wordpressInstalled(site.root, site.uid, options.fileOwner)) {
         result.waiting.push(pending.domain);

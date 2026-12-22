@@ -220,6 +220,12 @@ test("the WordPress Tools page draws the server's default, escaped, with a plugi
   expect(html).toContain('id="wp-default-plugins"');
   expect(html).toContain('data-automatic="clp-varnish-cache"');
   expect(html).not.toMatch(/data-section-tab="new-sites"[^>]*>[^<]*<span class="section-dot/);
+  const job = (twoFactor: object) => ({ id: "j", task: "new-site-plugins", state: "done", domains: ["new.example.test"], plugins: [], finishedAt: "2026-12-01T10:00:00Z",
+    result: { outcome: "done", plugins: [], twoFactor } });
+  const refused = dashboardBody({ ...data, newSites: [job({ status: "failed", error: "no <admin>" })] } as unknown as WpDashboard);
+  expect(refused).toContain("Two-factor sign-in is not on: no &lt;admin&gt;");
+  expect(refused).toMatch(/data-section-tab="new-sites"[^>]*>New sites.*?<span class="section-dot tone-bad"/);
+  expect(dashboardBody({ ...data, newSites: [job({ status: "on", error: "" })] } as unknown as WpDashboard)).not.toContain("Two-factor sign-in is not on");
   const broken = dashboardBody({ ...data, pluginDefaults: { server: [], automatic: [] }, pluginDefaultsError: "/var/lib/clp-addons/wp-tools/plugin-defaults.json cannot be read: x" });
   expect(broken).toContain("Adding a plugin below replaces the file, and with it each account's own default.");
   expect(broken).toMatch(/data-section-tab="new-sites"[^>]*>New sites<span class="section-dot tone-bad"/);
