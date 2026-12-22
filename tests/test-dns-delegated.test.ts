@@ -6,7 +6,7 @@ import { join } from "node:path";
 import {
   MAX_VERIFICATION_TXT_RECORDS, isSafeVerificationTxtRecord, parseVerificationTxtInput,
 } from "../addons/dns/verification-txt";
-import { executeDnsAction, sslLockPath, type SiteDnsDetail } from "../addons/dns/action";
+import { executeDnsAction, sslLockPath, type DnsReply, type SiteDnsDetail } from "../addons/dns/action";
 import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
 import { levels } from "./fixtures/access-policy";
@@ -503,6 +503,48 @@ describe("delegated DNS review regressions", () => {
       { ...f.options, input: JSON.stringify({ id: sharedId }) },
     )).rejects.toThrow(/cannot be deleted as a verification TXT record/);
     expect(f.records.some((record) => record.id === sharedId)).toBe(true);
+  });
+
+  test("a record under a wildcard-covered site gives that site an address of its own, and is refused where DNS manages none", async () => {
+    const f = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (13, 'mail.beta.example.com', 'php', 'mailbeta', '2026-01-01 00:00:00', 2)");
+      policy.assignments["mail.beta.example.com"] = { http: "web", mail: "google" };
+    });
+    const beta = f.records.findIndex((record) => record.name === "beta.example.com");
+    f.records.splice(beta, 1, { id: "c".repeat(32), type: "A", name: "*.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+    const addresses = (name: string) => f.records.filter((record) => record.name === name && record.type === "A").map((record) => record.content);
+    const add = (domain: string, args: string[] = []) => executeDnsAction(["site-txt-add", `--domain=${domain}`, ...args],
+      { ...f.options, input: JSON.stringify({ name: "_check", content: "token=1" }) });
+
+    await add("beta.example.com");
+    expect(addresses("beta.example.com")).toEqual(["203.0.113.10"]);
+
+    // gamma has no DNS role: only the wildcard serves it.
+    await expect(add("gamma.example.com")).rejects.toThrow("would end the wildcard DNS record that serves gamma.example.com");
+    expect(f.records.some((record) => record.name === "_check.gamma.example.com")).toBe(false);
+
+    // Syncing a site below beta ends beta's wildcard answer too.
+    f.records.splice(0, f.records.length, ...f.records.filter((record) => !record.name.endsWith("beta.example.com")));
+    await executeDnsAction(["site-sync", "--domain=mail.beta.example.com"], f.options);
+    expect(f.records.some((record) => record.type === "MX" && record.name === "mail.beta.example.com")).toBe(true);
+    expect(addresses("beta.example.com")).toEqual(["203.0.113.10"]);
+    expect(addresses("mail.beta.example.com")).toEqual(["203.0.113.10"]);
+  });
+
+  test("a Mail role alone says when its records end the wildcard that gives the site an address", async () => {
+    const f = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");
+      policy.assignments["gamma.example.com"] = { http: null, mail: "google" };
+    });
+    const notes = async () => (await executeDnsAction(["check"], f.options) as DnsReply).sites
+      .find((entry) => entry.domain === "gamma.example.com")!.plan!.changes.filter((change) => change.action === "note").map((change) => change.subject);
+    const saved = JSON.parse(readFileSync(join(f.stateDir, "policy.json"), "utf8"));
+    writeFileSync(join(f.stateDir, "policy.json"), JSON.stringify({ ...saved, automatic: false }), { mode: 0o600 });
+    f.records.push({ id: "c".repeat(32), type: "A", name: "*.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+    expect(await notes()).toEqual(["*.example.com"]);
+    f.records.push({ id: "d".repeat(32), type: "A", name: "gamma.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+    expect(await notes()).toEqual([]);
   });
 
   test("delegated site-sync never creates, updates, or deletes records outside the requested site", async () => {

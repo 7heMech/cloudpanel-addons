@@ -111,7 +111,9 @@ Ownership comes from rendered names and record kinds, never record comments:
   touching siblings such as verification records.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
-  cross-site conflicts at the same name stop the affected sites.
+  cross-site conflicts at the same name stop the affected sites. A site whose
+  roles own a name without wanting a record there conflicts with a site that
+  does want one, since it would delete it.
 
 **Wildcard coverage.** When a subdomain site wants only `A` or `AAAA` records
 and an unobstructed wildcard matches the exact address set and proxy state
@@ -126,14 +128,17 @@ reviews preview planned wildcards and blockers, while saved plans and orphan
 checks evaluate strictly against live records. Relied-on wildcards remain in
 the site's wanted names so deleting an apex site never removes a wildcard
 needed by a managed subdomain. Editing a wildcard site or a blocking sibling
-pulls affected managed subdomains into the same review.
+pulls affected managed subdomains into the same review. A site with a Mail role
+only has no address of its own to write, so when its mail records end the
+wildcard that gave it one, the plan says so in a note.
 
 **SPF merging.** SPF follows RFC 7208: existing senders, order, `all` or
 `redirect=` ending, and modifiers stay intact while missing profile senders
 insert before the ending. Duplicate SPF records with matching endings merge and
 save before deleting duplicates. Conflicting endings, macros, fail or neutral
-terms before a pass, trailing terms after `all`, or merges exceeding ten DNS
-lookups report a problem instead of writing.
+terms before a pass, trailing terms after `all`, a profile `redirect=` the
+published record lacks, or merges exceeding ten DNS lookups report a problem
+instead of writing.
 
 ## Ask first and Automatic
 
@@ -187,7 +192,8 @@ Redirects and whether or not it is enabled:
   role only, never the default Mail role. While Redirects serves the redirect
   at Cloudflare's edge, determined by `readEdgeSources` from Redirects'
   `status.json`, DNS excludes the stand-in so it never overwrites `AAAA 100::`
-  placeholders, preserving its roles, site ID, and tracked records. If
+  placeholders, preserving its roles, site ID, and tracked records. A redirect
+  set to `mode: "local"` is not excluded: DNS points it at this server. If
   `status.json` is unreadable or untrusted, all stand-ins are excluded; if
   stand-in metadata is unreadable, all edge-served source sites are excluded.
   Other addons exclude stand-ins via `lib/stand-ins.ts`.
@@ -375,13 +381,16 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   falls back to stored plans and records 429s under `dns.lock`.
 - **`Site Write`.** Adds `site-sync` for already-assigned roles under
   Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
-  create and delete via `site-txt-add` and `site-txt-delete`. Provider write
+  create and delete via `site-txt-add` and `site-txt-delete`. When the new
+  records end a wildcard that covers other managed sites, both `site-sync` and
+  `site-txt-add` write those sites' own address records too. Provider write
   failures return a generic error to delegated callers and log details to the
   journal; validation errors return as-is.
 - **Manual SSL retry.** Limited to once per site per five minutes via
   `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
-  other DNS work or overlap.
+  other DNS work or overlap. Checks keep a request with a recent manual
+  attempt, so the limit outlives an old finished one.
 - **Verification TXT guardrails in `addons/dns/verification-txt.ts`.** Allows
   only the exact site domain or one non-reserved underscore sub-label directly
   beneath it as `_<label>.<domain>`, up to 20 records and 512 printable ASCII
@@ -390,7 +399,8 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   mail-auth prefixes `v=spf1`, `v=dkim1`, `v=dmarc1`, `v=stsv1`, `v=tlsrptv1`,
   `v=bimi1`, and `v=mta-sts`, non-TXT types, and any TXT written by a DNS role
   anywhere in the zone. Follows Ask first and refuses sites whose roles failed
-  to plan.
+  to plan, and a TXT that would end the wildcard serving a site DNS gives no
+  address; delegated callers are not told which site.
 - **Admin-only boundaries.** Fleet DNS, profiles, role changes, connections,
   Mailcow, mode toggle, DNS-only domains, and panel hostname stay strictly
   admin-only. Site-scoped verbs reject DNS-only domains, verify site ownership,

@@ -152,6 +152,12 @@ wait through scheduled checks until an administrator reviews and confirms the
 move through `review-redirect`. Once a Cloudflare rule and placeholder are in
 place on an active zone, Redirects deletes the retired stand-in site.
 
+A redirect switched to `mode: "local"` keeps the Cloudflare rule it had while a
+placeholder record is left in that zone, since the rule still answers there; the
+plan shows this as a note. Redirects never touches the records: DNS, or the
+operator, points the hosts at this server. Once no placeholder is left and the
+stand-in site exists, the next run deletes the rule.
+
 Deleting a redirect, whether Redirects is Automatic or asks first, always
 removes its Cloudflare rule and its placeholder records. The server always
 shows a review listing the rule, the placeholder records and any stand-in site
@@ -294,8 +300,16 @@ choice covers its source.
 DNS left a redirect and a CloudPanel site at one domain, or its `www`, alone
 until the operator deleted either. Migration marks such a redirect `besideSite`,
 so the site replaces it only once an administrator reviews that; `sync-sites`
-skips it. A redirect domain in DNS's `held` that keeps a Mail role there stays
-held in DNS too, so its mail records wait for the same review.
+skips it. Its mail stays with DNS as that site's Mail role, not as a DNS-only
+domain, which DNS would point at this server. A redirect domain in DNS's `held`
+that keeps a Mail role there stays held in DNS too, so its mail records wait for
+the same review.
+
+DNS's last plan of each redirect becomes Redirects' first `status.json`, with
+the known connection ids. The first check therefore holds a redirect whose
+Cloudflare zone is gone, and DNS keeps leaving out stand-ins of redirects served
+at the edge until that check. A release that saved only a connection's label has
+its id looked up by that label.
 
 If DNS is enabled (`dns.conf` exists), migration enables Redirects and carries
 over `automatic`. If DNS is disabled, Redirects stays disabled with `automatic:

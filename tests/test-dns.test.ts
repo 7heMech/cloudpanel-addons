@@ -869,6 +869,38 @@ describe("zones and new sites", () => {
     expect(plan.held).toBeUndefined();
   });
 
+  test("a new site's mail records wait for review where its name already has records", async () => {
+    const env = setup();
+    await env.connect();
+    const web = (await env.act("list")).profiles.find((profile) => profile.id === "web")!;
+    await env.act("save-profile", { ...web, records: [...web.records, { type: "MX", name: "{domain}", content: "mx.example.net", priority: 10, ttl: 1 }] });
+    await env.act("set-default", { profileId: "web" });
+    await env.automatic();
+    env.cf.record("example.com", { type: "MX", name: "fresh.example.com", content: "mx.other.example", priority: 5 });
+    env.sites.push(site(8, "fresh.example.com", { createdAt: START }));
+    await env.act("sync-sites");
+    const records = env.records().filter((record) => record.includes(" fresh.example.com "));
+    expect(records.some((record) => record.startsWith("A "))).toBe(true);
+    expect(records.filter((record) => record.startsWith("MX "))).toEqual([expect.stringContaining("mx.other.example")]);
+    expect((await env.act("list")).sites.find((entry) => entry.domain === "fresh.example.com")!.plan!.held).toBe(true);
+  });
+
+  test("a site that would delete another's record at a name it leaves to the wildcard is a clash", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
+    env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+    await env.connect();
+    const web = (await env.act("list")).profiles.find((profile) => profile.id === "web")!;
+    const extra = await env.act("save-profile", {
+      name: "Apex and shop", records: [...web.records, { type: "TXT", name: "{domain}", content: "x=1", ttl: 1 }, { type: "MX", name: "shop.{zone}", content: "mx.example.net", priority: 10, ttl: 1 }, { type: "A", name: "shop.{zone}", content: "198.51.100.7", ttl: 1 }],
+    });
+    const id = extra.profiles.find((profile) => profile.name === "Apex and shop")!.id;
+    await env.act("assign", { domains: ["shop.example.com"], profileId: "web" });
+    await env.act("assign", { domains: ["example.com"], profileId: id });
+    const problems = Object.fromEntries((await env.act("list")).sites.map((entry) => [entry.domain, entry.plan?.problems.join(" ") ?? ""]));
+    expect(problems["example.com"]).toContain("shop.example.com also manages shop.example.com");
+  });
+
   test("a held new site waits for review before the shared mailbox may send as it", async () => {
     const env = setup();
     env.cf.zone("client.org", env.agency);

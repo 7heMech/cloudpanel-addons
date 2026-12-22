@@ -510,9 +510,11 @@ class Action {
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid);
     const edge = readEdgeSources({ statusFile: this.paths.redirectsStatusFile, rootUid: this.paths.rootUid });
     const sources = marks ? null : new Set(this.redirects().map((redirect) => redirect.source));
+    // One moved to this server is DNS's to point here, though its rule stays in Cloudflare until then.
+    const moved = new Set(this.redirects().filter((redirect) => redirect.mode === "local").map((redirect) => redirect.source));
     const hidden = new Set(panel
       .filter((site) => (marks ? isStandInSite(marks[site.domain], site, this.now) : sources!.has(site.domain))
-        && (edge === null || edge.has(site.domain)))
+        && (edge === null || (edge.has(site.domain) && !moved.has(site.domain))))
       .map((site) => site.domain));
     this.cachedEdge = { panel, hidden };
     return hidden;
@@ -973,10 +975,14 @@ class Action {
     return next;
   }
 
-  /** The sites `adoptNewSites` put in a role. */
+  /** The sites `adoptNewSites` put in a role they lacked. */
   private joined(before: Policy, after: Policy): PanelSite[] {
     const known = new Set(before.knownSiteIds);
-    return this.sites().filter((site) => !known.has(site.id) && after.assignments[site.domain] && !before.assignments[site.domain]);
+    return this.sites().filter((site) => {
+      const had = before.assignments[site.domain];
+      const has = after.assignments[site.domain];
+      return !known.has(site.id) && Boolean((has?.http && !had?.http) || (has?.mail && !had?.mail));
+    });
   }
 
   /**
@@ -1424,7 +1430,11 @@ class Action {
     }
   }
 
-  /** Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings and other sites untouched. */
+  /**
+   * Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings
+   * and other sites untouched, except that a site whose wildcard address the
+   * new records would end gets an address of its own.
+   */
   async siteSync(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
     const site = this.site(domain);
     const policy = this.files.policy();
@@ -1438,7 +1448,10 @@ class Action {
     return this.providerWork(domain, delegated, async () => {
       const run = this.run(policy);
       await run.discover(false);
-      await run.load([domain]);
+      const near = this.wildcardAffected(policy, policy, [domain]).filter((other) => other !== domain);
+      await run.load([domain, ...near]);
+      run.planAll(near, true);
+      const covered = new Set(near.flatMap((other) => Object.keys(run.diffFor(other)?.covered ?? {})));
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       await run.enforce([domain], allowRecordName ? {
@@ -1448,8 +1461,9 @@ class Action {
       if (skippedOutside > 0 && run.log.length === 0) {
         failAction("Pending DNS changes affect records outside this site; ask an administrator to sync DNS");
       }
-      const plans = run.planAll([domain], true);
-      await this.record(run, plans, [domain]);
+      if (covered.size) await run.enforce(near, { allowRecordName: (name) => covered.has(name) });
+      const plans = run.planAll([domain, ...near], true);
+      await this.record(run, plans, [domain, ...near]);
       await run.loadSiteZone(domain);
       const plan = plans.find((candidate) => candidate.domain === domain);
       const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
@@ -1574,8 +1588,27 @@ class Action {
       if (profileTxt.has(`${input.name}|${input.content}`)) {
         failAction("That TXT record is already managed by a DNS role");
       }
+      // A record under a name a wildcard answers for ends that answer, so each such site gets its own address with it.
+      const scope = this.wildcardAffected(policy, policy, [domain]);
+      const kept = new Set(run.planAll(scope, true)
+        .filter((candidate) => scope.includes(candidate.domain) && candidate.mode === "enforce" && !candidate.problems.length)
+        .flatMap((candidate) => run.addressNames(candidate.domain)));
+      const ending = run.uncoveredBy(domain, input.name, [...new Set([...this.sites().map((candidate) => candidate.domain), ...kept])]);
+      const lost = ending.filter((name) => !kept.has(name));
+      if (lost.length) {
+        failAction(delegated
+          ? "That record would end the wildcard DNS record a site here relies on; ask an administrator to add it"
+          : `That record would end the wildcard DNS record that serves ${lost.join(", ")}; give ${lost.length === 1 ? "it an HTTP role" : "them HTTP roles"} in DNS first`);
+      }
       await run.addVerificationTxt(domain, input, profileTxt);
-      const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
+      let now = plan;
+      if (ending.length) {
+        await run.enforce(scope, { allowRecordName: (name) => ending.includes(name) });
+        const fresh = run.planAll(scope, true);
+        await this.record(run, fresh, scope);
+        now = fresh.find((candidate) => candidate.domain === domain);
+      }
+      const detail = this.buildSiteDetail(site, policy, now, run, delegated, true);
       return { detail, notice: `Added verification TXT record at ${input.name}.` };
     });
   }

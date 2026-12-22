@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { failAction } from "../../lib/action";
-import { dnsName, unquoteTxt } from "../../lib/dns-name";
+import { dnsName, quoteTxt, unquoteTxt } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, ProviderHttp } from "../../lib/provider-http";
 import type {
@@ -179,29 +179,6 @@ export function stripTrailingDot(name: string): string {
   return name.replace(/\.+$/, "");
 }
 
-/**
- * Splits a TXT string into quoted master-file character strings of at most 255
- * UTF-8 octets each, never splitting a multi-byte Unicode code point.
- */
-export function quotePowerDnsTxt(value: string): string {
-  if (value.length === 0) return '""';
-  const chunks: string[] = [];
-  let current = "";
-  let bytes = 0;
-  for (const char of value) {
-    const charBytes = Buffer.byteLength(char, "utf8");
-    if (bytes + charBytes > 255) {
-      chunks.push(`"${current}"`);
-      current = "";
-      bytes = 0;
-    }
-    current += char === '"' || char === "\\" ? `\\${char}` : char;
-    bytes += charBytes;
-  }
-  if (current.length > 0 || chunks.length === 0) chunks.push(`"${current}"`);
-  return chunks.join(" ");
-}
-
 /** Formats a canonical `RecordWrite` into PowerDNS master-file record content. */
 export function formatPowerDnsContent(record: RecordWrite): string {
   const type = record.type.toUpperCase();
@@ -215,7 +192,7 @@ export function formatPowerDnsContent(record: RecordWrite): string {
     const match = /^(\d+)\s+(\S+)\s+"?(.*?)"?$/.exec(record.content.trim());
     return match ? `${Number(match[1])} ${match[2]!.toLowerCase()} "${match[3]}"` : record.content.trim();
   }
-  if (type === "TXT") return quotePowerDnsTxt(record.content);
+  if (type === "TXT") return quoteTxt(record.content);
   return record.content.trim();
 }
 
@@ -291,7 +268,7 @@ function parseRrsetRecord(rrsetName: string, rrsetType: string, ttl: number, raw
 
   // Keep a distinct ID when a TXT record uses non-canonical quoting or chunking
   // (such as `"a" "b"` beside `"ab"`) so both survive RRset replacement verbatim.
-  const wireKey = type === "TXT" && trimmedRaw !== quotePowerDnsTxt(content) ? trimmedRaw : undefined;
+  const wireKey = type === "TXT" && trimmedRaw !== quoteTxt(content) ? trimmedRaw : undefined;
   return {
     record: {
       id: powerDnsRecordId(type, name, content, priority, wireKey),

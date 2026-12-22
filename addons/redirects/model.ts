@@ -73,12 +73,12 @@ function redirectTarget(value: unknown, keepPath: boolean): string {
   } catch {
     failAction("The target must be a URL, such as https://example.com");
   }
-  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.hash || !dnsName(url.hostname)) {
+  if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || raw.includes("#") || !dnsName(url.hostname)) {
     failAction("The target must be an http or https URL, such as https://example.com");
   }
   // Ignorable characters can pass BARE_TARGET and vanish in parsing, leaving an IP address.
   if (!explicit && /(?:^|\.)\d+$/.test(url.hostname)) failAction("The target must be a domain or a URL, such as example.com or https://example.com/page");
-  if (keepPath && url.search) failAction("A target that keeps the path cannot have a query string");
+  if (keepPath && raw.includes("?")) failAction("A target that keeps the path cannot have a query string");
   const text = url.href;
   if (/["'$;{}]/.test(text) || text.length > 1024) failAction("The target has characters a redirect cannot carry");
   return keepPath ? text.replace(/\/+$/, "") : text;

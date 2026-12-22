@@ -63,7 +63,7 @@ export async function retryCertificates(
     const site = sites().find((candidate) => candidate.domain === domain);
     const plan = plans.find((candidate) => candidate.domain === domain);
     // A site that is gone, or whose HTTP role DNS no longer enforces, is no longer DNS's to finish.
-    if (!site || site.id !== request.siteId || plan?.mode !== "enforce" || !plan.httpProfileId || (request.done && now - request.requestedAt > KEEP_FINISHED)) {
+    if (!site || site.id !== request.siteId || plan?.mode !== "enforce" || !plan.httpProfileId || (request.done && now - Math.max(request.requestedAt, request.manualAttemptAt ?? 0) > KEEP_FINISHED)) {
       delete requests[domain];
       continue;
     }

@@ -9,12 +9,12 @@ import { dashboardContent } from "../addons/dns/app/views";
 import type { PanelSite } from "../addons/dns/engine";
 import { seededPolicy } from "../addons/dns/presets";
 import {
-  formatPowerDnsContent, parsePowerDnsServerId, parsePowerDnsUrl, powerDnsRecordId, PowerDnsProvider, quotePowerDnsTxt,
+  formatPowerDnsContent, parsePowerDnsServerId, parsePowerDnsUrl, powerDnsRecordId, PowerDnsProvider,
 } from "../addons/dns/powerdns";
 import { connectionCheck, permissionActions } from "../addons/dns/setup";
 import { NEW_SITE_WINDOW } from "../addons/dns/ssl";
 import { SCRIPT as sslCompletionScript } from "../addons/panel-tweaks/inject/ssl";
-import { unquoteTxt } from "../lib/dns-name";
+import { quoteTxt, unquoteTxt } from "../lib/dns-name";
 import type { ApiFetch } from "../lib/provider-http";
 import { FakeCloudflare, FakeMailcow, hexId, routed } from "./fixtures/dns-api";
 
@@ -244,7 +244,7 @@ describe("PowerDNS URL validation", () => {
 describe("PowerDNS wire formatting and TXT chunking", () => {
   test("splits TXT into UTF-8 byte-safe 255-octet chunks without splitting code points", () => {
     const longAscii = `v=DKIM1; k=rsa; p=${"A".repeat(400)}`;
-    const quotedAscii = quotePowerDnsTxt(longAscii);
+    const quotedAscii = quoteTxt(longAscii);
     const chunks = [...quotedAscii.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!);
     expect(chunks.length).toBe(2);
     for (const chunk of chunks) expect(Buffer.byteLength(chunk, "utf8")).toBeLessThanOrEqual(255);
@@ -252,7 +252,7 @@ describe("PowerDNS wire formatting and TXT chunking", () => {
 
     // 254 ASCII bytes + 2-byte character + 4-byte emoji forces clean boundary splits.
     const multiByte = `${"a".repeat(254)}é🔒"quote\\slash`;
-    const quotedMulti = quotePowerDnsTxt(multiByte);
+    const quotedMulti = quoteTxt(multiByte);
     const multiChunks = [...quotedMulti.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!.replace(/\\(["\\])/g, "$1"));
     expect(multiChunks.length).toBe(2);
     expect(multiChunks[0]).toBe("a".repeat(254));

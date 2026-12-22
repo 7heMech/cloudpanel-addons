@@ -159,6 +159,13 @@ describe("Cloudflare", () => {
     await expect(api.addRule("a".repeat(32), "http_config_settings", "b".repeat(32), rule)).rejects.toThrow("lacks Config Rules: Edit");
   });
 
+  test("TXT strings stop at 255 octets without splitting a character", () => {
+    const text = "é".repeat(200);
+    const quoted = quoteTxt(text);
+    expect(quoted.split(" ").map((chunk) => Buffer.byteLength(chunk) - 2)).toEqual([254, 146]);
+    expect(unquoteTxt(quoted)).toBe(text);
+  });
+
   test("TXT values are written as quoted strings of at most 255 characters", () => {
     const long = "v=DKIM1;k=rsa;p=" + "A".repeat(400);
     const quoted = quoteTxt(long);
