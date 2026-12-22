@@ -32,6 +32,8 @@ export interface RedirectsMigrationOptions {
    * DNS; without it the redirects are dropped from DNS's policy as they are.
    */
   upgradeDnsPolicy?: (raw: unknown) => Record<string, unknown>;
+  /** CloudPanel's own sites, read only when there are redirects to move. */
+  siteDomains?: () => Iterable<string>;
 }
 
 export function redirectsMigrationPending(dnsDir = addonStateDir("dns")): boolean {
@@ -137,6 +139,12 @@ export function migrateRedirectsFromDns(
       migratedRedirects.push(parsed);
     }
 
+    // DNS left a redirect and a site at one domain to the operator; Redirects would remove the redirect.
+    const sites = new Set(migratedRedirects.length ? options.siteDomains?.() ?? [] : []);
+    for (const redirect of migratedRedirects) {
+      if ([redirect.source, `www.${redirect.source}`].some((host) => sites.has(host))) redirect.besideSite = true;
+    }
+
     const migratedSources = new Set(migratedRedirects.map((redirect) => redirect.source));
     const dnsEnabled = existsSync(dnsConfigFile);
     const existingPolicyRaw = readState<unknown>(redirPolicyPath, uid, () => null);
@@ -195,10 +203,12 @@ export function migrateRedirectsFromDns(
     // Clean migrated redirect state out of DNS files.
     if (dnsPolicySnap && dnsPolicyJson && rawLegacyRedirects.length > 0) {
       keep(dnsPolicyPath);
-      const nextDnsHeld = Array.isArray(dnsPolicyJson.held)
-        ? dnsPolicyJson.held.filter((domain) => typeof domain !== "string" || !migratedSources.has(domain))
-        : dnsPolicyJson.held;
       const cleanedDnsPolicy = options.upgradeDnsPolicy ? options.upgradeDnsPolicy(dnsPolicyJson) : { ...dnsPolicyJson };
+      const assignments = (cleanedDnsPolicy.assignments ?? {}) as Record<string, unknown>;
+      // A held redirect's mail stays in DNS, so it waits for its review there too.
+      const nextDnsHeld = Array.isArray(dnsPolicyJson.held)
+        ? dnsPolicyJson.held.filter((domain) => typeof domain !== "string" || !migratedSources.has(domain) || Object.hasOwn(assignments, domain))
+        : dnsPolicyJson.held;
       delete cleanedDnsPolicy.redirects;
       if (nextDnsHeld !== undefined) cleanedDnsPolicy.held = nextDnsHeld;
       restoreFile({ ...dnsPolicySnap, text: `${JSON.stringify(cleanedDnsPolicy, null, 2)}\n` });

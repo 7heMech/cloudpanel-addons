@@ -323,6 +323,36 @@ test("migrateVisitorIp handles unsaved default-on visitor IPs, carries System Tw
   expect(lockedAddons(locksFile, uid)).toEqual(["system-tweaks"]);
 });
 
+test("a visitor IP migration cut short while enabling Firewall runs again with root's lock carried", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-vip-cut-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "etc"), { mode: 0o755 });
+  mkdirSync(join(dir, "system-tweaks"));
+  const uid = process.getuid!();
+  const paths = {
+    systemTweaksSettings: join(dir, "system-tweaks", "settings.json"),
+    systemTweaksConfig: join(dir, "etc", "system-tweaks.conf"),
+    firewallConfig: join(dir, "etc", "firewall.conf"),
+    firewallPolicy: join(dir, "firewall", "policy.json"),
+    firewallStateDir: join(dir, "firewall"),
+    visitorIpState: join(dir, "firewall", "visitor-ip.json"),
+    visitorIpMaps: join(dir, "maps.conf"),
+    locksFile: join(dir, "etc", "locks.json"),
+    locksLock: join(dir, "locks.lock"),
+    rootUid: uid,
+  };
+  writeFileSync(paths.systemTweaksConfig, "enabled=1\n", { mode: 0o644 });
+  writeFileSync(paths.systemTweaksSettings, JSON.stringify({ version: 1, cloudflareVisitorIp: true }), { mode: 0o600 });
+  writeFileSync(paths.locksFile, JSON.stringify({ addons: ["system-tweaks"] }), { mode: 0o644 });
+  const atEnable: unknown[] = [];
+  migrateVisitorIp(() => {
+    atEnable.push(lockedAddons(paths.locksFile, uid), existsSync(paths.visitorIpState), visitorIpMigrationPending(paths));
+    writeFileSync(paths.firewallConfig, "enabled=1\n", { mode: 0o644 });
+  }, paths);
+  // Killed here, the lock is already Firewall's and the next run still has all of it to move.
+  expect(atEnable).toEqual([["firewall", "system-tweaks"], false, true]);
+});
+
 test("restoreVisitorIp persists visitor-ip.json on a fresh install so later repair never mistakes it for a legacy migration", () => {
   const b = box();
   const dir = mkdtempSync(join(tmpdir(), "clp-vip-fresh-"));

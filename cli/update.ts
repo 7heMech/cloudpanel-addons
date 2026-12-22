@@ -127,17 +127,25 @@ function suggestLock(): void {
 
 /** The release Resource Limits came in, as PHP Resources renamed. */
 const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
+/** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
+const DNS_SPLIT_SINCE = "2.2.0-rc.3";
+const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
 
 /**
  * Why going from `current` to `target` must wait, or null. A release before
  * Resource Limits knows neither its config nor the MySQL, Redis and OOM
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
+ * One before the DNS split likewise leaves Firewall's and Redirects' work in
+ * place, and its DNS stops on a policy it cannot read.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
-  return compareSemver(current, RESOURCE_LIMITS_SINCE) >= 0 && compareSemver(target, RESOURCE_LIMITS_SINCE) < 0
-    && enabled.includes("resource-limits")
-    ? `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`
-    : null;
+  const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
+  if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
+    return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
+  }
+  const split = before(DNS_SPLIT_SINCE) ? DNS_SPLIT_ADDONS.filter((name) => enabled.includes(name)) : [];
+  if (!split.length) return null;
+  return `clp-addons ${target} cannot read what ${current} saved for DNS, Firewall and Redirects; run clp-addons disable ${split.join(" ")} first, and leave DNS off until you update again`;
 }
 
 async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void> {

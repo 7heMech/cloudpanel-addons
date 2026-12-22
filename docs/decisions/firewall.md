@@ -190,13 +190,18 @@ defaults, Panel access, and the tunnel to the panel.
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
 `cloudflare.lock` with full rollback on failure, moves legacy `zone` blocks
 from `dns/policy.json` into `firewall/cloudflare-edge.json` without importing
-`addons/dns`. Disagreements across profiles, including unmanaged beside set
-values or distinct WAF skip lists after IPv6 compression, stay unapproved with
-a `migrationNote`; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse
-migration cleanly. Unambiguous active options mark `approved: true` only when
-DNS is enabled and Automatic with Cloudflare connected, enabling Firewall with
-`autoEnableNewSites: false` and `visitor-ip.json` off if absent so live Nginx
-stays unchanged. If migration fails during `cli/repair.ts`, repair skips DNS's
+`addons/dns`. The options always arrive unapproved with a `migrationNote`,
+which raises an Action needed item until an administrator approves them: DNS
+wrote them only to the zones of its own sites, and Firewall applies them to
+every zone the tokens reach. The note also names disagreements across profiles,
+including unmanaged beside set values or distinct WAF skip lists after IPv6
+compression; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse migration
+cleanly. Where DNS was applying them (enabled and Automatic with Cloudflare
+connected), migration enables Firewall with `autoEnableNewSites: false` and
+`visitor-ip.json` off if absent, so the note is seen and live Nginx stays
+unchanged. Each Firewall migration removes its source last, after enabling
+Firewall and carrying root's lock, so one killed partway runs again in full.
+If migration fails during `cli/repair.ts`, repair skips DNS's
 hook and DNS preserves legacy `zone` blocks until migration completes.
 
 ## Panel access

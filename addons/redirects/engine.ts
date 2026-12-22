@@ -634,7 +634,7 @@ export class RedirectsRun {
       const removal = this.removal(redirect.source);
       this.removals.set(redirect.source, removal);
       plan.replacedBy = site;
-      if (this.awaitsReview(redirect.source)) plan.held = true;
+      if (redirect.besideSite || this.awaitsReview(redirect.source)) plan.held = true;
       plan.zone = removal.rule?.zone ?? null;
       plan.changes.push(...removal.changes);
       plan.problems.push(...removal.problems, ...this.failures.get(redirect.source) ?? []);

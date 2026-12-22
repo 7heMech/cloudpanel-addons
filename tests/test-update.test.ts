@@ -578,6 +578,14 @@ test("a downgrade below 2.1 waits until Resource Limits is disabled", async () =
   expect(downgradeRefusal("1.2.3", "1.3.0", ["resource-limits"])).toBeNull();
 });
 
+test("a downgrade below 2.2 waits until the addons whose settings it cannot read are disabled", async () => {
+  const { downgradeRefusal } = await import("../cli/update");
+  expect(downgradeRefusal("2.2.0", "2.1.3", ["dns", "stager", "firewall"])).toContain("run clp-addons disable dns firewall first");
+  expect(downgradeRefusal("2.2.0", "2.1.3", ["stager"])).toBeNull();
+  expect(downgradeRefusal("2.2.1", "2.2.0", ["dns", "firewall", "redirects"])).toBeNull();
+  expect(downgradeRefusal("2.1.3", "2.2.0", ["dns"])).toBeNull();
+});
+
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {
   artifactsAvailable = true;
 

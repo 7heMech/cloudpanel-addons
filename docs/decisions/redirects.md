@@ -208,8 +208,9 @@ rule, and its owned stand-in site. A placeholder counts as the redirect's only
 beside its rule, so with no rule found none is deleted. No other record is touched, and the real site never is:
 `StandIns.remove` deletes a site only when `ownsStandInSite` matches.
 
-In Automatic mode the next run applies it without a review: the new-sites hook,
-a scheduled check, or Check now. Redirects declares `newSites`, which runs
+In Automatic mode the next run applies it without a review, unless the redirect
+[came from DNS beside that site](#migration-from-dns): the new-sites hook, a
+scheduled check, or Check now. Redirects declares `newSites`, which runs
 `sync-sites`; Redirects sits before DNS in catalog order so the redirect is gone
 before DNS's hook plans the new site's records. `sync-sites` first checks,
 without the lock or any Cloudflare call (the locked run then reads stand-ins
@@ -289,6 +290,12 @@ on PowerDNS as `mode: "local"` while keeping their custom stand-in `hosts`, and
 cleans those fields from DNS. A redirect is on PowerDNS when its legacy plan
 resolved a PowerDNS zone, or, with no resolved zone, when a PowerDNS zone
 choice covers its source.
+
+DNS left a redirect and a CloudPanel site at one domain, or its `www`, alone
+until the operator deleted either. Migration marks such a redirect `besideSite`,
+so the site replaces it only once an administrator reviews that; `sync-sites`
+skips it. A redirect domain in DNS's `held` that keeps a Mail role there stays
+held in DNS too, so its mail records wait for the same review.
 
 If DNS is enabled (`dns.conf` exists), migration enables Redirects and carries
 over `automatic`. If DNS is disabled, Redirects stays disabled with `automatic:

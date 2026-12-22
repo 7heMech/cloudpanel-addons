@@ -930,6 +930,12 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     // Unapproved defaults do not raise Setup Action needed for token edge permissions yet.
     expect(edgeActionNeeded(env.options)).toEqual([]);
 
+    // Defaults moved from DNS raise one until they are approved.
+    mkdirSync(join(env.dir, "firewall"), { recursive: true });
+    const configFile = join(env.dir, "firewall", "cloudflare-edge.json");
+    writeFileSync(configFile, JSON.stringify({ ...readEdgeConfig(env.options), migrationNote: "Moved from DNS." }), { mode: 0o600 });
+    expect(edgeActionNeeded(env.options).map((item) => item.title)).toEqual(["Cloudflare edge defaults need approval"]);
+
     // Save defaults with skipFirewallIps and approve.
     const review = await saveCloudflareEdge({
       approve: true,
@@ -949,6 +955,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(afterSkip[0]!.access!.rows.find((row) => row.label === "Zone WAF: Edit")?.optional).toBeUndefined();
 
     const actions = edgeActionNeeded(env.options);
+    expect(actions.map((item) => item.title)).not.toContain("Cloudflare edge defaults need approval");
     expect(actions.some((item) => item.title.includes("Cloudflare token needs") && item.reason.includes("Zone Settings: Edit") && item.reason.includes("Zone WAF: Edit"))).toBe(true);
   });
 });
@@ -969,12 +976,11 @@ describe("Upgrade migration from DNS profile zone options", () => {
       edgeConfig: join(dir, "firewall", "cloudflare-edge.json"),
       visitorIpState: join(dir, "firewall", "visitor-ip.json"),
       rootUid: uid,
-      now: () => Date.parse("2026-11-27T12:00:00Z"),
     };
     return { dir, paths };
   }
 
-  test("migrates active DNS zone options as approved when DNS was Automatic, enables Firewall safely, and rolls back cleanly", () => {
+  test("migrates active DNS zone options unapproved with a note, enables Firewall safely where DNS applied them, and rolls back cleanly", () => {
     const { paths } = setupMigrationDir();
     writeFileSync(paths.dnsConfig, "enabled\n");
     writeFileSync(join(paths.cloudflareStateDir, "connections.json"), JSON.stringify({
@@ -1006,8 +1012,9 @@ describe("Upgrade migration from DNS profile zone options", () => {
 
     // Unused profile's flexible SSL did not pollute active consensus.
     const migrated = readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
-    expect(migrated.approved).toBe(true);
-    expect(migrated.migrationNote).toBeNull();
+    // DNS wrote only its own sites' zones, so no other zone may change before an administrator approves.
+    expect(migrated.approved).toBe(false);
+    expect(migrated.migrationNote).toContain("changes nothing until you approve them");
     expect(migrated.defaults).toEqual({
       ssl: "strict",
       alwaysHttps: true,
@@ -1030,6 +1037,34 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(existsSync(paths.edgeConfig)).toBe(false);
     expect(existsSync(paths.firewallConfig)).toBe(false);
     expect(existsSync(paths.visitorIpState)).toBe(false);
+  });
+
+  test("a migration cut short before DNS's own copy is cleaned runs again and still enables Firewall", () => {
+    const { paths } = setupMigrationDir();
+    writeFileSync(paths.dnsConfig, "enabled\n");
+    writeFileSync(join(paths.cloudflareStateDir, "connections.json"), JSON.stringify({
+      version: 1, connections: [{ id: "cf-1111aaaa", label: "Agency" }],
+    }), { mode: 0o600 });
+    const legacy = JSON.stringify({
+      version: 1, automatic: true, defaultProfileId: "web", assignments: {},
+      profiles: [{ id: "web", name: "Web", records: [], mailcow: false, zone: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] } }],
+    });
+    writeFileSync(paths.dnsPolicy, legacy, { mode: 0o600 });
+    const seen: boolean[] = [];
+    const enable = () => {
+      seen.push(existsSync(paths.edgeConfig), readFileSync(paths.dnsPolicy, "utf8") === legacy);
+      writeFileSync(paths.firewallConfig, "enabled\n", { mode: 0o640 });
+    };
+    migrateCloudflareEdgeFromDns(enable, paths);
+    // Firewall is enabled while the DNS copy is still whole, and before Firewall has one of its own.
+    expect(seen).toEqual([false, true]);
+
+    // Killed right after enabling: the next repair finds Firewall enabled and moves the rest.
+    writeFileSync(paths.dnsPolicy, legacy, { mode: 0o600 });
+    rmSync(paths.edgeConfig);
+    migrateCloudflareEdgeFromDns(() => { throw new Error("already enabled"); }, { ...paths, firewallWasEnabled: true });
+    expect(readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } }).defaults.ssl).toBe("strict");
+    expect(cloudflareEdgeMigrationPending(paths)).toBe(false);
   });
 
   test("leaves disagreeing SSL/Always-HTTPS unset and unapproved with a migration note so live zones are never changed", () => {
@@ -1130,7 +1165,7 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(migrated.migrationNote).toContain("different WAF skip lists");
   });
 
-  test("does not approve a combined WAF skip list when legacy profiles listed different IPs, or none beside some", () => {
+  test("says when a WAF skip list was combined from profiles that listed different IPs, or none beside some", () => {
     const migrate = (lists: string[][]) => {
       const { paths } = setupMigrationDir();
       writeFileSync(paths.dnsConfig, "enabled\n");
@@ -1151,17 +1186,15 @@ describe("Upgrade migration from DNS profile zone options", () => {
       return readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
     };
     const different = migrate([["203.0.113.7"], ["198.51.100.9"]]);
-    expect(different.approved).toBe(false);
     expect(different.defaults.skipFirewallIps).toEqual(["198.51.100.9", "203.0.113.7"]);
     expect(different.migrationNote).toContain("different WAF skip lists");
-    expect(migrate([["203.0.113.7"], []]).approved).toBe(false);
+    expect(migrate([["203.0.113.7"], []]).migrationNote).toContain("different WAF skip lists");
     const same = migrate([["203.0.113.7"], ["203.0.113.7"]]);
-    expect(same.approved).toBe(true);
-    expect(same.migrationNote).toBeNull();
+    expect(same.migrationNote).not.toContain("different WAF skip lists");
     const spelled = migrate([["2001:db8::1"], ["2001:0DB8:0:0:0:0:0:1"]]);
-    expect(spelled.approved).toBe(true);
+    expect(spelled.migrationNote).not.toContain("different WAF skip lists");
     expect(spelled.defaults.skipFirewallIps).toEqual(["2001:db8::1"]);
-    expect(migrate([[], []]).approved).toBe(true);
+    expect(migrate([[], []]).migrationNote).not.toContain("different WAF skip lists");
   });
 
   test("does not approve migrated defaults when DNS was disabled even if policy.json had automatic: true", () => {
@@ -1219,8 +1252,8 @@ describe("Upgrade migration from DNS profile zone options", () => {
     const undo = migrateCloudflareEdgeFromDns(() => {}, { ...paths, firewallWasEnabled: true });
     expect(undo).not.toBeNull();
     const migrated = readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
-    expect(migrated.approved).toBe(true);
-    expect(migrated.migrationNote).toBeNull();
+    expect(migrated.approved).toBe(false);
+    expect(migrated.migrationNote).not.toContain("disagreed");
     expect(migrated.defaults).toEqual({
       ssl: "full",
       alwaysHttps: true,

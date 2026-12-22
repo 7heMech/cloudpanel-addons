@@ -350,6 +350,22 @@ test("a protocols file beside Firewall's own is dropped once, with a warning, so
   expect(migrate(root).warnings).toEqual([]);
 });
 
+test("protocols whose move was cut short before the old file went are finished quietly", () => {
+  for (const [withdrawn, copy] of [[false, UDP], [true, { ...UDP, withdrawn: true, off: true }]] as const) {
+    const root = fixture();
+    writeFileSync(join(root, "etc", "system-tweaks.conf"), "# clp-addons: system-tweaks\n");
+    writeFileSync(join(root, "etc", "firewall.conf"), "# clp-addons: firewall\n");
+    const source = withdrawn ? { ...UDP, withdrawn: true } : UDP;
+    save(root, "system-tweaks/firewall.json", source);
+    mkdirSync(join(root, "state", "firewall"), { recursive: true });
+    const text = withdrawn ? `${JSON.stringify(copy, null, 2)}\n` : readFileSync(join(root, "state/system-tweaks/firewall.json"), "utf8");
+    writeFileSync(join(root, "state/firewall/protocols.json"), text, { mode: 0o600 });
+    expect(migrate(root).warnings).toEqual([]);
+    expect(existsSync(join(root, "state/system-tweaks/firewall.json"))).toBe(false);
+    expect(readFileSync(join(root, "state/firewall/protocols.json"), "utf8")).toBe(text);
+  }
+});
+
 test("a failed update hands the protocols back to System Tweaks and the sites back to Cloudflare IP Access", () => {
   const root = fixture();
   writeFileSync(join(root, "etc", "cloudflare-ips.conf"), "# clp-addons: cloudflare-ips\n");

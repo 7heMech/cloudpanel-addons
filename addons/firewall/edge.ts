@@ -1372,6 +1372,14 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
   const status = readEdgeStatus(paths);
   const items: ActionNeeded[] = [];
 
+  if (config.migrationNote) {
+    items.push({
+      title: "Cloudflare edge defaults need approval",
+      reason: "They moved here from your DNS profiles and are not applied until you approve them for every zone your tokens reach",
+      href: "/addons/firewall/#fw-edge-approval-banner",
+    });
+  }
+
   if (isApprovedActive(config)) {
     for (const connection of store.connections) {
       if (!store.tokens[connection.id]) continue;

@@ -1238,6 +1238,29 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(synced).toEqual({ replaced: ["first.example", "second.example"], waiting: [], blocked: [] });
   });
 
+  test("a redirect moved from DNS beside a site is removed only after its own review", async () => {
+    const env = setup();
+    seededZone(env.cf, env.account, "both.example", "https://example.com");
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("take-over", { redirects: [found("both.example", "https://example.com")] }));
+    const file = join(env.paths.stateDir, "policy.json");
+    const policy = JSON.parse(readFileSync(file, "utf8"));
+    policy.redirects[0].besideSite = true;
+    writeFileSync(file, JSON.stringify(policy), { mode: 0o600 });
+    env.sites.push({ id: 48, domain: "both.example", user: "both", selfSigned: false });
+
+    // Neither another site's creation nor a scheduled check removes it.
+    expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: [], waiting: [], blocked: [] });
+    const checked = await env.act("check");
+    expect(checked.redirects[0]!.plan).toMatchObject({ replacedBy: "both.example", held: true, problems: [] });
+    expect(env.redirectRules("both.example")).toHaveLength(1);
+
+    const applied = await env.confirmed(await env.act("review-redirect", { source: "both.example" }));
+    expect(applied.redirects).toEqual([]);
+    expect(env.redirectRules("both.example")).toEqual([]);
+  });
+
   test("in Ask first, the removal waits as a pending change until Automatic is turned on", async () => {
     const env = setup();
     seededZone(env.cf, env.account, "ask.example", "https://example.com");
@@ -1623,6 +1646,46 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
     expect(readFileSync(join(dnsDir, "standins.json"), "utf8")).toBe(standInsText);
     expect(existsSync(redirectsConfig)).toBe(false);
     expect(existsSync(join(redirectsDir, "policy.json"))).toBe(false);
+  });
+
+  test("a held redirect's mail stays held in DNS, whose migrated Mail role waits with it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-held-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    mkdirSync(dnsDir, { recursive: true });
+    const mx = { type: "MX", name: "{domain}", content: "mail.example.net", proxied: false, ttl: 1, priority: 10, apexOnly: false };
+    const redirect = (source: string, profileId: string | null) => ({ source, target: "https://example.com", status: 301, keepPath: true, keepQuery: true, profileId });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({
+      version: 1, automatic: true, createIn: null, connections: [], defaultProfileId: null, knownSiteIds: [],
+      held: ["mail.example.org", "plain.example.org"], zoneChoices: {}, server: { ipv4: "", ipv6: "" }, panelHost: null,
+      mailcow: { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "" },
+      profiles: [{ id: "mail", name: "Mail", mailcow: false, records: [mx] }],
+      assignments: {},
+      redirects: [redirect("mail.example.org", "mail"), redirect("plain.example.org", null)],
+    }), { mode: 0o600 });
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir: join(dir, "redirects"), dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"),
+      rootUid: process.getuid!(), upgradeDnsPolicy: upgradeSavedPolicy,
+    });
+    expect(JSON.parse(readFileSync(join(dnsDir, "policy.json"), "utf8")).held).toEqual(["mail.example.org"]);
+    expect(JSON.parse(readFileSync(join(dir, "redirects", "policy.json"), "utf8")).held).toEqual(["mail.example.org", "plain.example.org"]);
+  });
+
+  test("migration marks a redirect that shares its domain with a site, or its www", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-site-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    mkdirSync(dnsDir, { recursive: true });
+    const legacy = (source: string) => ({ source, target: "https://example.net", status: 301, keepPath: true, keepQuery: true, profileId: null });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({
+      version: 1, automatic: true, redirects: [legacy("free.example"), legacy("shared.example"), legacy("www-shared.example")],
+    }), { mode: 0o600 });
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir: join(dir, "redirects"), dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"),
+      rootUid: process.getuid!(), siteDomains: () => ["shared.example", "www.www-shared.example", "other.example"],
+    });
+    const saved = parsePolicy(JSON.parse(readFileSync(join(dir, "redirects", "policy.json"), "utf8")));
+    expect(saved.redirects.filter((redirect) => redirect.besideSite).map((redirect) => redirect.source)).toEqual(["shared.example", "www-shared.example"]);
   });
 
   test("migration takes a redirect's mode from the zone its legacy plan resolved before any ancestor zone choice", () => {

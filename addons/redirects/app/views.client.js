@@ -125,9 +125,9 @@ function redirShowDetail(source) {
       zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');
     if (plan.replacedBy && !plan.problems.length) {
       html += '<div class="notice">CloudPanel has the site ' + escHtml(plan.replacedBy) + ', which replaces this redirect. ' +
-        (redirState.automatic ? 'The next check removes it.' : 'Delete it, or turn on Automatic, to remove it.') + '</div>';
+        (!redirState.automatic ? 'Delete it, or turn on Automatic, to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + '</div>';
     }
-    if (plan.held && !plan.problems.length) {
+    if (plan.held && !plan.replacedBy && !plan.problems.length) {
       html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you review and confirm the changes below.</div>';
     }
     if (!plan.problems.length && plan.changes.length) {
@@ -160,7 +160,7 @@ function redirShowDetail(source) {
   html += '</dl>';
   CLP_ROOT.getElementById('redir-detail-body').innerHTML = html;
   const reviewBtn = CLP_ROOT.getElementById('redir-detail-review');
-  reviewBtn.hidden = !(redirState.automatic && plan && plan.held && !plan.problems.length && plan.changes.length);
+  reviewBtn.hidden = !(redirState.automatic && plan && plan.held && !plan.problems.length && (plan.replacedBy || plan.changes.length));
   redirOpen('redir-detail-dialog');
 }
 

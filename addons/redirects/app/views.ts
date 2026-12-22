@@ -29,7 +29,7 @@ export function redirectStatus(redirect: RedirectView, automatic: boolean, singl
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   if (plan.replacedBy) {
-    return { label: "Replaced by a site", tone: "warn", hint: automatic ? `${plan.replacedBy}; removed at the next check` : `${plan.replacedBy}; removed once you review it` };
+    return { label: "Replaced by a site", tone: "warn", hint: automatic && !plan.held ? `${plan.replacedBy}; removed at the next check` : `${plan.replacedBy}; removed once you review it` };
   }
   const waiting = plan.changes.filter((change) => change.waits).length;
   if (waiting) return { label: "Waits for review", tone: "warn", hint: "Provider changed; review before applying" };
