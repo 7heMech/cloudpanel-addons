@@ -510,8 +510,11 @@ or the domain's record already points at one.
   then offers to apply the new way in. While Panel access is locked to another
   domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
-  name elsewhere, and is refused at a locked level. It holds Panel access's locks,
-  so no level locks to a tunnel that is going.
+  name elsewhere, stops `clp-addons-tunnel.service`, clears stale connector
+  sessions (`DELETE .../cfd_tunnel/<id>/connections`) before deleting the tunnel
+  so Cloudflare does not reject the delete with 1022 while old QUIC sessions
+  expire, and is refused at a locked level. It holds Panel access's locks, so no
+  level locks to a tunnel that is going.
 - **Repair** rewrites and restarts the unit without calling Cloudflare, an
   unfinished one's too while the unit is there. Setup shows
   a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.

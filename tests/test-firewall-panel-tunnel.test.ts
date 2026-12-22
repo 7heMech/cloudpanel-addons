@@ -280,6 +280,24 @@ describe("removing it", () => {
     expect(b.cf.tunnels.size).toBe(0);
   });
 
+  test("removing clears lingering Cloudflare connections before deleting the tunnel", async () => {
+    const b = box();
+    await change(b, true);
+    // Simulate a stale QUIC session that Cloudflare still reports after cloudflared stops.
+    const originalRun = b.options.run!;
+    b.options.run = (command, args) => {
+      const result = originalRun(command, args);
+      if (command === "systemctl" && args[0] === "disable") {
+        for (const tunnel of b.cf.tunnels.values()) tunnel.connected = true;
+      }
+      return result;
+    };
+    const { notice } = await change(b, false);
+    expect(notice).toBe("The Cloudflare Tunnel is removed.");
+    expect(b.cf.writes().some(({ method, path }) => method === "DELETE" && path.endsWith("/connections"))).toBe(true);
+    untouched(b);
+  });
+
   test("a DNS failure leaves the tunnel running", async () => {
     const b = box();
     await change(b, true);

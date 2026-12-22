@@ -669,6 +669,11 @@ export class CloudflareApi {
     });
   }
 
+  /** Clears stale connector sessions so Cloudflare lets a stopped tunnel be deleted straight away. */
+  async clearTunnelConnections(accountId: string, tunnelId: string): Promise<void> {
+    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}/connections`, "DELETE"));
+  }
+
   async deleteTunnel(accountId: string, tunnelId: string): Promise<void> {
     await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}`, "DELETE"));
   }

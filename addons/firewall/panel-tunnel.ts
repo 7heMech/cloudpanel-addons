@@ -340,12 +340,13 @@ async function waitConnected(api: CloudflareApi, state: TunnelState, options: Tu
   failAction("cloudflared runs, but Cloudflare does not see it connected. Something may block outgoing port 7844");
 }
 
-/** Cloudflare refuses to delete a tunnel that is still connected, which it is for a moment after `cloudflared` stops. */
+/** Cloudflare refuses to delete a tunnel while old connections linger even after `cloudflared` stops; clearing them lets it go straight away. */
 async function deleteTunnel(api: CloudflareApi, state: TunnelState, options: TunnelOptions, deadline = Infinity): Promise<void> {
   const now = options.now ?? Date.now;
   const tunnelId = state.tunnelId ?? (await api.tunnelNamed(state.accountId, state.name))?.id;
   if (!tunnelId) return;
   for (let poll = 1; ; poll++) {
+    await api.clearTunnelConnections(state.accountId, tunnelId);
     try { return await api.deleteTunnel(state.accountId, tunnelId); } catch (error) {
       if (!(error instanceof ProviderError) || error.status !== 400 || poll === POLLS || now() + POLL_MS >= deadline) throw error;
     }
