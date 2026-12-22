@@ -19,7 +19,7 @@ import {
   carryVhost, composeVhostBodyContent, learnVhostMapContent, recoverCarriedVhosts, repairCopies,
   renderVhostBodyResult, vhostBackupPath, vhostTemplateBodyFromContent, vhostTemplateFile,
 } from "../addons/stager/action";
-import { moveSiteRoot } from "../lib/site-vhost";
+import { managedVhostLines, moveSiteRoot, withCloudPanelPlaceholders } from "../lib/site-vhost";
 
 const repo = join(import.meta.dir, "..");
 
@@ -719,6 +719,26 @@ describe("a killed clone does not leave the box worse off", () => {
 
     test("it also sweeps a staging directory a killed job left in /tmp, and only that", () => {
       expect(prune().staged).toEqual(["clp-stager-stage.fresh", "other.stale"]);
+    });
+
+    test("managedVhostLines and withCloudPanelPlaceholders keep System Tweaks' Cloudflare include attached to the access log", () => {
+      const stored = [
+        "server {",
+        "  listen 443 ssl;",
+        "  access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;",
+        "  include /etc/nginx/cloudflare/ips;",
+        "  error_log /var/log/clp-addons-nginx/shop/error.log;",
+        "}",
+      ].join("\n");
+      expect(managedVhostLines(stored, "shop.example.com").get("{{nginx_access_log}}"))
+        .toBe("access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;\n  include /etc/nginx/cloudflare/ips;");
+      expect(withCloudPanelPlaceholders(stored, "shop.example.com")).toBe([
+        "server {",
+        "  listen 443 ssl;",
+        "  {{nginx_access_log}}",
+        "  {{nginx_error_log}}",
+        "}",
+      ].join("\n"));
     });
   });
 });

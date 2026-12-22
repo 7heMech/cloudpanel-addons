@@ -23,7 +23,7 @@ export interface VhostMapResult {
 /** Where System Tweaks points a site's Varnish backend and Nginx logs, in place of CloudPanel's placeholders. */
 export const SITE_VARNISH_DIR = "/etc/nginx/clp-addons-varnish";
 export const SITE_LOG_DIR = "/var/log/clp-addons-nginx";
-const MANAGED_ACCESS_LOG = /^([ \t]*)(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/;
+const MANAGED_ACCESS_LOG = /^([ \t]*)(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main[ \t]*;|cloudflare[ \t]*;(?:[ \t]*\n[ \t]*include[ \t]+\/etc\/nginx\/cloudflare\/ips[ \t]*;)?))/;
 const MANAGED_ERROR_LOG = /^([ \t]*)(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/;
 
 /** The lines System Tweaks put in a stored vhost, by the placeholder each stands for. */

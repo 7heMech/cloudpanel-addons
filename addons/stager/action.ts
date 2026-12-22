@@ -614,8 +614,8 @@ function readVhostPair(paths: StagerActionPaths, source: string, target: string)
 function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
   const pair = readVhostPair(paths, source, target);
   if (!pair || !pair[0] || !pair[1]) return false;
-  const left = vhostShape(withStockLines(pair[0], source), source);
-  const right = vhostShape(withStockLines(pair[1], target), target);
+  const left = vhostShape(withCloudPanelPlaceholders(pair[0], source), source);
+  const right = vhostShape(withCloudPanelPlaceholders(pair[1], target), target);
   if (!left || !right) return false;
   return left.split(source).join(target).split(srcUser).join(stgUser) !== right;
 }
@@ -650,17 +650,9 @@ function dropVhostStage(ctx: RunContext): void {
   ctx.vhostStage = "";
 }
 
-/** What System Tweaks writes under a Cloudflare-only site's access log line, which goes with it. */
-const LOG_CLOUDFLARE_INCLUDE = "\n  include /etc/nginx/cloudflare/ips;";
-
-/** A stored vhost with System Tweaks' lines as CloudPanel's placeholders again, the Cloudflare include with its log line. */
-function withStockLines(stored: string, domain: string): string {
-  return withCloudPanelPlaceholders(stored, domain).replaceAll(`{{nginx_access_log}}${LOG_CLOUDFLARE_INCLUDE}`, "{{nginx_access_log}}");
-}
-
 export function vhostTemplateBodyFromContent(body: string, source: string, target: string): string | null {
   if (!body) return null;
-  let candidate = foldServerName(stripRedirectBlock(withStockLines(body, source)), source, "{{server_name}}");
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(body, source)), source, "{{server_name}}");
   candidate = replaceHostname(candidate, source, target);
   return candidate || null;
 }
@@ -875,11 +867,10 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
   const nameLine = generatedServerName(targetBody, target);
   if (!nameLine) return null;
 
-  let candidate = foldServerName(stripRedirectBlock(withStockLines(sourceBody, source)), source, nameLine);
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(sourceBody, source)), source, nameLine);
   candidate = replaceHostname(candidate, source, target);
   for (const [placeholder, line] of managedVhostLines(targetBody, target)) {
-    const kept = targetBody.includes(line + LOG_CLOUDFLARE_INCLUDE) ? line + LOG_CLOUDFLARE_INCLUDE : line;
-    candidate = candidate.replaceAll(placeholder, () => kept);
+    candidate = candidate.replaceAll(placeholder, () => line);
   }
   const lines = candidate.split("\n");
   while (lines.length && /^\s*$/.test(lines[0]!)) lines.shift();

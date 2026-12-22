@@ -11,8 +11,12 @@ import { hostCompileTarget, noopDebugPlugin, TRIM_OPTIONS } from "./build";
 const MAX_BINARY_BYTES = 58 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
-// shared subsystems (e.g. fetch tagging s3), even though the feature is unused.
-const ALLOWED_REMOVED_FALSE_POSITIVES = new Set(["s3@cli/release.ts"]);
+// shared subsystems (e.g. fetch tagging s3, DecompressionStream("deflate-raw")
+// tagging brotli), even though the removed feature is unused.
+const ALLOWED_REMOVED_FALSE_POSITIVES = new Set([
+  "s3@cli/release.ts",
+  "brotli@addons/wp-tools/plugin-zip.ts",
+]);
 const REPO_PREFIXES = ["addons/", "cli/", "lib/", "manager/"];
 
 class SmokeError extends Error {}
