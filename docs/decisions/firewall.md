@@ -391,10 +391,12 @@ Root validates both on preview and confirmation, matching a review digest and
 changing nothing on cancel: CloudPanel custom domain set, expected vhost
 structures, at least one active panel user with an email, shared Cloudflare
 token reaching an active zone with a proxied record or unobstructed proxied
-wildcard for the hostname, SSL mode not Off or Flexible with a warning when
+wildcard for the hostname, no Cloudflare Tunnel there unless this request came
+through it straight to 8443, SSL mode not Off or Flexible with a warning when
 unreadable, and token permissions SSL and Certificates: Edit plus both Access
 permissions checked locally via `lib/cloudflare/access.ts` without requiring
-the DNS addon.
+the DNS addon. A tunnel to port 443 is refused because `cloudflared` presents no
+origin-pull certificate, so the custom-domain vhost would turn it away.
 
 ### Order and rollback
 
@@ -443,7 +445,10 @@ Port 8443 at Hetzner and netcup follows Panel access; see
 
 Anchor repair and 15-minute repair restore the level's Nginx edits after
 CloudPanel rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`, and
-never change the level. If CloudPanel's custom domain changes, the new
+never change the level. At Open they also open an 8443 that a change cut off
+half way left locked. Once the Cloudflare connection Access was made with is
+gone, another that reaches the same zone and account takes over its checks and
+clean-up, which finds an application whose id was never saved by its name. If CloudPanel's custom domain changes, the new
 hostname is not locked and is refused by port 8443's Host check; Setup flags
 it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,

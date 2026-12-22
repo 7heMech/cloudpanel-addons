@@ -22,6 +22,9 @@ export function apiFor(connection: Connection, options: { fetch?: ApiFetch }): C
 
 export interface Found { connection: Connection; api: CloudflareApi; zone: CfZone }
 
+export const TUNNEL_DOMAIN = ".cfargotunnel.com";
+export const pointsAtTunnel = (record: { type: string; content: string }) => record.type === "CNAME" && record.content.toLowerCase().endsWith(TUNNEL_DOMAIN);
+
 /** Every connection reaching the longest active zone for the hostname, in the order they were saved. */
 export async function findZone(hostname: string, list: Connection[], options: { fetch?: ApiFetch }): Promise<{ candidates: Found[]; errors: string[] }> {
   const errors: string[] = [];
@@ -35,6 +38,27 @@ export async function findZone(hostname: string, list: Connection[], options: { 
     .map((zone) => ({ connection, api, zone })));
   const longest = Math.max(0, ...matches.map(({ zone }) => zone.name.length));
   return { candidates: matches.filter(({ zone }) => zone.name.length === longest), errors };
+}
+
+/**
+ * The connection something at Cloudflare was made with or, once that is gone,
+ * another whose token reaches the same zone and account, one holding `names`
+ * first. `lacks` says what the only ones left miss, or null when none reaches it.
+ */
+export async function connectionFor(
+  made: { connectionId?: string; hostname?: string; zoneId?: string; accountId?: string }, names: readonly PermissionName[], list: Connection[], options: { fetch?: ApiFetch },
+): Promise<{ connection: Connection; api: CloudflareApi } | { lacks: string[] | null }> {
+  const connection = list.find((entry) => entry.id === made.connectionId);
+  if (connection) return { connection, api: apiFor(connection, options) };
+  if (!made.hostname) return { lacks: null };
+  const { candidates } = await findZone(made.hostname, list, options);
+  const matching = candidates.filter(({ zone }) => zone.id === made.zoneId && zone.account.id === made.accountId);
+  if (!matching.length) return { lacks: null };
+  const held = await Promise.allSettled(matching.map(({ api, zone }) => missingPermissions(api, zone, names)));
+  const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
+  const chosen = ready !== -1 ? ready : held.findIndex((entry) => entry.status === "rejected");
+  if (chosen !== -1) return matching[chosen]!;
+  return { lacks: matching.length === 1 ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing : names.map((name) => PERMISSIONS[name].label) };
 }
 
 /** Which of `names` the token lacks for this zone, or why that cannot be told. */

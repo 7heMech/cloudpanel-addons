@@ -23,13 +23,12 @@ import {
   customDomain, gatePaths, reviewOf, unwind, withPanelGateLocks, type GateOptions, type GateReply, type GateReview, type PanelHere, type Undo,
 } from "./panel-gate";
 import { lockedHost, readGate } from "./panel-gate-state";
-import { apiFor, connections, findZone, missingPermissions, type Found } from "./panel-cloudflare";
+import { connectionFor, connections, findZone, missingPermissions, pointsAtTunnel, TUNNEL_DOMAIN, type Found } from "./panel-cloudflare";
 
 /** What the token must hold: the tunnel itself, and the domain's record. */
 const TUNNEL_PERMISSIONS: PermissionName[] = ["tunnel", "dns"];
 /** The panel's own Nginx; its certificate is self-signed, and the connection never leaves this server. */
 const PANEL_SERVICE = "https://localhost:8443";
-const TUNNEL_DOMAIN = ".cfargotunnel.com";
 /** The first `cloudflared` that reads its token from a file. */
 const MIN_CLOUDFLARED = [2025, 4, 0];
 /** What the gateway leaves the change in all, less a margin. */
@@ -109,7 +108,6 @@ const saveTunnel = (paths: TunnelPaths, state: TunnelState) => writeState(paths.
 const apiOptions = (options: TunnelOptions) => ({ fetch: options.fetch ?? options.gate?.fetch });
 
 const isAddress = (record: { type: string }) => ["A", "AAAA", "CNAME"].includes(record.type);
-const pointsAtTunnel = (record: { type: string; content: string }) => record.type === "CNAME" && record.content.toLowerCase().endsWith(TUNNEL_DOMAIN);
 const recordText = (record: { type: string; content: string }) => `${record.type} ${record.content}`;
 
 // --- cloudflared on this server ---------------------------------------------
@@ -368,23 +366,11 @@ async function restoreRecords(api: CloudflareApi, state: TunnelState): Promise<b
 
 /** The connection the tunnel was made with, or another whose token reaches the same zone and account. */
 async function apiOf(state: TunnelState, options: TunnelOptions): Promise<CloudflareApi> {
-  const list = connections(gatePaths(options.gate ?? {}));
-  const made = list.find((connection) => connection.id === state.connectionId);
-  if (made) return apiFor(made, apiOptions(options));
-  const { candidates } = await findZone(state.hostname, list, apiOptions(options));
-  const matching = candidates.filter(({ zone }) => zone.id === state.zoneId && zone.account.id === state.accountId);
-  if (!matching.length) {
-    failAction(`No Cloudflare connection reaches the zone of ${state.hostname}, where the tunnel is. Connect one first.`);
-  }
-  const held = await Promise.allSettled(matching.map(({ api, zone }) => missingPermissions(api, zone, TUNNEL_PERMISSIONS)));
-  const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
-  if (ready !== -1) return matching[ready]!.api;
-  const unknown = held.findIndex((entry) => entry.status === "rejected");
-  if (unknown !== -1) return matching[unknown]!.api;
-  const missing = matching.length === 1
-    ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing.join(" and ")
-    : "both Cloudflare Tunnel: Edit and DNS: Edit";
-  failAction(`No Cloudflare connection for ${state.hostname} holds ${missing}. Update a token in Cloudflare first.`);
+  const found = await connectionFor(state, TUNNEL_PERMISSIONS, connections(gatePaths(options.gate ?? {})), apiOptions(options));
+  if ("api" in found) return found.api;
+  failAction(found.lacks
+    ? `No Cloudflare connection for ${state.hostname} holds ${found.lacks.join(" and ")}. Update a token in Cloudflare first.`
+    : `No Cloudflare connection reaches the zone of ${state.hostname}, where the tunnel is. Connect one first.`);
 }
 
 interface TunnelCheck { problems: string[]; warnings: string[]; found: Found | null; records: CfRecord[]; editUrl: string | null; connect?: boolean }
@@ -524,13 +510,13 @@ async function setUp(hostname: string, found: Found, records: CfRecord[], option
 }
 
 /** The DNS first, so the domain never points at a tunnel that is gone; what fails stays recorded, and removing it again goes on from there. */
-async function takeDown(state: TunnelState, options: TunnelOptions): Promise<void> {
+async function takeDown(state: TunnelState, options: TunnelOptions, deadline: number): Promise<void> {
   const paths = pathsOf(options);
   const api = await apiOf(state, options);
   if (state.tunnelId) await restoreRecords(api, state);
   saveTunnel(paths, { ...state, ready: undefined });
-  removeConnector(paths, options.run ?? systemRun);
-  await deleteTunnel(api, state, options);
+  removeConnector(paths, options.run ?? systemRun, deadline, options.now ?? Date.now);
+  await deleteTunnel(api, state, options, deadline);
   rmSync(paths.stateFile, { force: true });
 }
 
@@ -559,7 +545,7 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
     const review = removeReview(state);
     if (confirm !== review.digest) return { review };
     requireTime(REMOVE_MS, deadline, options);
-    await takeDown(state, options);
+    await takeDown(state, options, deadline);
     return { notice: "The Cloudflare Tunnel is removed." };
   }
   if (state?.ready) return { notice: `The Cloudflare Tunnel for ${state.hostname} is already set up.` };

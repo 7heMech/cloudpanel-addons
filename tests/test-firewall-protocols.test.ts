@@ -326,7 +326,7 @@ test("the forms' requests are checked before anything is stored", () => {
   expect(() => setRuleProtocol(rule("53; ufw disable", "udp"), b.options)).toThrow("Port Range must be");
   expect(() => setRuleProtocol({ portRange: "53", source: "any", protocol: "udp" }, b.options)).toThrow("Source an address");
   // UDP alone on CloudPanel's own port would close the panel.
-  expect(() => setRuleProtocol(rule("8443", "udp", { id: 2 }), b.options)).toThrow("CloudPanel itself is on port 8443");
+  for (const range of ["8443", "8443-8443"]) expect(() => setRuleProtocol(rule(range, "udp", { id: 2 }), b.options)).toThrow("CloudPanel itself is on port 8443");
   setRuleProtocol(rule("8443", "both", { id: 2 }), b.options);
   // The add form for a port range and source that already have a rule would change that rule.
   expect(() => setRuleProtocol(rule("22", "udp"), b.options)).toThrow("a rule for 22 from 0.0.0.0/0 already exists");
