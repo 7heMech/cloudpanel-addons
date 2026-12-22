@@ -110,10 +110,12 @@ function lockHandle(fd: number, state: { locked: boolean }, libc: FlockLib): Fil
   return {
     release: () => {
       if (!state.locked) return;
-      ftruncateSync(fd, 0);
-      libc.symbols.flock(fd, LOCK_UN);
       state.locked = false;
-      closeSync(fd);
+      try {
+        ftruncateSync(fd, 0);
+      } finally {
+        try { libc.symbols.flock(fd, LOCK_UN); } finally { closeSync(fd); }
+      }
     },
   };
 }

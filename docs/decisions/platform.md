@@ -153,6 +153,15 @@ Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
 
+A first enable that fails before the addon's `activate` is taken back, so the
+addon is not left enabled by its config file alone. One whose `activate` fails
+stays enabled, so what it changed on the server is still shown, repaired and
+withdrawn by a disable. A disable that cannot remove the addon's CloudPanel
+Nginx block finishes everything else, then fails and names `repair`.
+`clp-addons repair <addon>` limits only the addon's own config, backup and
+repair work, since accounts, units, templates and Nginx files are shared, and
+refuses an addon that is not enabled.
+
 The manager reads enabled config files per request, so toggling needs no
 manager restart; `daemon-reload` updates the manager unit's dependencies and
 environment for its next start. Repair handles drift recovery.

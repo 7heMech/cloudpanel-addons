@@ -204,6 +204,11 @@ the Addons page or in the `clp-addons` menu. It never asks, so it needs no
 terminal. The addon names and what each addon needs, such as Docker, live only
 in the binary.
 
+Over an installed binary it refuses to go to an older version: an older release
+cannot read all that a newer one saved, and `clp-addons update --version` checks
+that and keeps the replaced binary for a rollback. An installed binary that does
+not say its version is broken and is replaced.
+
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
 able to substitute the binary or the Worker could substitute the script and its
@@ -526,7 +531,8 @@ from D1, or get a `200` with at least one usable release; only a D1 with no
 saved list starts from nothing. A new list is accepted, replacing the saved one
 and allowing pruning, only if it holds every release of the keep set computed
 from the saved list. The one exception is a yank: a list lacking only the saved
-newest stable is accepted, and the keep set moves back. The same D1
+newest stable, or only the saved newest pre-release while GitHub answers `404`
+for that tag, is accepted, and the keep set moves back. The same D1
 transaction that saves the list removes the release from `mirrored`, so it is
 never served from R2 again, and records it in `withdrawn`; each run deletes the
 R2 files of every `withdrawn` release outside the keep set and then its row, so
@@ -549,8 +555,10 @@ Worker only decides; servers download and verify as above.
 (`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
 the email that saved it and when. All three fields are optional (an empty `{}`
 is valid and defaults missing fields to empty values), and unknown top-level
-keys are rejected. `/check` reads it on every check; with D1 failing, no row,
-or a row that fails validation, it applies no policy. It is edited on `/stats`,
+keys are rejected. `/check` keeps it in the colo's cache for a minute, and a
+save clears it in the colo that took it, so every colo applies a change within
+a minute; with D1 failing, no row, or a row that fails validation, it applies no
+policy and caches nothing but the missing row. It is edited on `/stats`,
 not in a variable, because Workers Builds' `wrangler deploy` drops variables
 set in the dashboard. If `/stats` cannot load the saved row, it withholds the
 edit form so a save cannot overwrite unseen settings. The form posts to

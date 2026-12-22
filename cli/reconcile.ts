@@ -60,10 +60,10 @@ function logRebaselined(rebaselined: Rebaselined[]): void {
 }
 
 /** `accept` is `repair --rebaseline`: a changed template that still fits is taken although CloudPanel was not upgraded. */
-export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = true, accept = false): boolean {
+export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = true, accept = false, version?: () => string | null): boolean {
   const injections = installedInjections(exclude, managerNav);
   const wanted = new Map(injections.map((injection) => [`${injection.addon}:${injection.target.slug}`, injection]));
-  const result = reconcile(injections, { accept });
+  const result = reconcile(injections, { accept, ...(version ? { panelVersion: version } : {}) });
   logRebaselined(result.rebaselined);
   let blocked = false;
   // One line per template, not per addon block in it.
@@ -104,8 +104,8 @@ export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = 
   return !blocked;
 }
 
-export function reconcileNginx(quiet: boolean, enabled = true, accept = false): boolean {
-  const result = reconcileNginxProxy({ enabled, accept });
+export function reconcileNginx(quiet: boolean, enabled = true, accept = false, version?: () => string | null): boolean {
+  const result = reconcileNginxProxy({ enabled, accept, ...(version ? { panelVersion: version } : {}) });
   if (result.rebaselined) {
     log.ok(rebaselineNote(result.vhostPath ?? "the master vhost", "CloudPanel", result.rebaselined.from, result.rebaselined.to));
   }
@@ -141,6 +141,7 @@ export async function runAnchorWork(quiet: boolean): Promise<void> {
 
 const MANAGER_LABEL = "Addons tab";
 
+/** Answers `initial` for the version a pass starts from, then asks dpkg, so passes in a row share one first read. */
 export function versionReaderFrom(initial: string | null): () => string | null {
   let first = true;
   return () => {

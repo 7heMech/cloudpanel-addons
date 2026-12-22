@@ -66,7 +66,7 @@ else
 fi
 
 TMP=$(mktemp -d)
-cleanup() { rm -rf "$TMP"; }
+cleanup() { rm -rf "$TMP" "${CLI_TARGET}.new"; }
 trap cleanup EXIT
 
 # The checksum catches a broken download. Provenance protects updates, which
@@ -108,5 +108,19 @@ if (( status )); then
 fi
 ok "checksum verified"
 
-install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$CLI_TARGET"
+# Beside its target, since /tmp can be mounted noexec.
+STAGED="${CLI_TARGET}.new"
+install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$STAGED"
+# An older release cannot read all that a newer one saved. A binary that does
+# not say its version is broken, and replacing it is what the installer is for.
+if [[ -x $CLI_TARGET ]]; then
+  current=$("$CLI_TARGET" --version 2>/dev/null || true)
+  target=$("$STAGED" --version 2>/dev/null || true)
+  # sort -V puts a tilde before the end of the line, so 2.2.0-rc.1 comes before 2.2.0.
+  if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ && -n $target && ${current#v} != "${target#v}" ]] \
+    && [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
+    die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
+  fi
+fi
+mv -f "$STAGED" "$CLI_TARGET"
 "$CLI_TARGET" install "${ADDON_LIST[@]}" --local="$TMP"

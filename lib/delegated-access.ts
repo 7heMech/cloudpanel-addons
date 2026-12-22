@@ -5,7 +5,7 @@
 // lib/root-locks.ts. Only a missing file means the backwards-compatible
 // defaults; any symlink, untrusted owner/mode, or invalid schema fails closed
 // to Off for every non-administrator.
-import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "./action";
 import { DELEGATABLE_ADDONS, DELEGATED_ADDONS, isDelegatableAddon, SITE_TAB_ADDONS, type DelegatableAddon } from "./delegated-addons";
@@ -14,7 +14,8 @@ import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
 import { withPanelDb } from "./panel-db";
 import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
-import { isTrustedDirectory, readTrustedJsonFile } from "./trusted-file";
+import { isTrustedDirectory, readTrustedJsonFileKept } from "./trusted-file";
+import { groupGid } from "./unix-ids";
 
 export const ACCESS_LEVELS = ["off", "read", "write"] as const;
 export type AccessLevel = (typeof ACCESS_LEVELS)[number];
@@ -214,7 +215,7 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * owner/mode, read error, or invalid schema fails closed to all Off.
  */
 export function readAccessPolicy(file = ACCESS_FILE, rootUid = ROOT_UID): AccessPolicyState {
-  const result = readTrustedJsonFile(file, rootUid);
+  const result = readTrustedJsonFileKept(file, rootUid);
   if (result.kind === "missing") return { policy: defaultAccessPolicy(), damaged: false };
   if (result.kind === "untrusted") return { policy: allOffAccessPolicy(), damaged: true, error: result.message };
   if (result.kind === "error") {
@@ -278,18 +279,6 @@ export function visibleAddonTabSlugs(
   const role = primaryDelegatedRole(roles);
   const grants = effectiveLevelMap(state, role, user);
   return SITE_TAB_ADDONS.filter((addon) => grants[addon] !== "off");
-}
-
-function groupGid(name: string): number | null {
-  try {
-    const line = readFileSync("/etc/group", "utf8")
-      .split("\n")
-      .find((entry) => entry.startsWith(`${name}:`));
-    const value = Number.parseInt(line?.split(":")[2] ?? "", 10);
-    return Number.isInteger(value) && value >= 0 ? value : null;
-  } catch {
-    return null;
-  }
 }
 
 const ACCESS_LEVEL_RANK: Record<AccessLevel, number> = { off: 0, read: 1, write: 2 };

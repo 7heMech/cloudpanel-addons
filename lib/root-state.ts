@@ -9,12 +9,16 @@ import { writeFileAtomic } from "./atomic-write";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 
-export function readState<T>(path: string, uid: number, fallback: () => T): T {
-  if (!existsSync(path)) return fallback();
+function requireTrusted(path: string, uid: number): void {
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o777) !== 0o600 || stat.size > MAX_BYTES) {
     failAction(`refusing untrusted state: ${path}`);
   }
+}
+
+export function readState<T>(path: string, uid: number, fallback: () => T): T {
+  if (!existsSync(path)) return fallback();
+  requireTrusted(path, uid);
   try {
     return JSON.parse(readFileSync(path, "utf8")) as T;
   } catch {
@@ -22,7 +26,8 @@ export function readState<T>(path: string, uid: number, fallback: () => T): T {
   }
 }
 
+/** Refuses to replace an untrusted file, but not a trusted one whose JSON is damaged. */
 export function writeState(path: string, value: unknown, uid: number): void {
-  if (existsSync(path)) readState(path, uid, () => null);
+  if (existsSync(path)) requireTrusted(path, uid);
   writeFileAtomic(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, createParent: true });
 }

@@ -184,6 +184,52 @@ function serviceUserProbe(options: {
   }));
 }
 
+test("the account check is skipped only when the account files already show it all", async () => {
+  const { serviceAccountReady } = await realProvision();
+  const good = {
+    passwd: `root:x:0:0::/root:/bin/bash\n${SERVICE_USER}:x:998:997::/nonexistent:/usr/sbin/nologin\n`,
+    shadow: `${SERVICE_USER}:!:20000::::::\n`,
+    group: `${SERVICE_GROUP}:x:997:\n${PANEL_GROUP}:x:996:other,${SERVICE_USER}\ndocker:x:999:other\n`,
+  };
+  const ready = (change: Partial<typeof good>): boolean => {
+    const etc = mkdtempSync(join(tmpdir(), "account-files-"));
+    try {
+      for (const [name, text] of Object.entries({ ...good, ...change })) writeFileSync(join(etc, name), text);
+      return serviceAccountReady(etc);
+    } finally {
+      rmSync(etc, { recursive: true, force: true });
+    }
+  };
+  expect(ready({})).toBe(true);
+  expect(ready({ group: good.group.replace(/docker.*\n/, "") })).toBe(true);
+  expect(ready({ passwd: "" })).toBe(false);
+  expect(ready({ passwd: good.passwd.replace("/usr/sbin/nologin", "/bin/bash") })).toBe(false);
+  expect(ready({ shadow: `${SERVICE_USER}:$6$hash:20000::::::\n` })).toBe(false);
+  expect(ready({ group: good.group.replace(`other,${SERVICE_USER}`, "other") })).toBe(false);
+  expect(ready({ group: good.group.replace("999:other", `999:other,${SERVICE_USER}`) })).toBe(false);
+  expect(ready({ group: good.group.replace("docker:x:999", "docker:x:997") })).toBe(false);
+});
+
+test("a managed file is rewritten only when its text, mode or owner is off", async () => {
+  const { writeManaged } = await realProvision();
+  const dir = mkdtempSync(join(tmpdir(), "managed-file-"));
+  const path = join(dir, "stager.conf");
+  const gid = process.getgid!();
+  try {
+    expect(writeManaged(path, "a\n", 0o640, gid)).toBe(true);
+    const inode = lstatSync(path).ino;
+    expect(writeManaged(path, "a\n", 0o640, gid)).toBe(false);
+    expect(lstatSync(path).ino).toBe(inode);
+    chmodSync(path, 0o666);
+    expect(writeManaged(path, "a\n", 0o640, gid)).toBe(true);
+    expect(lstatSync(path).mode & 0o7777).toBe(0o640);
+    expect(writeManaged(path, "b\n", 0o640, gid)).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("b\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("removes an existing supplementary docker membership", () => {
   const result = serviceUserProbe({
     dockerGroup: true,
@@ -441,10 +487,8 @@ test("manager unit hardens its namespace with zero-sudo root gateway dispatch", 
   expect(unit).toContain("ProtectKernelTunables=yes");
   expect(unit).toContain("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6");
   expect(unit).toContain("NoNewPrivileges=yes");
-  const readWrite = unit.match(/^ReadWritePaths=(.*)$/m)?.[1]?.split(" ") ?? [];
-  expect(readWrite).toContain("-/etc/letsencrypt");
-  expect(readWrite).toContain("/var/backups/clp-addons");
-  expect(readWrite).not.toContain("/etc/letsencrypt");
+  // Any other path here would undo ProtectSystem= or ProtectHome= for it.
+  expect(unit.match(/^ReadWritePaths=(.*)$/m)?.[1]).toBe("/run/clp-addons");
 
   expect(unit).toContain("User=clp-addons");
   expect(unit).toContain("Group=clp-addons");

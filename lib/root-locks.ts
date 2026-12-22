@@ -7,7 +7,7 @@ import { CONFIG_DIR, LOCK_DIR } from "./paths";
 import { ActionFailure } from "./action";
 import { ADDON_VERBS, STEP_UP_ENV, type GatewayAddon, type LockDirection, type StepUpRule } from "./gateway-protocol";
 import { writeFileAtomic } from "./atomic-write";
-import { readTrustedJsonFile } from "./trusted-file";
+import { readTrustedJsonFileKept } from "./trusted-file";
 
 export const ROOT_LOCKS_FILE = `${CONFIG_DIR}/locks.json`;
 export const ROOT_LOCKS_LOCK = `${LOCK_DIR}/locks.lock`;
@@ -150,7 +150,7 @@ export class UntrustedLockFile extends Error {
  * fails closed. The file is checked and read through one descriptor.
  */
 export function lockedAddons(file = ROOT_LOCKS_FILE, rootUid = 0): string[] {
-  const result = readTrustedJsonFile(file, rootUid);
+  const result = readTrustedJsonFileKept(file, rootUid);
   if (result.kind === "missing") return [];
   if (result.kind === "untrusted") throw new UntrustedLockFile(result.message, result.directory);
   if (result.kind === "error") throw result.error;

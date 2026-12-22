@@ -2,11 +2,12 @@
 // root shell and the reconcile timer all write the same config files, units,
 // Twig templates and Nginx fragments, so the second one has to wait and, when
 // it gives up, say what it was waiting for.
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as nodeFs from "node:fs";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { withFileLockSync } from "../lib/file-lock";
+import { acquireFileLockSync, withFileLockSync } from "../lib/file-lock";
 import { OPERATION_LOCK_ENV, withOperationLock, withOperationLockSync } from "../lib/operation-lock";
 
 const REPO = join(import.meta.dir, "..");
@@ -74,6 +75,21 @@ test("the lock is released when the operation fails", () => {
       .toThrow("boom");
     expect(withOperationLockSync("repair", () => "ran", { lockDir: dir, timeoutSeconds: 0.2 })).toBe("ran");
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock whose note cannot be cleared is still released", () => {
+  const dir = tempLockDir();
+  const truncate = spyOn(nodeFs, "ftruncateSync");
+  try {
+    const path = join(dir, "operation.lock");
+    const lock = acquireFileLockSync(path, 1, "busy");
+    truncate.mockImplementationOnce(() => { throw new Error("no space left on device"); });
+    expect(() => lock.release()).toThrow("no space left on device");
+    expect(withFileLockSync(path, 0.2, "busy", () => "ran")).toBe("ran");
+  } finally {
+    truncate.mockRestore();
     rmSync(dir, { recursive: true, force: true });
   }
 });

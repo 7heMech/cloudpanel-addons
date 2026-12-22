@@ -14,7 +14,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { Database, type Statement } from "bun:sqlite";
 import { requireRoot } from "../lib/log";
 import { groupGid, passwdUid } from "../lib/unix-ids";
-import { mfaMark, passkeyFor } from "../addons/security-keys/sign-ins";
+import { passkeyFor } from "../addons/security-keys/sign-ins";
 import {
   MAX_SESSION_ID_LENGTH,
   parsePanelSession,
@@ -46,7 +46,7 @@ import { isDelegatableAddon } from "../lib/delegated-addons";
 import {
   addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
 } from "../lib/root-locks";
-import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
+import { rootCommandFor, sessionSignedIn, stepUpRefusalAsync, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
@@ -241,6 +241,20 @@ function lookupUserRole(dbPath: string, username: string, account: PanelAccount)
   }
 }
 
+/** Security Keys' `mfaMark`, over the connection the role lookup keeps open. */
+function sessionMfaMark(dbPath: string, username: string): string | null {
+  const handle = openRoleDb(dbPath);
+  if (!handle) return null;
+  try {
+    const row = handle.db.query<{ mfa: unknown; mfa_secret: unknown }, [string]>("SELECT mfa, mfa_secret FROM user WHERE user_name = ?").get(username);
+    if (!row || Number(row.mfa) !== 1 || typeof row.mfa_secret !== "string" || !row.mfa_secret) return null;
+    return createHash("sha256").update(`clp-addons passkey sign-in\0${row.mfa_secret}`).digest("hex");
+  } catch {
+    closeRoleDb();
+    return null;
+  }
+}
+
 async function authReplyForSessionId(
   sessionId: string,
   options: AuthActionOptions,
@@ -363,7 +377,7 @@ function sessionProof(session: ParsedPanelSession, options: AuthActionOptions): 
   const securityKeys = options.securityKeys ?? existsSync(addonConfigFile("security-keys"));
   if (!securityKeys || session.createdAt === null) return "0";
   const state = options.securityKeysState ?? { dir: addonStateDir("security-keys"), uid: 0 };
-  const key = passkeyFor(session.user, session.createdAt, mfaMark(options.panelDb ?? PANEL_DB, session.user), state.dir, state.uid);
+  const key = passkeyFor(session.user, session.createdAt, sessionMfaMark(options.panelDb ?? PANEL_DB, session.user), state.dir, state.uid);
   return key ? `passkey:${key}` : "0";
 }
 
@@ -653,7 +667,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           } else {
             const account = await adminSessionUser(sessionId, options);
             verdict = account
-              ? stepUpRefusal(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
+              ? await stepUpRefusalAsync(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
                 rootCommandFor(addon, verb, args, input), options.stepUpPaths, undefined, wording)
               : { error: "the panel session is not an active administrator's" };
           }

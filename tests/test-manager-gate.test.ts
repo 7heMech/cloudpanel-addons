@@ -4,7 +4,7 @@ import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
-import { serveOptions } from "../manager/server";
+import * as managerServer from "../manager/server";
 import { CLI_VERSION } from "../lib/version";
 
 const repo = join(import.meta.dir, "..");
@@ -291,6 +291,21 @@ test("an administrator reaches the probe and the routes behind it", () => {
   expect(index.reached).toContain("update-check");
 });
 
+test("only a request that draws a page asks for the logos and the update notice", () => {
+  const { drawsPage } = managerServer;
+  for (const path of ["/", "/setup", "/access/preview", "/update", "/stager", "/stager/new", "/stager/jobs/abc", "/git", "/terminal/root"]) {
+    expect(drawsPage("GET", path), path).toBe(true);
+  }
+  for (const path of ["/health", "/api/setup/guide", "/api/jobs/1/events", "/git/api/sites", "/terminal/assets/app.js", "/panel-tweaks/branding/a.png", "/dns/fragment"]) {
+    expect(drawsPage("GET", path), path).toBe(false);
+  }
+  expect(drawsPage("POST", "/")).toBe(false);
+
+  const [update, api] = probe({ user: "admin", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/update" }, { path: "/addons/git/api/sites" }], true);
+  expect(update!.reached).toEqual(["update-check"]);
+  expect(api!.reached).not.toContain("update-check");
+});
+
 // Recorded from a CloudPanel 2.5.4-3+clp-bookworm staging box:
 //   curl -sk https://<panel>:8443/notloggedin
 // A refusal under /addons has to be this response and no other, or the route is
@@ -490,7 +505,7 @@ test("passkey sign-in does not exist while the addon is not installed", () => {
 // Bun answers a handler fault with its own error page, which would put a stack
 // trace in front of whoever tripped it.
 test("a handler fault cannot answer with Bun's error page", async () => {
-  const options = serveOptions("/run/test.sock") as ReturnType<typeof serveOptions> & { idleTimeout?: number };
+  const options = managerServer.serveOptions("/run/test.sock") as ReturnType<typeof managerServer.serveOptions> & { idleTimeout?: number };
   expect(options.development).toBe(false);
   const logged = spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -503,7 +518,7 @@ test("a handler fault cannot answer with Bun's error page", async () => {
 });
 
 test("a slow gateway call is not cut off by Bun's idle timeout", () => {
-  const options = serveOptions("/run/test.sock") as ReturnType<typeof serveOptions> & { idleTimeout?: number };
+  const options = managerServer.serveOptions("/run/test.sock") as ReturnType<typeof managerServer.serveOptions> & { idleTimeout?: number };
   expect(options.idleTimeout).toBe(0);
 });
 

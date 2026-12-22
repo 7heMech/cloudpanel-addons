@@ -207,6 +207,11 @@ async function callGatewaySocket<T>(
       unix: socketPath,
       socket: {
         open(connection) {
+          // Timed out while connecting: the caller has its answer, so nothing may run.
+          if (settled) {
+            connection.end();
+            return;
+          }
           socket = connection;
           connection.write(payload);
         },
@@ -484,7 +489,7 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
   const sessionId = options.sessionId ?? (needsSession ? gatewaySession.getStore() ?? undefined : undefined);
 
   const write = (line: string) => {
-    if (closed || declared?.stream !== "duplex" || options.sessionId === undefined) return;
+    if (closed || declared?.stream !== "duplex" || sessionId === undefined) return;
     const bytes = encoder.encode(line.endsWith("\n") ? line : `${line}\n`);
     if (outboxBytes + bytes.byteLength > MAX_GATEWAY_OUTBOX_BYTES) return finish("the stream stopped taking input");
     outbox.push(bytes);
@@ -646,6 +651,11 @@ export async function callGatewayAuth(
       unix: socketPath,
       socket: {
         open(connection) {
+          // Timed out while connecting: the caller has its answer, so nothing may run.
+          if (settled) {
+            connection.end();
+            return;
+          }
           socket = connection;
           connection.write(payload);
         },

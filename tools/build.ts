@@ -113,6 +113,7 @@ export const TRIM_OPTIONS: Bun.TrimOptions = {
   remove: [
     "intl", "interpreter", "test", "image", "temporal", "archive",
     "redis", "s3", "http3", "macros", "fs-router",
+    "brotli", "web-crypto", "url-pattern", "hash", "profiler",
   ],
 };
 

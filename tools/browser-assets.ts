@@ -25,8 +25,23 @@ function breakTwigOpeners(minified: string): string {
   return minified.replace(new RegExp(TWIG_OPENER, "g"), "{ ");
 }
 
+/**
+ * One character past Latin-1 makes the engine keep a whole script or stylesheet
+ * at two bytes a character. Twig leaves a backslash in template text alone. An
+ * escape after an odd backslash would be read as that backslash's own, so such
+ * a text is refused.
+ */
+function asciiOnly(text: string, escape: (char: string) => string): string {
+  if (/(?<!\\)(?:\\\\)*\\[^\x00-\x7f]/.test(text)) throw new Error("a backslash before a character outside ASCII cannot be escaped");
+  return text.replace(/[^\x00-\x7f]/gu, escape);
+}
+
+const scriptEscape = (char: string) => [...Array(char.length).keys()].map((at) => `\\u${char.charCodeAt(at).toString(16).padStart(4, "0")}`).join("");
+/** The space ends the escape and is part of it. */
+const styleEscape = (char: string) => `\\${char.codePointAt(0)!.toString(16)} `;
+
 export function minifyScript(source: string): string {
-  return twigSafe(source, transpiler.transformSync(source));
+  return asciiOnly(twigSafe(source, transpiler.transformSync(source)), scriptEscape);
 }
 
 export function stylesheetPaths(): string[] {
@@ -43,7 +58,7 @@ export async function bundleStyles(paths: string[], minify: boolean): Promise<Ma
     const text = await output.text();
     // Kept as written, a stylesheet would ship with its `@import`s unresolved.
     if (minify && TWIG_OPENER.test(await Bun.file(path).text())) throw new Error(`${path} has a Twig opener; put a space after its {`);
-    bundled.set(path, minify ? breakTwigOpeners(text) : text);
+    bundled.set(path, minify ? asciiOnly(breakTwigOpeners(text), styleEscape) : text);
   }
   return bundled;
 }

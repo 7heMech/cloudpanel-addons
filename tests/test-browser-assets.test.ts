@@ -37,6 +37,7 @@ test("minified scripts keep their top-level names and stay valid Twig text", asy
     expect({ path, ...counts(minified, words) }).toEqual({ path, ...counts(source, words) });
     expect({ path, twig: TWIG_OPENER.test(minified) }).toEqual({ path, twig: false });
     expect(minified.length).toBeLessThanOrEqual(source.length);
+    expect({ path, ascii: /^[\x00-\x7f]*$/.test(minified) }).toEqual({ path, ascii: true });
   }
 });
 
@@ -49,7 +50,17 @@ test("minified stylesheets keep their placeholders and stay valid Twig text", as
     expect({ path, empty: out.trim() === "" }).toEqual({ path, empty: source.trim() === "" });
     expect({ path, ...counts(out, words) }).toEqual({ path, ...counts(source, words) });
     expect({ path, twig: TWIG_OPENER.test(out) }).toEqual({ path, twig: false });
+    expect({ path, ascii: /^[\x00-\x7f]*$/.test(out) }).toEqual({ path, ascii: true });
   }
+});
+
+test("characters outside ASCII are escaped without changing what the script says", () => {
+  const source = "const said = ['a … b', `✓ ${1}`, \"🔒\", /–/.test('–'), 'back\\\\'];";
+  const script = minifyScript(source);
+  expect(script).toContain("\\u2026");
+  expect(script).toMatch(/\\ud83d\\udd12/i);
+  expect(new Function(`${script} return said;`)()).toEqual(["a … b", "✓ 1", "🔒", true, "back\\"]);
+  expect(() => minifyScript("const s = 'a\\…';")).not.toThrow();
 });
 
 test("a stylesheet's @import is inlined at runtime and in the build", async () => {

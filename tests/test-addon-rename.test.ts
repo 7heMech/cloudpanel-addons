@@ -17,7 +17,7 @@ function fixture(): string {
 }
 
 /** Runs the migration with the paths, config writer and log pointed at `root`. */
-function migrate(root: string, revert = false, legacyWaitSeconds = 300): { warnings: string[]; error?: string } {
+function migrate(root: string, revert = false, legacyWaitSeconds = 300, betweenRevert = ""): { warnings: string[]; error?: string } {
   const script = `
     import { mock } from "bun:test";
     import { writeFileSync } from "node:fs";
@@ -33,12 +33,13 @@ function migrate(root: string, revert = false, legacyWaitSeconds = 300): { warni
     const realLog = await import("./lib/log.ts");
     mock.module("./lib/log.ts", () => ({
       ...realLog,
-      log: { ...realLog.log, ok: () => {}, warn: (message) => { warnings.push(message); } },
+      log: { ...realLog.log, ok: () => {}, warn: (message) => { warnings.push(message); }, err: (message) => { warnings.push(message); } },
     }));
     const { migrateOldAddonNames, revertAddonRenames } = await import("./cli/addons.ts");
     let error;
     try {
       const renames = migrateOldAddonNames(false, ${legacyWaitSeconds});
+      ${betweenRevert}
       if (${revert}) revertAddonRenames(renames);
     } catch (caught) { error = caught.message; }
     process.stdout.write(JSON.stringify({ warnings, error }));
@@ -166,6 +167,18 @@ test("a failed update restores both original addons and memory runtime state", (
   expect(JSON.parse(readFileSync(join(root, "state/system-tweaks/settings.json"), "utf8")).memory).toEqual(memory);
   expect(existsSync(join(root, "state/system-tweaks/memory.json"))).toBe(true);
   expect(existsSync(join(root, "state/php-resources/policy.json"))).toBe(true);
+});
+
+test("one rename that cannot be put back does not keep the others from going back", () => {
+  const root = fixture();
+  writeFileSync(join(root, "etc/wp-login.conf"), "# clp-addons: wp-login\n");
+  writeFileSync(join(root, "etc/php-resources.conf"), "# clp-addons: php-resources\n");
+  save(root, "php-resources/policy.json", { version: 1, assignments: {} });
+  const result = migrate(root, true, 300, `renames.push({ ...renames[0], undo: () => { throw new Error("disk is full"); } });`);
+  expect(result.error).toBeUndefined();
+  expect(result.warnings.some((line) => line.includes("disk is full"))).toBe(true);
+  expect(existsSync(join(root, "etc/wp-login.conf"))).toBe(true);
+  expect(existsSync(join(root, "etc/php-resources.conf"))).toBe(true);
 });
 
 test("an early dev install's default OOM protection migrates without saved settings", () => {

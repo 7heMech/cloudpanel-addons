@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { PANEL_DB, STATE_DIR } from "./paths";
 import { STAND_INS_FILE, standInDomains } from "./stand-ins";
 import { PORT_RANGE, type PanelSnapshot, type SanitizedSite } from "./snapshot-reader";
-import { readPanelPublicIp } from "./panel-public-ip";
+import { panelPublicIp, readPanelPublicIp } from "./panel-public-ip";
 import { errorMessage } from "./errors";
 
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
@@ -222,7 +222,7 @@ export function getLivePanelInfo(databasePath = PANEL_DB): PanelSnapshot {
     // ss absent is survivable; the database and disk scans still apply.
   }
 
-  const publicIp = readPanelPublicIp();
+  const publicIp = panelPublicIp();
   return {
     updatedAt: new Date().toISOString(),
     portRange: PORT_RANGE,

@@ -72,7 +72,9 @@ test("native header follows the manager's update state and clears a restored sta
     return responseFor(info);
   };
 
-  new Function("window", "document", "fetch", headerUpdateScript())(window, document, fetch);
+  let clock = 1_000_000;
+  const focusAfter = (ms: number) => { clock += ms; listeners.focus!(); };
+  new Function("window", "document", "fetch", "Date", headerUpdateScript())(window, document, fetch, { now: () => clock });
   await Bun.sleep(0);
   expect(fetchedUrl).toBe("/addons/api/update");
   expect(label.textContent).toBe("Addons · v1.1.0 available");
@@ -81,40 +83,46 @@ test("native header follows the manager's update state and clears a restored sta
   expect(classes.has("clp-addons-has-update")).toBe(true);
   expect(elementClasses.has("is-urgent")).toBe(false);
 
+  // Coming back to the tab within a minute of a check asks nothing.
+  focusAfter(59_000);
+  expect(fetchCount).toBe(1);
+  clock -= 59_000;
+
   info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true, urgent: true };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(label.textContent).toBe("Addons · v1.1.0 urgent");
   expect(badge.title).toBe("clp-addons v1.1.0 urgent update");
   expect(elementClasses.has("is-urgent")).toBe(true);
 
   info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(label.textContent).toBe("Addons · v1.1.0 available");
   expect(elementClasses.has("is-urgent")).toBe(false);
 
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(notice).toBeNull();
   expect(classes.has("clp-addons-has-update")).toBe(false);
 
   for (const mode of ["http", "network"] as const) {
     info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
-    listeners.focus!();
+    focusAfter(60_000);
     await Bun.sleep(0);
     expect(notice).not.toBeNull();
 
     failure = mode;
-    listeners.focus!();
+    focusAfter(60_000);
     await Bun.sleep(0);
     expect(notice).toBeNull();
     expect(classes.has("clp-addons-has-update")).toBe(false);
     failure = null;
   }
 
-  listeners.focus!();
+  // A check that failed is asked again on the next return.
+  focusAfter(0);
   await Bun.sleep(0);
   expect(notice).not.toBeNull();
 
@@ -122,7 +130,7 @@ test("native header follows the manager's update state and clears a restored sta
   holdNext = true;
   listeners.pageshow!({ persisted: true });
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
-  listeners.focus!();
+  focusAfter(60_000);
   expect(releaseHeld).not.toBeNull();
   releaseHeld!(responseFor({ current: "1.0.0", latest: "1.1.0", hasUpdate: true }));
   await Bun.sleep(0);

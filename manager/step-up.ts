@@ -12,7 +12,7 @@ import { failAction } from "../lib/action";
 import type { ActionNeeded } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
-import { withFileLockSync } from "../lib/file-lock";
+import { withFileLock, withFileLockSync } from "../lib/file-lock";
 import { DEFAULT_STEP_UP_WORDING, type StepUpWording } from "../lib/root-locks";
 import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase, panelTime } from "../lib/panel-db";
@@ -181,6 +181,9 @@ function storedLedger(paths: StepUpPaths, mode: LedgerMode): Ledger | null {
   }
 }
 
+const LOCK_WAIT_S = 15;
+const LOCK_BUSY = "another step-up change is still running";
+
 /**
  * Records what is new since the last look, under the ledger's lock; `edit`
  * may change the result before it is written. A name whose `user.id`
@@ -188,8 +191,12 @@ function storedLedger(paths: StepUpPaths, mode: LedgerMode): Ledger | null {
  * forgotten, so they count as new if they come back.
  */
 function updateLedger(paths: StepUpPaths, now: number, mode: LedgerMode = "look", edit?: (ledger: Ledger) => void): Ledger {
+  return withFileLockSync(paths.lock, LOCK_WAIT_S, LOCK_BUSY, ledgerUpdate(paths, now, mode, edit));
+}
+
+function ledgerUpdate(paths: StepUpPaths, now: number, mode: LedgerMode, edit?: (ledger: Ledger) => void): () => Ledger {
   const current = admins(paths);
-  return withFileLockSync(paths.lock, 15, "another step-up change is still running", () => {
+  return () => {
     const stored = storedLedger(paths, mode);
     // A seed trusts what is there, except what was created in the last day, which keeps its own time.
     const first = (created: number | null = null) => stored !== null || mode !== "seed" ? now
@@ -207,7 +214,7 @@ function updateLedger(paths: StepUpPaths, now: number, mode: LedgerMode = "look"
     edit?.(next);
     if (stored === null || JSON.stringify(next) !== JSON.stringify(stored)) writeLedger(paths, next);
     return next;
-  });
+  };
 }
 
 /** Whether install or update from `from` (null on a new box) may seed a missing ledger as trusted. */
@@ -347,15 +354,35 @@ export interface StepUpRefusal { error: string; data?: { stepUp: true } }
 export function stepUpRefusal(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
   paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): StepUpRefusal | null {
   try {
-    const found = standing(updateLedger(paths, now), user, paths, now);
-    const held = stepUpHold(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors);
-    if (held && found.record?.id === held.id && countingFactors(found).includes(held.factor)) return null;
-    const problem = problemOf(user, found, rootCommand, now, wording);
-    return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
+    return judge(updateLedger(paths, now), user, session, rootCommand, paths, now, wording);
   } catch (error) {
-    if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
-    return { error: `Your 2FA could not be checked: ${errorMessage(error)}` };
+    return unchecked(error, rootCommand, wording);
   }
+}
+
+/** `stepUpRefusal` for the gateway, whose other requests go on while this one waits for the ledger's lock. */
+export async function stepUpRefusalAsync(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
+  paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): Promise<StepUpRefusal | null> {
+  try {
+    const ledger = await withFileLock(paths.lock, LOCK_WAIT_S, LOCK_BUSY, async () => ledgerUpdate(paths, now, "look")());
+    return judge(ledger, user, session, rootCommand, paths, now, wording);
+  } catch (error) {
+    return unchecked(error, rootCommand, wording);
+  }
+}
+
+function judge(ledger: Ledger, user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
+  paths: StepUpPaths, now: number, wording: StepUpWording): StepUpRefusal | null {
+  const found = standing(ledger, user, paths, now);
+  const held = stepUpHold(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors);
+  if (held && found.record?.id === held.id && countingFactors(found).includes(held.factor)) return null;
+  const problem = problemOf(user, found, rootCommand, now, wording);
+  return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
+}
+
+function unchecked(error: unknown, rootCommand: string, wording: StepUpWording): StepUpRefusal {
+  if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
+  return { error: `Your 2FA could not be checked: ${errorMessage(error)}` };
 }
 
 /** What the gateway says of the panel session behind an own-account request. */
