@@ -901,6 +901,34 @@ describe("zones and new sites", () => {
     expect(problems["example.com"]).toContain("shop.example.com also manages shop.example.com");
   });
 
+  test("a sync whose DKIM key Mailcow does not have yet still gives the site above it an address", async () => {
+    const env = setup();
+    env.sites.push({ ...env.sites[0]!, id: 90, domain: "b.dev.example.com" }, { ...env.sites[0]!, id: 91, domain: "mail.b.dev.example.com" });
+    env.cf.record("example.com", { type: "A", name: "*.dev.example.com", content: "203.0.113.10", proxied: true });
+    env.cf.record("example.com", { type: "AAAA", name: "*.dev.example.com", content: "2001:db8::10", proxied: true });
+    env.mc.domains.add("example.net");
+    env.mc.key("example.net", "dkim");
+    env.mc.mailboxes.set("relay@example.net", { sender_acl: ["@example.net"] });
+    await env.connect();
+    await env.act("save-mailcow", {
+      url: "mail.example.net", key: MAILCOW_KEY, dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net",
+    });
+    const saved = await env.act("save-profile", {
+      name: "Only DKIM", role: "mail", mailcow: true, records: [{ type: "TXT", name: "{mailcow.selector}._domainkey.{domain}", content: "{mailcow.dkim}", ttl: 1 }],
+    });
+    const id = saved.profiles.find((profile) => profile.name === "Only DKIM")!.id;
+    await env.act("assign", { domains: ["b.dev.example.com"], httpProfileId: "web", mailProfileId: null });
+    await env.automatic();
+    const policyFile = join(env.dir, "state", "policy.json");
+    const policy = JSON.parse(readFileSync(policyFile, "utf8"));
+    policy.assignments["mail.b.dev.example.com"] = { http: null, mail: id };
+    writeFileSync(policyFile, JSON.stringify(policy), { mode: 0o600 });
+    expect(env.records().some((record) => record.includes(" b.dev.example.com"))).toBe(false);
+    await env.act("site-sync", undefined, ["--domain=mail.b.dev.example.com"]);
+    expect(env.records().map((record) => record.split(" ").slice(0, 2).join(" ")).filter((record) => record.endsWith("b.dev.example.com")))
+      .toEqual(["A b.dev.example.com", "AAAA b.dev.example.com", "TXT dkim._domainkey.mail.b.dev.example.com"]);
+  });
+
   test("two sites sharing a zone-wide DKIM row are no clash while only one has Mailcow's key", async () => {
     const env = setup();
     env.mc.domains.add("example.net");

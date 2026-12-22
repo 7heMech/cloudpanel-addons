@@ -700,6 +700,20 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(plan.problems).toEqual([]);
   });
 
+  test("a www placeholder and its rule stay while the stand-in does not serve www", async () => {
+    const env = setup();
+    const zone = env.cf.zone("sub.moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("sub.moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("sub.moved.example", "https://example.com"), mode: "local" }));
+    Object.assign(env.cf.records.get(zone.id)!.find((record) => record.name === "sub.moved.example")!, { type: "A", content: "46.225.220.253" });
+    env.cf.record("sub.moved.example", { type: "A", name: "*.sub.moved.example", content: "46.225.220.253", proxied: true });
+    await env.act("check");
+    expect(env.redirectRules("sub.moved.example")).toHaveLength(1);
+    expect(env.cf.recordsOf("sub.moved.example").map((record) => record.name)).toContain("www.sub.moved.example");
+  });
+
   test("a www placeholder that only hides the wildcard DNS made goes with the rule, and one hiding another server's stays", async () => {
     const env = setup();
     const zone = env.cf.zone("moved.example", env.account);

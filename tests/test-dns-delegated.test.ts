@@ -563,6 +563,80 @@ describe("delegated DNS review regressions", () => {
     expect(JSON.stringify(f.records)).toBe(covered);
   });
 
+  describe("records that end a wildcard", () => {
+    const REFUSED = "That would end the wildcard DNS record another site here relies on; ask an administrator to do it";
+    const row = (type: string, name: string, content: string) => ({ type, name, content, proxied: false, ttl: 1, priority: null, apexOnly: false }) as never;
+
+    /** bob holds only `mine`; the zone has one wildcard besides alpha's and beta's records. */
+    function zone(mine: string, sites: Record<string, { http: string | null; mail: string | null }>, wildcard = { type: "A", content: "203.0.113.10" }, tweak?: (policy: ReturnType<typeof seededPolicy>) => void) {
+      const f = dnsFixture((policy, db) => {
+        Object.entries(sites).forEach(([domain, roles], index) => {
+          db.run("INSERT INTO site VALUES (?, ?, 'php', ?, '2026-01-01 00:00:00', 2)", [20 + index, domain, `u${index}`]);
+          if (domain === mine) db.run("INSERT INTO user_sites VALUES (3, ?)", [20 + index]);
+          if (roles.http || roles.mail) policy.assignments[domain] = roles;
+        });
+        tweak?.(policy);
+      });
+      grantWrite(f);
+      f.records.push({ id: "c".repeat(32), name: "*.dev.example.com", ttl: 1, proxied: wildcard.type === "A", ...wildcard });
+      const run = (verb: string, delegated: boolean, options = {}) => executeDnsAction([verb, `--domain=${mine}`, ...delegated ? ["--as-user=bob", "--access-level=write"] : []],
+        { ...f.options, ...options, ...verb === "site-txt-add" ? { input: JSON.stringify({ name: "_check", content: "token=1" }) } : {} });
+      return { ...f, run, names: (type: string) => f.records.filter((record) => record.type === type).map((record) => record.name) };
+    }
+
+    test("an administrator is refused where no role gives the site an address", async () => {
+      const f = zone("mail.b.dev.example.com", { "b.dev.example.com": { http: null, mail: null }, "mail.b.dev.example.com": { http: null, mail: "google" } });
+      await expect(f.run("site-sync", false)).rejects.toThrow("serves b.dev.example.com; give it an address in DNS first");
+      expect(f.names("MX")).toEqual([]);
+    });
+
+    test("a name another role writes outside its own domain counts, for an administrator and a delegated caller", async () => {
+      const roles = { "mail.dev.example.com": { http: "web", mail: null }, "shop.example.com": { http: null, mail: "sub-mail" } };
+      const profile = (policy: ReturnType<typeof seededPolicy>) => {
+        policy.profiles.push({ id: "sub-mail", name: "Sub mail", role: "mail", mailcow: false, zone: {}, records: [row("TXT", "{sub}.mail.dev.{zone}", "v=verify1")] } as never);
+      };
+      const f = zone("shop.example.com", roles, undefined, profile);
+      await f.run("site-sync", false);
+      expect(f.names("TXT")).toContain("shop.mail.dev.example.com");
+      expect(f.names("A")).toContain("mail.dev.example.com");
+    });
+
+    test("a delegated caller never writes a name that belongs to another domain's role, even under their own site", async () => {
+      const f = zone("app.dev.example.com", { "app.dev.example.com": { http: null, mail: null } }, undefined, (policy) => {
+        policy.profiles.push({ id: "ops", name: "Ops", role: "http", mailcow: false, zone: {}, records: [row("A", "app.dev.{zone}", "{ipv4}")] } as never);
+        policy.domains.push("ops.dev.example.com");
+        policy.assignments["ops.dev.example.com"] = { http: "ops", mail: null };
+      });
+      const before = JSON.stringify(f.records);
+      await expect(f.run("site-txt-add", true)).rejects.toThrow(REFUSED);
+      expect(JSON.stringify(f.records)).toBe(before);
+    });
+
+    test("a DNS-only domain and CloudPanel's own custom domain count too", async () => {
+      const roles = { "mail.b.dev.example.com": { http: null, mail: "google" } };
+      const dnsOnly = zone("mail.b.dev.example.com", roles, undefined, (policy) => {
+        policy.domains.push("b.dev.example.com");
+        policy.assignments["b.dev.example.com"] = { http: null, mail: "google" };
+      });
+      await expect(dnsOnly.run("site-sync", true)).rejects.toThrow(REFUSED);
+      const custom = zone("mail.b.dev.example.com", roles, undefined, (policy) => { policy.panelHost = null; });
+      await expect(custom.run("site-sync", true, { customDomain: () => ({ name: "panel.b.dev.example.com", issued: true }) })).rejects.toThrow(REFUSED);
+    });
+
+    test("only a wildcard with an address counts", async () => {
+      const sites = { "b.dev.example.com": { http: null, mail: null }, "mail.b.dev.example.com": { http: null, mail: "google" } };
+      const text = zone("mail.b.dev.example.com", sites, { type: "TXT", content: "v=spf1 -all" });
+      await text.run("site-sync", true);
+      expect(text.names("MX")).toEqual(["mail.b.dev.example.com"]);
+
+      // A TXT wildcard hides the address one above it.
+      const hidden = zone("b.dev.example.com", { "b.dev.example.com": { http: null, mail: "wild" }, "sub.b.dev.example.com": { http: "web", mail: null } }, undefined, (policy) => {
+        policy.profiles.push({ id: "wild", name: "Wild", role: "mail", mailcow: false, zone: {}, records: [row("TXT", "*.{domain}", "v=spf1 -all")] } as never);
+      });
+      await expect(hidden.run("site-sync", true)).rejects.toThrow(REFUSED);
+    });
+  });
+
   test("a Mail role alone says when its records end the wildcard that gives the site an address", async () => {
     const f = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");

@@ -1432,9 +1432,10 @@ export class DnsRun {
     return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name)] : [];
   }
 
-  /** The records `domain`'s last plan creates. */
-  addedRecords(domain: string): RecordWrite[] {
-    return (this.diffs.get(domain)?.ops ?? []).filter((op) => op.action === "create").map((op) => op.record);
+  /** The records `domain`'s last plan creates, and the DKIM ones that follow once Mailcow has the key. */
+  addedRecords(domain: string): { type: string; name: string }[] {
+    const diff = this.diffs.get(domain);
+    return diff ? [...diff.ops.filter((op) => op.action === "create").map((op) => op.record), ...diff.waitingDkim.map((name) => ({ type: "TXT", name }))] : [];
   }
 
   /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `added` exists. */
@@ -1445,8 +1446,8 @@ export class DnsRun {
     const zone = target.ref.zone.name;
     const after = [...records, ...added];
     const addressed = new Set(added.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name));
-    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name)
-      && wildcardSource(name, zone, records) !== null && wildcardSource(name, zone, after) === null);
+    const answered = (name: string, list: { type: string; name: string }[]) => wildcardSource(name, zone, list)?.records.some((record) => ADDRESS_TYPES.has(record.type)) ?? false;
+    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && answered(name, records) && !answered(name, after));
   }
 
   /** Adds one validated verification TXT record for `domain` and logs the write. */

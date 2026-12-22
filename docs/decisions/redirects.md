@@ -157,7 +157,8 @@ placeholder record is left in that zone, since the rule still answers there; the
 plan shows this as a note naming the hosts still waiting. DNS, or the operator,
 points those at this server. DNS's Web profile writes a domain and its wildcard
 but not `www`, so a `www` placeholder does not wait when only it hides the
-source's own `*.<source>` record and that has the same addresses as the source.
+source's own `*.<source>` record, that has the same addresses as the source, and
+the stand-in serves `www`.
 Once no other placeholder is left and the stand-in site exists, the next run
 deletes that placeholder, then the rule.
 

@@ -628,7 +628,8 @@ export class RedirectsRun {
    * from this server. It `waits` for the hosts whose placeholder is left there:
    * until DNS or the operator points them here, the rule is what answers. A
    * placeholder that only hides the source's own wildcard, with the same
-   * addresses as the source, is `spent` and goes with the rule.
+   * addresses as the source, is `spent` and goes with the rule when the
+   * stand-in serves its host too.
    */
   private leftoverRule(redirect: Redirect): { state: ZoneState & { ruleset: CfRuleset }; rule: CfRuleset["rules"][number]; waits: string[]; spent: CfRecord[] } | null {
     if (redirect.mode !== "local") return null;
@@ -642,8 +643,10 @@ export class RedirectsRun {
       const others = state.records.filter((record) => !placeholders.includes(record));
       const addresses = (name: string) => others.filter((record) => record.name === name && ["A", "AAAA", "CNAME"].includes(record.type)).map((record) => `${record.type} ${record.content}`).sort().join();
       const own = `*.${redirect.source}`;
+      const current = this.context.standIns?.current[redirect.source];
+      const served = current ? current.hosts ?? standInHosts(redirect.source) : this.standInHostsFor(redirect);
       const spent = addresses(redirect.source) && addresses(redirect.source) === addresses(own)
-        ? placeholders.filter((record) => record.name !== redirect.source && wildcardSource(record.name, state.ref.zone.name, others)?.wildcard === own) : [];
+        ? placeholders.filter((record) => record.name !== redirect.source && served.includes(record.name) && wildcardSource(record.name, state.ref.zone.name, others)?.wildcard === own) : [];
       return { state: { ...state, ruleset: state.ruleset }, rule: found.rule, waits: placeholders.filter((record) => !spent.includes(record)).map((record) => record.name), spent };
     }
     return null;

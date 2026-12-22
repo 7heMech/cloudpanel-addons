@@ -382,10 +382,12 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
 - **`Site Write`.** Adds `site-sync` for already-assigned roles under
   Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
   create and delete via `site-txt-add` and `site-txt-delete`. Neither writes
-  for another site: when the new records would end a wildcard that covers
-  another site, a DNS-only domain or the panel hostname, a delegated caller is
-  refused without naming it. For an administrator both also create the address
-  records those names need, and nothing else there. Provider write
+  for another site: when the new records, Mailcow's DKIM included, would end a
+  wildcard that gives an address to another site, a DNS-only domain, a name of
+  the panel or any name another role writes, a delegated caller is refused
+  without naming it. For an administrator both also create the address records
+  those names' roles want, and nothing else there, and refuse when no role gives
+  such a name an address. Provider write
   failures return a generic error to delegated callers and log details to the
   journal; validation errors return as-is.
 - **Manual SSL retry.** Limited to once per site per five minutes via
