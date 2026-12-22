@@ -51,7 +51,7 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { applyRequestOrigin, changeSetupPrefs, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -100,16 +100,26 @@ export interface ManagerJobView {
   event?: string;
 }
 
+function newsRecord(options: CreateJobOptions): { since: string; seen: string[] } {
+  const since = readNewsSince(options.sinceFile);
+  return { since, seen: readNewsSeen(options.newsFile, options.version, since) };
+}
+
+/** Setup with the release notices the pop-up and the header badge are made from. */
+async function setupWithNews(user: string, options: CreateJobOptions, fresh = false): Promise<SetupView> {
+  return { ...await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh }), news: newsRecord(options) };
+}
+
 /** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
-async function setupAsSeen(user: string, proxyHost: string | undefined, setupFile?: string) {
-  const view = await setupView(user, setupFile);
+async function setupAsSeen(user: string, proxyHost: string | undefined, options: CreateJobOptions): Promise<SetupView> {
+  const view = await setupWithNews(user, options);
   return proxyHost && validProxyHost(proxyHost) ? applyRequestOrigin(view, proxyHost) : view;
 }
 
 /** The web server's close of a release with nothing due, checked again here so a reset made since it looked stays. */
-async function closingChange(user: string, proxyHost: string | undefined, release: string, setupFile?: string): Promise<SetupChange | false> {
-  const view = await setupAsSeen(user, proxyHost, setupFile);
-  return firstRunNeedsClosing(view, release) && { firstRun: "seen", ids: firstRunIds(view), release, ifUnchanged: view.firstRun ?? null };
+async function closingChange(user: string, proxyHost: string | undefined, release: string, options: CreateJobOptions): Promise<SetupChange | false> {
+  const view = await setupAsSeen(user, proxyHost, options);
+  return firstRunNeedsClosing(view, release) && { firstRun: "seen", ids: firstRunIds(view, release), release, ifUnchanged: view.firstRun ?? null };
 }
 
 /**
@@ -609,10 +619,8 @@ export async function runManagerAction(
       }
       case "holds":
         return reply({ ok: true, data: ops.holds() }, options.emitReply !== false);
-      case "news-seen": {
-        const since = readNewsSince(options.sinceFile);
-        return reply({ ok: true, data: { since, seen: readNewsSeen(options.newsFile, options.version, since) } }, options.emitReply !== false);
-      }
+      case "news-seen":
+        return reply({ ok: true, data: newsRecord(options) }, options.emitReply !== false);
       case "mark-news-seen":
         if (addon && !ADDONS[addon]) return failReply(`unknown addon '${addon}'`, undefined, options.emitReply !== false);
         return reply({ ok: true, data: markNewsSeen(addon ? [addon] : undefined, options.newsFile, options.version, readNewsSince(options.sinceFile)) }, options.emitReply !== false);
@@ -624,6 +632,7 @@ export async function runManagerAction(
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
           const firstRun = flags["first-run"];
+          const release = options.version ?? CLI_VERSION;
           // Off, Setup lists nothing, and "seen" would forget what it listed before.
           if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
           const change: SetupChange | false | null = flags.skip !== undefined ? { skip: flags.skip }
@@ -631,13 +640,13 @@ export async function runManagerAction(
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
             : firstRun === "reset" ? { firstRun }
             : firstRun === "seen" || firstRun === "later"
-              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options.setupFile)) : [], release: options.version ?? CLI_VERSION }
-            : firstRun === "close" ? await closingChange(user, flags["proxy-host"], options.version ?? CLI_VERSION, options.setupFile)
+              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options), release) : [], release }
+            : firstRun === "close" ? await closingChange(user, flags["proxy-host"], release, options)
             : null;
           if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later|close|reset", undefined, options.emitReply !== false);
           if (change) changeSetupPrefs(user, change, options.setupFile);
         }
-        return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);
+        return reply({ ok: true, data: await setupWithNews(user, options, flags.fresh === "1") }, options.emitReply !== false);
       }
       // Own-account: the gateway appended --panel-user and described the session in its environment.
       case "step-up-options":

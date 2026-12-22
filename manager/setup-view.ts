@@ -1,9 +1,10 @@
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { actionKey, firstRunHasItems, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, firstRunHasItems, headerBadge, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
+import { CLI_VERSION } from "../lib/version";
 
-export const MARK: Record<SetupItem["state"] | "here", string> = {
+const MARK: Record<SetupItem["state"] | "here", string> = {
   done: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="var(--ok)"/><path d="M4.5 8.2l2.3 2.3 4.7-4.9" fill="none" stroke="var(--panel)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   todo: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>',
   here: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>',
@@ -442,11 +443,12 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
  * /addons/api/setup. Keeps the same exported name (`setupPanelHtml`) for tests
  * and callers.
  */
-export function setupPanelHtml(view: SetupView): string {
+export function setupPanelHtml(view: SetupView, release = CLI_VERSION): string {
   const payload = JSON.stringify({
     context: view.context ?? null,
     show: setupShows(view),
     attention: view.actions.length > 0,
+    badge: headerBadge(view, release),
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;
 
@@ -570,5 +572,5 @@ ${usageShareAskHtml(view.usageSharing)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${guidesHtml(view, stepIds)}
 ${usageShareLineHtml(view.usageSharing)}
-${firstRunHasItems(view) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

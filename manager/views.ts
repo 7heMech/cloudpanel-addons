@@ -225,9 +225,9 @@ export function updatePage(
 export function setupPage(
   view: SetupView,
   update?: UpdateNotice | null,
-  options: ManagerPageOptions = {},
+  options: ManagerPageOptions & { version?: string } = {},
 ): Response {
-  const content = `<div id="setup-page-root">${setupPanelHtml(view)}</div>`;
+  const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     activeNav: "setup",

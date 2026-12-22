@@ -204,6 +204,16 @@ describe("the snippet injected into CloudPanel's header", () => {
     expect(snippet()).toInclude('href="https://addons.example.com/addons/"');
   });
 
+  test("adds a badge to that link and no link of its own, in text Twig leaves alone", () => {
+    const snip = snippet();
+    expect(snip.match(/class="clp-addon-nav"/g)).toHaveLength(1);
+    expect(snip).not.toInclude("/addons/setup\"");
+    const inner = snip.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "");
+    expect(inner).not.toMatch(/\{[{%#]/);
+    // Absolute, so the header is the same width with it and without.
+    expect(snip).toMatch(/\.clp-addons-badge\s*\{\s*position:\s*absolute/);
+  });
+
   test("offers an update link beside the changelog", () => {
     expect(snippet()).toInclude("https://addons.example.com/addons/update");
   });
@@ -224,7 +234,7 @@ describe("the snippet injected into CloudPanel's header", () => {
     const end = snip.indexOf("{% endif %}");
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit", "clpGuide.start(true)"]) {
+    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit", ".clp-addons-badge", "clpGuide.start(true)"]) {
       const at = snip.indexOf(needle);
       expect(at > start && at < end, needle).toBe(true);
     }

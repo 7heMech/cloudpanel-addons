@@ -474,7 +474,7 @@ local services only, never external networks or DNS, with a 10-second limit per
 check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. `clp-addons setup off` writes `/etc/clp-addons/setup-off` to disable
 checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
-show no Setup link, only the guide below.
+show no Setup link, only the badge and the guide below.
 
 The Setup guide is a shadow root mounted on addon pages and, through the header
 snippets, on CloudPanel's own pages. Its loader, inline in both, asks
@@ -485,30 +485,22 @@ stylesheet reaches the other and normal loads carry only the loader. That reply
 sets the CSRF cookie, which an administrator who has opened only CloudPanel's
 pages lacks.
 
-- **After an install or update** it pops up once per administrator while usage
-  sharing is unanswered or Action needed or an open step is new since they last
-  dealt with it: consent first, then the open items, each opening Setup at it,
-  with the steps of an addon still off under one Enable row.
-  Its answers, consent included, name the release and administrator they were
-  shown for, and one from before an update or another account's sign-in is
-  refused with a reload hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
-  the pop-up would list something, clears the record and opens it on Setup.
-  There its links jump to the step instead of reloading, once the pop-up has
-  closed: the page first refreshes if usage sharing was answered in it, then
-  scrolls to the step and focuses it. Modified clicks open a new tab as usual.
-  Opening Setup with its suggestions showing, showing them there, a row or
-  "I'll check it out in Setup" closes the release; Ask me later, the close
-  button or Esc waits a day, and a second time waits for the next release,
-  which still lists what was snoozed. A release with nothing due is closed at
-  once, or when its first wait ends, so what turns up later in it waits; root
-  checks that again before keeping it, so a reset made meanwhile stays.
-  Never while Setup is hidden or off. The record is
-  `firstRun` in `setup.json`, updated under its lock so a second tab cannot
-  reopen or snooze it again, with Action needed ids kept as `action:<id>` since
-  some match a step's. Root records what was listed through the same tunnel or
-  proxy the request came through. The web server remembers for five minutes who
-  has nothing due, so CloudPanel's pages ask without running Setup's checks each
-  load.
+- **After a fresh install** it asks each administrator about usage sharing
+  while root has not answered, and nothing else: Setup and the header badge
+  carry the rest. Share usage, Don't share and Ask later sit in one row. Once
+  answered, there or in Setup, that release never pops up again.
+- **After an update** it shows **What's new in vX.Y.Z** from the unread
+  [release notices](#release-notices): any Action needed first, then the
+  enabled addons, then addons added since, each opening its row on the Addons
+  page. An addon that is off and only changed stays on the Addons page. A
+  changed addon shows its newest note in one line and all of them when opened;
+  six addons fit, two rows of them kept for new ones. A fresh install's notices
+  start after its own release line, so it has no summary, and neither has an
+  update without notices, whose Action needed shows in the badge. Got it, the
+  close button and Esc deal with the release for this administrator but leave
+  the notices unread on the Addons page. Open Setup is there only while Setup
+  has an open step or Action needed. While usage sharing is also unanswered,
+  that page comes first and says it is step 1 of 2 and what follows.
 - **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. On
@@ -517,6 +509,36 @@ pages lacks.
   card; a missing target leaves only the bar. Back to Setup or close clears it.
   While Setup is off the guide shows no bar. The loader holds the bar's height
   as page padding from the first paint and the bar fades in, so nothing jumps.
+
+The pop-up's answers and links, consent included, name the release and
+administrator it was shown for; one from before an update or another account's
+sign-in is refused with a reload hint. It closes, and a link in it goes on, only
+once root has kept the answer. Modified clicks open a new tab as usual. Ask
+later, the close button or Esc on the usage question waits a day, and a second
+time waits for the next release. Opening Setup, or showing its suggestions
+there, closes the release unless an update summary is due, which Setup does not
+show. A release with nothing due is closed at once, or when its first wait ends,
+so enabling an addon later in it pops up nothing; root checks that again before
+keeping it, so a reset made meanwhile stays. It never shows while Setup is
+hidden or off. The record is `firstRun` in `setup.json`, updated under its lock
+so a second tab cannot reopen or snooze it again, and keeps the notices' keys so
+a later release shows only newer ones. "Show the update pop-up again" at the
+bottom of Setup, there while the pop-up would show anything, clears the record
+and opens it. If usage sharing was answered in it, Setup refreshes before a link
+in it jumps to its step.
+
+**The Addons badge.** The loader also draws a badge on the Addons link in
+CloudPanel's main header, inside the same `ROLE_ADMIN` block: amber while
+Action needed has items, even with suggestions hidden, else a dot while Setup
+has open steps, unless hidden or off, or a release notice is unread. Its title
+and accessible name say which. It is absolutely placed in the link's own side
+padding, so the header keeps its width and never wraps for it. The Admin Area's
+header has no Addons link, so it shows none. Each guide reply carries the badge
+state, as do Setup's own replies, and the tab keeps the last one in
+`sessionStorage`, drawn as the header is parsed. The web server remembers who
+has no pop-up due, with their badge, for as long as root keeps its checks, one
+minute, so most page loads need no root call. Every Setup answer for that
+administrator renews it, and marking notices read drops it for everyone.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server
