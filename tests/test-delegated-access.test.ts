@@ -525,8 +525,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_USER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_USER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");
@@ -623,8 +623,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");
@@ -718,8 +718,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");

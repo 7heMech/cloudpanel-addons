@@ -310,7 +310,10 @@ session and the sign-in on it, a code from a step after the sign-in's, each step
 a guess budget the account shares with the root terminal. A success holds for
 five minutes for that panel session and the sign-in on it, not the account:
 the hold is keyed by the session's digest and CloudPanel's sign-in stamp, so
-signing in again on the same session id ends it. The refusal carries
+signing in again on the same session id ends it. It also records the `user.id`
+and the factor it was passed with, and every weakening request looks at the
+ledger first, so it ends as well once root resets the ledger or that factor no
+longer counts. The refusal carries
 `data.stepUp`, and the page's `call()` opens the prompt, the root terminal's
 markup in a dialog, then sends the request again. When no code would count,
 the prompt offers only the passkey.
@@ -374,7 +377,10 @@ which only root or the panel's user can mint a token for, never writes one, and
 neither does a login from before TOTP was turned on. CloudPanel serves both
 sessions; without the addon, the gateway keeps refusing them. On a
 normal CloudPanel installation it also rechecks the user's active status and
-role in CloudPanel's database for every request.
+role in CloudPanel's database for every request, and that the `user.id` and
+password hash in the session are still that user's. CloudPanel ends the sessions
+of a deleted account or a changed password only when they next open one of its
+pages, and leaves the file until then.
 
 Expiry is the session's own `u + l` metadata. CloudPanel leaves
 `session.cookie_lifetime` at 0, so `l` is 0 and the bound is whenever PHP's

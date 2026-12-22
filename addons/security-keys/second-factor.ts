@@ -33,9 +33,12 @@ export interface FactorState {
   /** When each session's first prompt opened, kept while it keeps opening them, so a retry never restarts the wait. */
   openings?: Record<string, { at: number; expires: number }>;
   tickets: Record<string, { session: string; expires: number; grant: string; method: string }>;
-  /** Panel sessions, by binding, that passed step-up, and until when it holds. */
-  stepUp?: Record<string, number>;
+  /** Panel sessions, by binding, that passed step-up. */
+  held?: Record<string, StepUpHold>;
 }
+
+/** `user.id` and the digest of the code's secret or the passkeyPin it was passed with; it holds only while both still count. */
+export interface StepUpHold { expires: number; id: number; factor: string }
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const factorFile = (dir: string, user: string) => join(dir, `${digest(user)}.json`);
@@ -75,7 +78,7 @@ function readState(file: string): FactorState | null {
   const expiring = (map: unknown) => record(map) && Object.values(map).every((entry) => record(entry) && instant(entry.expires));
   if (!record(state) || !Array.isArray(state.attempts) || !state.attempts.every(instant)
     || !expiring(state.challenges) || !expiring(state.tickets) || (state.openings !== undefined && !expiring(state.openings))
-    || (state.stepUp !== undefined && !(record(state.stepUp) && Object.values(state.stepUp).every(instant)))
+    || (state.held !== undefined && !expiring(state.held))
     || (state.usedStep !== undefined && !instant(state.usedStep))) {
     throw new Error(`${file} is not verification state`);
   }
@@ -151,27 +154,25 @@ export function withFactorState<T>(user: string, uid: number, now: number, stora
     state.challenges = live(state.challenges);
     state.openings = live(state.openings);
     state.tickets = live(state.tickets);
-    state.stepUp = Object.fromEntries(Object.entries(state.stepUp ?? {}).filter(([, until]) => until > now));
+    state.held = live(state.held);
     const save = () => writeFileAtomic(file, JSON.stringify(state), { mode: 0o600 });
     return use(state, save);
   });
 }
 
 /**
- * Whether this panel session passed step-up and it still holds. Read without
- * the lock, so the gateway never waits on a verification: every write
+ * The step-up this panel session passed, while it lasts. Read without the lock, so the gateway never waits on a verification: every write
  * replaces the file in one rename.
  */
-export function stepUpHolds(user: string, binding: string, uid: number, now: number, storage: FactorStorage): boolean {
+export function stepUpHold(user: string, binding: string, uid: number, now: number, storage: FactorStorage): StepUpHold | null {
   try {
-    if (!isTrustedDirectory(lstatSync(storage.dir), uid, OWNER_ONLY)) return false;
+    if (!isTrustedDirectory(lstatSync(storage.dir), uid, OWNER_ONLY)) return null;
     const file = factorFile(storage.dir, user);
-    if (!isTrustedFile(lstatSync(file), uid, OWNER_ONLY)) return false;
-    const state = JSON.parse(readFileSync(file, "utf8")) as FactorState;
-    const until = state.stepUp?.[binding];
-    return typeof until === "number" && until > now;
+    if (!isTrustedFile(lstatSync(file), uid, OWNER_ONLY)) return null;
+    const hold = readState(file)?.held?.[binding];
+    return hold && hold.expires > now ? hold : null;
   } catch {
-    return false;
+    return null;
   }
 }
 

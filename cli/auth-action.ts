@@ -18,6 +18,7 @@ import { mfaMark, passkeyFor } from "../addons/security-keys/sign-ins";
 import {
   MAX_SESSION_ID_LENGTH,
   parsePanelSession,
+  type PanelAccount,
   type ParsedPanelSession,
   readPanelSessionFile,
 } from "../lib/sso-auth";
@@ -173,12 +174,14 @@ function decodeInput(input: Uint8Array): string | null {
   }
 }
 
+interface UserRow { id: number; password: string | null; role: string | null; status: number | boolean | null }
+
 interface RoleDbHandle {
   path: string;
   dev: number;
   ino: number;
   db: Database;
-  stmt: Statement<{ role: string | null; status: number | boolean | null }, [string]>;
+  stmt: Statement<UserRow, [string]>;
 }
 
 let cachedRoleDb: RoleDbHandle | null = null;
@@ -206,9 +209,7 @@ function openRoleDb(dbPath: string): RoleDbHandle | null {
   try {
     db = new Database(dbPath, { readonly: true });
     db.exec("PRAGMA busy_timeout = 5000;");
-    const stmt = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
-      "SELECT role, status FROM user WHERE user_name = ?",
-    );
+    const stmt = db.query<UserRow, [string]>("SELECT id, password, role, status FROM user WHERE user_name = ?");
     cachedRoleDb = { path: dbPath, dev: info.dev, ino: info.ino, db, stmt };
     return cachedRoleDb;
   } catch {
@@ -217,13 +218,18 @@ function openRoleDb(dbPath: string): RoleDbHandle | null {
   }
 }
 
-/** CloudPanel's user table marks an active account with status 1. */
-function lookupUserRole(dbPath: string, username: string): string | null {
+/**
+ * The role `username` has now, or null when it is inactive (status is not 1)
+ * or no longer the account that signed in: deleted and created again, or its
+ * password changed. CloudPanel ends such sessions itself, but only when they
+ * next open one of its pages.
+ */
+function lookupUserRole(dbPath: string, username: string, account: PanelAccount): string | null {
   const handle = openRoleDb(dbPath);
   if (!handle) return null;
   try {
-    const row = handle.stmt.get(username) as { role: string | null; status: number | boolean | null } | null;
-    if (!row) return null;
+    const row = handle.stmt.get(username);
+    if (!row || Number(row.id) !== account.id || row.password !== account.passwordHash) return null;
     const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
     if (status !== 1) return null;
     const role = typeof row.role === "string" ? row.role : null;
@@ -328,7 +334,7 @@ async function checkSession(sessionId: string, options: AuthActionOptions): Prom
 
   const dbPath = options.panelDb ?? PANEL_DB;
   if (existsSync(dbPath)) {
-    const dbRole = lookupUserRole(dbPath, session.user);
+    const dbRole = lookupUserRole(dbPath, session.user, session.account);
     if (!dbRole) return null;
     session.roles = [dbRole];
   }

@@ -19,7 +19,7 @@ import { openPanelDatabase, panelTime } from "../lib/panel-db";
 import { compareSemver } from "../lib/semver";
 import { addonStateDir, LOCK_DIR, PANEL_DB, STATE_DIR } from "../lib/paths";
 import {
-  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, migrateLegacyFactorState, openChallenge, stepUpHolds, withFactorState, type FactorStorage,
+  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, migrateLegacyFactorState, openChallenge, stepUpHold, withFactorState, type FactorStorage,
 } from "../addons/security-keys/second-factor";
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../lib/trusted-file";
 import { accountPasskeys, type Passkey } from "../addons/security-keys/sign-ins";
@@ -283,6 +283,9 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
   };
 }
 
+/** The factors that count now: the digest of the code's secret and each passkey's pin. */
+const countingFactors = (found: Standing) => [...found.totp === "trusted" ? [found.record!.totp!.digest] : [], ...found.keys];
+
 /** Why this account cannot confirm a step-up now, or null when it can. `rootCommand` does the change from a shell. */
 function problemOf(
   user: string,
@@ -338,13 +341,16 @@ export interface StepUpRefusal { error: string; data?: { stepUp: true } }
  * The gateway's check before a request that weakens a protection or raises
  * delegated access: null while this session's step-up holds, otherwise the
  * refusal, which asks for the prompt only when the account has a factor that
- * counts.
+ * counts. A step-up stops holding once root resets the ledger, or the factor
+ * it was passed with is gone.
  */
 export function stepUpRefusal(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
   paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): StepUpRefusal | null {
   try {
-    if (stepUpHolds(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors)) return null;
-    const problem = problemOf(user, standing(updateLedger(paths, now), user, paths, now), rootCommand, now, wording);
+    const found = standing(updateLedger(paths, now), user, paths, now);
+    const held = stepUpHold(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors);
+    if (held && found.record?.id === held.id && countingFactors(found).includes(held.factor)) return null;
+    const problem = problemOf(user, found, rootCommand, now, wording);
     return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
   } catch (error) {
     if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
@@ -394,7 +400,9 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       },
     }, now);
     const until = now + STEP_UP_TTL_MS;
-    state.stepUp![signIn] = until;
+    const factor = typeof input.code === "string" ? found.record!.totp!.digest
+      : accountPasskeys(paths.securityKeys, user, found.record!.id, paths.rootUid).find((key) => key.id === input.id && found.keys.includes(key.pin))!.pin;
+    state.held![signIn] = { expires: until, id: found.record!.id, factor };
     save();
     process.stderr.write(`[step-up] ${user} confirmed with ${method}\n`);
     return { until };

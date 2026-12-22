@@ -39,8 +39,8 @@ beforeEach(() => {
     .split(/\r?\n/).filter((line) => line.length > 0 && !line.startsWith("#")).join("");
   for (const id of ["live", "other"]) writeFileSync(`${base}/box/sessions/sess_${id}`, session);
   const db = new Database(`${base}/box/panel.sqlite`);
-  db.run("CREATE TABLE user (id INTEGER, user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT)");
-  db.query("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)").run(1, USER, "ROLE_ADMIN", 1, 1, SECRET);
+  db.run("CREATE TABLE user (id INTEGER, user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+  db.query("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)").run(1, USER, "ROLE_ADMIN", 1, 1, SECRET);
   db.close();
   paths = {
     panelDb: `${base}/box/panel.sqlite`,
@@ -212,6 +212,22 @@ test("a step-up holds for five minutes, for the session that passed it only", as
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + STEP_UP_TTL_MS + 1_000)?.data).toEqual({ stepUp: true });
 });
 
+for (const [label, act] of [
+  ["root resets the ledger", (now: number) => resetStepUp(paths, now)],
+  ["the ledger is gone", () => rmSync(paths.ledger)],
+  ["2FA is switched off", () => change("UPDATE user SET mfa = 0")],
+  ["2FA is set up again", () => change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'")],
+  ["the account is deleted and created again", () => change("UPDATE user SET id = 9")],
+] as const) {
+  test(`a step-up stops holding once ${label}`, () => {
+    const now = Date.now();
+    confirm("live", now);
+    expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
+    act(now);
+    expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).not.toBeNull();
+  });
+}
+
 test("a code that was used already does not pass again", () => {
   const now = Date.now();
   confirm("live", now);
@@ -259,7 +275,7 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
 test("a new administrator's 2FA does not count for a day, unless root trusts it", async () => {
   const now = Date.now();
   stepUpRefusal(USER, hold("live"), "x", paths, now);
-  change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   expect(stepUpRefusal("intruder", hold("x"), "x", paths, now)?.error).toContain("intruder became an administrator less than 24 hours ago");
   expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New admin intruder"]);
   // A name deleted and created again is someone new.
@@ -545,7 +561,7 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   expect(personalStepUpNotice(USER, paths)).toBeNull();
   change("UPDATE user SET mfa = 0");
   expect(personalStepUpNotice(USER, paths)).toMatchObject({ title: "Set up 2FA", href: "/security" });
-  change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   const items = await actionItems({ addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] });
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
 });
