@@ -525,7 +525,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     : "";
 
   const headerStatus = edge.approved
-    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))} · ` : ""}Every zone is kept at these defaults, new ones included, even when a setting is changed in Cloudflare. Destructive changes and conflicts ask first.</p>`
+    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))} · ` : ""}Every zone is kept at these defaults, new ones too. Destructive changes and conflicts ask first.</p>`
     : `<p class="hint fw-edge-status-hint">These defaults apply to every reachable Cloudflare zone once approved.</p>`;
 
   const headerActions = edge.approved
@@ -654,7 +654,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
         ? '<div class="empty">No sites found in CloudPanel.</div>'
         : `<div class="card-header toolbar">
             <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel.</p>${
-              state.forgeable ? `<p class="hint tone-warn">Anyone can get past this by forging their IP. <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</p>` : ""}${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
+              state.forgeable ? `<p class="hint tone-warn">Anyone can get past this by forging their IP. Turn on <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</p>` : ""}${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
             ${FLEET_SELECTION_HTML}
             <div class="actions toolbar-actions">
               <button class="btn" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable selected</button>
