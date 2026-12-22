@@ -6,8 +6,8 @@
  * See "Cloudflare Tunnel" in docs/decisions/firewall.md.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { failAction } from "../../lib/action";
 import { aptInstall, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -62,6 +62,8 @@ interface TunnelPaths {
   /** Where the package, or an operator, puts `cloudflared`, that a unit without a home directory can run. */
   binaries: string[];
   rootUid: number;
+  /** Ancestor check stops above this root in tests; production defaults to `/`. */
+  trustedRoot?: string;
 }
 
 export const DEFAULT_TUNNEL_PATHS: TunnelPaths = {
@@ -112,25 +114,79 @@ const recordText = (record: { type: string; content: string }) => `${record.type
 
 // --- cloudflared on this server ---------------------------------------------
 
-function trustedBinary(path: string, rootUid: number): boolean {
-  let current = path;
-  for (let hops = 0; hops < 16; hops++) {
-    const stat = lstatSync(current);
-    if (stat.uid !== rootUid) return false;
-    if (!stat.isSymbolicLink()) {
-      const kernel = statSync(path);
-      return stat.isFile() && (stat.mode & 0o022) === 0 && stat.dev === kernel.dev && stat.ino === kernel.ino;
-    }
-    current = resolve(realpathSync(dirname(current)), readlinkSync(current));
+const MAX_SYMLINK_HOPS = 16;
+
+function withinRoot(path: string, root: string): boolean {
+  return root === "/" || path === root || path.startsWith(`${root}/`);
+}
+
+/**
+ * Resolves `dir` component by component, requiring every directory and symlink
+ * at or under `root` to be owned by `rootUid` and free of group/other write
+ * bits. Prevents symlink escapes outside `root` when `root !== "/"`.
+ */
+function trustedDirectory(dir: string, rootUid: number, root: string, hops: { count: number }): string | null {
+  let parts = resolve(dir).split("/").filter(Boolean);
+  let cur = "/";
+  if (withinRoot("/", root)) {
+    const st = lstatSync("/");
+    if (!st.isDirectory() || st.uid !== rootUid || (st.mode & 0o022) !== 0) return null;
   }
-  return false;
+  while (parts.length) {
+    const part = parts.shift()!;
+    const next = cur === "/" ? `/${part}` : `${cur}/${part}`;
+    const st = lstatSync(next);
+    if (st.isSymbolicLink()) {
+      if (++hops.count > MAX_SYMLINK_HOPS) return null;
+      if (withinRoot(next, root) && st.uid !== rootUid) return null;
+      const target = resolve(cur, readlinkSync(next));
+      if (withinRoot(next, root) && !withinRoot(target, root)) return null;
+      parts = [...target.split("/").filter(Boolean), ...parts];
+      cur = "/";
+      continue;
+    }
+    if (!st.isDirectory()) return null;
+    if (withinRoot(next, root) && (st.uid !== rootUid || (st.mode & 0o022) !== 0)) return null;
+    cur = next;
+  }
+  return withinRoot(cur, root) ? cur : null;
+}
+
+/**
+ * Returns the validated canonical path of `path` only when every ancestor
+ * directory, symlink, and the final regular file are owned by `rootUid` and
+ * not writable by group or others.
+ */
+function trustedBinary(path: string, rootUid: number, trustedRoot = "/"): string | null {
+  const root = resolve(trustedRoot);
+  const hops = { count: 0 };
+  let current = resolve(path);
+  while (hops.count <= MAX_SYMLINK_HOPS) {
+    const dir = trustedDirectory(dirname(current), rootUid, root, hops);
+    if (!dir) return null;
+    const candidate = join(dir, basename(current));
+    const stat = lstatSync(candidate);
+    if (stat.uid !== rootUid) return null;
+    if (!stat.isSymbolicLink()) {
+      const kernel = statSync(candidate);
+      return stat.isFile() && (stat.mode & 0o022) === 0 && stat.dev === kernel.dev && stat.ino === kernel.ino
+        ? candidate
+        : null;
+    }
+    if (++hops.count > MAX_SYMLINK_HOPS) return null;
+    current = resolve(dir, readlinkSync(candidate));
+  }
+  return null;
 }
 
 function binaryOf(paths: TunnelPaths): string | null {
-  return paths.binaries.find((path) => {
-    try { return trustedBinary(path, paths.rootUid); }
-    catch { return false; }
-  }) ?? null;
+  for (const path of paths.binaries) {
+    try {
+      const resolved = trustedBinary(path, paths.rootUid, paths.trustedRoot);
+      if (resolved) return resolved;
+    } catch { /* missing or unreadable candidate */ }
+  }
+  return null;
 }
 
 /** Setting up a tunnel while Panel access is locked to another domain leaves 8443 refusing `hostname`, and Remove is blocked while locked. */
@@ -227,25 +283,37 @@ function systemctl(run: Run, args: string[], timeoutMs?: number): void {
 
 const active = (run: Run) => run("systemctl", ["is-active", PANEL_TUNNEL_UNIT]).stdout.trim() === "active";
 
-function startConnector(run: Run, timeoutMs = Infinity): void {
-  systemctl(run, ["daemon-reload"]);
-  systemctl(run, ["enable", PANEL_TUNNEL_UNIT]);
-  systemctl(run, ["restart", PANEL_TUNNEL_UNIT], Math.min((STOP_S + START_S + 5) * 1000, timeoutMs));
+function startConnector(run: Run, deadline = Infinity, now: () => number = Date.now): void {
+  const step = (args: string[], capMs?: number) => {
+    if (!Number.isFinite(deadline)) return systemctl(run, args, capMs);
+    const remaining = deadline - now();
+    if (remaining <= 0) failAction("cloudflared took too long to start.");
+    systemctl(run, args, capMs === undefined ? Math.min(30_000, remaining) : Math.min(capMs, remaining));
+  };
+  step(["daemon-reload"]);
+  step(["enable", PANEL_TUNNEL_UNIT]);
+  step(["restart", PANEL_TUNNEL_UNIT], (STOP_S + START_S + 5) * 1000);
 }
 
-function installConnector(paths: TunnelPaths, token: string, run: Run, timeoutMs: number): void {
+function installConnector(paths: TunnelPaths, token: string, run: Run, deadline: number, now: () => number = Date.now): void {
   const binary = binaryOf(paths) ?? failAction("cloudflared is not installed");
   mkdirSync(dirname(paths.tokenFile), { recursive: true, mode: 0o700 });
   writeFileAtomic(paths.tokenFile, token, { mode: 0o600 });
   writeFileAtomic(paths.unitFile, unitText(paths, binary), { mode: 0o644, createParent: true });
-  startConnector(run, timeoutMs);
+  startConnector(run, deadline, now);
 }
 
-function removeConnector(paths: TunnelPaths, run: Run): void {
-  if (existsSync(paths.unitFile)) systemctl(run, ["disable", "--now", PANEL_TUNNEL_UNIT]);
+function removeConnector(paths: TunnelPaths, run: Run, deadline = Infinity, now: () => number = Date.now): void {
+  const step = (args: string[]) => {
+    if (!Number.isFinite(deadline)) return systemctl(run, args);
+    const remaining = deadline - now();
+    if (remaining <= 0) failAction("stopping cloudflared ran out of time.");
+    systemctl(run, args, Math.min(30_000, remaining));
+  };
+  if (existsSync(paths.unitFile)) step(["disable", "--now", PANEL_TUNNEL_UNIT]);
   rmSync(paths.unitFile, { force: true });
   rmSync(paths.tokenFile, { force: true });
-  systemctl(run, ["daemon-reload"]);
+  step(["daemon-reload"]);
 }
 
 // --- Cloudflare --------------------------------------------------------------
@@ -267,12 +335,13 @@ async function waitConnected(api: CloudflareApi, state: TunnelState, options: Tu
 }
 
 /** Cloudflare refuses to delete a tunnel that is still connected, which it is for a moment after `cloudflared` stops. */
-async function deleteTunnel(api: CloudflareApi, state: TunnelState, options: TunnelOptions): Promise<void> {
+async function deleteTunnel(api: CloudflareApi, state: TunnelState, options: TunnelOptions, deadline = Infinity): Promise<void> {
+  const now = options.now ?? Date.now;
   const tunnelId = state.tunnelId ?? (await api.tunnelNamed(state.accountId, state.name))?.id;
   if (!tunnelId) return;
   for (let poll = 1; ; poll++) {
     try { return await api.deleteTunnel(state.accountId, tunnelId); } catch (error) {
-      if (!(error instanceof ProviderError) || error.status !== 400 || poll === POLLS) throw error;
+      if (!(error instanceof ProviderError) || error.status !== 400 || poll === POLLS || now() + POLL_MS >= deadline) throw error;
     }
     await sleepOf(options)(POLL_MS);
   }
@@ -423,13 +492,13 @@ async function setUp(hostname: string, found: Found, records: CfRecord[], option
     const old = versionProblem(binaryOf(paths)!, run);
     if (old) failAction(old);
     saveTunnel(paths, state);
-    undo.push({ label: "the tunnel in Cloudflare", run: () => deleteTunnel(api, state, options) });
+    undo.push({ label: "the tunnel in Cloudflare", run: () => deleteTunnel(api, state, options, deadline) });
     state.tunnelId = (await api.createTunnel(accountId, state.name)).id;
     saveTunnel(paths, state);
     await api.setTunnelRoute(accountId, state.tunnelId, hostname, PANEL_SERVICE);
     const token = await api.tunnelToken(accountId, state.tunnelId);
-    undo.push({ label: PANEL_TUNNEL_UNIT, run: () => removeConnector(paths, run) });
-    installConnector(paths, token, run, Math.max(1_000, deadline - UNDO_MS - now()));
+    undo.push({ label: PANEL_TUNNEL_UNIT, run: () => removeConnector(paths, run, deadline, now) });
+    installConnector(paths, token, run, deadline - UNDO_MS, now);
     await waitConnected(api, state, options, deadline - UNDO_MS);
     undo.push({ label: `${hostname}'s DNS record`, run: () => restoreRecords(api, state), stops: `${hostname} may still point at the tunnel` });
     await api.swapRecords(zone.id, records.map((record) => record.id), [{

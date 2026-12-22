@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult } from "../lib/command";
@@ -22,7 +22,7 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 
 /** A server with a custom domain at two addresses, and a systemd whose unit connects the tunnel its token names. */
 function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cloudflare Tunnel Write"]) {
-  const dir = mkdtempSync(join(tmpdir(), "panel-tunnel-test-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "panel-tunnel-test-")));
   dirs.push(dir);
   for (const sub of ["state", "cloudflare", "locks", "sites", "bin"]) mkdirSync(join(dir, sub), { mode: 0o700 });
   writeFileSync(join(dir, "custom-domain"), `${HOST}\n`, { mode: 0o644 });
@@ -41,7 +41,7 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
   const paths = {
     stateFile: join(dir, "state", "panel-tunnel.json"), tokenFile: join(dir, "tunnel", "token"), unitFile: join(dir, UNIT),
     aptKey: join(dir, "keyrings", "cloudflare-main.gpg"), aptSource: join(dir, "sources", "cloudflared.list"),
-    binaries: [join(dir, "bin", "cloudflared")], rootUid: uid,
+    binaries: [join(dir, "bin", "cloudflared")], rootUid: uid, trustedRoot: dir,
   };
   const box = { version: "2026.11.1", failing: new Set<string>(), connects: true, running: false, commands: [] as string[] };
   const connect = (on: boolean) => {
@@ -364,28 +364,78 @@ describe("the card", () => {
     expect(panelTunnelSummary(b.options)?.state).toBe("on");
   });
 
-  test("untrusted or dangling cloudflared symlinks are ignored, while a root-owned symlink to a safe binary works", async () => {
+  test("untrusted or dangling cloudflared symlinks and writable target directories are ignored, while a safe symlink runs its resolved target", async () => {
     const b = box();
     const alt = join(b.dir, "bin", "cloudflared-real");
     const writable = join(b.dir, "bin", "cloudflared-777");
+    const writableDir = join(b.dir, "writable-parent");
+    const nestedDir = join(writableDir, "sub");
+    const insideWritable = join(nestedDir, "cloudflared-in-writable");
     const dangling = join(b.dir, "bin", "cloudflared-dangling");
     const badLink = join(b.dir, "bin", "cloudflared-bad");
+    const dirLink = join(b.dir, "bin", "cloudflared-dir-bad");
     const goodLink = join(b.dir, "bin", "cloudflared-good");
+    mkdirSync(nestedDir, { recursive: true, mode: 0o755 });
+    chmodSync(writableDir, 0o777);
+    writeFileSync(insideWritable, "", { mode: 0o755 });
     writeFileSync(alt, "", { mode: 0o755 });
     writeFileSync(writable, "", { mode: 0o777 });
     chmodSync(writable, 0o777);
     symlinkSync(join(b.dir, "bin", "missing"), dangling);
     symlinkSync(writable, badLink);
+    symlinkSync(insideWritable, dirLink);
     symlinkSync(alt, goodLink);
     const seen: string[] = [];
     const probeOptions: TunnelOptions = {
       ...b.options,
-      paths: { ...b.paths, binaries: [dangling, badLink, goodLink] },
+      paths: { ...b.paths, binaries: [dangling, badLink, dirLink, goodLink] },
       run: (command, args) => { if (args[0] === "--version") seen.push(command); return b.options.run!(command, args); },
     };
     const view = await panelTunnelView(undefined, probeOptions);
     expect(view?.problems).toEqual([]);
-    expect(seen).toEqual([goodLink]);
+    expect(seen).toEqual([alt]);
+  });
+
+  test("startConnector computes the restart timeout after daemon-reload and enable run", async () => {
+    const b = box();
+    writeFileSync(b.paths.binaries[0]!, "", { mode: 0o755 });
+    let clock = 1_000_000;
+    const timeouts: Record<string, number | undefined> = {};
+    const options: TunnelOptions = {
+      ...b.options,
+      now: () => clock,
+      run: (command, args, env, timeoutMs) => {
+        if (command === "systemctl") {
+          timeouts[args[0]!] = timeoutMs;
+          if (args[0] === "daemon-reload" || args[0] === "enable") clock += 30_000;
+        }
+        return b.options.run!(command, args, env, timeoutMs);
+      },
+    };
+    const first = await setPanelTunnel(true, undefined, options);
+    if (!("review" in first)) throw new Error("expected a review");
+    // Advance clock before restart as a slow apt install would, leaving 75 s to deadline - UNDO_MS.
+    const startClock = clock;
+    clock = startClock + 95_000;
+    const optionsSlowInstall: TunnelOptions = {
+      ...options,
+      now: () => clock,
+    };
+    // Confirming starts fresh from `clock` (deadline = clock + 215_000, deadline - UNDO_MS = clock + 170_000).
+    // If daemon-reload and enable take 100 s total, restart sees 70 s rather than the 80 s cap.
+    const slowOptions: TunnelOptions = {
+      ...optionsSlowInstall,
+      run: (command, args, env, timeoutMs) => {
+        if (command === "systemctl") {
+          timeouts[args[0]!] = timeoutMs;
+          if (args[0] === "daemon-reload" || args[0] === "enable") clock += 50_000;
+        }
+        return b.options.run!(command, args, env, timeoutMs);
+      },
+    };
+    await setPanelTunnel(true, first.review.digest, slowOptions);
+    expect(timeouts.restart).toBeLessThanOrEqual(70_000);
+    expect(timeouts.restart).toBeGreaterThan(0);
   });
 
   test("removing matches an uppercase tunnel CNAME and picks a fallback connection that holds Tunnel: Edit", async () => {

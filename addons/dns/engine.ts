@@ -254,6 +254,8 @@ export class DnsRun {
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
+  /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
+  private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
   private readonly connectionMeta: { id: string; label: string; provider: ProviderKind }[];
   private readonly connectionMetaById: Map<string, { id: string; label: string; provider: ProviderKind }>;
@@ -691,6 +693,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
+    this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
 
@@ -771,6 +774,7 @@ export class DnsRun {
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
     this.diffs.set(site.domain, diff);
+    if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
     if (!tunneled.has(site.domain)) this.checkPanelAddress(site, diff, plan);
@@ -1236,9 +1240,11 @@ export class DnsRun {
     return result;
   }
 
-  /** Whether any current site's profile writes at a record's name and type, so removing an orphan never takes it. */
+  /** Whether any current site's profile writes at a record's name, or the name holds a live panel tunnel CNAME, so removing an orphan never takes it. */
   stillWanted(record: Pick<DnsRecord, "name">): boolean {
-    return [...this.diffs.values()].some((diff) => diff.names.includes(record.name));
+    return [...this.diffs.values()].some((diff) => diff.names.includes(record.name))
+      || [...this.protectedNames.values()].some((names) => names.includes(record.name))
+      || [...this.zones.values()].some((state) => state.records !== null && this.tunneledPanelNames(state.records).has(record.name));
   }
 
   /**

@@ -33,6 +33,10 @@ const PANEL_UFW_PORTS = new Set([PANEL_PORT, INSTALLER_RANGE]);
 const QUIET_MS = 2_000;
 const QUIET_LIMIT_MS = 60_000;
 const MAX_PASSES = 5;
+const UFW_MIN_MS = 10_000;
+
+/** Raised when `syncFirewall` hits a caller-supplied deadline before finishing; the next repair reconciles ufw. */
+export class FirewallTimeoutError extends Error {}
 
 export interface PanelRule { id: number; portRange: string; source: string }
 export interface UfwRule { proto: "tcp" | "udp"; port: string; src: string }
@@ -70,7 +74,7 @@ export const DEFAULT_FIREWALL_PATHS: FirewallPaths = {
 
 export interface FirewallOptions {
   paths?: Partial<FirewallPaths>;
-  ufw?: (args: string[]) => CommandResult;
+  ufw?: (args: string[], timeoutMs?: number) => CommandResult;
   now?: () => number;
   sleep?: (ms: number) => void;
   /** Where Panel access keeps its state, which 8443 in ufw follows. */
@@ -322,8 +326,8 @@ export function planFirewall(
 
 // --- Doing -----------------------------------------------------------------
 
-function systemUfw(args: string[]): CommandResult {
-  return runCommand("ufw", args, 30_000);
+function systemUfw(args: string[], timeoutMs = 30_000): CommandResult {
+  return runCommand("ufw", args, Math.min(30_000, Math.max(1_000, timeoutMs)));
 }
 
 function rulesMtime(paths: FirewallPaths): string {
@@ -333,11 +337,13 @@ function rulesMtime(paths: FirewallPaths): string {
 }
 
 /** Waits until ufw's files have stopped changing, which CloudPanel's rebuild does several times in a row. */
-function waitForQuiet(paths: FirewallPaths, now: () => number, sleep: (ms: number) => void): void {
+function waitForQuiet(paths: FirewallPaths, now: () => number, sleep: (ms: number) => void, deadline = Infinity): void {
   const start = now();
+  const limit = Math.min(start + QUIET_LIMIT_MS, deadline - UFW_MIN_MS);
+  if (now() >= limit) return;
   let seen = rulesMtime(paths);
   let since = now();
-  while (now() - since < QUIET_MS && now() - start < QUIET_LIMIT_MS) {
+  while (now() - since < QUIET_MS && now() < limit) {
     sleep(250);
     const current = rulesMtime(paths);
     if (current !== seen) { seen = current; since = now(); }
@@ -377,7 +383,7 @@ function settled(on: boolean, state: FirewallState, panelClosed: boolean): boole
  * Protocol switch is off. Since each pass reads the switch itself, two switch
  * changes in a row end in the later one's state whichever pass runs last.
  */
-export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}): string | null {
+export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}, deadline = Infinity): string | null {
   const paths = pathsOf(options);
   if (!ufwInstalled(paths)) return null;
   const held = readFirewallState(paths);
@@ -389,8 +395,12 @@ export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}): str
   let changed = 0;
   let previous = "";
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    if (applies(mode, held) || panelClosed()) waitForQuiet(paths, now, sleep);
-    const commands = withFileLockSync(paths.lockFile, 30, "another firewall change is still running", () => {
+    if (deadline - now() < (pass === 0 ? UFW_MIN_MS : 5_000)) {
+      throw new FirewallTimeoutError("ufw sync ran out of time");
+    }
+    if (applies(mode, held) || panelClosed()) waitForQuiet(paths, now, sleep, deadline);
+    const lockS = Number.isFinite(deadline) ? Math.min(30, Math.max(1, Math.floor((deadline - now()) / 1000))) : 30;
+    const commands = withFileLockSync(paths.lockFile, lockS, "another firewall change is still running", () => {
       const stored = readFirewallState(paths);
       const on = applies(mode, stored);
       const closed = panelClosed();
@@ -399,17 +409,27 @@ export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}): str
       const state = settleState(stored, rules, now());
       const plan = planFirewall(rules, on ? state.protocols : {}, state.managed, readUfwRules(paths), closed);
       const failures: string[] = [];
+      let timedOut = false;
       for (const args of plan.commands) {
-        const result = ufw(args);
-        if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        if (Number.isFinite(deadline)) {
+          const remaining = deadline - now();
+          if (remaining <= 0) { timedOut = true; break; }
+          const result = ufw(args, Math.min(30_000, remaining));
+          if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        } else {
+          const result = ufw(args);
+          if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        }
       }
-      // A rule that failed stays managed, so the next pass tries it again.
-      const managed = failures.length ? [...plan.managed, ...state.managed.filter((rule) => !plan.managed.some((kept) => key(kept) === key(rule)))] : plan.managed;
+      // A rule that failed or ran out of time stays managed, so the next pass tries it again.
+      const incomplete = failures.length > 0 || timedOut;
+      const managed = incomplete ? [...plan.managed, ...state.managed.filter((rule) => !plan.managed.some((kept) => key(kept) === key(rule)))] : plan.managed;
       const next: FirewallState = { ...state, managed };
       if (on) delete next.withdrawn;
       else next.withdrawn = true;
       if (JSON.stringify(next) !== JSON.stringify(stored)) writeFirewallState(paths, next);
       if (failures.length) throw new Error(failures.join("; "));
+      if (timedOut) throw new FirewallTimeoutError("ufw sync ran out of time");
       return plan.commands;
     });
     if (!commands.length) break;

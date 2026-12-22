@@ -18,7 +18,7 @@ import {
 } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 import type { PanelLevel, PanelSeen } from "./panel-access";
-import { syncFirewall, type FirewallOptions } from "./protocols";
+import { FirewallTimeoutError, syncFirewall, type FirewallOptions } from "./protocols";
 
 export interface ServerAccessOptions {
   gate?: GateOptions;
@@ -48,8 +48,13 @@ export async function followPanelGate(
   const now = options.now ?? Date.now;
   const lines: string[] = [];
   const unfollowed: Unfollowed[] = [];
-  try { syncFirewall("apply", { ...options.protocols, gate: options.gate }); }
-  catch (error) { unfollowed.push({ name: "this server's ufw", error: errorMessage(error).replace(/\.$/, "") }); }
+  try { syncFirewall("apply", { ...options.protocols, gate: options.gate, now: options.protocols?.now ?? now }, deadline); }
+  catch (error) {
+    unfollowed.push({
+      name: "this server's ufw",
+      error: error instanceof FirewallTimeoutError ? null : errorMessage(error).replace(/\.$/, ""),
+    });
+  }
   const hetzner = { ...options.hetzner, gate: options.gate };
   const netcup = { ...options.netcup, gate: options.gate };
   const providers: [string, () => boolean, () => Promise<string | null>][] = [

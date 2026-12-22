@@ -144,6 +144,26 @@ describe("the panel hostname", () => {
     expect(env.records()).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.CFARGOTUNNEL.COM proxied"]);
   });
 
+  test("behind a Cloudflare Tunnel stays protected when a removed site had tracked that CNAME", async () => {
+    const env = setup();
+    await env.automatic();
+    const savedProfile = await env.act("save-profile", {
+      name: "Old tunnel",
+      role: "http",
+      records: [{ type: "CNAME", name: "panel.{zone}", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true, ttl: 1, priority: null, apexOnly: false }],
+    });
+    const customId = savedProfile.profiles.find((p) => p.name === "Old tunnel")!.id;
+    env.sites.push(site(2, "old.example.com"));
+    await env.apply("assign", { domains: ["old.example.com"], httpProfileId: customId });
+    expect(env.records()).toContain("CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied");
+    // Remove old.example.com so its managed inventory becomes removable, then save panel.example.com as panel host.
+    env.sites.splice(1, 1);
+    await env.apply("set-panel-host", { name: "panel.example.com" });
+    const removal = await env.act("remove-records", { domain: "old.example.com" });
+    expect(removal.review?.blocked).toBe(true);
+    expect(env.records()).toContain("CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied");
+  });
+
   test("asks first like any other entry, and the certificate watcher leaves it alone then", async () => {
     const env = setup();
     await env.act("save-connection", { token: TOKEN });
