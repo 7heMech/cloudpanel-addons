@@ -105,7 +105,7 @@ addon's.
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-and the `wp-config.php` and `.env` in its root directory, such as `public`:
+in its site directory and in its root directory, such as `public`:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
@@ -114,6 +114,9 @@ one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
 gigabytes, so it is moved onto the new root after the switch instead: the cost
 is a rename rather than a second copy, and a moment without it costs images.
+Uploads that cannot be moved, such as ones root owns, fail the promote and put
+the live root back; a rollback that cannot move them back keeps the release
+that holds them.
 The retained copy therefore holds the replaced code and the site's
 configuration, but not its uploads. The live database is dumped first even
 though it is not written to, because promoted code can migrate it on its first
@@ -124,8 +127,9 @@ through Instatic's export and import APIs. The live instance's own content is
 exported first and kept with the job. It keeps its container, port, key, users
 and integration secrets; the operator must publish it once afterwards.
 
-Every read, write, removal and move inside a site's document root runs as that
-site's user: both trees belong to site users, and root acting by path there
+Every read, write, removal and move inside a site's document root, and every
+rename of the root itself, runs as that site's user; a retired root is removed
+through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's

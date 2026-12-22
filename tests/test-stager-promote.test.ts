@@ -8,12 +8,14 @@
 
 import { describe, expect, it, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  dropExpiredPromoteRoots, parsePromoteCredentials, recoverInterruptedPromotions,
-  type StagerActionPaths,
+  dropExpiredPromoteRoots, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
+  writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
 import { stagerService, type JobView } from "../addons/stager/app/service";
@@ -71,6 +73,132 @@ function writeJob(dir: string, fields: Record<string, string>): void {
     writeFileSync(join(dir, field), `${value}\n`, { mode: 0o600 });
   }
 }
+
+/** Runs `body` with a `runuser` that stays the test's own user, refuses a move of `$FAIL_MOVE`, and records who was asked for. */
+function withRunuser(root: string, body: (users: () => string[]) => void): void {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "runuser"), `#!/bin/sh
+echo "$2" >> "${root}/users"
+shift 3
+if [ "$1" = mv ] && [ -n "$FAIL_MOVE" ]; then case "$4" in *$FAIL_MOVE) echo "mv: refused" >&2; exit 1;; esac; fi
+exec "$@"
+`, { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${bin}:${oldPath ?? ""}`;
+  try {
+    body(() => readFileSync(join(root, "users"), "utf8").trim().split("\n"));
+  } finally {
+    process.env.PATH = oldPath;
+    delete process.env.FAIL_MOVE;
+  }
+}
+
+/** A live root with uploads at its top and in `public`, and a release assembled beside it. */
+function assembled(root: string) {
+  const htdocs = join(root, "htdocs");
+  const file = (path: string, text: string) => {
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, text);
+  };
+  file(join(htdocs, "live.example.test", "index.php"), "old");
+  file(join(htdocs, "live.example.test", "wp-content/uploads/a.jpg"), "a");
+  file(join(htdocs, "live.example.test", "public/wp-content/uploads/b.jpg"), "b");
+  file(join(htdocs, ".stage", "index.php"), "new");
+  const dir = join(root, "job");
+  mkdirSync(dir);
+  const ctx = newPromoteContext("20260916T090000Z-aabbcc", dir, {} as StagerActionPaths);
+  Object.assign(ctx, {
+    target: "live.example.test", dstUser: "live", dstRoot: join(htdocs, "live.example.test"),
+    stageRoot: join(htdocs, ".stage"),
+  });
+  return { ctx, htdocs, read: (path: string) => readFileSync(join(htdocs, "live.example.test", path), "utf8") };
+}
+const UPLOADS = ["wp-content/uploads", "public/wp-content/uploads"];
+
+test("the switch moves the live site's uploads onto the release, in its root directory's subfolder too", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, (users) => {
+      const { ctx, read } = assembled(root);
+      switchOver(ctx, UPLOADS);
+      expect(read("index.php")).toBe("new");
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
+      expect(readFileSync(join(ctx.prevRoot, "index.php"), "utf8")).toBe("old");
+      expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("uploads that cannot be moved stop the promote, and the live site comes back whole", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, htdocs, read } = assembled(root);
+      process.env.FAIL_MOVE = "public/wp-content/uploads";
+      expect(() => switchOver(ctx, UPLOADS)).toThrow("could not move live.example.test's own public/wp-content/uploads");
+      rollbackPromote(ctx);
+      expect(read("index.php")).toBe("old");
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
+      expect(readdirSync(htdocs)).toEqual(["live.example.test"]);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a rollback that cannot move uploads back keeps the release that holds them", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, read } = assembled(root);
+      switchOver(ctx, ["wp-content/uploads"]);
+      process.env.FAIL_MOVE = "wp-content/uploads";
+      rollbackPromote(ctx);
+      expect(read("index.php")).toBe("old");
+      expect(readFileSync(join(`${ctx.prevRoot}.discard`, "wp-content/uploads/a.jpg"), "utf8")).toBe("a");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an expired root is never removed through a link the site user put in its way", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  const name = ".clp-stager-prev-live.example.test-20260801T090000Z-aabbcc";
+  try {
+    mkdirSync(join(root, "elsewhere", name), { recursive: true });
+    symlinkSync(join(root, "elsewhere"), join(root, "htdocs"));
+    const dir = join(root, "jobs", "20260801T090000Z-aabbcc");
+    writeJob(dir, { kind: "promote", state: "done", swap: "done", prevRoot: join(root, "htdocs", name) });
+    const stale = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    utimesSync(dir, stale, stale);
+    expect(dropExpiredPromoteRoots({ jobsDir: join(root, "jobs") } as unknown as StagerActionPaths)).toBe(0);
+    expect(existsSync(join(root, "elsewhere", name))).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a read-only configuration file is rewritten and stays read-only", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const file = join(root, "wp-config.php");
+      writeFileSync(file, "old");
+      chmodSync(file, 0o440);
+      expect(writeAsSiteUser("stg", file, "new")).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("new");
+      expect(statSync(file).mode & 0o777).toBe(0o440);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 describe("the promote credential channel", () => {
   it("takes exactly four lines", () => {
@@ -165,11 +293,15 @@ test("an interrupted switch puts the live document root back", () => {
     });
 
     const paths = { jobsDir } as unknown as StagerActionPaths;
-    expect(recoverInterruptedPromotions(paths)).toBe(1);
-    expect(statSync(liveRoot).isDirectory()).toBe(true);
-    expect(Bun.file(join(liveRoot, "index.php")).size).toBeGreaterThan(0);
-    // Idempotent: a second pass has nothing left to do.
-    expect(recoverInterruptedPromotions(paths)).toBe(0);
+    withRunuser(root, (users) => {
+      expect(recoverInterruptedPromotions(paths)).toBe(1);
+      expect(statSync(liveRoot).isDirectory()).toBe(true);
+      expect(Bun.file(join(liveRoot, "index.php")).size).toBeGreaterThan(0);
+      // The user is the one whose home holds the root.
+      expect(users()).toEqual([basename(root)]);
+      // Idempotent: a second pass has nothing left to do.
+      expect(recoverInterruptedPromotions(paths)).toBe(0);
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
