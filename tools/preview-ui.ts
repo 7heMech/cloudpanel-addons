@@ -94,6 +94,7 @@ import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
 import { esc, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
+import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
 import { dashboardView as terminalDashboardView, layout as terminalLayout } from "../addons/terminal/app/views";
 import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
 import {
@@ -1582,8 +1583,8 @@ function panelNewSiteStub(url: URL, dark: boolean): string {
   // would, in place of the defaults; ?q=woo searches as the page loads. A
   // screenshot wants WAIT=3000.
   const seed = url.searchParams.has("chosen") ? `<script>sessionStorage.setItem("clp-addons-new-site-plugins", ${JSON.stringify(JSON.stringify([
-    { source: "wordpress.org", slug: "woocommerce", name: "WooCommerce", activate: true },
-    { source: "wordpress.org", slug: "wordpress-seo", name: "Yoast SEO", activate: true },
+    { source: "wordpress.org", slug: "woocommerce", name: "WooCommerce", activate: true, icon: `${PS}/woocommerce/assets/icon.svg?rev=3640790` },
+    { source: "wordpress.org", slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
     { source: "upload", slug: "acme-payments", name: "Acme Payments 2.4.1", activate: false, id: "0123456789abcdef0123456789abcdef" },
   ]))});</script>` : "";
   const term = url.searchParams.get("q");
@@ -2002,9 +2003,10 @@ let wpNewSiteJobs: PreviewJob[] = [];
 /** WP Tools' new-site settings: site managers' Plugins row, two-factor sign-in and the password manager. */
 let wpNewSiteSettings: WpNewSiteAccess = { siteManagers: false, twoFactor: true, passwordManager: "bitwarden" };
 /** The server's default plugins, and the previewing account's own (null follows the server's). */
+const PS = "https://ps.w.org";
 let wpServerDefaults: DefaultPlugin[] = [
-  { slug: "wordpress-seo", name: "Yoast SEO", activate: true },
-  { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true },
+  { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
+  { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true, icon: `${PS}/wp-mail-smtp/assets/icon-128x128.png?rev=1755440` },
   { slug: "contact-form-7", name: "Contact Form 7", activate: false },
 ];
 let wpAccountDefault: DefaultPlugin[] | null = null;
@@ -2071,14 +2073,23 @@ function wpNewSiteSamples(): PreviewJob[] {
     ]),
   ];
 }
+// Real WordPress.org icon URLs, so the search shows icons when the browser can
+// reach ps.w.org; Jeg Kit has none, for the placeholder.
 const PREVIEW_DIRECTORY = [
-  { slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Everything you need to launch an online store in days and keep it growing for years." },
-  { slug: "wordpress-seo", name: "Yoast SEO", version: "23.7", author: "Team Yoast", activeInstalls: 10000000, summary: "Improve your WordPress SEO: Write better content and have a fully optimized WordPress site using the Yoast SEO plugin." },
-  { slug: "contact-form-7", name: "Contact Form 7", version: "6.0", author: "Takayuki Miyoshi", activeInstalls: 10000000, summary: "Just another contact form plugin. Simple but flexible." },
-  { slug: "woocommerce-payments", name: "WooPayments: Integrated WooCommerce Payments", version: "8.4.0", author: "Automattic", activeInstalls: 600000, summary: "Securely accept credit and debit cards on your site. Manage transactions without leaving your WordPress dashboard." },
-  { slug: "mainwp-child", name: "MainWP Child – Securely Connects to the MainWP Dashboard", version: "5.2", author: "MainWP", activeInstalls: 700000, summary: "Provides a secure connection between your MainWP Dashboard and your WordPress sites." },
-  { slug: "clp-varnish-cache", name: "CLP Varnish Cache", version: "1.0.3", author: "cloudpanel.io", activeInstalls: 20000, summary: "Purges CloudPanel's Varnish Cache when content changes." },
-  { slug: "wp-mail-smtp", name: "WP Mail SMTP by WPForms – The Most Popular SMTP and Email Log Plugin", version: "4.1.1", author: "WP Mail SMTP", activeInstalls: 4000000, summary: "Make email delivery easy for WordPress. Connect with SMTP, Gmail, Outlook, SendGrid, Mailgun, SES, Zoho, + more." },
+  { slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Everything you need to launch an online store in days and keep it growing for years.", icon: `${PS}/woocommerce/assets/icon.svg?rev=3640790` },
+  { slug: "wordpress-seo", name: "Yoast SEO", version: "23.7", author: "Team Yoast", activeInstalls: 10000000, summary: "Improve your WordPress SEO: Write better content and have a fully optimized WordPress site using the Yoast SEO plugin.", icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
+  { slug: "contact-form-7", name: "Contact Form 7", version: "6.0", author: "Takayuki Miyoshi", activeInstalls: 10000000, summary: "Just another contact form plugin. Simple but flexible.", icon: `${PS}/contact-form-7/assets/icon.svg?rev=2339255` },
+  { slug: "woocommerce-payments", name: "WooPayments: Integrated WooCommerce Payments", version: "8.4.0", author: "Automattic", activeInstalls: 600000, summary: "Securely accept credit and debit cards on your site. Manage transactions without leaving your WordPress dashboard.", icon: `${PS}/woocommerce-payments/assets/icon-128x128.png?rev=3234740` },
+  { slug: "mainwp-child", name: "MainWP Child – Securely Connects to the MainWP Dashboard", version: "5.2", author: "MainWP", activeInstalls: 700000, summary: "Provides a secure connection between your MainWP Dashboard and your WordPress sites.", icon: `${PS}/mainwp-child/assets/icon-128x128.png?rev=2734948` },
+  { slug: "clp-varnish-cache", name: "CLP Varnish Cache", version: "1.0.3", author: "cloudpanel.io", activeInstalls: 20000, summary: "Purges CloudPanel's Varnish Cache when content changes.", icon: `${PS}/clp-varnish-cache/assets/icon-128x128.png?rev=2825319` },
+  { slug: "wp-mail-smtp", name: "WP Mail SMTP by WPForms – The Most Popular SMTP and Email Log Plugin", version: "4.1.1", author: "WP Mail SMTP", activeInstalls: 4000000, summary: "Make email delivery easy for WordPress. Connect with SMTP, Gmail, Outlook, SendGrid, Mailgun, SES, Zoho, + more.", icon: `${PS}/wp-mail-smtp/assets/icon-128x128.png?rev=1755440` },
+  { slug: "elementor", name: "Elementor Agent Ready Website Builder", version: "4.4.3", author: "Elementor", activeInstalls: 10000000, summary: "The Elementor Website Builder has it all: drag and drop page builder, pixel perfect design, mobile responsive editing, and more.", icon: `${PS}/elementor/assets/icon-128x128.gif?rev=3444228` },
+  { slug: "royal-elementor-addons", name: "Royal Addons for Elementor – Addons and Templates Kit for Elementor", version: "1.7.1074", author: "WP Royal", activeInstalls: 600000, summary: "Elementor templates, Header footer builder, Elementor Post Grid, Woocommerce Grid builder, Slider, Forms, Gallery, Nav menu addons, Elementor widgets.", icon: `${PS}/royal-elementor-addons/assets/icon-128x128.gif?rev=2604295` },
+  { slug: "essential-addons-for-elementor-lite", name: "Essential Addons for Elementor – Popular Elementor Templates & Widgets", version: "6.8.13", author: "WPDeveloper", activeInstalls: 1000000, summary: "Elementor addon: 120+ widgets & templates.", icon: `${PS}/essential-addons-for-elementor-lite/assets/icon-128x128.gif?rev=3182943` },
+  { slug: "premium-addons-for-elementor", name: "Premium Addons for Elementor – AI-Ready Elementor Addons, Widgets & Templates", version: "4.11.130", author: "Leap13", activeInstalls: 600000, summary: "90+ Elementor widgets & addons, 600+ templates.", icon: `${PS}/premium-addons-for-elementor/assets/icon.svg?rev=3705658` },
+  { slug: "header-footer-elementor", name: "Ultimate Addons for Elementor – Widgets, Templates, WooCommerce & Header Footer Builder", version: "2.9.9", author: "Brainstorm Force", activeInstalls: 2000000, summary: "Elementor addons with 18+ free widgets, Header & Footer Builder.", icon: `${PS}/header-footer-elementor/assets/icon-128x128.gif?rev=3278750` },
+  { slug: "elementskit-lite", name: "ElementsKit Elementor Addons – Advanced Widgets & Templates Addons for Elementor", version: "4.5.0", author: "Roxnor", activeInstalls: 1000000, summary: "Templates, & 100+ widgets like header-footer, mega menu, custom widget.", icon: `${PS}/elementskit-lite/assets/icon-128x128.gif?rev=2518175` },
+  { slug: "jeg-elementor-kit", name: "Jeg Kit for Elementor – Powerful Addons for Elementor, Widgets & Templates for WordPress", version: "3.3.5", author: "jegtheme", activeInstalls: 300000, summary: "Extend Elementor with 68+ widgets, 114 prebuilt demos, Mega Menu Builder, Theme Builder.", icon: "" },
 ];
 function wpToolsPreviewTick(job: PreviewJob): PreviewJob {
   if (job.state === "done") return job;
@@ -3270,7 +3281,10 @@ const server = Bun.serve({
     } else if (path === "/addons/stager/api/jobs/preview-job") {
       return Response.json({ ok: true, data: { job: { ...currentJob, state: "running", result: null }, log: logs } });
     } else return new Response("Not found", { status: 404 });
-    return htmlReply(previewTheme(html, url));
+    const reply = htmlReply(previewTheme(html, url));
+    // The page's own policy, so the plugin search's icons load only as they would on a box.
+    if (path.startsWith("/addons/wp-tools")) reply.headers.set("Content-Security-Policy", WP_TOOLS_PAGE_CSP);
+    return reply;
   },
 });
 console.log(`UI preview (fictional data): ${server.url}addons/`);

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { handle } from "../addons/wp-tools/app";
+import { handle, PAGE_CSP } from "../addons/wp-tools/app";
 import { wpToolsService } from "../addons/wp-tools/app/service";
 import { emptyMainwpState, mainwpView } from "../addons/wp-tools/mainwp";
 import { SECURITY_HEADERS } from "../lib/app-http";
@@ -11,7 +11,7 @@ afterEach(() => {
   wpToolsService.signIn = originalSignIn;
 });
 
-test("the WordPress page refuses every form, so its header does not grow with the fleet", async () => {
+test("the WordPress page refuses every form and adds only WordPress.org's icon host, so its header does not grow with the fleet", async () => {
   wpToolsService.sites = async () => ({ ok: true, data: {
     sites: Array.from({ length: 500 }, (_, i) => ({
       domain: `site${i}.example.com`, user: `site${i}`, application: "WordPress", helper: false,
@@ -27,7 +27,8 @@ test("the WordPress page refuses every form, so its header does not grow with th
   } });
   const response = await handle(new Request("https://panel.example.com/addons/wp-tools/"), "/");
   expect(response.status).toBe(200);
-  expect(response.headers.get("Content-Security-Policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]!);
+  expect(response.headers.get("Content-Security-Policy")).toBe(PAGE_CSP);
+  expect(PAGE_CSP).toBe(SECURITY_HEADERS["Content-Security-Policy"]!.replace("img-src 'self' data:", "img-src 'self' data: https://ps.w.org"));
 });
 
 test("a sign-in window lets a form go only to the site it was opened for", async () => {

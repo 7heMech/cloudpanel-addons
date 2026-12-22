@@ -4,12 +4,13 @@
 // and the reply only ever becomes text on the administrator's page. It is still
 // cut down to the few fields the form shows, each checked and bounded, so a
 // directory that answered something odd cannot put markup or a slug that would
-// later be refused in front of anyone.
+// later be refused in front of anyone. An icon is kept only as a URL on
+// WordPress.org's asset host for that slug, which the page's policy allows.
 
 import { errorMessage } from "../../../lib/errors";
 import { readBoundedText } from "../../../lib/app-http";
 import { decodeEntities, type Fetch } from "../new-site-plugins";
-import { DIRECTORY_SLUG_RE, cleanLabel } from "../plugin-zip";
+import { DIRECTORY_SLUG_RE, cleanLabel, directoryIcon } from "../plugin-zip";
 
 const DIRECTORY_API = "https://api.wordpress.org/plugins/info/1.2/";
 const RESULTS = 12;
@@ -21,6 +22,7 @@ interface DirectoryPlugin {
   author: string;
   activeInstalls: number;
   summary: string;
+  icon: string;
 }
 
 export function searchTerm(value: unknown): string | null {
@@ -33,10 +35,16 @@ function text(value: unknown, max: number): string {
   return typeof value === "string" ? cleanLabel(decodeEntities(value.replace(/<[^>]*>/g, ""))).slice(0, max) : "";
 }
 
+function icon(slug: string, icons: unknown): string {
+  if (!icons || typeof icons !== "object") return "";
+  const { "1x": small, svg, "2x": large } = icons as Record<string, unknown>;
+  return [small, svg, large].map((url) => directoryIcon(slug, url)).find(Boolean) ?? "";
+}
+
 export async function searchDirectory(term: string, fetchImpl: Fetch = fetch): Promise<DirectoryPlugin[]> {
   const query = new URLSearchParams({
     action: "query_plugins", "request[search]": term, "request[per_page]": String(RESULTS),
-    "request[fields][description]": "0", "request[fields][sections]": "0", "request[fields][icons]": "0",
+    "request[fields][description]": "0", "request[fields][sections]": "0", "request[fields][icons]": "1",
     "request[fields][banners]": "0", "request[fields][ratings]": "0", "request[fields][tags]": "0",
     "request[fields][versions]": "0", "request[fields][screenshots]": "0", "request[fields][contributors]": "0",
   });
@@ -59,6 +67,7 @@ export async function searchDirectory(term: string, fetchImpl: Fetch = fetch): P
       author: text(plugin.author, 80),
       activeInstalls: Number.isSafeInteger(installs) && installs > 0 ? installs : 0,
       summary: text(plugin.short_description, 160),
+      icon: icon(plugin.slug, plugin.icons),
     }];
   }).slice(0, RESULTS);
 }

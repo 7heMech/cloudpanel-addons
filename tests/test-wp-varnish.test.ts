@@ -417,6 +417,29 @@ test("a sign-in that stops at maintenance or fails closes the window it opened",
   }
 });
 
+test("a one-site job marks its row while it still waits for its turn, and a job for more marks the site it is on", () => {
+  const source = readFileSync(join(import.meta.dir, "../addons/wp-tools/app/views.client.js"), "utf8");
+  const cells = Object.fromEntries(["shop.example.com", "blog.example.com"].map((domain) => {
+    const marks = new Set<string>();
+    return [domain, { marks, classList: { add: (name: string) => marks.add(name), remove: (name: string) => marks.delete(name) } }];
+  }));
+  const root = {
+    querySelectorAll: () => Object.values(cells).filter(({ marks }) => marks.has("is-working")),
+    querySelector: (selector: string) => {
+      const cell = cells[/data-domain="([^"]+)"/.exec(selector)![1]!];
+      return cell ? { querySelector: () => cell } : null;
+    },
+  };
+  const mark = new Function("CLP_ROOT", "CSS", "followJobProgress", `${source}\nreturn markWorkingSite;`)(root, { escape: (text: string) => text }, () => {}) as (job: Partial<WpJobView>) => void;
+  const working = () => Object.keys(cells).filter((domain) => cells[domain]!.marks.has("is-working"));
+  mark({ policy: "varnish", site: "", domains: ["shop.example.com"] });
+  expect(working()).toEqual(["shop.example.com"]);
+  mark({ policy: "varnish", site: "", domains: ["shop.example.com", "blog.example.com"] });
+  expect(working()).toEqual([]);
+  mark({ policy: "varnish", site: "blog.example.com", domains: ["shop.example.com", "blog.example.com"] });
+  expect(working()).toEqual(["blog.example.com"]);
+});
+
 test("Check now runs as a background job that the page can find again and follow to its result", async () => {
   type Started = { job: WpJobView };
   const { job } = await act<Started>("start", "--task=varnish-check");

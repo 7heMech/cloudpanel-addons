@@ -8,12 +8,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { MAX_NEW_SITE_PLUGINS } from "./new-site-plugins";
-import { DIRECTORY_SLUG_RE, cleanLabel } from "./plugin-zip";
+import { DIRECTORY_SLUG_RE, cleanLabel, directoryIcon } from "./plugin-zip";
 
 export interface DefaultPlugin {
   slug: string;
   name: string;
   activate: boolean;
+  /** Kept from the search it was added from, to show beside it. */
+  icon?: string;
 }
 
 export interface PluginDefaults {
@@ -35,7 +37,8 @@ export function defaultPluginList(value: unknown): DefaultPlugin[] {
     }
     if (typeof entry.activate !== "boolean") throw new Error("activate must be true or false");
     const name = typeof entry.name === "string" ? cleanLabel(entry.name).slice(0, MAX_NAME) : "";
-    return { slug: entry.slug, name: name || entry.slug, activate: entry.activate };
+    const icon = directoryIcon(entry.slug, entry.icon);
+    return { slug: entry.slug, name: name || entry.slug, activate: entry.activate, ...(icon ? { icon } : {}) };
   });
   if (new Set(plugins.map((plugin) => plugin.slug)).size !== plugins.length) throw new Error("the same plugin is in the default twice");
   return plugins;

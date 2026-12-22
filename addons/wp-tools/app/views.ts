@@ -53,6 +53,12 @@ function varnishBadge(site: WpSiteView): [label: string, tone: string] {
     : record.status === "active" && record.network ? ["Network active", "state-done"] : PLUGIN_STATUS[record.status];
 }
 
+/** Until the job's first update says which site it is on, a one-site job is on its site. */
+function working(site: WpSiteView, job: WpJobView | null): string {
+  const on = job && (job.site ? job.site === site.domain : job.domains.length === 1 && job.domains[0] === site.domain);
+  return on ? " is-working" : "";
+}
+
 function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null): string {
   if (!available) return '<span class="toolbar-note">Unavailable</span>';
   if (!site.varnishCache) return '<span class="hint" title="Varnish Cache is off for this site in CloudPanel, so the plugin has nothing to purge">Varnish off</span>';
@@ -64,7 +70,7 @@ function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null
   const action = !record || status === "active" ? ""
     : `<button class="btn" type="button" data-domain="${domain}"${record.network ? " data-network" : ""}${job ? " disabled" : ""} onclick="installPlugin(this)">${
       status === "inactive" ? "Activate" : status === "error" ? "Retry" : "Install"}</button>`;
-  return `<div class="wp-status" data-policy="varnish"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${action}</div>${
+  return `<div class="wp-status${working(site, job)}" data-policy="varnish"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${action}</div>${
     record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
 }
 
@@ -97,7 +103,7 @@ function mainwpCell(site: WpSiteView, state: MainwpView, job: WpJobView | null):
   const owner = record?.status !== "connected" ? ""
     : record.ownedConnection ? '<span class="wp-note" title="Connected by WordPress Tools">by <span class="wp-long">WordPress Tools</span><span class="wp-short">WP Tools</span></span>'
     : '<span class="wp-note">in MainWP</span>';
-  return `<div class="wp-status" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${
+  return `<div class="wp-status${working(site, job)}" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${
     owner}${action}</div>${record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
 }
 
@@ -138,11 +144,14 @@ const JOB_TITLES: Record<WpJobView["task"], string> = {
   "new-site-plugins": "Installing plugins",
 };
 
-function jobsStrip(data: WpDashboard): string {
-  const jobs = [data.jobs.varnish, data.jobs.mainwp].filter((job): job is WpJobView => Boolean(job));
-  return jobs.length ? `<div class="card wp-jobs-card"><div class="wp-jobs">${jobs.map((job) => `
-      ${jobProgressHtml(job, JOB_TITLES[job.task])}`).join("")}
-        <p class="hint">Runs in the background: you can leave or reload this page.</p></div></div>` : "";
+/** A running job's progress, in the section that starts it, below what was pressed. */
+function jobLine(job: WpJobView | null): string {
+  return job ? `
+          <div class="wp-job"><div>${jobProgressHtml(job, JOB_TITLES[job.task], false, "You can leave this page.")}</div></div>` : "";
+}
+
+function hints(lines: string[]): string {
+  return lines.map((line) => `<p class="hint">${line}</p>`).join("");
 }
 
 function batchToolbar(data: WpDashboard, count: number): string {
@@ -174,9 +183,11 @@ function sitesCard(data: WpDashboard): string {
   // Batch connection is for a Dashboard on this server; one elsewhere connects each site itself.
   const selectable = mainwp && !data.mainwp.remote && !data.mainwp.cleanup;
   const unconnected = selectable ? sites.filter((site) => connectable(site, data.mainwp)).length : 0;
+  // A one-site job shows on its row; a batch, under the buttons that started it.
+  const batch = data.jobs.mainwp?.task === "mainwp-connect" && data.jobs.mainwp.domains.length > 1 ? data.jobs.mainwp : null;
   return `
     <div class="card card-table">
-      <div class="card-header${selectable ? " toolbar" : ""}"><h2>WordPress sites</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>
+      <div class="card-header${selectable ? " toolbar" : ""}"><h2>WordPress sites</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
       ${fleetFilterHtml({
         count: sites.length,
         placeholder: "Find a site or user",
@@ -233,7 +244,7 @@ function newSiteRow(job: WpJobView): string {
     ? `<span class="badge state-failed">Failed</span><div class="wp-error">${esc(job.error)}</div>`
     : `<span class="hint">${when(job.finishedAt)}</span>`;
   return `
-              <tr data-domain="${esc(job.domains[0] ?? "")}">
+              <tr>
                 <td class="site-cell">${esc(job.domains[0] ?? "")}${job.chosenBy ? `<div class="hint">chosen by ${esc(job.chosenBy)}</div>` : ""}</td>
                 <td data-label="Plugins">${plugins}</td>
                 <td data-label="Finished">${state}</td>
@@ -251,10 +262,13 @@ function defaultsCard(data: WpDashboard): string {
   const rows = defaults.server.map((plugin) => {
     const automatic = defaults.automatic.includes(plugin.slug);
     const name = esc(plugin.name);
+    const icon = plugin.icon ? `<img src="${esc(plugin.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : "";
+    const control = automatic ? `<span class="wp-note" title="${AUTOMATIC_TITLE}">Automatic</span>`
+      : `<label class="wp-chosen-activate">Activate<span class="switch"><input type="checkbox"${plugin.activate ? " checked" : ""} onchange="setDefaultActivate(this)" aria-label="Activate ${name}"><span></span></span></label>`;
     return `
-          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
-            <span class="wp-plugin-name">${name}</span><span class="wp-note">WordPress.org</span>
-            <span class="wp-default-controls">${automatic ? `<span class="wp-note" title="${AUTOMATIC_TITLE}">Automatic</span>` : `<label class="wp-default-activate"><input type="checkbox"${plugin.activate ? " checked" : ""} onchange="setDefaultActivate(this)">Activate</label>`}<button class="wp-link wp-default-remove" type="button" aria-label="Remove ${name}" onclick="removeDefault(this)">Remove</button></span>
+          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.icon ? ` data-icon="${esc(plugin.icon)}"` : ""}${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
+            <span class="wp-plugin-icon">${icon}</span><span class="wp-chosen-text"><span class="wp-plugin-title">${name}</span><span class="wp-plugin-meta">WordPress.org</span></span>
+            ${control}<button class="wp-icon-button wp-default-remove" type="button" aria-label="Remove ${name}" title="Remove" onclick="removeDefault(this)"></button>
           </li>`;
   }).join("");
   return `
@@ -263,13 +277,13 @@ function defaultsCard(data: WpDashboard): string {
       <p class="hint wp-defaults-note">The New WordPress Site form starts with these for every account that has not saved its own default there. Plugins can still be added or removed for each site.</p>${
   data.pluginDefaultsError ? `
       <div class="alert wp-defaults-alert" role="alert">${esc(data.pluginDefaultsError)}. Adding a plugin below replaces the file, and with it each account's own default.</div>` : ""}
+      <div class="wp-plugin-picker">
+        <input type="search" id="wp-default-search" data-keep placeholder="Add a WordPress.org plugin" autocomplete="off" aria-label="Search WordPress.org plugins to add"
+          aria-controls="wp-default-results" oninput="findDefaultSoon()" onkeydown="defaultSearchKey(event)">
+        <ul class="wp-plugin-results" id="wp-default-results" aria-label="WordPress.org plugins" hidden></ul>
+      </div>
       <ul class="wp-default-list" id="wp-default-list" aria-label="Default plugins" data-automatic="${esc(defaults.automatic.join(" "))}"${rows ? "" : " hidden"}>${rows}
       </ul>
-      <div class="wp-default-search">
-        <input type="search" id="wp-default-search" data-keep placeholder="Add a WordPress.org plugin" autocomplete="off" aria-label="Search WordPress.org plugins to add"
-          role="combobox" aria-expanded="false" aria-controls="wp-default-results" oninput="findDefaultSoon()" onkeydown="defaultSearchKey(event)">
-        <ul class="wp-default-results" id="wp-default-results" role="listbox" aria-label="WordPress.org plugins" hidden></ul>
-      </div>
     </div>`;
 }
 
@@ -301,15 +315,21 @@ function varnishSection(automatic: boolean, error: string, job: WpJobView | null
   if (error) return `<div class="wp-section"><h3>${title}</h3><div class="alert" role="alert">${esc(error)}</div></div>`;
   const busy = job ? " disabled" : "";
   return `
-      <div class="wp-section split-card">
-        <div>
-          <h3>${title}</h3>
-          <p class="hint">Every 15 minutes, installs and activates the plugin on each WordPress site with Varnish Cache on in CloudPanel, network-wide on a multisite. A plugin someone deactivated or removed is left alone. While this is off, Check now only reports.</p>
-        </div>
-        <div class="wp-controls">
-          <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job ? "Checking…" : "Check now"}</button>
-          <label class="switch"><input id="varnish-automatic" type="checkbox" aria-label="${title}" ${automatic ? "checked" : ""}${busy} onchange="setAutomatic(this)"><span></span></label>
-        </div>
+      <div class="wp-section">
+        <div class="split-card">
+          <div>
+            <h3>${title}</h3>
+            ${hints([
+    "Every 15 minutes, installs and activates the plugin on each WordPress site with Varnish Cache on in CloudPanel, network-wide on a multisite.",
+    "A plugin someone deactivated or removed is left alone.",
+    "While this is off, Check now only reports.",
+  ])}
+          </div>
+          <div class="wp-controls">
+            <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job?.task === "varnish-check" ? "Checking…" : "Check now"}</button>
+            <label class="switch"><input id="varnish-automatic" type="checkbox" aria-label="${title}" ${automatic ? "checked" : ""}${busy} onchange="setAutomatic(this)"><span></span></label>
+          </div>
+        </div>${jobLine(job)}
       </div>`;
 }
 
@@ -345,19 +365,27 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
         <div class="mainwp-controls">
           ${dashboardPicker(sites, state)}
           ${cleanup}
-        </div>
+        </div>${jobLine(job)}
         ${note}
       </div>`;
   }
   const summary = state.remote
-    ? "Every 15 minutes, installs MainWP Child on each WordPress site that never had it, and leaves it inactive: it turns itself off when no Dashboard connects soon after activation, so activate a site just before adding it in your Dashboard. A Child removed in WordPress is left alone."
-    : "Checked every 15 minutes: each WordPress site gets MainWP Child installed, activated and connected to this Dashboard once it answers over HTTPS, even if it was connected to another one. Site administrators cannot see, deactivate or disconnect it.";
+    ? [
+      "Every 15 minutes, installs MainWP Child on each WordPress site that never had it, and leaves it inactive.",
+      "It turns itself off when no Dashboard connects soon after activation, so activate a site just before adding it in your Dashboard.",
+      "A Child removed in WordPress is left alone.",
+    ]
+    : [
+      "Checked every 15 minutes: each WordPress site gets MainWP Child installed, activated and connected to this Dashboard once it answers over HTTPS.",
+      "A site connected to another Dashboard is moved to this one.",
+      "Site administrators cannot see, deactivate or disconnect it.",
+    ];
   return `
       <div class="wp-section">
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            <p class="hint">${summary}</p>
+            ${hints(summary)}
           </div>
           <label class="switch"><input id="mainwp-automatic" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} ${state.cleanup || job ? "disabled" : ""} onchange="setMainwpAutomatic(this)"><span></span></label>
         </div>
@@ -365,12 +393,12 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
           ${dashboardPicker(sites, state, Boolean(job))}
           <button class="btn" id="mainwp-check" type="button"${busy} onclick="checkMainwp()">${job?.task === "mainwp-check" ? "Checking…" : "Check now"}</button>
           ${cleanup}
-        </div>
+        </div>${jobLine(job)}
         ${note}
       </div>`;
 }
 
-function switchSection(title: string, id: string, on: boolean, handler: string, hint: string, error: string): string {
+function switchSection(title: string, id: string, on: boolean, handler: string, lines: string[], error: string): string {
   return error
     ? `<div class="wp-section"><h3>${title}</h3><div class="alert" role="alert">${esc(error)}</div></div>`
     : `
@@ -378,7 +406,7 @@ function switchSection(title: string, id: string, on: boolean, handler: string, 
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            <p class="hint">${hint}</p>
+            ${hints(lines)}
           </div>
           <label class="switch"><input id="${id}" type="checkbox" aria-label="${title}" ${on ? "checked" : ""} onchange="${handler}(this)"><span></span></label>
         </div>
@@ -391,13 +419,13 @@ function panelPagesCard(data: WpDashboard): string {
     <div class="card">
       <div class="card-header"><h2>CloudPanel's pages</h2></div>
       ${switchSection("Sign in from the domain", "domain-link", data.domainLink.signIn, "setDomainLink",
-    "The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site. Off, a WP Login link sits beside it.",
+    ["The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site.", "Off, a WP Login link sits beside it."],
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    "Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default. Zip uploads stay with administrators.",
+    ["Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default.", "Zip uploads stay with administrators."],
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
-    "The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation. WP Login works without it.",
+    ["The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation.", "WP Login works without it."],
     data.newSiteAccessError ?? "")}
       ${passwordManagerSection(data)}
     </div>`;
@@ -445,7 +473,12 @@ function wpCronSection(data: WpDashboard): string {
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            <p class="hint">Adds a cron job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits, which cached and password-protected sites seldom get. Checked every 15 minutes; a multisite network is left alone. Off removes what it added.</p>${
+            ${hints([
+    "Adds a cron job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits.",
+    "Cached and password-protected sites seldom get visits.",
+    "Checked every 15 minutes; a multisite network is left alone.",
+    "Off removes what it added.",
+  ])}${
   summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
   failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}
           </div>
@@ -506,7 +539,7 @@ export function dashboardBody(data: WpDashboard): string {
     { id: "new-sites", label: "New sites", count: newSites.length || undefined, attention: newSitesAttention(data), content: `${defaultsCard(data)}${newSitesCard(data)}` },
     { id: "settings", label: "Settings", attention: settingsAttention(data), content: `${automationCard(data)}${panelPagesCard(data)}` },
   ];
-  return `${jobsStrip(data)}${sectionShellHtml("wp-tools", "WordPress Tools sections", tabs, "sites")}`;
+  return sectionShellHtml("wp-tools", "WordPress Tools sections", tabs, "sites");
 }
 
 export function dashboardView(data: WpDashboard): string {
