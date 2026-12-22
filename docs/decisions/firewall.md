@@ -396,7 +396,9 @@ through it straight to 8443, SSL mode not Off or Flexible with a warning when
 unreadable, and token permissions SSL and Certificates: Edit plus both Access
 permissions checked locally via `lib/cloudflare/access.ts` without requiring
 the DNS addon. A tunnel to port 443 is refused because `cloudflared` presents no
-origin-pull certificate, so the custom-domain vhost would turn it away.
+origin-pull certificate, so the custom-domain vhost would turn it away. It is
+read from the hostname's own record and from the request, as a record can lead to
+a tunnel through another name.
 
 ### Order and rollback
 

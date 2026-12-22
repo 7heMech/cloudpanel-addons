@@ -363,6 +363,8 @@ export interface Diff {
   names: string[];
   /** The records the profile speaks for, including those it wants gone. */
   claims: Claim[];
+  /** DKIM names waiting for Mailcow's key, whose records are left alone until then. */
+  waitingDkim: string[];
   /** Subdomains whose address records are satisfied by an unobstructed wildcard, mapped to that wildcard. */
   covered: Record<string, string>;
   /** Subdomains where a matching wildcard exists in the zone but another record blocks it under RFC 4592. */
@@ -439,7 +441,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   }
 
   const diff: Diff = {
-    ops: [], matched: [], wanted: [], names: [...claimedNames], claims: rendered.claims,
+    ops: [], matched: [], wanted: [], names: [...claimedNames], claims: rendered.claims, waitingDkim: rendered.waitingDkim,
     covered: {}, blockedWildcard: {}, problems: [...rendered.problems],
   };
   let wantedHasWildcards = false;

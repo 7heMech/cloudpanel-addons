@@ -87,9 +87,9 @@ function readState(file: string): FactorState | null {
 
 /**
  * Root deciding again gives the account its guess budget back, so someone
- * holding its session no longer keeps it out. The last used step stays, so
- * the code just used cannot be used again; `tickets` drops unspent root
- * terminal tickets too.
+ * holding its session no longer keeps it out, and ends the step-ups it passed.
+ * The last used step stays, so the code just used cannot be used again;
+ * `tickets` drops unspent root terminal tickets too.
  */
 export function clearFactorState(user: string, storage: Pick<FactorStorage, "dir" | "lock"> = DEFAULT_FACTOR_STORAGE, drop: { tickets?: boolean } = {}): void {
   withFileLockSync(storage.lock, 15, "a verification is still running", () => {
@@ -104,6 +104,7 @@ export function clearFactorState(user: string, storage: Pick<FactorStorage, "dir
     state.attempts = [];
     state.challenges = {};
     state.openings = {};
+    state.held = {};
     if (drop.tickets) state.tickets = {};
     writeFileAtomic(file, JSON.stringify(state), { mode: 0o600 });
   });

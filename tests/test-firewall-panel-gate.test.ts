@@ -920,7 +920,16 @@ describe("turning it on", () => {
     const unseen = [`${HOST} points at a Cloudflare Tunnel. Open this page at ${HOST} to show where the tunnel ends.`];
     expect(await problems(null)).toEqual(unseen);
     expect(await problems({ host: "203.0.113.10", peer: "198.51.100.7", hop: null, ray: false })).toEqual(unseen);
+    // An SSH tunnel or an unmarked vhost shows nothing either, and says what does.
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CLOUDPANEL_DOMAIN, { mode: 0o644 });
+    expect(await problems(through(null))).toEqual(["This page did not show which address reached the panel. Run clp-addons repair as root, then reload this page."]);
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN, { mode: 0o644 });
     expect(await problems(through(null))).toEqual([]);
+    // Its record only leads to the tunnel through another name, but the request shows it.
+    b.cf.records.set(b.zoneId, []);
+    b.cf.record("example.com", { type: "CNAME", name: HOST, content: "gw.example.com", proxied: true });
+    expect((await problems(through(`${KEY} 127.0.0.1`)))[0]).toContain("ends at port 443");
+    expect(await problems(null)).toEqual([]);
     expect("review" in await setPanelGate("access", undefined, b.options, through(null))).toBe(true);
   });
 
@@ -1026,6 +1035,22 @@ describe("turning it on", () => {
     expect(b.cf.accessApps.size).toBe(0);
     expect(b.cf.accessPolicies.size).toBe(0);
     expect(b.cf.originCerts.size).toBe(0);
+    expect(readGateState(b.options).leftover).toBeUndefined();
+  });
+
+  test("a policy whose application cannot be looked up is kept until it can", async () => {
+    const b = box();
+    await turnOn(b);
+    const { appId: _, ...lost } = readGateState(b.options);
+    writeFileSync(b.options.paths!.stateFile!, JSON.stringify({ ...lost, on: false, leftover: true }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
+    b.cf.failOn = (method, path) => method === "GET" && path.includes("/access/apps");
+    await repairPanelGate(b.options).catch(() => null);
+    expect(readGateState(b.options)).toMatchObject({ policyId: lost.policyId, leftover: true });
+    expect(b.cf.accessPolicies.has(lost.policyId)).toBe(true);
+    b.cf.failOn = () => false;
+    await repairPanelGate(b.options);
+    expect(b.cf.accessApps.size + b.cf.accessPolicies.size).toBe(0);
     expect(readGateState(b.options).leftover).toBeUndefined();
   });
 });
@@ -1294,10 +1319,13 @@ describe("review fixes", () => {
   test("once its Cloudflare connection was replaced, another reaching the zone keeps Access in step and deletes it", async () => {
     const b = box();
     await turnOn(b);
-    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { renamed: TOKEN } }), { mode: 0o600 });
+    // It cannot make a sign-in method, which only turning Access on needs.
+    const other = "cf-token-replacementaaaaaaaaaaaaaaaaaaaa";
+    b.cf.token(other, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read", ...GATE_GROUPS.filter((group) => !group.includes("Identity"))], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { renamed: other } }), { mode: 0o600 });
     writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "renamed", label: "Agency" }] }), { mode: 0o600 });
     await repairPanelGate(b.options);
-    expect(readGateState(b.options).drift).toEqual([]);
+    expect(readGateState(b.options).drift).toEqual([expect.stringContaining("lacks Access: Organizations, Identity Providers, and Groups")]);
     const review = await setPanelGate("open", undefined, b.options);
     expect(await setPanelGate("open", "review" in review && review.review.digest, b.options)).toEqual({ notice: "Panel access is Open." });
     expect([b.cf.accessApps.size, b.cf.accessPolicies.size, b.cf.originCerts.size]).toEqual([0, 0, 0]);

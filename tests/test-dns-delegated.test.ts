@@ -532,6 +532,37 @@ describe("delegated DNS review regressions", () => {
     expect(addresses("mail.beta.example.com")).toEqual(["203.0.113.10"]);
   });
 
+  test("a site's sync or TXT record never writes for another site, the panel hostname or a DNS-only domain on a delegated caller's behalf", async () => {
+    const f = dnsFixture((policy, db) => {
+      db.run("INSERT INTO site VALUES (12, 'a.dev.example.com', 'php', 'adev', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (13, 'b.dev.example.com', 'php', 'bdev', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO site VALUES (14, 'mail.b.dev.example.com', 'php', 'mailb', '2026-01-01 00:00:00', 2)");
+      db.run("INSERT INTO user_sites VALUES (3, 12)");
+      db.run("INSERT INTO user_sites VALUES (3, 14)");
+      policy.assignments["a.dev.example.com"] = { http: "web", mail: null };
+      policy.assignments["b.dev.example.com"] = { http: "web", mail: null };
+      policy.assignments["mail.b.dev.example.com"] = { http: null, mail: "google" };
+      policy.panelHost = "panel.dev.example.com";
+    });
+    grantWrite(f);
+    const a = (id: string, name: string, content = "203.0.113.10") => ({ id: id.repeat(32), type: "A", name, content, ttl: 1, proxied: true });
+    f.records.push(a("c", "*.dev.example.com"), a("d", "b.dev.example.com"), a("e", "panel.dev.example.com"));
+    const before = JSON.stringify(f.records);
+    const as = (verb: string, domain: string, input?: unknown) => executeDnsAction([verb, `--domain=${domain}`, "--as-user=bob", "--access-level=write"],
+      { ...f.options, ...input ? { input: JSON.stringify(input) } : {} });
+
+    expect(await as("site-sync", "a.dev.example.com")).toMatchObject({ notice: "DNS for a.dev.example.com is already in sync." });
+    expect(JSON.stringify(f.records)).toBe(before);
+
+    // Without records of their own, only the wildcard answers for b and the panel.
+    f.records.splice(-2);
+    const covered = JSON.stringify(f.records);
+    const refusal = "That would end the wildcard DNS record another site here relies on; ask an administrator to do it";
+    await expect(as("site-sync", "mail.b.dev.example.com")).rejects.toThrow(refusal);
+    await expect(as("site-txt-add", "mail.b.dev.example.com", { name: "_check", content: "token=1" })).rejects.toThrow(refusal);
+    expect(JSON.stringify(f.records)).toBe(covered);
+  });
+
   test("a Mail role alone says when its records end the wildcard that gives the site an address", async () => {
     const f = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");

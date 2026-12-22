@@ -228,6 +228,14 @@ for (const [label, act] of [
   });
 }
 
+test("root trusting an account after a reset does not bring back a step-up from before it", () => {
+  const now = Date.now();
+  confirm("live", now);
+  resetStepUp(paths, now);
+  trustStepUp(USER, paths, now);
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
+});
+
 test("a code that was used already does not pass again", () => {
   const now = Date.now();
   confirm("live", now);
@@ -466,14 +474,14 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 
-test("root trusting an account gives back its guess budget, not its last code", () => {
+test("root trusting an account gives back its guess budget, not its last code or the step-ups it passed", () => {
   const now = Date.now();
   confirm("live", now);
   trustStepUp(USER, paths, now);
   const { challenge } = stepUpAuth("options", USER, { ...hold("other"), seen: 1 }, {}, paths, now) as { challenge: string };
   expect(() => stepUpAuth("verify", USER, { ...hold("other"), seen: 1 }, { challenge, code: totp(SECRET, Math.floor(now / 30_000)) }, paths, now))
     .toThrow("This code was used already");
-  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 
 test("verification state that is not an object refuses until root clears it", () => {

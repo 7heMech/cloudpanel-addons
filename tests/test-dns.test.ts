@@ -901,6 +901,26 @@ describe("zones and new sites", () => {
     expect(problems["example.com"]).toContain("shop.example.com also manages shop.example.com");
   });
 
+  test("two sites sharing a zone-wide DKIM row are no clash while only one has Mailcow's key", async () => {
+    const env = setup();
+    env.mc.domains.add("example.net");
+    env.mc.key("example.net", "dkim");
+    env.mc.mailboxes.set("relay@example.net", { sender_acl: ["@example.net"] });
+    env.mc.domains.add("example.com");
+    env.mc.key("example.com", "dkim");
+    await env.connect();
+    await env.act("save-mailcow", {
+      url: "mail.example.net", key: MAILCOW_KEY, dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net",
+    });
+    const saved = await env.act("save-profile", {
+      name: "Zone DKIM", role: "mail", mailcow: true, records: [{ type: "TXT", name: "{mailcow.selector}._domainkey.{zone}", content: "{mailcow.dkim}", ttl: 1 }],
+    });
+    const id = saved.profiles.find((profile) => profile.name === "Zone DKIM")!.id;
+    await env.act("assign", { domains: ["example.com", "shop.example.com"], httpProfileId: null, mailProfileId: id });
+    const plans = (await env.act("list")).sites.filter((entry) => ["example.com", "shop.example.com"].includes(entry.domain)).map((entry) => entry.plan!);
+    expect(plans.map((plan) => plan.problems)).toEqual([[], []]);
+  });
+
   test("a held new site waits for review before the shared mailbox may send as it", async () => {
     const env = setup();
     env.cf.zone("client.org", env.agency);

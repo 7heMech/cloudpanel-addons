@@ -41,6 +41,8 @@ import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type
 
 /** What Cloudflare must let the token do, beyond DNS's own. */
 const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "accessIdentity"];
+/** What checking and deleting it needs. */
+const KEEP_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps"];
 /** Names the Access objects the gate owns, so a run that lost its state finds them again; one pair per hostname in an account. */
 const markerFor = (hostname: string) => `CloudPanel ${hostname} (clp-addons panel gate)`;
 const PANEL_ROLES = ["ROLE_ADMIN", "ROLE_SITE_MANAGER", "ROLE_USER"];
@@ -409,9 +411,15 @@ interface GateCheck {
  */
 function tunnelMisfit(paths: GatePaths, hostname: string, seen: PanelSeen | null): string | null {
   const key = readHopKey(paths);
-  let marked = false;
-  try { marked = key !== null && hasHopMark(trustedVhost(paths.customDomainVhost, paths.rootUid).content, key); } catch { /* reported with the vhost */ }
-  const through = marked && seen?.host === hostname && seen.ray && seen.peer !== null && LOOPBACK.has(normalizeMappedIpv4(seen.peer));
+  if (seen?.host === hostname) {
+    let content: string;
+    try { content = trustedVhost(paths.customDomainVhost, paths.rootUid).content; } catch { return null; /* reported with the vhost */ }
+    if (!key || !seen.peer || !hasHopMark(content, key)) {
+      const misfit = hopMarkMisfit(content);
+      return misfit ? `${misfit}, so Cloudflare Access cannot tell where ${hostname}'s Cloudflare Tunnel ends.` : NOT_MARKED;
+    }
+  }
+  const through = seen?.host === hostname && seen.ray && seen.peer !== null && LOOPBACK.has(normalizeMappedIpv4(seen.peer));
   if (!through) return `${hostname} points at a Cloudflare Tunnel. Open this page at ${hostname} to show where the tunnel ends.`;
   return trustedHop(seen.hop, key) === null ? null
     : `${hostname}'s Cloudflare Tunnel ends at port 443, which Cloudflare Access would close to it. Point the tunnel at https://localhost:8443 with No TLS Verify on.`;
@@ -486,7 +494,9 @@ async function check(options: GateOptions, seen: PanelSeen | null): Promise<Gate
       }
     }
   }
-  const misfit = serving.some(pointsAtTunnel) ? tunnelMisfit(paths, hostname, seen) : null;
+  // The request also shows a tunnel the record only leads to through another name.
+  const throughVhost = seen?.host === hostname && seen.ray && LOOPBACK.has(trustedHop(seen.hop, readHopKey(paths)) ?? "");
+  const misfit = serving.some(pointsAtTunnel) || throughVhost ? tunnelMisfit(paths, hostname, seen) : null;
   if (misfit) problems.push(misfit);
   if (permissions.status === "rejected") problems.push(`The token's permissions could not be read: ${errorMessage(permissions.reason)}`);
   else {
@@ -786,29 +796,29 @@ async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: Ga
     if (state.leftover) writeGate(paths, { ...state, leftover: undefined });
     return [];
   }
-  const reached = await connectionFor(state, GATE_PERMISSIONS, connections(paths), options);
+  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
   if (!("api" in reached) || !state.zoneId || !state.accountId) {
     return ["lacks" in reached && reached.lacks ? `no Cloudflare connection for that zone holds ${reached.lacks.join(" and ")}` : "no Cloudflare connection reaches the zone they are in"];
   }
   const { api } = reached;
   const failures: string[] = [];
-  const step = async (label: string, run: () => Promise<unknown>, done: () => void) => {
-    try { await run(); done(); } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); }
+  const step = async (label: string, run: () => Promise<unknown>, done: () => void = () => {}): Promise<boolean> => {
+    try { await run(); done(); return true; } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); return false; }
   };
   // A run cut off right after making an application saved its policy alone, which Cloudflare keeps while the application uses it.
   const unsaved = async (domain: string, name: string) =>
     (await api.accessApps(state.accountId!, domain)).find((entry) => entry.domain === domain && entry.name === name)?.id;
-  await step("Access applications", async () => {
-    if (!state.hostname) return;
-    if (state.acmePolicyId) state.acmeAppId ??= await unsaved(`${state.hostname}${ACME_PATH}`, acmeMarkerFor(state.hostname));
-    if (state.policyId) state.appId ??= await unsaved(state.hostname, markerFor(state.hostname));
-  }, () => {});
+  const { hostname } = state;
+  const acmeKnown = !hostname || !state.acmePolicyId || await step("Let's Encrypt bypass application", async () => {
+    state.acmeAppId ??= await unsaved(`${hostname}${ACME_PATH}`, acmeMarkerFor(hostname));
+  });
+  const appKnown = !hostname || !state.policyId || await step("Access application", async () => { state.appId ??= await unsaved(hostname, markerFor(hostname)); });
   if (state.acmeAppId) await step("Let's Encrypt bypass application", () => api.deleteAccessApp(state.accountId!, state.acmeAppId!), () => { delete state.acmeAppId; });
-  if (state.acmePolicyId && !state.acmeAppId) {
+  if (state.acmePolicyId && acmeKnown && !state.acmeAppId) {
     await step("Let's Encrypt bypass policy", () => api.deleteAccessPolicy(state.accountId!, state.acmePolicyId!), () => { delete state.acmePolicyId; });
   }
   if (state.appId) await step("Access application", () => api.deleteAccessApp(state.accountId!, state.appId!), () => { delete state.appId; });
-  if (state.policyId && !state.appId) await step("Access policy", () => api.deleteAccessPolicy(state.accountId!, state.policyId!), () => { delete state.policyId; });
+  if (state.policyId && appKnown && !state.appId) await step("Access policy", () => api.deleteAccessPolicy(state.accountId!, state.policyId!), () => { delete state.policyId; });
   if (state.certId && state.hostname && asksForCertificate(paths)) {
     failures.push("origin pulls: kept, as the custom domain's vhost still asks for the certificate");
   } else if (state.certId && state.hostname) {
@@ -1187,7 +1197,7 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
 
 /** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. */
 async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<{ drift: string[]; synced: boolean }> {
-  const reached = await connectionFor(state, GATE_PERMISSIONS, connections(paths), options);
+  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
   if (!("api" in reached)) {
     return { drift: [reached.lacks
       ? `No Cloudflare connection for ${state.hostname} holds ${reached.lacks.join(" and ")}, so Cloudflare cannot be checked.`

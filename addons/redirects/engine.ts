@@ -16,6 +16,7 @@ import {
   discoverCloudflareApi, INACTIVE_ZONES, indexActiveZones, readTokenAccess, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey,
   type CloudflareConnection, type CloudflareConnectionReport, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
+import { wildcardSource } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
 import type { Policy, Redirect } from "./model";
@@ -624,10 +625,12 @@ export class RedirectsRun {
 
   /**
    * The rule an earlier Cloudflare zone still holds for a redirect now served
-   * from this server. It `waits` while a placeholder is left there: until DNS
-   * or the operator points the hosts here, the rule is what answers.
+   * from this server. It `waits` for the hosts whose placeholder is left there:
+   * until DNS or the operator points them here, the rule is what answers. A
+   * placeholder that only hides the source's own wildcard, with the same
+   * addresses as the source, is `spent` and goes with the rule.
    */
-  private leftoverRule(redirect: Redirect): { state: ZoneState & { ruleset: CfRuleset }; rule: CfRuleset["rules"][number]; waits: boolean } | null {
+  private leftoverRule(redirect: Redirect): { state: ZoneState & { ruleset: CfRuleset }; rule: CfRuleset["rules"][number]; waits: string[]; spent: CfRecord[] } | null {
     if (redirect.mode !== "local") return null;
     for (const tracked of this.liveTracked(redirect.source)) {
       const state = [...this.zones.values()].find((candidate) => candidate.ref.zone.id === tracked.zoneId);
@@ -635,7 +638,13 @@ export class RedirectsRun {
       const hosts = redirectHosts(redirect.source, state.ref.zone.name);
       const found = redirectRuleState(state.ruleset, redirect, hosts);
       if (found.state !== "present" && found.state !== "update") continue;
-      return { state: { ...state, ruleset: state.ruleset }, rule: found.rule, waits: placeholdersAt(state.records, hosts).length > 0 };
+      const placeholders = placeholdersAt(state.records, hosts);
+      const others = state.records.filter((record) => !placeholders.includes(record));
+      const addresses = (name: string) => others.filter((record) => record.name === name && ["A", "AAAA", "CNAME"].includes(record.type)).map((record) => `${record.type} ${record.content}`).sort().join();
+      const own = `*.${redirect.source}`;
+      const spent = addresses(redirect.source) && addresses(redirect.source) === addresses(own)
+        ? placeholders.filter((record) => record.name !== redirect.source && wildcardSource(record.name, state.ref.zone.name, others)?.wildcard === own) : [];
+      return { state: { ...state, ruleset: state.ruleset }, rule: found.rule, waits: placeholders.filter((record) => !spent.includes(record)).map((record) => record.name), spent };
     }
     return null;
   }
@@ -644,9 +653,12 @@ export class RedirectsRun {
     const leftover = this.leftoverRule(redirect);
     if (!leftover) return;
     const zone = leftover.state.ref.zone.name;
-    plan.changes.push(leftover.waits
-      ? { action: "note", subject: "Cloudflare redirect rule", detail: `Still answers in ${zone} until ${redirect.source} points at this server there, then it is deleted` }
-      : { action: "delete", subject: "Cloudflare redirect rule", detail: `In ${zone}: ${redirect.source} points at this server now` });
+    if (leftover.waits.length) {
+      plan.changes.push({ action: "note", subject: "Cloudflare redirect rule", detail: `Still answers in ${zone} until ${leftover.waits.join(" and ")} ${leftover.waits.length > 1 ? "point" : "points"} at this server there, then it is deleted` });
+      return;
+    }
+    for (const record of leftover.spent) plan.changes.push({ action: "delete", subject: `${record.type} ${record.name}`, detail: describeWebRecord(record) });
+    plan.changes.push({ action: "delete", subject: "Cloudflare redirect rule", detail: `In ${zone}: ${redirect.source} points at this server now` });
   }
 
   private planRedirectEntry(redirect: Redirect): RedirectPlan {
@@ -923,11 +935,17 @@ export class RedirectsRun {
 
   private async removeLeftoverRule(redirect: Redirect): Promise<void> {
     const leftover = this.leftoverRule(redirect);
-    if (!leftover || leftover.waits || !this.context.standIns?.current[redirect.source] || this.failures.has(redirect.source)) return;
-    const { state: { ref, ruleset }, rule } = leftover;
+    if (!leftover || leftover.waits.length || !this.context.standIns?.current[redirect.source] || this.failures.has(redirect.source)) return;
+    const { state: { ref, ruleset }, rule, spent } = leftover;
+    const zone = this.zones.get(zoneMapKey(ref.connectionId, ref.zone.id))!;
     try {
+      for (const record of spent) {
+        await this.apis.get(ref.connectionId)!.deleteRecord(ref.zone.id, record.id);
+        zone.records = zone.records!.filter((entry) => entry.id !== record.id);
+        this.logged([redirect.source], ref.zone.name, "delete", `${record.type} ${record.name}`, "The redirect is served from this server now");
+      }
       await this.apis.get(ref.connectionId)!.deleteRule(ref.zone.id, REDIRECT_PHASE, ruleset.id, rule.id);
-      this.zones.get(zoneMapKey(ref.connectionId, ref.zone.id))!.ruleset = { ...ruleset, rules: ruleset.rules.filter((entry) => entry.id !== rule.id) };
+      zone.ruleset = { ...ruleset, rules: ruleset.rules.filter((entry) => entry.id !== rule.id) };
       this.logged([redirect.source], ref.zone.name, "delete", "Cloudflare redirect rule", "The redirect is served from this server now");
     } catch (error) {
       this.fail(redirect.source, error);

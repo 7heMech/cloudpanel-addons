@@ -1040,7 +1040,7 @@ export class DnsRun {
     }
     // One that wants nothing at a name it speaks for, such as under a wildcard, would delete the other's record there.
     const deletes = (diff: Diff, other: Diff) => other.wanted.find((record) =>
-      claimedBy(record, diff.claims) && !diff.wanted.some((own) => own.name === record.name));
+      claimedBy(record, diff.claims) && !diff.waitingDkim.includes(record.name) && !diff.wanted.some((own) => own.name === record.name));
     return (deletes(left, right) ?? deletes(right, left))?.name ?? null;
   }
 
@@ -1147,6 +1147,25 @@ export class DnsRun {
         }
       }
     }));
+  }
+
+  /**
+   * Creates the addresses the given sites and DNS-only domains want at `names`,
+   * which a wildcard no longer answers for. Nothing else of theirs changes: no
+   * other record, zone or Mailcow domain.
+   */
+  async giveAddresses(domains: string[], names: string[]): Promise<void> {
+    const scope = new Set(domains);
+    for (const plan of this.planAll(domains, true)) {
+      if (!scope.has(plan.domain) || plan.mode !== "enforce" || plan.problems.length || !plan.zone) continue;
+      const ops = this.diffs.get(plan.domain)!.ops
+        .filter((op) => op.action === "create" && ADDRESS_TYPES.has(op.record.type) && names.includes(op.record.name));
+      try {
+        await this.applyRecords(this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!, ops, plan.domain, this.diffs.get(plan.domain));
+      } catch (error) {
+        this.fail(plan.domain, error);
+      }
+    }
   }
 
   private async createZones(plans: SitePlan[]): Promise<void> {
@@ -1413,14 +1432,21 @@ export class DnsRun {
     return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name)] : [];
   }
 
-  /** Those of `names` that a wildcard in `domain`'s zone answers for, and would not once a record exists at `at`. */
-  uncoveredBy(domain: string, at: string, names: string[]): string[] {
+  /** The records `domain`'s last plan creates. */
+  addedRecords(domain: string): RecordWrite[] {
+    return (this.diffs.get(domain)?.ops ?? []).filter((op) => op.action === "create").map((op) => op.record);
+  }
+
+  /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `added` exists. */
+  uncoveredBy(domain: string, added: { type: string; name: string }[], names: string[]): string[] {
     const target = this.zoneStateFor(domain);
     const records = target?.state.records;
     if (!target || !records) return [];
     const zone = target.ref.zone.name;
-    const after = [...records, { type: "TXT", name: at }];
-    return names.filter((name) => name.endsWith(`.${zone}`) && wildcardSource(name, zone, records) !== null && wildcardSource(name, zone, after) === null);
+    const after = [...records, ...added];
+    const addressed = new Set(added.filter((record) => ADDRESS_TYPES.has(record.type)).map((record) => record.name));
+    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name)
+      && wildcardSource(name, zone, records) !== null && wildcardSource(name, zone, after) === null);
   }
 
   /** Adds one validated verification TXT record for `domain` and logs the write. */

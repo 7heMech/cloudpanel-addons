@@ -193,8 +193,8 @@ Redirects and whether or not it is enabled:
   at Cloudflare's edge, determined by `readEdgeSources` from Redirects'
   `status.json`, DNS excludes the stand-in so it never overwrites `AAAA 100::`
   placeholders, preserving its roles, site ID, and tracked records. A redirect
-  set to `mode: "local"` is not excluded: DNS points it at this server. If
-  `status.json` is unreadable or untrusted, all stand-ins are excluded; if
+  set to `mode: "local"` is never excluded: DNS points it at this server. If
+  `status.json` is unreadable or untrusted, all other stand-ins are excluded; if
   stand-in metadata is unreadable, all edge-served source sites are excluded.
   Other addons exclude stand-ins via `lib/stand-ins.ts`.
 
@@ -381,9 +381,11 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   falls back to stored plans and records 429s under `dns.lock`.
 - **`Site Write`.** Adds `site-sync` for already-assigned roles under
   Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
-  create and delete via `site-txt-add` and `site-txt-delete`. When the new
-  records end a wildcard that covers other managed sites, both `site-sync` and
-  `site-txt-add` write those sites' own address records too. Provider write
+  create and delete via `site-txt-add` and `site-txt-delete`. Neither writes
+  for another site: when the new records would end a wildcard that covers
+  another site, a DNS-only domain or the panel hostname, a delegated caller is
+  refused without naming it. For an administrator both also create the address
+  records those names need, and nothing else there. Provider write
   failures return a generic error to delegated callers and log details to the
   journal; validation errors return as-is.
 - **Manual SSL retry.** Limited to once per site per five minutes via

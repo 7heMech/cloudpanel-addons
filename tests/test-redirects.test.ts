@@ -700,6 +700,30 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(plan.problems).toEqual([]);
   });
 
+  test("a www placeholder that only hides the wildcard DNS made goes with the rule, and one hiding another server's stays", async () => {
+    const env = setup();
+    const zone = env.cf.zone("moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local" }));
+
+    // DNS's Web profile writes the domain and its wildcard, never www.
+    const records = env.cf.records.get(zone.id)!;
+    Object.assign(records.find((record) => record.name === "moved.example")!, { type: "A", content: "46.225.220.253" });
+    const wildcard = env.cf.record("moved.example", { type: "A", name: "*.moved.example", content: "198.51.100.9", proxied: true });
+    await env.act("check");
+    expect(env.redirectRules("moved.example")).toHaveLength(1);
+    expect((await env.act("list")).redirects[0]!.plan!.changes).toEqual([expect.objectContaining({
+      action: "note", detail: "Still answers in moved.example until www.moved.example points at this server there, then it is deleted",
+    })]);
+
+    wildcard.content = "46.225.220.253";
+    await env.act("check");
+    expect(env.redirectRules("moved.example")).toEqual([]);
+    expect(env.cf.recordsOf("moved.example").map((record) => record.name).sort()).toEqual(["*.moved.example", "moved.example"]);
+  });
+
   test("fails closed when Cloudflare cannot be read and cleans up leftover Cloudflare rules when deleting local or held redirects", async () => {
     const env = setup();
     await env.automatic();

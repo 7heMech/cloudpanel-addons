@@ -348,8 +348,8 @@ and factor first seen now, so a factor an intruder added does not count
 either, and replaces a ledger or directory root does not own alone, which
 refuses every step-up the same way, as does one that does not parse.
 `clp-addons step-up trust <user>` then makes an account root vouches for, and
-its current factors, count at once, and gives back its guess budget; the code
-it used last stays used. When `/var/lib/clp-addons` itself is not root's
+its current factors, count at once, ends the step-ups it passed, and gives back
+its guess budget; the code it used last stays used. When `/var/lib/clp-addons` itself is not root's
 alone, the refusal says to make it so. `clp-addons step-up` lists each
 administrator's factors, with when each was first seen and each passkey's name
 and registration time, so root sees what `trust` would approve, and a passkey
