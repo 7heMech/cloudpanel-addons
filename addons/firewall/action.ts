@@ -28,6 +28,7 @@ import {
   checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZone,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
+import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
 import { setVisitorIpEnabled, visitorIpState, type VisitorIpOptions, type VisitorIpState } from "./visitor-ip";
 
 const POLICY_VERSION = 1;
@@ -54,6 +55,7 @@ interface FirewallActionOptions {
   hetzner?: HetznerOptions;
   netcup?: NetcupOptions;
   gate?: GateOptions;
+  tunnel?: TunnelOptions;
   edge?: EdgeOptions;
   visitorIp?: VisitorIpOptions;
   cloudflare?: CloudflareStoreOptions;
@@ -188,7 +190,7 @@ function parseAction(argv: string[]): ParsedAction {
     failAction(`unknown Firewall action '${verb ?? ""}'`);
   }
   let enabled: boolean | null = null;
-  const switches = ["set", "policy", "set-protocols", "hetzner-switch", "netcup-switch"];
+  const switches = ["set", "policy", "set-protocols", "hetzner-switch", "netcup-switch", "panel-tunnel"];
   if (verb === "panel-gate-switch") {
     const level = argv[2] as PanelLevel;
     if (argv.length !== 3 || argv[1] !== "--level" || !PANEL_LEVELS.includes(level)) failAction(`${verb} takes only --level ${PANEL_LEVELS.join("|")}`);
@@ -333,7 +335,7 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
   const { protocols, hetzner, gate } = options;
   const hetznerState = tryOrAsync(() => hetznerView({ ...hetzner, gate }), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
   const netcupState = tryOrAsync(() => netcupView({ ...options.netcup, gate }), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
-  const gateState = tryOr<PanelGateView | { error: string }>(() => panelGateSummary(gate), (error) => ({ error: `Panel access could not be read: ${error}` }));
+  const gateState = tryOr<PanelGateView | { error: string }>(() => ({ ...panelGateSummary(gate), tunnel: panelTunnelSummary({ ...options.tunnel, gate }) }), (error) => ({ error: `Panel access could not be read: ${error}` }));
   const edgeState = tryOr<EdgePageView | { error: string }>(() => edgePageView(options.edge), (error) => ({ error: `Cloudflare edge defaults could not be read: ${error}` }));
   const visitorIp = tryOr<VisitorIpState>(() => visitorIpState(options.visitorIp), (problem) => ({ enabled: true, applied: false, problem }));
   const cloudflare = cloudflareForFirewall(options.cloudflare, options.edge);
@@ -347,7 +349,7 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
       })),
       autoEnableNewSites: policy.autoEnableNewSites,
       visitorIp,
-      protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus(protocols), (error) => ({ error })),
+      protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus({ ...protocols, gate }), (error) => ({ error })),
       hetzner: await hetznerState,
       netcup: await netcupState,
       panelGate: gateState,
@@ -463,6 +465,8 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
     const paths = pathsFor(options);
     const action = parseAction(argv);
     const command = options.run ?? runCommand;
+    const protocols = { ...options.protocols, gate: options.gate };
+    const tunnel = { ...options.tunnel, gate: options.gate };
     switch (action.verb) {
       case "list": return listState(paths, options);
       case "policy": return { autoEnableNewSites: (await setPolicy(paths, action.enabled!)).autoEnableNewSites };
@@ -475,13 +479,13 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       }
       case "set": return setSelected(paths, requestedDomains(options.input), action.enabled!, command);
       case "reconcile": return reconcileNewSites(paths, command);
-      case "protocols": return firewallStatus(options.protocols);
+      case "protocols": return firewallStatus(protocols);
       case "set-protocol":
-        setRuleProtocol(readInputObject("set-protocol", options.input), options.protocols);
-        return firewallStatus(options.protocols);
+        setRuleProtocol(readInputObject("set-protocol", options.input), protocols);
+        return firewallStatus(protocols);
       case "set-protocols":
-        setProtocolsEnabled(action.enabled!, options.protocols);
-        return firewallStatus(options.protocols);
+        setProtocolsEnabled(action.enabled!, protocols);
+        return firewallStatus(protocols);
       case "hetzner-connect": return connectHetzner(readInputObject("hetzner-connect", options.input), options.hetzner);
       case "hetzner-disconnect": return disconnectHetzner(options.hetzner);
       case "hetzner-switch": {
@@ -495,11 +499,15 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         const { confirm, typed } = readSwitchInput("netcup-switch", options.input);
         return setNetcupSites(action.enabled!, confirm, { ...options.netcup, gate: options.gate }, typed);
       }
-      case "panel-gate": return panelGateView(options.gate, readSeen((readSwitchInput("panel-gate", options.input) as { seen?: unknown }).seen));
-      case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup });
+      case "panel-gate": {
+        const view = await panelGateView(options.gate, readSeen((readSwitchInput("panel-gate", options.input) as { seen?: unknown }).seen));
+        return { ...view, tunnel: await panelTunnelView(view.here, tunnel) };
+      }
+      case "panel-tunnel": return setPanelTunnel(action.enabled!, readSwitchInput("panel-tunnel", options.input).confirm, tunnel);
+      case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols });
       case "panel-gate-switch": {
         const { confirm, seen } = readSwitchInput("panel-gate-switch", options.input) as { confirm?: unknown; seen?: unknown };
-        return switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup }, readSeen(seen));
+        return switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols }, readSeen(seen));
       }
       case "edge-check": return checkCloudflareEdge(options.edge);
       case "edge-save": return saveCloudflareEdge(readInputObject("edge-save", options.input), options.edge);

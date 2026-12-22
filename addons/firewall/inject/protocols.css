@@ -5,3 +5,8 @@
 }
 /* One more column: the headings stay on one line, and Description takes the squeeze. */
 .table:has(.clp-fw-protocol-heading) th, .clp-fw-protocol-cell { white-space: nowrap; }
+/* 8443 while Panel access holds it closed: muted, and named as such. */
+.clp-fw-held td { color: #7d858c !important; }
+.clp-fw-held td:not(.table-actions) { white-space: nowrap; }
+.clp-fw-held-tag { display: inline-block; margin-right: 8px; padding: 2px 8px; border: 1px solid #d9a441; border-radius: 4px; color: #8a5a00; font-size: 12px; font-weight: 600; white-space: nowrap; }
+html.dark .clp-fw-held-tag { border-color: #7a5c2e; color: #e6b36a; }

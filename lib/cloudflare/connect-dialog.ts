@@ -23,6 +23,8 @@ export interface CloudflareDialogOptions {
   defaultEdge: boolean;
   /** Initial state of the Panel gate scope checkbox. */
   defaultPanelGate: boolean;
+  /** Initial state of the panel tunnel scope checkbox. */
+  defaultPanelTunnel?: boolean;
   /** Prefilled templates keyed by active scope combinations; omitted when filled client-side. */
   templates?: TokenTemplates;
   /** Clipboard SVG markup. */
@@ -104,12 +106,13 @@ export function cloudflareConnectionAttention(
   return warn ? "warn" : undefined;
 }
 
-export function scopeKeyFor(scopes: { dns: boolean; redirects?: boolean; edge: boolean; panelGate: boolean }): TokenTemplateKey {
+export function scopeKeyFor(scopes: { dns: boolean; redirects?: boolean; edge: boolean; panelGate: boolean; panelTunnel?: boolean }): TokenTemplateKey {
   const parts: string[] = [];
   if (scopes.dns) parts.push("dns");
   if (scopes.redirects) parts.push("redirects");
   if (scopes.edge) parts.push("edge");
   if (scopes.panelGate) parts.push("panelGate");
+  if (scopes.panelTunnel) parts.push("panelTunnel");
   return (parts.join("+") || "dns") as TokenTemplateKey;
 }
 
@@ -121,6 +124,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
     redirects: options.defaultRedirects === true,
     edge: options.defaultEdge,
     panelGate: options.defaultPanelGate,
+    panelTunnel: options.defaultPanelTunnel === true,
   });
   const initial = options.templates ? (options.templates[initialKey] ?? options.templates.dns) : null;
   return `<ol class="dns-steps">
@@ -130,6 +134,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-redirects" data-cf-scope="redirects" ${options.defaultRedirects ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Redirect domains (Single Redirect rules)</span></label>
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-edge" data-cf-scope="edge" ${options.defaultEdge ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Cloudflare edge defaults (SSL/TLS, HTTPS, rules)</span></label>
           <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" ${options.defaultPanelGate ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Panel access (Cloudflare Access and origin pulls)</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-tunnel" data-cf-scope="panelTunnel" ${options.defaultPanelTunnel ? "checked" : ""} onchange="cfSyncScope('${p}', this)"><span>Cloudflare Tunnel to the panel</span></label>
         </div>
         <p class="hint">Check these permissions: <span id="${p}-token-permissions">${initial ? esc(initial.permissions.join(", ")) : ""}</span>. Choose the accounts and zones there; All zones also covers zones you add later.</p>
         <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="hint">Under Client IP Address Filtering, allow only this server:</p>
@@ -168,7 +173,7 @@ export const CLOUDFLARE_SCOPE_JS = `
 function cfSyncScope(prefix, changed) {
   var dialog = CLP_ROOT.getElementById(prefix + '-connection-dialog');
   if (!dialog) return;
-  var boxes = [['dns', 'dns'], ['redirects', 'redirects'], ['edge', 'edge'], ['gate', 'panelGate']];
+  var boxes = [['dns', 'dns'], ['redirects', 'redirects'], ['edge', 'edge'], ['gate', 'panelGate'], ['tunnel', 'panelTunnel']];
   var parts = [];
   boxes.forEach(function (pair) {
     var box = CLP_ROOT.getElementById(prefix + '-scope-' + pair[0]);
@@ -200,7 +205,7 @@ function cfFillConnectionDialog(prefix, opts) {
   token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
   if (opts.templates) dialog.dataset.cfTemplates = JSON.stringify(opts.templates);
   if (opts.scopes) {
-    [['dns', opts.scopes.dns], ['redirects', opts.scopes.redirects], ['edge', opts.scopes.edge], ['gate', opts.scopes.panelGate]].forEach(function (pair) {
+    [['dns', opts.scopes.dns], ['redirects', opts.scopes.redirects], ['edge', opts.scopes.edge], ['gate', opts.scopes.panelGate], ['tunnel', opts.scopes.panelTunnel]].forEach(function (pair) {
       var box = CLP_ROOT.getElementById(prefix + '-scope-' + pair[0]);
       if (box && pair[1] !== undefined) box.checked = Boolean(pair[1]);
     });

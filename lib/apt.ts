@@ -1,9 +1,14 @@
-import { failAction } from "../../lib/action";
-import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
-import { APT_STEP_MS, COMMAND_MS } from "./limits";
+/** Installing Debian packages, for the addons whose features need one. */
+import { failAction } from "./action";
+import { commandOutput, runCommand, type CommandResult } from "./command";
+
+/** A hung apt-get's guard; waiting for dpkg's lock is up to 120 s of it. */
+const APT_STEP_MS = 280_000;
+/** A hung query's guard: dpkg-query, apt-cache, systemctl. */
+const COMMAND_MS = 30_000;
 
 /** A command runner; `timeoutMs` overrides the command's own guard. */
-export type Run =(command: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => CommandResult;
+export type Run = (command: string, args: string[], env?: Record<string, string>, timeoutMs?: number) => CommandResult;
 
 function guardOf(command: string): number {
   return command === "apt-get" ? APT_STEP_MS : COMMAND_MS;
@@ -32,12 +37,14 @@ export function installedVersion(run: Run, name: string): string {
   return query.ok && status.endsWith(" installed") ? version.trim() : "";
 }
 
-export function aptInstall(run: Run, packages: string[]): void {
+/** `lockSeconds` must leave a shorter deadline time to unpack once dpkg's lock is free. */
+export function aptInstall(run: Run, packages: string[], lockSeconds = 120): void {
+  const lock = `DPkg::Lock::Timeout=${lockSeconds}`;
   const env = { DEBIAN_FRONTEND: "noninteractive" };
-  const install = () => run("apt-get", ["install", "-y", "-o", "DPkg::Lock::Timeout=120", ...packages], env);
+  const install = () => run("apt-get", ["install", "-y", "-o", lock, ...packages], env);
   let result = install();
   if (!result.ok) {
-    run("apt-get", ["update", "-o", "DPkg::Lock::Timeout=120"], env);
+    run("apt-get", ["update", "-o", lock], env);
     result = install();
   }
   if (!result.ok) failAction(`apt-get could not install ${packages.join(", ")}: ${commandOutput(result, 3)}`);

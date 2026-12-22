@@ -48,6 +48,8 @@ export interface Rendered {
   claims: Claim[];
   /** Names whose DKIM row waits for Mailcow's key, and must not lose the key they have meanwhile. */
   waitingDkim: string[];
+  /** Names intentionally left untouched, such as a panel hostname behind a Cloudflare Tunnel, still protected from orphan cleanup. */
+  skippedNames: string[];
   problems: string[];
 }
 
@@ -160,8 +162,8 @@ function rowClaims(type: string, name: string, content: string): Claim {
  * The records `profile` wants for one site. SPF rows are returned as written
  * here and merged with what is published once the zone has been read.
  */
-export function renderProfile(profile: Profile, vars: SiteVars): Rendered {
-  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], problems: [] };
+export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
+  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [] };
   const sub = subdomainPart(vars.domain, vars.zone);
   const zoneSuffix = `.${vars.zone}`;
   const rows = profile.records;
@@ -171,6 +173,10 @@ export function renderProfile(profile: Profile, vars: SiteVars): Rendered {
     const name = recordName(row.name, vars, sub);
     if (name === null) {
       rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): Mailcow's DKIM selector is not known; check the Mailcow settings`);
+      continue;
+    }
+    if (skipNames?.has(name)) {
+      if (!rendered.skippedNames.includes(name)) rendered.skippedNames.push(name);
       continue;
     }
     if (!dnsName(name) || (name !== vars.zone && !name.endsWith(zoneSuffix))) {

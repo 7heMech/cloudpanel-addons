@@ -1,0 +1,515 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CommandResult } from "../lib/command";
+import type { GateReview } from "../addons/firewall/panel-gate";
+import {
+  keepPanelTunnel, panelTunnelActionNeeded, panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions,
+} from "../addons/firewall/panel-tunnel";
+import { panelGateAttention, panelGateCard } from "../addons/firewall/app/views";
+import { FakeCloudflare, policy } from "./fixtures/dns-api";
+
+const uid = process.getuid!();
+const HOST = "cp.example.com";
+const TOKEN = "cf-token-0123456789abcdefghijklmnop";
+const ALL_ZONES = { "com.cloudflare.api.account.zone.*": "*", "com.cloudflare.api.account.*": "*" };
+const UNIT = "clp-addons-tunnel.service";
+const KEY = new Uint8Array([0x99, 0x02, 0x0d, 0x04]);
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+/** A server with a custom domain at two addresses, and a systemd whose unit connects the tunnel its token names. */
+function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cloudflare Tunnel Write"]) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "panel-tunnel-test-")));
+  dirs.push(dir);
+  for (const sub of ["state", "cloudflare", "locks", "sites", "bin"]) mkdirSync(join(dir, sub), { mode: 0o700 });
+  writeFileSync(join(dir, "custom-domain"), `${HOST}\n`, { mode: 0o644 });
+  writeFileSync(join(dir, "sites", "custom-domain.conf"), `server {\n  listen 443 ssl;\n  server_name ${HOST};\n}\n`, { mode: 0o644 });
+  const cf = new FakeCloudflare();
+  const account = cf.account("Agency");
+  cf.token(TOKEN, { owner: "user", accounts: [account], policies: [policy(groups, ALL_ZONES)] });
+  const zone = cf.zone("example.com", account);
+  cf.settings.set(`${zone.id}:always_use_https`, "on");
+  cf.record("example.com", { type: "A", name: HOST, content: "203.0.113.10", proxied: true, comment: "by hand" });
+  cf.record("example.com", { type: "AAAA", name: HOST, content: "2001:db8::10", proxied: true });
+  cf.record("example.com", { type: "A", name: "www.example.com", content: "203.0.113.10" });
+  writeFileSync(join(dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { agency: TOKEN } }), { mode: 0o600 });
+  writeFileSync(join(dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "agency", label: "Agency" }] }), { mode: 0o600 });
+
+  const paths = {
+    stateFile: join(dir, "state", "panel-tunnel.json"), tokenFile: join(dir, "tunnel", "token"), unitFile: join(dir, UNIT),
+    aptKey: join(dir, "keyrings", "cloudflare-main.gpg"), aptSource: join(dir, "sources", "cloudflared.list"),
+    binaries: [join(dir, "bin", "cloudflared")], rootUid: uid, trustedRoot: dir,
+  };
+  const box = { version: "2026.11.1", failing: new Set<string>(), connects: true, running: false, commands: [] as string[] };
+  const connect = (on: boolean) => {
+    if (!existsSync(paths.tokenFile)) return;
+    const { t } = JSON.parse(Buffer.from(readFileSync(paths.tokenFile, "utf8"), "base64").toString());
+    const tunnel = cf.tunnels.get(t);
+    if (tunnel) tunnel.connected = on && box.connects;
+  };
+  const run = (command: string, args: string[]): CommandResult => {
+    const line = `${command} ${args.join(" ")}`;
+    if (args[0] !== "--version" && args[0] !== "is-active") box.commands.push(line);
+    if (box.failing.has(line)) return { ok: false, stdout: "", stderr: `${command} refused` };
+    if (args[0] === "--version") return { ok: true, stdout: `cloudflared version ${box.version} (built 2026-11-17)`, stderr: "" };
+    if (command === "apt-get" && args[0] === "install") {
+      if (!existsSync(paths.aptSource)) return { ok: false, stdout: "", stderr: "Unable to locate package cloudflared" };
+      writeFileSync(paths.binaries[0]!, "", { mode: 0o755 });
+    }
+    if (command === "systemctl" && args[0] === "restart") { box.running = true; connect(true); }
+    if (command === "systemctl" && args[0] === "disable") { box.running = false; connect(false); }
+    if (command === "systemctl" && args[0] === "is-active") return { ok: box.running, stdout: box.running ? "active\n" : "inactive\n", stderr: "" };
+    return { ok: true, stdout: "", stderr: "" };
+  };
+  const options: TunnelOptions = {
+    paths, run, sleep: async () => {},
+    fetch: async (url, init) => url.startsWith("https://pkg.cloudflare.com/") ? new Response(KEY) : cf.fetch(url, init),
+    gate: { paths: {
+      stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "gate.lock"), operationLockDir: join(dir, "locks"),
+      cloudflareDir: join(dir, "cloudflare"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
+    } },
+  };
+  const at = () => cf.recordsOf("example.com").filter((record) => record.name === HOST)
+    .map(({ type, content, proxied, comment }) => ({ type, content, proxied, comment })).sort((a, b) => String(a.type).localeCompare(String(b.type)));
+  const lock = (on: boolean) => writeFileSync(options.gate!.paths!.stateFile!, JSON.stringify(on ? { on, level: "domain", domain: HOST, route: "tunnel", custom: true } : { on }), { mode: 0o600 });
+  return Object.assign(box, { dir, cf, zone, account, options, paths, at, lock });
+}
+type Box = ReturnType<typeof box>;
+
+const BEFORE = [
+  { type: "A", content: "203.0.113.10", proxied: true, comment: "by hand" },
+  { type: "AAAA", content: "2001:db8::10", proxied: true, comment: null },
+];
+
+async function change(b: Box, enabled: boolean): Promise<{ review: GateReview; notice: string }> {
+  const first = await setPanelTunnel(enabled, undefined, b.options);
+  if (!("review" in first)) throw new Error(`expected a review, got ${JSON.stringify(first)}`);
+  const reply = await setPanelTunnel(enabled, first.review.digest, b.options);
+  return { review: first.review, notice: "notice" in reply ? reply.notice : "" };
+}
+const refusal = (run: Promise<unknown>) => run.then(() => "", (error: Error) => error.message);
+const untouched = (b: Box) => {
+  expect(b.at()).toEqual(BEFORE);
+  expect(b.cf.tunnels.size).toBe(0);
+  for (const path of [b.paths.stateFile, b.paths.tokenFile, b.paths.unitFile]) expect(existsSync(path)).toBe(false);
+  expect(b.running).toBe(false);
+};
+
+describe("setting it up", () => {
+  test("the review changes nothing; confirmed, the tunnel runs here and the domain moves to it last", async () => {
+    const b = box();
+    const first = await setPanelTunnel(true, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    untouched(b);
+    expect(first.review).toMatchObject({ title: "Set up a Cloudflare Tunnel?", confirmLabel: "Set up", danger: false, warnings: [] });
+    expect(first.review.lists[0]!.items).toEqual([
+      "cloudflared is installed from Cloudflare's package repository.",
+      "A tunnel is made in the Cloudflare account Agency and kept running here.",
+      `${HOST} points at the tunnel instead of A 203.0.113.10 and AAAA 2001:db8::10.`,
+    ]);
+    const reply = await setPanelTunnel(true, first.review.digest, b.options);
+    expect(reply).toEqual({ notice: `The Cloudflare Tunnel is set up. Open the panel at https://${HOST} to lock Panel access to it.` });
+
+    const [tunnel] = [...b.cf.tunnels.values()];
+    expect(tunnel!.config).toEqual({ ingress: [
+      { hostname: HOST, service: "https://localhost:8443", originRequest: { noTLSVerify: true } }, { service: "http_status:404" },
+    ] });
+    expect(b.at()).toEqual([{ type: "CNAME", content: `${tunnel!.id}.cfargotunnel.com`, proxied: true, comment: "Managed by clp-addons (Firewall)" }]);
+    expect(b.cf.recordsOf("example.com").some((record) => record.name === "www.example.com")).toBe(true);
+    const writes = b.cf.writes().map(({ path }) => path);
+    expect(writes.at(-1)).toBe(`/zones/${b.zone.id}/dns_records/batch`);
+
+    expect(statSync(b.paths.tokenFile).mode & 0o777).toBe(0o600);
+    expect(statSync(join(b.dir, "tunnel")).mode & 0o777).toBe(0o700);
+    const unit = readFileSync(b.paths.unitFile, "utf8");
+    expect(unit).toContain(`LoadCredential=token:${b.paths.tokenFile}\n`);
+    expect(unit).toContain(`ExecStart=${b.paths.binaries[0]} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+    expect(unit).toContain("DynamicUser=yes\n");
+    // Its own grace period, 30 s, would outlast the guard on systemctl when it is stopped.
+    expect(unit).toContain("TUNNEL_GRACE_PERIOD=5s\n");
+    expect(unit).toContain("TimeoutStopSec=15\n");
+    expect(unit).not.toContain(readFileSync(b.paths.tokenFile, "utf8"));
+    expect(b.commands.slice(-3)).toEqual(["systemctl daemon-reload", `systemctl enable ${UNIT}`, `systemctl restart ${UNIT}`]);
+    expect(readFileSync(b.paths.aptSource, "utf8")).toBe(`deb [signed-by=${b.paths.aptKey}] https://pkg.cloudflare.com/cloudflared any main\n`);
+    expect(new Uint8Array(readFileSync(b.paths.aptKey))).toEqual(KEY);
+    expect(panelTunnelSummary(b.options)).toEqual({ state: "on", hostname: HOST, locked: false, problems: [] });
+    expect(await setPanelTunnel(true, undefined, b.options)).toEqual({ notice: `The Cloudflare Tunnel for ${HOST} is already set up.` });
+  });
+
+  test("an installed cloudflared is used as it is, and one too old to read a token file is refused", async () => {
+    const b = box();
+    writeFileSync(b.paths.binaries[0]!, "", { mode: 0o755 });
+    b.version = "2024.12.2";
+    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toContain("cloudflared 2024.12.2 is too old; update it to 2025.4.0 or later.");
+    b.version = "2025.4.0";
+    const { review } = await change(b, true);
+    expect(review.lists[0]!.items).toHaveLength(2);
+    expect(b.commands.some((line) => line.startsWith("apt-get"))).toBe(false);
+    expect(existsSync(b.paths.aptSource)).toBe(false);
+  });
+
+  test("a failure at any step puts everything back", async () => {
+    const steps: [string, (b: Box) => void][] = [
+      ["the package", (b) => { b.failing.add("apt-get install -y -o DPkg::Lock::Timeout=30 cloudflared"); }],
+      ["creating the tunnel", (b) => { b.cf.failOn = (method, path) => method === "POST" && path.endsWith("/cfd_tunnel"); }],
+      ["its route", (b) => { b.cf.failOn = (_, path) => path.endsWith("/configurations"); }],
+      ["its token", (b) => { b.cf.failOn = (_, path) => path.endsWith("/token") && path.includes("cfd_tunnel"); }],
+      ["the unit", (b) => { b.failing.add(`systemctl restart ${UNIT}`); }],
+      ["its connection", (b) => { b.connects = false; }],
+      ["the DNS record", (b) => { b.cf.failOn = (_, path) => path.endsWith("/batch"); }],
+    ];
+    for (const [step, fail] of steps) {
+      const b = box();
+      const first = await setPanelTunnel(true, undefined, b.options);
+      if (!("review" in first)) throw new Error("expected a review");
+      fail(b);
+      const said = await refusal(setPanelTunnel(true, first.review.digest, b.options));
+      expect({ step, said }).toEqual({ step, said: expect.stringMatching(step === "the package"
+        ? /^The tunnel could not be set up: .+ Everything it had done is undone\.$/
+        : /^The tunnel could not be set up: .+ cloudflared stays installed; everything else it had done is undone\.$/) });
+      untouched(b);
+      if (step === "the package") expect([existsSync(b.paths.aptSource), existsSync(b.paths.aptKey)]).toEqual([false, false]);
+    }
+  });
+
+  test("a change Cloudflare made without its reply arriving is undone too", async () => {
+    for (const lose of [(method: string, path: string) => method === "POST" && path.endsWith("/cfd_tunnel"), (_: string, path: string) => path.endsWith("/batch")]) {
+      const b = box();
+      const first = await setPanelTunnel(true, undefined, b.options);
+      if (!("review" in first)) throw new Error("expected a review");
+      b.cf.loseReplyOn = lose;
+      expect(await refusal(setPanelTunnel(true, first.review.digest, b.options))).toEndWith("everything else it had done is undone.");
+      untouched(b);
+    }
+  });
+
+  test("a status Cloudflare does not answer once is asked for again", async () => {
+    const b = box();
+    b.cf.failOn = (method, path) => method === "GET" && /\/cfd_tunnel\/[^/]+$/.test(path);
+    await change(b, true);
+    expect(b.cf.failOn).toBeNull();
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+  });
+
+  test("a change that waited too long for the locks is refused before it changes anything", async () => {
+    const b = box();
+    const first = await setPanelTunnel(true, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    // The first reading is before the locks, every later one 100 s after them.
+    let readings = 0;
+    const late = { ...b.options, now: () => readings++ ? 100_000 : 0 };
+    expect(await refusal(setPanelTunnel(true, first.review.digest, late))).toBe("Another change on this server took too long. Try again; nothing was changed.");
+    untouched(b);
+  });
+
+  test("a DNS record that cannot be put back keeps the tunnel running, and removing it finishes later", async () => {
+    const b = box();
+    const first = await setPanelTunnel(true, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    // The first swap is made though its reply is lost; the second, which would undo it, fails.
+    let swaps = 0;
+    b.cf.loseReplyOn = (_, path) => path.endsWith("/batch");
+    b.cf.failOn = (_, path) => path.endsWith("/batch") && ++swaps === 2;
+    const said = await refusal(setPanelTunnel(true, first.review.digest, b.options));
+    expect(said).toContain(`${HOST}'s DNS record: `);
+    expect(said).toContain(`kept, as ${HOST} may still point at the tunnel: ${UNIT}, the tunnel in Cloudflare`);
+    expect(b.running).toBe(true);
+    expect(panelTunnelSummary(b.options)?.state).toBe("unfinished");
+    expect(panelTunnelActionNeeded(b.options)).toHaveLength(1);
+    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toBe("An earlier Cloudflare Tunnel was not removed completely. Remove it first.");
+    // The domain may point at it, so repair keeps it running.
+    b.running = false;
+    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
+    b.lock(true);
+    expect(await refusal(setPanelTunnel(false, undefined, b.options))).toContain("Set Panel access to Open first.");
+    b.lock(false);
+    await change(b, false);
+    untouched(b);
+  });
+
+  test("it says what is missing, and warns of what the tunnel would change for the domain", async () => {
+    const lacking = box(["DNS Write", "API Tokens Read"]);
+    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare.");
+    const b = box();
+    b.cf.settings.set(`${b.zone.id}:always_use_https`, "off");
+    const first = await setPanelTunnel(true, undefined, b.options);
+    expect("review" in first && first.review.warnings).toEqual(["Always Use HTTPS is off for example.com, so the sign-in would answer over plain HTTP too. Turn it on in Cloudflare first."]);
+    writeFileSync(join(b.dir, "custom-domain"), "a.b.example.com\n");
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), "server {\n  listen 443 ssl;\n  server_name a.b.example.com;\n}\n");
+    const deep = await setPanelTunnel(true, undefined, b.options);
+    expect("review" in deep && deep.review.warnings[0]).toStartWith("Cloudflare's free certificate covers only names directly under example.com");
+    expect("review" in deep && deep.review.lists[0]!.items.at(-1)).toBe("a.b.example.com gets a DNS record that points at the tunnel.");
+  });
+});
+
+describe("removing it", () => {
+  test("the domain's own records come back as they were, and nothing of the tunnel is left", async () => {
+    const b = box();
+    await change(b, true);
+    const { review, notice } = await change(b, false);
+    expect(review.danger).toBe(true);
+    expect(review.lists[0]!.items[0]).toBe(`${HOST} points at A 203.0.113.10 and AAAA 2001:db8::10 again.`);
+    expect(notice).toBe("The Cloudflare Tunnel is removed.");
+    untouched(b);
+    expect(await setPanelTunnel(false, undefined, b.options)).toEqual({ notice: "Firewall runs no Cloudflare Tunnel." });
+  });
+
+  test("it is refused while Panel access is locked, asked again on the confirmed change", async () => {
+    const b = box();
+    await change(b, true);
+    const first = await setPanelTunnel(false, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    b.lock(true);
+    expect(await refusal(setPanelTunnel(false, first.review.digest, b.options))).toContain("Set Panel access to Open first.");
+    expect(b.running).toBe(true);
+    expect(b.cf.tunnels.size).toBe(1);
+    expect(panelTunnelSummary(b.options)).toMatchObject({ state: "on", locked: true });
+  });
+
+  test("records someone has since pointed elsewhere are left alone", async () => {
+    const b = box();
+    await change(b, true);
+    const records = b.cf.recordsOf("example.com");
+    const ours = records.find((record) => record.type === "CNAME")!;
+    ours.content = "elsewhere.example.net";
+    await change(b, false);
+    expect(b.at()).toEqual([expect.objectContaining({ type: "CNAME", content: "elsewhere.example.net" })]);
+    expect(b.cf.tunnels.size).toBe(0);
+  });
+
+  test("a DNS failure leaves the tunnel running", async () => {
+    const b = box();
+    await change(b, true);
+    const first = await setPanelTunnel(false, undefined, b.options);
+    if (!("review" in first)) throw new Error("expected a review");
+    b.cf.failOn = (_, path) => path.endsWith("/batch");
+    expect(await refusal(setPanelTunnel(false, first.review.digest, b.options))).toContain("Internal error");
+    expect(b.running).toBe(true);
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+  });
+});
+
+describe("keeping it", () => {
+  test("repair starts a stopped tunnel and rewrites its unit, and leaves a good one alone", async () => {
+    const b = box();
+    expect(keepPanelTunnel(b.options)).toBeNull();
+    await change(b, true);
+    b.commands.length = 0;
+    expect(keepPanelTunnel(b.options)).toBeNull();
+    expect(b.commands).toEqual([]);
+    b.running = false;
+    expect(panelTunnelSummary(b.options)?.state).toBe("down");
+    expect(panelTunnelActionNeeded(b.options)).toEqual([`The Cloudflare Tunnel is not running, so the panel does not answer at ${HOST}. Repair starts it again.`]);
+    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
+    writeFileSync(b.paths.unitFile, "[Service]\n");
+    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
+    expect(readFileSync(b.paths.unitFile, "utf8")).toContain("DynamicUser=yes");
+    rmSync(b.paths.tokenFile);
+    expect(() => keepPanelTunnel(b.options)).toThrow("its token is gone");
+  });
+});
+
+describe("the card", () => {
+  const card = async (b: Box, here?: Parameters<typeof panelTunnelView>[0]) => {
+    const tunnel = await panelTunnelView(here, b.options);
+    return { tunnel, html: panelGateCard({ level: "open", on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null, tunnel }) };
+  };
+
+  test("it offers a tunnel only where there is none", async () => {
+    const b = box();
+    const plan = (route: "tunnel" | "proxied") => ({ plan: { domain: HOST, route, custom: true } });
+    expect((await card(b, plan("proxied"))).html).toContain('onclick="setPanelTunnel(true)">Set up</button>');
+    expect((await card(b, plan("tunnel"))).html).not.toContain("Cloudflare Tunnel</strong>");
+    await change(b, true);
+    expect((await card(b, plan("tunnel"))).html).toContain('onclick="setPanelTunnel(false)">Remove</button>');
+    // One of the operator's own, seen in DNS though this page came another way.
+    const own = box();
+    own.cf.recordsOf("example.com").splice(0, 2, { id: "a".repeat(32), type: "CNAME", name: HOST, content: "0000.cfargotunnel.com", proxied: true, ttl: 1 });
+    expect((await card(own)).tunnel).toBeUndefined();
+  });
+
+  test("without a Cloudflare connection it offers to connect one, and without the permission it says so", async () => {
+    const none = box();
+    writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
+    writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
+    expect((await card(none)).html).toContain("panelTunnel: true })\">Connect Cloudflare</button>");
+    const lacking = await card(box(["DNS Write", "API Tokens Read"]));
+    expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
+    expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');
+  });
+
+  test("a locked level keeps Remove off, and a changed custom domain is named", async () => {
+    const b = box();
+    await change(b, true);
+    b.lock(true);
+    expect((await card(b)).html).toContain('disabled onclick="setPanelTunnel(false)"');
+    writeFileSync(join(b.dir, "custom-domain"), "new.example.com\n");
+    writeFileSync(join(b.dir, "sites", "custom-domain.conf"), "server {\n  listen 443 ssl;\n  server_name new.example.com;\n}\n");
+    expect((await card(b)).html).toContain("custom domain is now new.example.com, and the tunnel still serves cp.example.com");
+  });
+
+  test("setting up is refused while Panel access is locked to another domain, and allowed for the same domain", async () => {
+    const b = box();
+    writeFileSync(b.options.gate!.paths!.stateFile!, JSON.stringify({ on: true, level: "domain", domain: "other.example.net", route: "direct", custom: false }), { mode: 0o600 });
+    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toContain("Panel access is locked to other.example.net");
+    const lockedCard = await card(b);
+    expect(lockedCard.tunnel!.problems[0]).toContain("Panel access is locked to other.example.net");
+    expect(lockedCard.html).toContain('disabled onclick="setPanelTunnel(true)"');
+    // Locking to the same custom domain still allows tunnel setup.
+    b.lock(true);
+    await change(b, true);
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+  });
+
+  test("untrusted or dangling cloudflared symlinks and writable target directories are ignored, while a safe symlink runs its resolved target", async () => {
+    const b = box();
+    const alt = join(b.dir, "bin", "cloudflared-real");
+    const writable = join(b.dir, "bin", "cloudflared-777");
+    const writableDir = join(b.dir, "writable-parent");
+    const nestedDir = join(writableDir, "sub");
+    const insideWritable = join(nestedDir, "cloudflared-in-writable");
+    const dangling = join(b.dir, "bin", "cloudflared-dangling");
+    const badLink = join(b.dir, "bin", "cloudflared-bad");
+    const dirLink = join(b.dir, "bin", "cloudflared-dir-bad");
+    const goodLink = join(b.dir, "bin", "cloudflared-good");
+    mkdirSync(nestedDir, { recursive: true, mode: 0o755 });
+    chmodSync(writableDir, 0o777);
+    writeFileSync(insideWritable, "", { mode: 0o755 });
+    writeFileSync(alt, "", { mode: 0o755 });
+    writeFileSync(writable, "", { mode: 0o777 });
+    chmodSync(writable, 0o777);
+    symlinkSync(join(b.dir, "bin", "missing"), dangling);
+    symlinkSync(writable, badLink);
+    symlinkSync(insideWritable, dirLink);
+    symlinkSync(alt, goodLink);
+    const seen: string[] = [];
+    const probeOptions: TunnelOptions = {
+      ...b.options,
+      paths: { ...b.paths, binaries: [dangling, badLink, dirLink, goodLink] },
+      run: (command, args) => { if (args[0] === "--version") seen.push(command); return b.options.run!(command, args); },
+    };
+    const view = await panelTunnelView(undefined, probeOptions);
+    expect(view?.problems).toEqual([]);
+    expect(seen).toEqual([alt]);
+  });
+
+  test("a trusted symlink whose target path has spaces is quoted in the systemd unit", async () => {
+    const b = box();
+    const spacedDir = join(b.dir, "Cloudflare Tunnel");
+    mkdirSync(spacedDir, { mode: 0o755 });
+    const target = join(spacedDir, "cloudflared");
+    writeFileSync(target, "", { mode: 0o755 });
+    symlinkSync(target, b.paths.binaries[0]!);
+    await change(b, true);
+    const unit = readFileSync(b.paths.unitFile, "utf8");
+    expect(unit).toContain(`ExecStart="${target}" --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+  });
+
+  test("startConnector computes the restart timeout after daemon-reload and enable run", async () => {
+    const b = box();
+    writeFileSync(b.paths.binaries[0]!, "", { mode: 0o755 });
+    let clock = 1_000_000;
+    const timeouts: Record<string, number | undefined> = {};
+    const options: TunnelOptions = {
+      ...b.options,
+      now: () => clock,
+      run: (command, args, env, timeoutMs) => {
+        if (command === "systemctl") {
+          timeouts[args[0]!] = timeoutMs;
+          if (args[0] === "daemon-reload" || args[0] === "enable") clock += 30_000;
+        }
+        return b.options.run!(command, args, env, timeoutMs);
+      },
+    };
+    const first = await setPanelTunnel(true, undefined, options);
+    if (!("review" in first)) throw new Error("expected a review");
+    // Advance clock before restart as a slow apt install would, leaving 75 s to deadline - UNDO_MS.
+    const startClock = clock;
+    clock = startClock + 95_000;
+    const optionsSlowInstall: TunnelOptions = {
+      ...options,
+      now: () => clock,
+    };
+    // Confirming starts fresh from `clock` (deadline = clock + 215_000, deadline - UNDO_MS = clock + 170_000).
+    // If daemon-reload and enable take 100 s total, restart sees 70 s rather than the 80 s cap.
+    const slowOptions: TunnelOptions = {
+      ...optionsSlowInstall,
+      run: (command, args, env, timeoutMs) => {
+        if (command === "systemctl") {
+          timeouts[args[0]!] = timeoutMs;
+          if (args[0] === "daemon-reload" || args[0] === "enable") clock += 50_000;
+        }
+        return b.options.run!(command, args, env, timeoutMs);
+      },
+    };
+    await setPanelTunnel(true, first.review.digest, slowOptions);
+    expect(timeouts.restart).toBeLessThanOrEqual(70_000);
+    expect(timeouts.restart).toBeGreaterThan(0);
+  });
+
+  test("removing matches an uppercase tunnel CNAME and picks a fallback connection that holds Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    // Uppercase the published CNAME target as Cloudflare may return.
+    const cname = b.cf.recordsOf("example.com").find((record) => record.type === "CNAME")!;
+    cname.content = String(cname.content).toUpperCase();
+    // Replace the original connection with a DNS-only connection ahead of a full-permission connection.
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    const full = "cf-full-token-0123456789abcdefghij";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    b.cf.token(full, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read", "Cloudflare Tunnel Write"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly, c: full } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }, { id: "c", label: "Full" }] }), { mode: 0o600 });
+    await change(b, false);
+    untouched(b);
+  });
+
+  test("removing refuses before changing DNS when no fallback connection holds Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }] }), { mode: 0o600 });
+    expect(await refusal(change(b, false))).toContain("Cloudflare Tunnel: Edit");
+    expect(b.running).toBe(true);
+    expect(b.cf.tunnels.size).toBe(1);
+    expect(b.at()[0]!.type).toBe("CNAME");
+  });
+
+  test("removing prefers a fallback whose permission check errored over one proven to lack Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    const full = "cf-full-token-0123456789abcdefghij";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    b.cf.token(full, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read", "Cloudflare Tunnel Write"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly, c: full } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }, { id: "c", label: "Full" }] }), { mode: 0o600 });
+    const baseFetch = b.options.fetch!;
+    const flaky: TunnelOptions = {
+      ...b.options,
+      fetch: async (url, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        if (auth === `Bearer ${full}` && url.includes("/tokens/") && !url.endsWith("/verify")) return new Response("err", { status: 503 });
+        return baseFetch(url, init);
+      },
+    };
+    const first = await setPanelTunnel(false, undefined, flaky);
+    if (!("review" in first)) throw new Error("expected a review");
+    await setPanelTunnel(false, first.review.digest, flaky);
+    untouched(b);
+  });
+
+  test("Server access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
+    const base = { level: "open" as const, on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
+    expect(panelGateAttention({ ...base, tunnel: { state: "off", hostname: HOST, problems: ["lacks permission"] } })).toBeUndefined();
+    expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: [] } })).toBeUndefined();
+    expect(panelGateAttention({ ...base, tunnel: { state: "down", hostname: HOST, problems: [] } })).toBe("warn");
+    expect(panelGateAttention({ ...base, tunnel: { state: "unfinished", hostname: HOST, problems: [] } })).toBe("warn");
+    expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: ["moved"] } })).toBe("warn");
+  });
+});

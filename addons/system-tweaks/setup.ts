@@ -4,7 +4,7 @@ import { panelCertStatus, type PanelCertStatus } from "./panel-cert";
 import { phpMyAdminStatus, type PhpMyAdminStatus } from "./phpmyadmin";
 import { realIpStatus, type RealIpStatus } from "./real-ip";
 import { updatesStatus, type UpdatesStatus } from "./updates";
-import { systemRun, type Run } from "./packages";
+import { systemRun, type Run } from "../../lib/apt";
 
 const PAGE = "/addons/system-tweaks/";
 

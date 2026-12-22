@@ -134,6 +134,8 @@ export interface RunContext {
   backoff: { cloudflare: number; mailcow: number; powerdns?: number };
   /** Whether CloudPanel serves an issued certificate for the panel hostname, so Cloudflare may proxy it. */
   panelProxied?: boolean;
+  /** CloudPanel's custom domain, whichever entry or profile row covers it. */
+  panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
   tokens?: Record<string, TokenAccess | undefined>;
   /** Plan and enforce only the panel hostname without touching other sites or their zone settings (works in Ask first too). */
@@ -252,6 +254,8 @@ export class DnsRun {
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
+  /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
+  private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
   private readonly connectionMeta: { id: string; label: string; provider: ProviderKind }[];
   private readonly connectionMetaById: Map<string, { id: string; label: string; provider: ProviderKind }>;
@@ -689,6 +693,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
+    this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
 
@@ -715,10 +720,11 @@ export class DnsRun {
     }
     plan.problems.push(...this.failures.get(site.domain) ?? []);
     if (profile?.mailcow) this.mailChanges(site.domain, profile, plan);
-    const render = (zoneName: string, provider: DnsProvider): Rendered => {
-      const renderKey = `${zoneName}:${provider.kind}`;
+    const render = (zoneName: string, provider: DnsProvider, skipNames?: ReadonlySet<string>): Rendered => {
+      const skipKey = skipNames?.size ? [...skipNames].sort().join(",") : "";
+      const renderKey = `${zoneName}:${provider.kind}:${skipKey}`;
       if (cached.rendered && cached.renderedKey === renderKey) return cached.rendered;
-      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile)), provider);
+      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(site.domain, zoneName, profile), skipNames), provider);
       cached.renderedKey = renderKey;
       cached.rendered = rendered;
       return rendered;
@@ -761,16 +767,17 @@ export class DnsRun {
       return plan;
     }
     if (state.error) plan.problems.push(state.error);
-
     const zoneKey = `zone:${key}`;
-    const rendered = render(resolved.ref.zone.name, provider);
+    const tunneled = this.tunneledPanelNames(state.records);
+    const rendered = render(resolved.ref.zone.name, provider, tunneled);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, { allowWildcard: true, publishedIndex, ...ctx });
     this.diffs.set(site.domain, diff);
+    if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
-    this.checkPanelAddress(site, diff, plan);
+    if (!tunneled.has(site.domain)) this.checkPanelAddress(site, diff, plan);
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }
@@ -781,17 +788,17 @@ export class DnsRun {
     this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     if (site.panel) return plan;
     // Only the HTTP role's address rows make a name ready for a certificate; the zone as a whole shows they are in place.
-    let httpNames = cached.httpNames;
+    let httpNames = tunneled.size ? undefined : cached.httpNames;
     if (!httpNames) {
       const httpClaims = http
-        ? (mail === null ? rendered.claims : renderProfile(http, this.vars(site.domain, resolved.ref.zone.name, http)).claims)
+        ? (mail === null ? rendered.claims : renderProfile(http, this.vars(site.domain, resolved.ref.zone.name, http), tunneled).claims)
         : [];
       httpNames = new Set<string>();
       for (let i = 0; i < httpClaims.length; i++) {
         const claim = httpClaims[i]!;
         if (claim.type === "A" || claim.type === "AAAA" || claim.type === "CNAME") httpNames.add(claim.name);
       }
-      cached.httpNames = httpNames;
+      if (!tunneled.size) cached.httpNames = httpNames;
     }
     const addresses = diff.wanted.filter((record) => (record.type === "A" || record.type === "AAAA" || record.type === "CNAME") && httpNames.has(record.name));
     const www = `www.${site.domain}`;
@@ -823,7 +830,20 @@ export class DnsRun {
     }
   }
 
+  /** Names the panel answers at through a Cloudflare Tunnel: addresses in the tunnel's place would cut the panel off. */
+  private tunneledPanelNames(published: DnsRecord[]): Set<string> {
+    const kept = new Set<string>();
+    for (const name of [this.panelHost, this.context.panelDomain]) {
+      if (name && published.some((record) =>
+        record.type === "CNAME" && record.name === name && record.content.toLowerCase().endsWith(".cfargotunnel.com"))) {
+        kept.add(name);
+      }
+    }
+    return kept;
+  }
+
   /** Blocks panel hostname preparation when neither an explicit address nor a matching wildcard remains. */
+
   private checkPanelAddress(site: PanelSite, diff: Diff, plan: SitePlan): void {
     if (!site.panel || plan.problems.length) return;
     const hasAddress = diff.wanted.some((record) => record.name === site.domain && ADDRESS_TYPES.has(record.type))
@@ -1220,9 +1240,11 @@ export class DnsRun {
     return result;
   }
 
-  /** Whether any current site's profile writes at a record's name and type, so removing an orphan never takes it. */
+  /** Whether any current site's profile writes at a record's name, or the name holds a live panel tunnel CNAME, so removing an orphan never takes it. */
   stillWanted(record: Pick<DnsRecord, "name">): boolean {
-    return [...this.diffs.values()].some((diff) => diff.names.includes(record.name));
+    return [...this.diffs.values()].some((diff) => diff.names.includes(record.name))
+      || [...this.protectedNames.values()].some((names) => names.includes(record.name))
+      || [...this.zones.values()].some((state) => state.records !== null && this.tunneledPanelNames(state.records).has(record.name));
   }
 
   /**

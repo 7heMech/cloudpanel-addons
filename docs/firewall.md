@@ -134,7 +134,9 @@ for your 2FA code or a passkey. Set Panel access to Open before installing an ol
 release, which misreads Only through its domain. Disabling Firewall sets Panel
 access to Open; enabling Firewall again leaves it Open. Where a Hetzner or
 netcup firewall is on the server, port 8443 follows Panel access there too:
-closed at the provider at either locked level, open again at Open.
+closed at the provider at either locked level, open again at Open. The same
+holds for ufw on this server: CloudPanel's own Firewall page keeps its rules for
+8443, greyed and marked **Closed by Panel access**, and Open puts them back.
 
 If you are shut out, reach the panel through an SSH tunnel:
 
@@ -149,6 +151,24 @@ repair deletes):
 ```sh
 clp-addons firewall panel-gate off
 ```
+
+### Cloudflare Tunnel
+
+A tunnel brings the panel's domain to this server without an open port. One you
+already run is detected when you open the page at its domain. Without one,
+**Cloudflare Tunnel** below the levels sets it up. It needs:
+
+- a custom domain for CloudPanel, in a Cloudflare zone;
+- a Cloudflare connection whose token holds **Cloudflare Tunnel: Edit** and
+  **DNS: Edit** besides **API Tokens: Read**;
+- outgoing port 7844 open.
+
+**Set up** shows what changes first: `cloudflared` from Cloudflare's package
+repository, a tunnel in your account, and the domain's DNS record, which moves
+last. It locks nothing by itself: open the panel at its domain afterwards and
+choose **Only through its domain**. **Remove** puts the DNS record back and
+deletes the tunnel; it needs Panel access at Open. Disabling Firewall leaves the
+tunnel running, as it may be your only way in.
 
 ## Hetzner Cloud Firewall
 

@@ -29,7 +29,8 @@ import {
   NETCUP_HOST, NetcupApi, NetcupAuth, NetcupError, TASK_FAILED, validRefreshToken,
   type NetcupFirewall, type NetcupInterface, type NetcupPolicy, type NetcupRule, type NetcupServer,
 } from "./netcup-api";
-import { panelGateOn, withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
 
 /** Marks a policy as the addon's; a policy with one of its names but not this is never changed. */
 const OWNER_MARK = "Managed by clp-addons";

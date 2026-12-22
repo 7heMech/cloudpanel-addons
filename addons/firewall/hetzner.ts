@@ -26,7 +26,8 @@ import {
 import {
   HetznerApi, HetznerError, hetznerHostname, hetznerServerId, refusedByHetzner, validToken, type HetznerFirewall, type HetznerRule, type HetznerServer,
 } from "./hetzner-api";
-import { panelGateOn, withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
 
 export { parseCidr, parseCloudflareRanges, sshPorts } from "./cloud-firewall";
 export type HetznerRole = CloudRole;

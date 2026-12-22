@@ -44,6 +44,7 @@ firewall:netcup-poll               admin
 firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
 firewall:panel-gate-switch         admin step-up lower
+firewall:panel-tunnel              admin
 firewall:policy                    admin step-up enabled-no
 firewall:protocols                 admin
 firewall:set                       admin step-up enabled-no

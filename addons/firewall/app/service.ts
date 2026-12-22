@@ -30,10 +30,10 @@ export type HetznerReply = { review: HetznerReview } | { notice: string };
 export type NetcupPoll = { pending: true; interval: number } | { notice: string };
 
 // Hetzner's and netcup's changes wait for their tasks to finish and for each site's DNS lookup.
-// The gate waits for Cloudflare to deploy its certificate; edge checks read across every zone.
+// The gate waits for Cloudflare to deploy its certificate, and the tunnel for its package and connection; edge checks read across every zone.
 const SLOW = new Set<WebVerb<"firewall">>([
   "hetzner-connect", "hetzner-disconnect", "hetzner-switch", "netcup-poll", "netcup-disconnect", "netcup-switch",
-  "panel-gate", "panel-gate-switch", "edge-check", "edge-save", "edge-confirm", "edge-review-zone", "edge-zone-choice",
+  "panel-gate", "panel-gate-switch", "panel-tunnel", "edge-check", "edge-save", "edge-confirm", "edge-review-zone", "edge-zone-choice",
 ]);
 
 async function call<T>(verb: WebVerb<"firewall">, args: string[] = [], input?: string): Promise<ActionResult<T>> {
@@ -106,6 +106,10 @@ export const firewallService = {
   /** `seen` is how the asking request came in, which level 2 locks to. */
   setPanelGate(level: PanelLevel, seen: PanelSeen, confirm?: string): Promise<ActionResult<GateReply>> {
     return call<GateReply>("panel-gate-switch", ["--level", level], JSON.stringify({ confirm, seen }));
+  },
+
+  setPanelTunnel(enabled: boolean, confirm?: string): Promise<ActionResult<GateReply>> {
+    return call<GateReply>("panel-tunnel", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm }));
   },
 
   setHetzner(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {

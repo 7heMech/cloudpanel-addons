@@ -135,6 +135,8 @@ export const NEW_SITES_PATH = "clp-addons-new-sites.path";
 export const CERTIFICATES_SERVICE = "clp-addons-certificates.service";
 export const CERTIFICATES_PATH = "clp-addons-certificates.path";
 export const FIREWALL_SERVICE = "clp-addons-firewall.service";
+/** The Cloudflare Tunnel Firewall sets up for the panel's domain. It runs without clp-addons, so nothing else manages it. */
+export const PANEL_TUNNEL_UNIT = "clp-addons-tunnel.service";
 export const FIREWALL_PATH = "clp-addons-firewall.path";
 /** ufw's own rule files, which CloudPanel's Firewall page rebuilds. */
 export const UFW_DIR = "/etc/ufw";

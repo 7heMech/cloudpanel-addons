@@ -17,8 +17,9 @@ const gate = await import("../addons/firewall/panel-gate");
 mock.module("../addons/firewall/panel-gate", () => ({
   ...gate,
   withdrawPanelGate: () => { throw new Error("refused: the vhost is a symlink"); },
-  panelGateOn: () => gateOn,
 }));
+const gateState = await import("../addons/firewall/panel-gate-state");
+mock.module("../addons/firewall/panel-gate-state", () => ({ ...gateState, panelGateOn: () => gateOn }));
 const access = await import("../addons/firewall/server-access");
 mock.module("../addons/firewall/server-access", () => ({ ...access, gateClosedAtProvider: () => true }));
 const visitorIp = await import("../addons/firewall/visitor-ip");
