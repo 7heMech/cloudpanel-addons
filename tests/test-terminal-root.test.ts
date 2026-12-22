@@ -434,6 +434,10 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key"] }, { user: "bob", id: 2, mfa, keys: [] }] }), { mode: 0o600 });
   storeKeys(["alice-key"]);
   const warnings: string[] = [];
+  const before = readFileSync(paths.rootAccess.grants, "utf8");
+  // An update that fails gives 2.1 its own file back.
+  migrateRootGrants(() => {}, paths.rootAccess, `${base}/locks/grants.lock`)!();
+  expect(readFileSync(paths.rootAccess.grants, "utf8")).toBe(before);
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
   expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [], legacyKeys: ["alice-key"] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
   expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
@@ -442,7 +446,7 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   expect(access("alice", "passkey:added-later").problem).toContain("added after root allowed you");
   expect(access("alice")).toEqual({ granted: true, problem: null });
   // Once migrated, a later update says nothing.
-  migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);
+  expect(migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`)).toBeNull();
   expect(warnings).toHaveLength(1);
 });
 

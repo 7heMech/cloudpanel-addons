@@ -9,10 +9,12 @@
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { readCloudflareConnections } from "../../lib/cloudflare/store";
 import { errorMessage } from "../../lib/errors";
 import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../../lib/migration";
 import { addonConfigFile, addonStateDir, ROOT_UID } from "../../lib/paths";
 import { readState, writeState } from "../../lib/root-state";
+import type { RedirectPlan } from "./engine";
 import {
   cloudflareId, connectionId, emptyPolicy, hostname, parsePolicy, parseRedirect, parseRedirects,
   type Policy, type Redirect, type ZoneChoice,
@@ -25,6 +27,7 @@ export interface RedirectsMigrationOptions {
   redirectsDir?: string;
   dnsConfigFile?: string;
   redirectsConfigFile?: string;
+  cloudflareStateDir?: string;
   rootUid?: number;
   /**
    * DNS's own upgrade of its saved policy, which turns each redirect's mail
@@ -46,6 +49,38 @@ export function redirectsMigrationPending(dnsDir = addonStateDir("dns")): boolea
     }
   } catch { /* ignore unreadable */ }
   return false;
+}
+
+/**
+ * What DNS last saw of each redirect, so Redirects' first check notices one that
+ * would move, and DNS leaves alone the stand-in of one served at Cloudflare.
+ */
+function carriedStatus(
+  plans: Record<string, unknown>,
+  sources: Set<string>,
+  connections: { id: string; label: string }[],
+): { checkedAt: null; plans: Record<string, RedirectPlan>; connectionIds: string[] } {
+  const carried: Record<string, RedirectPlan> = {};
+  for (const [domain, raw] of Object.entries(plans)) {
+    if (!sources.has(domain) || !raw || typeof raw !== "object") continue;
+    const plan = raw as Partial<RedirectPlan> & { zone?: (RedirectPlan["zone"] & { provider?: unknown }) | null };
+    const zone = plan.zone && plan.zone.provider !== "powerdns" ? plan.zone : null;
+    // 2.1 named a zone's connection by its label alone.
+    const labelled = connections.filter((connection) => connection.label === zone?.connection);
+    carried[domain] = {
+      domain,
+      mode: plan.mode === "enforce" ? "enforce" : "report",
+      zone: zone && {
+        id: zone.id, name: zone.name, status: zone.status, nameServers: zone.nameServers ?? [], account: zone.account, connection: zone.connection,
+        connectionId: zone.connectionId ?? (labelled.length === 1 ? labelled[0]!.id : ""),
+      },
+      changes: Array.isArray(plan.changes) ? plan.changes : [],
+      problems: Array.isArray(plan.problems) ? plan.problems : [],
+      zoneChoices: [],
+      ...(plan.held === true ? { held: true as const } : {}),
+    };
+  }
+  return { checkedAt: null, plans: carried, connectionIds: connections.map((connection) => connection.id) };
 }
 
 function sameHosts(left: string[], right: string[]): boolean {
@@ -187,6 +222,17 @@ export function migrateRedirectsFromDns(
       writeState(redirPolicyPath, nextPolicy, uid);
     }
 
+    if (mergedRedirects.length && !existsSync(redirStatusPath)) {
+      let connections: { id: string; label: string }[] | null = null;
+      try {
+        connections = readCloudflareConnections({ ...(options.cloudflareStateDir ? { stateDir: options.cloudflareStateDir } : {}), rootUid: uid });
+      } catch { /* Redirects reports a store it cannot read */ }
+      if (connections) {
+        keep(redirStatusPath);
+        writeState(redirStatusPath, carriedStatus(dnsPlans, migratedSources, connections), uid);
+      }
+    }
+
     // Migrate standins.json (existing Redirects records win on duplicate domain).
     if (dnsStandInsJson && Object.keys(dnsStandInsJson).length > 0) {
       const existingStandIns = readState<Record<string, StandInRecord>>(redirStandInsPath, uid, () => ({}));
@@ -210,6 +256,10 @@ export function migrateRedirectsFromDns(
         ? dnsPolicyJson.held.filter((domain) => typeof domain !== "string" || !migratedSources.has(domain) || Object.hasOwn(assignments, domain))
         : dnsPolicyJson.held;
       delete cleanedDnsPolicy.redirects;
+      // A site at a redirect's domain keeps that redirect's mail as a site, not as a domain with none, which DNS would point here.
+      if (Array.isArray(cleanedDnsPolicy.domains)) {
+        cleanedDnsPolicy.domains = cleanedDnsPolicy.domains.filter((domain) => !migratedSources.has(domain) || !sites.has(domain));
+      }
       if (nextDnsHeld !== undefined) cleanedDnsPolicy.held = nextDnsHeld;
       restoreFile({ ...dnsPolicySnap, text: `${JSON.stringify(cleanedDnsPolicy, null, 2)}\n` });
     }

@@ -17,6 +17,7 @@ import { accountPasskeys } from "../security-keys/sign-ins";
 import { fatal, log, requireRoot } from "../../lib/log";
 import { clearFactorState } from "../security-keys/second-factor";
 import { writeFileAtomic } from "../../lib/atomic-write";
+import { restoreFile, snapshotFile } from "../../lib/migration";
 import { isTrustedDirectory, readTrustedJsonFile } from "../../lib/trusted-file";
 import { PANEL_USER_NAME_RE } from "../../lib/panel-users";
 
@@ -203,15 +204,17 @@ function checkAccess(panelUser: string, paths: RootAccessPaths, session: string)
  * Update's half: a grant 2.1 wrote names its passkeys by credential id alone,
  * and nothing records which key root saw under each, so none is pinned. The
  * grant keeps its 2FA code, and update names each account root must allow
- * again for its passkeys.
+ * again for its passkeys. Returns what puts 2.1's file back, for an update that fails.
  */
 export function migrateRootGrants(warn: (line: string) => void,
-  paths: Pick<RootAccessPaths, "grants" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): void {
-  withFileLockSync(lock, 15, "another terminal root change is still running", () => {
+  paths: Pick<RootAccessPaths, "grants" | "rootUid"> = DEFAULT_ROOT_ACCESS_PATHS, lock = ROOT_GRANTS_LOCK): (() => void) | null {
+  return withFileLockSync(lock, 15, "another terminal root change is still running", () => {
     const grants = readRootGrants(paths.grants, paths.rootUid);
-    if (!grants.some((grant) => grant.keys !== undefined)) return;
+    if (!grants.some((grant) => grant.keys !== undefined)) return null;
+    const before = snapshotFile(paths.grants, paths.rootUid)!;
     for (const grant of grants) if (grant.keys?.length) warn(legacyKeysWarning(grant.user));
     writeRootGrants(grants, paths.grants, paths.rootUid);
+    return () => restoreFile(before);
   });
 }
 

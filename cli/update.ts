@@ -49,7 +49,8 @@ function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void):
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
-    prepareStepUp(log.warn, updatedFrom);
+    const grants = prepareStepUp(log.warn, updatedFrom);
+    if (grants) renames.push({ from: "terminal", to: "terminal", config: null, stateMoved: false, undo: grants });
     startUnits({ beforeManagerRestart });
     // Addon upkeep, such as a changed guard System Tweaks installs, would
     // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.

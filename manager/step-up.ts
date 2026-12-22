@@ -219,12 +219,14 @@ export function seedsTrusted(from: string | null): boolean {
  * Install and update from `from`: the root terminal's state and grants from
  * 2.1 carried over, and the ledger seeded with today's factors as trusted
  * when there is none and none was before, on a new box or one from before
- * step-up. Failures are said, never fatal.
+ * step-up. Failures are said, never fatal. Returns what puts 2.1's grants back,
+ * for an update that fails.
  */
-export function prepareStepUp(warn: (line: string) => void, from: string | null): void {
+export function prepareStepUp(warn: (line: string) => void, from: string | null): (() => void) | null {
+  let undo: (() => void) | null = null;
   const steps: [string, () => void][] = [
     ["carry over the root terminal's verification state", () => migrateLegacyFactorState()],
-    ["carry over the root terminal's grants", () => migrateRootGrants(warn)],
+    ["carry over the root terminal's grants", () => { undo = migrateRootGrants(warn); }],
     ["record administrators' 2FA", () => seedsTrusted(from) ? seedLedger() : updateLedger(DEFAULT_STEP_UP_PATHS, Date.now())],
   ];
   for (const [what, step] of steps) {
@@ -234,6 +236,7 @@ export function prepareStepUp(warn: (line: string) => void, from: string | null)
       warn(error instanceof MissingLedger ? ledgerProblem(error, null) : `step-up could not ${what}: ${errorMessage(error)}`);
     }
   }
+  return undo;
 }
 
 /** The first seed: a missing ledger is recorded with every current factor trusted, unless one was written before. */

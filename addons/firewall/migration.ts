@@ -181,8 +181,9 @@ export function migrateVisitorIp(
   const stored = parseJsonObject(source?.text);
   const saved = stored !== null && Object.hasOwn(stored, "cloudflareVisitorIp");
   if (!saved && !appliedByDefault(p)) return null;
-  const enabled = !saved || stored.cloudflareVisitorIp !== false;
   const systemTweaksOn = existsSync(p.systemTweaksConfig);
+  // Disabling System Tweaks took the visitor IPs out of Nginx but kept the saved switch.
+  const enabled = systemTweaksOn && (!saved || stored.cloudflareVisitorIp !== false);
   const rollback = createFileRollback(p.rootUid, p.firewallStateDir);
   let carriedLock = false;
   const undo = () => {
@@ -206,7 +207,7 @@ export function migrateVisitorIp(
     // Root's System Tweaks lock used to protect set-visitor-ip. Firewall's only
     // lockable verb is set-visitor-ip, so carrying the lock to Firewall keeps
     // visitor IPs protected without freezing any other Firewall switch.
-    if (existsSync(p.locksFile)) {
+    if (systemTweaksOn && existsSync(p.locksFile)) {
       try {
         withFileLockSync(p.locksLock, 15, "another lock or unlock is still running", () => {
           const current = lockedAddons(p.locksFile, p.rootUid);
@@ -220,7 +221,7 @@ export function migrateVisitorIp(
         if (!(lockError instanceof UntrustedLockFile)) throw lockError;
       }
     }
-    if (!existing && enabled && systemTweaksOn && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
+    if (!existing && enabled && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
       enableFirewallWithoutAutoSites(
         p.firewallPolicy,
         p.firewallConfig,
