@@ -1133,7 +1133,7 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   try {
     await requireUnchanged(ctx.api, ctx.target, ctx.firewall);
   } catch (error) {
-    failAction(`${failureText(ctx.clean, error, "read this server's policies again")}. Nothing on this server was changed.`);
+    failAction(`${failureText(ctx.clean, error, "read this server's policies again")}. No policy was put on or taken off this server.`);
   }
   // Recorded first: netcup may close 8443 even when the write fails to say it did.
   if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });

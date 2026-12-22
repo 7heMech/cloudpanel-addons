@@ -512,7 +512,7 @@ describe("safeguards", () => {
     fake.policy("ssh", [ssh()], [SERVER]);
     const server = await connected(fake);
     meanwhile(server, creates, () => fake.policy("office", [ssh("5432")], [SERVER]));
-    expect(await refusal(turn(server, true))).toBe("This server's policies changed in netcup meanwhile; try again. Nothing on this server was changed.");
+    expect(await refusal(turn(server, true))).toBe("This server's policies changed in netcup meanwhile; try again. No policy was put on or taken off this server.");
     expect(fake.userPolicies()).toEqual(["ssh", "office"]);
     await turn(server, true);
     expect(fake.userPolicies()).toEqual(["ssh", "office", "clp-addons-cloudflare-web"]);
@@ -543,7 +543,7 @@ describe("safeguards", () => {
     fake.policy("ssh", [ssh()], [SERVER]);
     const server = await connected(fake);
     meanwhile(server, creates, () => { fake.firewallReadStatus = 503; });
-    expect(await refusal(turn(server, true))).toEndWith("Nothing on this server was changed.");
+    expect(await refusal(turn(server, true))).toEndWith("No policy was put on or taken off this server.");
     expect(fake.userPolicies()).toEqual(["ssh"]);
     expect(JSON.parse(readFileSync(join(server.dir, "state", "netcup.json"), "utf8")).pendingAt).toBeUndefined();
   });
