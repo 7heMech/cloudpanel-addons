@@ -1,6 +1,6 @@
 import { errorMessage } from "../lib/errors";
 import { dashboardUrl } from "./addons";
-import { ADDONS, addonEnabled, offeredAddonNames } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
 import { unitActive } from "../lib/systemd";
 import { MANAGER_UNIT } from "../lib/paths";
 import { CLI_VERSION } from "../lib/version";
@@ -104,7 +104,7 @@ function screen({ input, output }: Terminal) {
 }
 
 export async function cmdMenu(): Promise<void> {
-  const names = offeredAddonNames();
+  const names = ADDON_NAMES;
   const enabled = readEnabled(names);
   const state: MenuState = {
     names, cursor: 0, enabled, wanted: new Set(enabled), manager: unitActive(MANAGER_UNIT), dashboard: dashboardUrl(), update: savedUpdate(CLI_VERSION),
@@ -130,8 +130,6 @@ export async function cmdMenu(): Promise<void> {
       log.err(errorMessage(error));
     }
     out.write("\n");
-    state.names = offeredAddonNames();
-    state.cursor = Math.min(state.cursor, Math.max(0, state.names.length - 1));
     state.enabled = readEnabled(state.names);
     state.wanted = new Set(state.enabled);
     state.manager = unitActive(MANAGER_UNIT);

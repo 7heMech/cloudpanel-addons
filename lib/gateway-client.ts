@@ -1,13 +1,29 @@
+// Unprivileged manager client for the root gateway socket.
 import { errorMessage } from "./errors";
 import { AUTH_SOCKET_PATH, CLI_BIN } from "./paths";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import {
   callerMay, isDelegatedAccess, webVerb, DEFAULT_GATEWAY_TIMEOUT_MS, type ActionResult,
-  type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
+  type AddonVerb, type GatewayAddon, type GatewayRequest, type PanelSnapshot, type StreamVerb, type WebVerb,
 } from "./gateway-protocol";
 
 export type { ActionResult } from "./gateway-protocol";
+
+const UTF8_DECODER = new TextDecoder();
+
+function decodeChunks(chunks: Uint8Array[], total: number): string {
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]!);
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return UTF8_DECODER.decode(bytes);
+}
 
 /**
  * Nothing here checks the action's JSON. A caller states the shape it expects
@@ -203,13 +219,7 @@ async function callGatewaySocket<T>(
           total += chunk.byteLength;
         },
         close() {
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          const text = new TextDecoder().decode(bytes);
+          const text = decodeChunks(chunks, total);
           const reply = parseActionReply<T>(text);
           if (reply) {
             finish(reply);
@@ -285,6 +295,92 @@ export async function callGatewayAction<A extends GatewayAddon>(
 
   const clientTimeoutMs = timeoutMs + 2_500;
   return callGatewaySocket<never>(request, socketPath, clientTimeoutMs);
+}
+
+export interface AddonActionDefaults<A extends GatewayAddon> {
+  timeouts?: Partial<Record<WebVerb<A>, number>>;
+  defaultTimeout?: number;
+  maxBuffer?: number;
+}
+
+export type UntypedAddonAction<A extends GatewayAddon> = <T = unknown>(
+  verb: WebVerb<A>,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<T>>;
+
+type ValidVerbResults<A extends GatewayAddon, Results> =
+  Partial<Record<AddonVerb<A>, unknown>> & Record<Exclude<keyof Results, AddonVerb<A>>, never>;
+
+export type TypedAddonAction<
+  A extends GatewayAddon,
+  Results extends ValidVerbResults<A, Results>,
+> = <V extends WebVerb<A>>(
+  verb: V,
+  args?: string[],
+  input?: string,
+  options?: GatewayClientOptions,
+) => Promise<ActionResult<V extends keyof Results ? Results[V] : unknown>>;
+
+/**
+ * Creates a bound caller for one addon's root gateway verbs.
+ * Runs inside the unprivileged manager process and sends requests to
+ * `/run/clp-addons/auth.sock`.
+ *
+ * Pass a second type argument mapping each web verb to its reply `data` type
+ * so calls infer `Promise<ActionResult<Results[V]>>` without manual `<T>` annotations.
+ * Unknown keys in `Results` fail type-checking against `ADDON_VERBS[addon]`.
+ *
+ * @example
+ * ```ts
+ * const run = createAddonAction<"smtp", SmtpVerbResults>("smtp", {
+ *   defaultTimeout: 30_000,
+ * });
+ * const reply = await run("list");
+ * ```
+ */
+export function createAddonAction<A extends GatewayAddon>(
+  addon: A,
+  defaults?: AddonActionDefaults<A>,
+): UntypedAddonAction<A>;
+export function createAddonAction<
+  A extends GatewayAddon,
+  Results extends ValidVerbResults<A, Results>,
+>(
+  addon: A,
+  defaults?: AddonActionDefaults<A>,
+): TypedAddonAction<A, Results>;
+export function createAddonAction<A extends GatewayAddon>(
+  addon: A,
+  defaults: AddonActionDefaults<A> = {},
+) {
+  return (
+    verb: WebVerb<A>,
+    args: string[] = [],
+    input?: string,
+    options: GatewayClientOptions = {},
+  ): Promise<GatewayReply> =>
+    callGatewayAction(addon, verb, args, input, {
+      ...options,
+      timeout: options.timeout ?? defaults.timeouts?.[verb] ?? defaults.defaultTimeout,
+      maxBuffer: options.maxBuffer ?? defaults.maxBuffer,
+    });
+}
+
+/**
+ * Extracts `result.data` from an `ActionResult` or throws an `Error` using
+ * `result.error ?? fallbackError`. Useful inside `createAddonApp().page.render`
+ * where thrown errors become a 500 error page with a fresh CSRF cookie.
+ *
+ * @example
+ * ```ts
+ * const state = unwrapAction(await smtpService.state(), "SMTP state is unavailable");
+ * ```
+ */
+export function unwrapAction<T>(result: ActionResult<T>, fallbackError: string): T {
+  if (!result.ok || result.data === undefined) throw new Error(result.error ?? fallbackError);
+  return result.data;
 }
 
 const MAX_GATEWAY_STREAM_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -562,13 +658,7 @@ export async function callGatewayAuth(
           total += chunk.byteLength;
         },
         close() {
-          const bytes = new Uint8Array(total);
-          let offset = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, offset);
-            offset += chunk.byteLength;
-          }
-          finish(new TextDecoder().decode(bytes));
+          finish(decodeChunks(chunks, total));
         },
         error() {
           finish("");

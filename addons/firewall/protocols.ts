@@ -1,8 +1,10 @@
 /**
- * A protocol for each rule on CloudPanel's own Firewall page. CloudPanel opens
- * every rule for TCP and rebuilds ufw from its table with `ufw reset` on every
- * change there, so this keeps the protocols itself and puts them back into ufw
- * whenever ufw's rule files change. See "Protocols" in docs/decisions/firewall.md.
+ * What Firewall changes in ufw against the rules on CloudPanel's own Firewall
+ * page: a protocol for each rule, and port 8443 closed while Panel access is
+ * locked. CloudPanel opens every rule for TCP and rebuilds ufw from its table
+ * with `ufw reset` on every change there, so this puts both back whenever
+ * ufw's rule files change. See "Protocols" and "Port 8443 in ufw" in
+ * docs/decisions/firewall.md.
  */
 import { addonStateDir, LOCK_DIR, PANEL_DB, ROOT_UID, UFW_RULE_FILES } from "../../lib/paths";
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
@@ -13,6 +15,8 @@ import { withPanelDb } from "../../lib/panel-db";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { errorMessage } from "../../lib/errors";
+import type { GateOptions } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
 
 export type FirewallProtocol = "tcp" | "udp" | "both";
 export const FIREWALL_PROTOCOLS: readonly FirewallProtocol[] = ["tcp", "udp", "both"];
@@ -22,10 +26,17 @@ const STATE_VERSION = 2;
 export const UNMATCHED_GRACE_MS = 60 * 60_000;
 /** CloudPanel's own port: UDP alone there would close the panel to TCP. */
 const PANEL_PORT = "8443";
+/** 8443 as ufw has it: from CloudPanel's table, and the range its installer opens before the first rebuild. */
+const INSTALLER_RANGE = "8433:8443";
+const PANEL_UFW_PORTS = new Set([PANEL_PORT, INSTALLER_RANGE]);
 /** ufw's files must have been left alone this long before they are read. */
 const QUIET_MS = 2_000;
 const QUIET_LIMIT_MS = 60_000;
 const MAX_PASSES = 5;
+const UFW_MIN_MS = 10_000;
+
+/** Raised when `syncFirewall` hits a caller-supplied deadline before finishing; the next repair reconciles ufw. */
+export class FirewallTimeoutError extends Error {}
 
 export interface PanelRule { id: number; portRange: string; source: string }
 export interface UfwRule { proto: "tcp" | "udp"; port: string; src: string }
@@ -63,9 +74,11 @@ export const DEFAULT_FIREWALL_PATHS: FirewallPaths = {
 
 export interface FirewallOptions {
   paths?: Partial<FirewallPaths>;
-  ufw?: (args: string[]) => CommandResult;
+  ufw?: (args: string[], timeoutMs?: number) => CommandResult;
   now?: () => number;
   sleep?: (ms: number) => void;
+  /** Where Panel access keeps its state, which 8443 in ufw follows. */
+  gate?: GateOptions;
 }
 
 function pathsOf(options: FirewallOptions): FirewallPaths {
@@ -256,8 +269,12 @@ interface FirewallPlan {
  * protocol asks for and the ones it asked for before. With no protocols,
  * which is what withdrawing passes, the rules this addon
  * changed go back to CloudPanel's own: TCP for every rule, and UDP 443.
+ * `panelClosed`, while Panel access is locked, takes 8443 out for every source,
+ * whatever its protocol; a wider range of the operator's that holds 8443 stays.
  */
-export function planFirewall(rules: PanelRule[], protocols: FirewallState["protocols"], managed: UfwRule[], present: UfwRule[]): FirewallPlan {
+export function planFirewall(
+  rules: PanelRule[], protocols: FirewallState["protocols"], managed: UfwRule[], present: UfwRule[], panelClosed = false,
+): FirewallPlan {
   // Rules for one port and source are one ufw rule each way: open if any of them asks.
   const groups = new Map<string, { port: string; src: string; tcp: boolean; udp: boolean }>();
   for (const rule of rules) {
@@ -272,7 +289,17 @@ export function planFirewall(rules: PanelRule[], protocols: FirewallState["proto
     groups.set(name, group);
   }
   const wanted = new Map<string, UfwRule & { on: boolean }>();
+  const close = (rule: UfwRule) => wanted.set(key(rule), { ...rule, on: false });
+  // Only what CloudPanel's table, or its installer's own range, can bring back: a rule of the operator's own stays, and Nginx refuses it.
+  if (panelClosed) {
+    for (const { proto, port, src } of present) if (port === INSTALLER_RANGE || (port === PANEL_PORT && groups.has(`${port} ${src}`))) close({ proto, port, src });
+  }
   for (const { port, src, tcp, udp } of groups.values()) {
+    if (panelClosed && PANEL_UFW_PORTS.has(port)) {
+      // Closed even when absent already, so it counts as managed and Open puts it back.
+      close({ proto: "tcp", port, src });
+      continue;
+    }
     if (!udp) continue;
     wanted.set(key({ proto: "udp", port, src }), { proto: "udp", port, src, on: true });
     if (!tcp) wanted.set(key({ proto: "tcp", port, src }), { proto: "tcp", port, src, on: false });
@@ -299,8 +326,8 @@ export function planFirewall(rules: PanelRule[], protocols: FirewallState["proto
 
 // --- Doing -----------------------------------------------------------------
 
-function systemUfw(args: string[]): CommandResult {
-  return runCommand("ufw", args, 30_000);
+function systemUfw(args: string[], timeoutMs = 30_000): CommandResult {
+  return runCommand("ufw", args, Math.min(30_000, Math.max(1_000, timeoutMs)));
 }
 
 function rulesMtime(paths: FirewallPaths): string {
@@ -310,11 +337,13 @@ function rulesMtime(paths: FirewallPaths): string {
 }
 
 /** Waits until ufw's files have stopped changing, which CloudPanel's rebuild does several times in a row. */
-function waitForQuiet(paths: FirewallPaths, now: () => number, sleep: (ms: number) => void): void {
+function waitForQuiet(paths: FirewallPaths, now: () => number, sleep: (ms: number) => void, deadline = Infinity): void {
   const start = now();
+  const limit = Math.min(start + QUIET_LIMIT_MS, deadline - UFW_MIN_MS);
+  if (now() >= limit) return;
   let seen = rulesMtime(paths);
   let since = now();
-  while (now() - since < QUIET_MS && now() - start < QUIET_LIMIT_MS) {
+  while (now() - since < QUIET_MS && now() < limit) {
     sleep(250);
     const current = rulesMtime(paths);
     if (current !== seen) { seen = current; since = now(); }
@@ -338,51 +367,69 @@ function applies(mode: SyncMode, state: FirewallState): boolean {
   return mode === "apply" ? !state.withdrawn : !state.off;
 }
 
-/** Nothing to apply, nothing left to put back, and the mark already says so. */
-function settled(on: boolean, state: FirewallState): boolean {
+/** Nothing to apply, nothing left to put back, and the mark already says so. While 8443 is held closed, ufw itself has to be read. */
+function settled(on: boolean, state: FirewallState, panelClosed: boolean): boolean {
+  if (panelClosed) return false;
   if (!on) return Boolean(state.withdrawn) && !state.managed.length;
   return !state.withdrawn && !Object.keys(state.protocols).length && !state.managed.length;
 }
 
 /**
- * Brings ufw in line with the stored protocols. It repeats until a pass finds
+ * Brings ufw in line with the stored protocols and, in every mode, 8443 with
+ * Panel access as it is when a pass runs. It repeats until a pass finds
  * nothing to change, because CloudPanel may still be rebuilding when it starts.
  * `withdraw` puts back CloudPanel's own rules and marks the protocols withdrawn;
  * `restore` clears the mark and applies them, or withdraws them while the
  * Protocol switch is off. Since each pass reads the switch itself, two switch
  * changes in a row end in the later one's state whichever pass runs last.
  */
-export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}): string | null {
+export function syncFirewall(mode: SyncMode, options: FirewallOptions = {}, deadline = Infinity): string | null {
   const paths = pathsOf(options);
   if (!ufwInstalled(paths)) return null;
   const held = readFirewallState(paths);
-  if (settled(applies(mode, held), held)) return null;
+  const panelClosed = () => panelGateOn(options.gate);
+  if (settled(applies(mode, held), held, panelClosed())) return null;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? Bun.sleepSync;
   const ufw = options.ufw ?? systemUfw;
   let changed = 0;
   let previous = "";
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    if (applies(mode, held)) waitForQuiet(paths, now, sleep);
-    const commands = withFileLockSync(paths.lockFile, 30, "another firewall change is still running", () => {
+    if (deadline - now() < (pass === 0 ? UFW_MIN_MS : 5_000)) {
+      throw new FirewallTimeoutError("ufw sync ran out of time");
+    }
+    if (applies(mode, held) || panelClosed()) waitForQuiet(paths, now, sleep, deadline);
+    const lockS = Number.isFinite(deadline) ? Math.min(30, Math.max(1, Math.floor((deadline - now()) / 1000))) : 30;
+    const commands = withFileLockSync(paths.lockFile, lockS, "another firewall change is still running", () => {
       const stored = readFirewallState(paths);
       const on = applies(mode, stored);
-      if (settled(on, stored)) return [];
+      const closed = panelClosed();
+      if (settled(on, stored, closed)) return [];
       const rules = readPanelRules(paths.panelDb);
       const state = settleState(stored, rules, now());
-      const plan = planFirewall(rules, on ? state.protocols : {}, state.managed, readUfwRules(paths));
+      const plan = planFirewall(rules, on ? state.protocols : {}, state.managed, readUfwRules(paths), closed);
       const failures: string[] = [];
+      let timedOut = false;
       for (const args of plan.commands) {
-        const result = ufw(args);
-        if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        if (Number.isFinite(deadline)) {
+          const remaining = deadline - now();
+          if (remaining <= 0) { timedOut = true; break; }
+          const result = ufw(args, Math.min(30_000, remaining));
+          if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        } else {
+          const result = ufw(args);
+          if (!result.ok) failures.push(`ufw ${args.join(" ")}: ${commandOutput(result)}`);
+        }
       }
-      // A rule that failed stays managed, so the next pass tries it again.
-      const managed = failures.length ? [...plan.managed, ...state.managed.filter((rule) => !plan.managed.some((kept) => key(kept) === key(rule)))] : plan.managed;
+      // A rule that failed or ran out of time stays managed, so the next pass tries it again.
+      const incomplete = failures.length > 0 || timedOut;
+      const managed = incomplete ? [...plan.managed, ...state.managed.filter((rule) => !plan.managed.some((kept) => key(kept) === key(rule)))] : plan.managed;
       const next: FirewallState = { ...state, managed };
       if (on) delete next.withdrawn;
       else next.withdrawn = true;
       if (JSON.stringify(next) !== JSON.stringify(stored)) writeFirewallState(paths, next);
       if (failures.length) throw new Error(failures.join("; "));
+      if (timedOut) throw new FirewallTimeoutError("ufw sync ran out of time");
       return plan.commands;
     });
     if (!commands.length) break;
@@ -420,21 +467,29 @@ export interface FirewallStatus {
   protocols: Record<string, FirewallProtocol>;
   /** The port ranges open to UDP by a rule's protocol, besides CloudPanel's own 443. */
   udpPorts: string[];
+  /** CloudPanel's rule ids for 8443 while Panel access is locked: its page keeps the rows, and ufw has none of them. */
+  closed: number[];
 }
 
 export function firewallStatus(options: FirewallOptions = {}): FirewallStatus {
   const paths = pathsOf(options);
   const state = readFirewallState(paths);
-  if (!ufwInstalled(paths)) return { available: false, enabled: !state.off, protocols: {}, udpPorts: [] };
+  if (!ufwInstalled(paths)) return { available: false, enabled: !state.off, protocols: {}, udpPorts: [], closed: [] };
   const protocols: FirewallStatus["protocols"] = {};
   const udpPorts = new Set<string>();
+  const closed: number[] = [];
+  const locked = panelGateOn(options.gate);
   for (const rule of readPanelRules(paths.panelDb)) {
+    if (locked && PANEL_UFW_PORTS.has(ufwPort(rule.portRange) ?? "")) {
+      closed.push(rule.id);
+      continue;
+    }
     const protocol = state.protocols[ruleKey(rule.portRange, rule.source) ?? ""];
     if (!protocol) continue;
     protocols[rule.id] = protocol;
     udpPorts.add(rule.portRange);
   }
-  return { available: true, enabled: !state.off, protocols, udpPorts: [...udpPorts].sort((a, b) => parseInt(a, 10) - parseInt(b, 10)) };
+  return { available: true, enabled: !state.off, protocols, udpPorts: [...udpPorts].sort((a, b) => parseInt(a, 10) - parseInt(b, 10)), closed };
 }
 
 /**

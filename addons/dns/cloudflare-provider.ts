@@ -4,8 +4,7 @@
  * rules through `.edge`.
  */
 import { CloudflareApi } from "../../lib/cloudflare/api";
-import { readTokenAccess } from "../../lib/cloudflare/store";
-import { errorMessage } from "../../lib/errors";
+import { discoverCloudflareApi } from "../../lib/cloudflare/store";
 import type { ApiFetch } from "../../lib/provider-http";
 import type {
   CloudflareEdgeClient, DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp,
@@ -24,8 +23,10 @@ export class CloudflareDnsProvider implements DnsProvider {
   readonly defaultTtl = 1;
   readonly api: CloudflareApi;
   readonly edge: CloudflareEdgeClient;
+  private readonly token: string;
 
   constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
+    this.token = token;
     this.api = new CloudflareApi(token, fetcher, backoff);
     this.edge = {
       entrypoint: (zoneId, phase) => this.api.entrypoint(zoneId, phase),
@@ -37,37 +38,8 @@ export class CloudflareDnsProvider implements DnsProvider {
   }
 
   async discover(readTokens = false): Promise<ProviderCheckResult> {
-    try {
-      const verified = await this.api.verify();
-      if (!verified.active) {
-        return {
-          active: false,
-          status: verified.status,
-          accounts: [],
-          zones: [],
-          error: `Cloudflare reports this token as ${verified.status}`,
-        };
-      }
-      const [zones, accounts] = await Promise.all([this.api.zones(), this.api.accounts()]);
-      const known = new Map(accounts.map((account) => [account.id, account]));
-      for (const zone of zones) if (!known.has(zone.account.id)) known.set(zone.account.id, zone.account);
-      const token = readTokens
-        ? await readTokenAccess(this.api, verified, {
-          zones: zones.map((zone) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })),
-          accounts: [...known.values()],
-        })
-        : undefined;
-      return {
-        active: true,
-        status: verified.status,
-        accounts: [...known.values()],
-        zones,
-        error: null,
-        ...(token ? { token } : {}),
-      };
-    } catch (error) {
-      return { active: false, status: "error", accounts: [], zones: [], error: errorMessage(error) };
-    }
+    const { active, status, accounts, zones, error, token } = await discoverCloudflareApi(this.api, readTokens, [this.token]);
+    return { active, status, accounts, zones, error, ...(token ? { token } : {}) };
   }
 
   listZones(): Promise<DnsZone[]> {

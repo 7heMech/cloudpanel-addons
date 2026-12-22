@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { writeAccessPolicy } from "../lib/delegated-access";
+import { levels } from "./fixtures/access-policy";
 import { runGitAction } from "../addons/git/action";
 import { handle as gitHandle } from "../addons/git/app/index";
 import { siteView as gitSiteView } from "../addons/git/app/views";
@@ -89,8 +90,8 @@ describe("Git Deploy delegated access", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "read", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write" }),
+        ROLE_USER: levels({ git: "read" }),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -158,8 +159,8 @@ describe("Maintenance Mode delegated access", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "write", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "read", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", maintenance: "write", instatic: "write" }),
+        ROLE_USER: levels({ maintenance: "read" }),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -220,8 +221,8 @@ describe("Instatic CMS delegated access", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "write", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write" }),
+        ROLE_USER: levels({ instatic: "write" }),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -252,7 +253,7 @@ describe("Instatic CMS delegated access", () => {
 
     // ROLE_USER cannot create new Instatic sites even with Site Write!
     const bobCreate = await captureJson(() => runInstaticAction(
-      ["create", "--domain=new.example.com", "--port=39005", "--tag=0.0.19", "--tls=no", "--as-user=bob"],
+      ["create", "--domain=new.example.com", "--port=39005", "--tag=1.0.0", "--tls=no", "--as-user=bob"],
       opts,
     ));
     expect(bobCreate.code).toBe(1);
@@ -290,8 +291,8 @@ describe("Stager delegated access (Site Manager only + password redaction)", () 
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "read" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write", stager: "read" }),
+        ROLE_USER: levels(),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -326,8 +327,8 @@ describe("Stager delegated access (Site Manager only + password redaction)", () 
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "off", stager: "write" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", stager: "write" }),
+        ROLE_USER: levels(),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -388,8 +389,8 @@ describe("delegated review regressions", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "write", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ instatic: "write" }),
+        ROLE_USER: levels({ instatic: "write" }),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -431,8 +432,8 @@ describe("delegated review regressions", () => {
     const grant = (instatic: "read" | "write") => writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic, stager: "write" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ instatic, stager: "write" }),
+        ROLE_USER: levels(),
       },
       users: {},
     }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
@@ -461,7 +462,7 @@ describe("delegated review regressions", () => {
       return JSON.parse(child.stdout.toString().trim().split("\n").at(-1)!) as { ok: boolean; error?: string };
     };
     const args = ["clone", "--source", "cms.example.com", "--target", "stg.cms.example.com", "--tls", "no",
-      "--port", "39010", "--email", "admin@cms.example.com", "--as-user", "claire", "--access-level", "write"];
+      "--port", "39010", "--email", "admin@cms.example.com", "--as-user=claire", "--access-level=write"];
     grant("read");
     const refused = clone(args);
     expect(refused.ok).toBe(false);

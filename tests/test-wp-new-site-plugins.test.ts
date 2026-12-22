@@ -11,6 +11,8 @@ import { handle } from "../addons/wp-tools/app/index";
 import { searchDirectory } from "../addons/wp-tools/app/plugin-search";
 import { wpToolsService } from "../addons/wp-tools/app/service";
 import { WP_TOOLS_TARGETS, newSiteDoneSnippet, newSiteFormSnippet } from "../addons/wp-tools/inject/targets";
+import { DEFAULT_NEW_SITE_ACCESS, readNewSiteAccess, type WpNewSiteAccess } from "../addons/wp-tools/new-site-access";
+import { TOTP_SECRET_RE, type TwoFactorSetup } from "../addons/wp-tools/two-factor";
 import { jobDir, jobGet, jobSet, listJobIds, writeJobResult } from "../lib/job-store";
 import { wpJobView, type WpJobView } from "../addons/wp-tools/jobs";
 import {
@@ -226,7 +228,21 @@ test("the directory search keeps only what the form shows, as text", async () =>
     { slug: "EVIL", name: "Evil" },
     { name: "No slug" },
   ] }));
-  expect(results).toEqual([{ slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Sell anything & more" }]);
+  expect(results).toEqual([{ slug: "woocommerce", name: "WooCommerce", version: "9.3.3", author: "Automattic", activeInstalls: 7000000, summary: "Sell anything & more", icon: "" }]);
+});
+
+test("a plugin's icon is kept only from WordPress.org's asset host, for that plugin", async () => {
+  const icons = (icons: unknown) => ({ slug: "elementor", name: "Elementor", icons });
+  const results = await searchDirectory("page builder", async () => Response.json({ plugins: [
+    icons({ "1x": "https://ps.w.org/elementor/assets/icon-128x128.gif?rev=3444228", "2x": "https://ps.w.org/elementor/assets/icon-256x256.gif?rev=3444228" }),
+    icons({ "1x": "https://evil.example/elementor/assets/icon-128x128.png", svg: "https://ps.w.org/elementor/assets/icon.svg?rev=1" }),
+    icons({ "1x": "https://ps.w.org/other/assets/icon-128x128.png", default: "https://s.w.org/plugins/geopattern-icon/elementor.svg" }),
+    icons({ "1x": "https://ps.w.org/elementor/assets/icon-128x128.png?rev=1\"><script>" }),
+    icons("https://ps.w.org/elementor/assets/icon-128x128.png"),
+  ] }));
+  expect(results.map((plugin) => plugin.icon)).toEqual([
+    "https://ps.w.org/elementor/assets/icon-128x128.gif?rev=3444228", "https://ps.w.org/elementor/assets/icon.svg?rev=1", "", "", "",
+  ]);
 });
 
 // --- the root action ------------------------------------------------------
@@ -270,6 +286,7 @@ function options(extra: Partial<WpToolsActionOptions> = {}): WpToolsActionOption
       if (command.argv.includes("/bin/sh")) return "/tmp/tmp.AbCdEf1234";
       if (command.argv.includes("rm")) return "";
       if (command.argv.includes("is-installed")) return "";
+      if (command.argv.some((arg) => arg.includes("_two_factor_totp_key"))) return `CLP-ADDONS-TWO-FACTOR:${JSON.stringify({ ok: true })}`;
       if (command.argv.includes("eval")) return `Notice: noise\nCLP-ADDONS-PLUGINS:${JSON.stringify({ multisite: false, plugins: site })}`;
       const install = command.argv.indexOf("install");
       if (install >= 0) {
@@ -569,8 +586,95 @@ test("repair's upkeep drops uploads no form claimed", async () => {
 // --- site managers --------------------------------------------------------
 
 async function allowSiteManagers(on: boolean): Promise<void> {
-  expect(await act<{ newSiteAccess: { siteManagers: boolean } }>(["new-site-settings", `--site-managers=${on}`])).toEqual({ newSiteAccess: { siteManagers: on } });
+  expect(await act<{ newSiteAccess: WpNewSiteAccess }>(["new-site-settings", `--site-managers=${on}`]))
+    .toEqual({ newSiteAccess: { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: on } });
 }
+
+test("the new-site settings change only what is named, and a file from before two-factor sign-in still reads", async () => {
+  writeFileSync(join(root, "new-site-access.json"), '{"siteManagers":true}\n');
+  expect(readNewSiteAccess(join(root, "new-site-access.json"))).toEqual({ siteManagers: true, twoFactor: false, passwordManager: "none" });
+  for (const argv of [[], ["--two-factor=yes"], ["--password-manager=lastpass"], ["--two-factor=true", "--two-factor=false"], ["--other=1"]]) {
+    await expect(act(["new-site-settings", ...argv])).rejects.toThrow("'new-site-settings' takes");
+  }
+  const saved = await act<{ newSiteAccess: WpNewSiteAccess }>(["new-site-settings", "--two-factor=true", "--password-manager=bitwarden"]);
+  expect(saved.newSiteAccess).toEqual({ siteManagers: true, twoFactor: true, passwordManager: "bitwarden" });
+  expect((await act<{ newSiteAccess: WpNewSiteAccess }>(["new-site-settings", "--site-managers=false"])).newSiteAccess)
+    .toEqual({ siteManagers: false, twoFactor: true, passwordManager: "bitwarden" });
+});
+
+test("two-factor sign-in is chosen only while it is on, installs Two Factor, and gives its secret to WordPress once", async () => {
+  await expect(act(["new-site", "--domain=new.example.com", "--two-factor-user=admin"])).rejects.toThrow("turned off two-factor sign-in");
+  await act(["new-site-settings", "--two-factor=true"]);
+  await expect(act(["new-site", "--domain=new.example.com", "--two-factor-user=bad name"])).rejects.toThrow("not a WordPress administrator name");
+  const { job, twoFactor } = await act<{ job: WpJobView; twoFactor: TwoFactorSetup }>(
+    ["new-site", "--domain=new.example.com", "--plugins=two-factor:0", "--two-factor-user=admin"],
+  );
+  expect(twoFactor.user).toBe("admin");
+  expect(twoFactor.secret).toMatch(TOTP_SECRET_RE);
+  expect(twoFactor.uri).toBe(`otpauth://totp/new.example.com%3Aadmin?secret=${twoFactor.secret}&issuer=new.example.com`);
+  expect(twoFactor.qr.length).toBeGreaterThan(20);
+  expect(twoFactor.qr.every((row) => row.length === twoFactor.qr.length && /^[01]+$/.test(row))).toBe(true);
+  // Chosen inactive, it is activated anyway: the sign-in needs it.
+  expect(job.plugins.map((plugin) => [plugin.slug, plugin.activate])).toEqual([["two-factor", true]]);
+  // Nothing a page reads about the job holds the secret.
+  expect(JSON.stringify(job)).not.toContain(twoFactor.secret);
+  const dir = jobDir(join(root, "jobs"), job.id);
+  expect(jobGet(dir, "twoFactor")).toContain(twoFactor.secret);
+
+  addSite("new.example.com", "newsite");
+  const done = await runJob(job.id);
+  expect((done.result as NewSiteResult).twoFactor).toEqual({ status: "on", error: "" });
+  expect(installed.newsite).toEqual({ "two-factor": true });
+  const enable = commands.find((command) => command.argv.some((arg) => arg.includes("_two_factor_totp_key")))!;
+  // On stdin, never on the command line.
+  expect(enable.stdin).toBe(JSON.stringify({ user: "admin", secret: twoFactor.secret }));
+  expect(enable.argv.join(" ")).not.toContain(twoFactor.secret);
+  expect(enable.sensitive).toBe(true);
+  expect(JSON.parse(jobGet(dir, "twoFactor"))).toEqual({ user: "admin" });
+});
+
+test("two-factor sign-in alone records a job, and fails without a code when Two Factor does not install", async () => {
+  await act(["new-site-settings", "--two-factor=true"]);
+  failing.add("two-factor");
+  const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--two-factor-user=admin"]);
+  addSite("new.example.com", "newsite");
+  const done = await runJob(job.id);
+  expect((done.result as NewSiteResult).twoFactor).toEqual({ status: "failed", error: "the Two Factor plugin could not be installed" });
+  expect(commands.some((command) => command.argv.some((arg) => arg.includes("_two_factor_totp_key")))).toBe(false);
+  expect(JSON.parse(jobGet(jobDir(join(root, "jobs"), job.id), "twoFactor"))).toEqual({ user: "admin" });
+});
+
+test("two-factor sign-in counts toward the 20-plugin cap and scrubs secrets on start failure or stuck pruning", async () => {
+  await act(["new-site-settings", "--two-factor=true"]);
+  const twenty = Array.from({ length: 20 }, (_, i) => `plugin-${i}:1`).join(",");
+  await expect(act(["new-site", "--domain=cap.example.com", `--plugins=${twenty}`, "--two-factor-user=admin"]))
+    .rejects.toThrow("at most 20 plugins");
+  const withTwoFactor = [...Array.from({ length: 19 }, (_, i) => `plugin-${i}:1`), "two-factor:0"].join(",");
+  const allowed = await act<{ job: WpJobView }>(["new-site", "--domain=cap.example.com", `--plugins=${withTwoFactor}`, "--two-factor-user=admin"]);
+  expect(allowed.job.plugins).toHaveLength(20);
+
+  // Start failure drops the stored secret immediately via queueJob's secrets list.
+  const jobsDir = join(root, "jobs");
+  const beforeIds = new Set(listJobIds(jobsDir));
+  const failStart = options();
+  failStart.startJob = () => ({ ok: false, stdout: "", stderr: "systemd-run refused", exitCode: 1 });
+  await expect(executeWpToolsAction(["new-site", "--domain=nostart.example.com", "--two-factor-user=admin"], failStart))
+    .rejects.toThrow("systemd-run refused");
+  const failedId = listJobIds(jobsDir).find((id) => !beforeIds.has(id))!;
+  expect(jobGet(jobDir(jobsDir, failedId), "state")).toBe("failed");
+  expect(jobGet(jobDir(jobsDir, failedId), "twoFactor")).toBe("");
+
+  // A stuck runner pruned by upkeep loses the secret while keeping the user name.
+  const stuck = (await act<{ job: WpJobView }>(["new-site", "--domain=stuck.example.com", "--two-factor-user=admin"])).job;
+  const stuckDir = jobDir(jobsDir, stuck.id);
+  expect(JSON.parse(jobGet(stuckDir, "twoFactor")).secret).toMatch(TOTP_SECRET_RE);
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(stuckDir, old, old);
+  const { pruneWpJobs } = await import("../addons/wp-tools/action");
+  pruneWpJobs(options());
+  expect(jobGet(stuckDir, "state")).toBe("failed");
+  expect(JSON.parse(jobGet(stuckDir, "twoFactor"))).toEqual({ user: "admin" });
+});
 
 test("a site manager chooses only while an administrator allows it, and only as one", async () => {
   // Off when never set.
@@ -763,13 +867,21 @@ test("a site manager chooses WordPress.org plugins on their own account's behalf
 
 test("saving who may choose renders CloudPanel's templates again", async () => {
   const called: unknown[] = [];
-  wpToolsService.newSiteSettings = async (on) => { called.push(["settings", on]); return { ok: true, data: { newSiteAccess: { siteManagers: on } } }; };
+  wpToolsService.newSiteSettings = async (change) => {
+    called.push(["settings", change]);
+    return { ok: true, data: { newSiteAccess: { ...DEFAULT_NEW_SITE_ACCESS, ...change } } };
+  };
   wpToolsService.renderPanelTemplates = async () => { called.push("render"); return { ok: false, error: "the panel's templates changed" }; };
   const response = await post("/api/new-site-settings", JSON.stringify({ siteManagers: true }));
   expect(response.status).toBe(500);
   expect(((await response.json()) as { error: string }).error).toContain("Saved, but CloudPanel's new-site form still shows the old choice");
-  expect(called).toEqual([["settings", true], "render"]);
+  expect(called).toEqual([["settings", { siteManagers: true }], "render"]);
   expect((await post("/api/new-site-settings", JSON.stringify({ siteManagers: "yes" }))).status).toBe(400);
+  expect((await post("/api/new-site-settings", JSON.stringify({ passwordManager: "lastpass" }))).status).toBe(400);
+  expect((await post("/api/new-site-settings", JSON.stringify({}))).status).toBe(400);
+  called.length = 0;
+  await post("/api/new-site-settings", JSON.stringify({ twoFactor: true, passwordManager: "bitwarden" }));
+  expect(called[0]).toEqual(["settings", { twoFactor: true, passwordManager: "bitwarden" }]);
 });
 
 test("the new-site route checks the choice before root sees it", async () => {
@@ -813,7 +925,7 @@ test("an upload travels to root in parts the gateway accepts", async () => {
 
 test("the new-site blocks are for administrators, and site managers only while allowed, submit no field of their own, and parse", () => {
   for (const managers of [false, true]) {
-    for (const block of [newSiteFormSnippet("/addons/wp-tools", managers), newSiteDoneSnippet("/addons/wp-tools", managers)]) {
+    for (const block of [newSiteFormSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: managers }), newSiteDoneSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: managers })]) {
       expect(block.trim().startsWith(managers
         ? "{% if is_granted('ROLE_ADMIN') or is_granted('ROLE_SITE_MANAGER') %}"
         : "{% if is_granted('ROLE_ADMIN') %}")).toBe(true);
@@ -822,17 +934,26 @@ test("the new-site blocks are for administrators, and site managers only while a
       for (const source of block.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(source[1]!)).not.toThrow();
     }
     // The upload control is an administrator's whatever the switch says.
-    expect(newSiteFormSnippet("/addons/wp-tools", managers)).toMatch(/\{% if is_granted\('ROLE_ADMIN'\) %\}<label[^{]*id="clp-wp-plugin-file"[^{]*\{% endif %\}/);
+    expect(newSiteFormSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: managers })).toMatch(/\{% if is_granted\('ROLE_ADMIN'\) %\}<label[^{]*id="clp-wp-plugin-file"[^{]*\{% endif %\}/);
   }
   // What the form's script calls is what the handler answers.
-  const form = newSiteFormSnippet("/addons/wp-tools", true);
+  const form = newSiteFormSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: true });
   for (const route of ["/api/plugin-search", "/api/plugin-upload", "/api/plugin-discard", "/api/new-site", "/api/session", "/api/my-new-site-defaults"]) {
     expect(form).toContain(`'${route}`);
   }
-  expect(newSiteDoneSnippet("/addons/wp-tools", true)).toContain("'/api/new-site-status?job='");
+  expect(newSiteDoneSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: true })).toContain("'/api/new-site-status?job='");
   // Only an administrator's landing page links to WordPress Tools' own page.
-  expect(newSiteDoneSnippet("/addons/wp-tools", true)).toContain("{% if is_granted('ROLE_ADMIN') %} data-admin{% endif %}");
-  expect(newSiteDoneSnippet("/addons/wp-tools", true)).toContain("ask an administrator");
+  expect(newSiteDoneSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: true })).toContain("{% if is_granted('ROLE_ADMIN') %} data-admin{% endif %}");
+  expect(newSiteDoneSnippet("/addons/wp-tools", { ...DEFAULT_NEW_SITE_ACCESS, siteManagers: true })).toContain("ask an administrator");
+  // Two-factor sign-in and the password manager only while they are on, read from the panel's own credentials.
+  const on = { siteManagers: false, twoFactor: true, passwordManager: "bitwarden" } as const;
+  expect(newSiteFormSnippet("/addons/wp-tools", DEFAULT_NEW_SITE_ACCESS)).not.toContain("clp-wp-two-factor\"");
+  expect(newSiteFormSnippet("/addons/wp-tools", on)).toMatch(/<input class="form-check-input" type="checkbox" id="clp-wp-two-factor"[^>]*checked>/);
+  expect(newSiteDoneSnippet("/addons/wp-tools", DEFAULT_NEW_SITE_ACCESS)).not.toContain("data-wp-password=");
+  const done = newSiteDoneSnippet("/addons/wp-tools", on);
+  expect(done).toContain("(app.session.get('siteCredentials')|default({}))['WordPress']|default({})");
+  expect(done).toContain(`data-password-manager="bitwarden" data-wp-user="{{ clpWpPluginsWordPress['Admin User Name'|trans]|default('') }}"`);
+  for (const source of done.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(source[1]!)).not.toThrow();
   const targets = WP_TOOLS_TARGETS.filter((target) => target.slug.startsWith("new-site"));
   expect(targets.map((target) => [target.template, target.required])).toEqual([
     ["Frontend/Site/New/wordpress.html.twig", false],

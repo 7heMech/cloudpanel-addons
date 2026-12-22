@@ -31,11 +31,7 @@ async function startClone() {
   }
   busy(true);
   try {
-    const body = await call('/api/clones', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const body = await sendJson('/api/clones', payload);
     location.href = CLP_BASE + '/jobs/' + encodeURIComponent(body.data.job);
   } catch (e) {
     busy(false);
@@ -72,11 +68,7 @@ async function startPromote(form) {
   try {
     const payload = { job: form.dataset.job };
     for (const key in fields) { if (fields[key]) payload[key] = fields[key]; }
-    const body = await call('/api/promotions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const body = await sendJson('/api/promotions', payload);
     location.href = CLP_BASE + '/jobs/' + encodeURIComponent(body.data.job);
   } catch (e) {
     busy(false);

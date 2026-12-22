@@ -4,48 +4,61 @@ import type { Server } from "bun";
 import { chmodSync, chownSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { userInfo } from "node:os";
-import { ADDONS, ADDON_NAMES, addonHandler, addonEnabled, offeredAddonNames } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonHandler, addonEnabled } from "../addons/catalog";
 import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/paths";
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
 import { mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
-import { effectiveLevelMap, isDelegatableAddon, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { savedUpdate } from "../lib/update-check";
-import { handleManagerRoute } from "./index";
+import { handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
 import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
+const PRE_GATE_ADDONS = ADDON_NAMES.filter((name) => Boolean(ADDONS[name]!.preGate));
+
 function internalPath(path: string): string {
   if (path === "/addons" || path === "/addons/") return "/";
-  if (path.startsWith("/addons/")) return path.slice("/addons".length).replace(/\/+$/, "") || "/";
-  return path.replace(/\/+$/, "") || "/";
+  const trimmed = path.startsWith("/addons/") ? path.slice("/addons".length) : path;
+  let end = trimmed.length;
+  while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end--;
+  return end === 0 ? "/" : end === trimmed.length ? trimmed : trimmed.slice(0, end);
 }
 
 /**
- * Read from the config files per request, so enabling an addon needs no
- * manager restart. Serving nothing is a legitimate state: a manager with no
- * addon enabled is the page that offers them back.
+ * Check only the matched addon's config file per request, so enabling an addon
+ * needs no manager restart while avoiding statting every addon on every request.
  */
-function mountedAddons(): string[] {
-  return ADDON_NAMES.filter((name) => addonHandler(name) && addonEnabled(ADDONS[name]!));
+function candidateMountedAddons(path: string): string[] {
+  const body = path.startsWith("/addons/") ? path.slice("/addons".length) : path;
+  if (body.length <= 1 || body.charCodeAt(0) !== 47) return [];
+  const slash = body.indexOf("/", 1);
+  const name = slash === -1 ? body.slice(1) : body.slice(1, slash);
+  if (!Object.hasOwn(ADDONS, name)) return [];
+  const spec = ADDONS[name]!;
+  return spec.handler && addonEnabled(spec) ? [name] : [];
 }
 
 export async function handleRequest(req: Request, server: Server<unknown>): Promise<Response> {
-  const path = internalPath(new URL(req.url).pathname);
+  const url = new URL(req.url);
+  const path = internalPath(url.pathname);
 
   // An addon's route before the gate answers on a credential root checks, such
   // as a push-to-deploy token or a passkey's signature, and returns null for
   // anything else, which then meets the gate like any other request.
-  for (const name of ADDON_NAMES) {
-    const preGate = ADDONS[name]!.preGate;
-    if (!preGate || !path.startsWith(preGate.prefix) || !mountedAddons().includes(name)) continue;
+  for (let i = 0; i < PRE_GATE_ADDONS.length; i++) {
+    const name = PRE_GATE_ADDONS[i]!;
+    const spec = ADDONS[name]!;
+    const preGate = spec.preGate!;
+    if (!path.startsWith(preGate.prefix) || !spec.handler || !addonEnabled(spec)) continue;
     const answer = await gatewayCaller.run({ roles: null }, () => preGate.handle(req, path));
     if (answer) return answer;
   }
@@ -55,18 +68,21 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
   const gate = await authenticateRequest(req);
   // Sent as the gate built it, so a refusal here looks like the panel's own.
   if (gate.response) return gate.response;
-  return gatewaySession.run(panelSessionId(req), () => handleSignedIn(req, server, path, gate));
+  return gatewaySession.run(panelSessionId(req), () => handleSignedIn(req, server, url, path, gate));
 }
 
-async function handleSignedIn(req: Request, server: Server<unknown>, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
-  if (req.method === "GET") await refreshPanelLogos(mountedAddons().includes("panel-tweaks"));
+async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
+  if (req.method === "GET") {
+    const panelTweaks = ADDONS["panel-tweaks"];
+    await refreshPanelLogos(Boolean(panelTweaks?.handler && addonEnabled(panelTweaks)));
+  }
 
   // Any signed-in account may ask which delegated tabs and capabilities its
   // session holds; root verifies the session cookie and checks access.json.
   if (req.method === "GET" && path === "/api/my-access") {
     const sessionId = panelSessionId(req);
     if (!sessionId) return jsonResponse({ ok: false, error: "no panel session" }, 401);
-    const rawDomain = new URL(req.url).searchParams.get("domain");
+    const rawDomain = url.searchParams.get("domain");
     const domain = rawDomain ? validateDomain(rawDomain) : null;
     if (rawDomain && !domain) return jsonResponse({ ok: false, error: "invalid domain" }, 400);
     const result = await gatewayCaller.run(
@@ -88,10 +104,10 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
     const role = primaryDelegatedRole(gate.auth?.roles);
     const state = readAccessPolicy();
     const grants = gate.auth ? effectiveLevelMap(state, role, gate.auth.user) : undefined;
-    const level = addon?.delegatable === true && isDelegatableAddon(name) && grants ? grants[name] : "off";
+    const level = addon && isDelegatableAddon(name) && grants ? grants[name] : "off";
     const delegated = level === "read" || level === "write";
     if (!selfScoped && !delegated) return denied;
-    const scoped = splitMount(path, mountedAddons());
+    const scoped = splitMount(path, candidateMountedAddons(path));
     if (!scoped) return denied;
     const callerAuth = gate.auth ? { ...gate.auth, ...(delegated ? { accessLevel: level } : {}) } : null;
     return await gatewayCaller.run(
@@ -103,8 +119,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   // Site Settings cards already loaded and bookmarked pages still use the
   // /php-resources path; 308 preserves API methods and query strings.
   if (path === "/php-resources" || path.startsWith("/php-resources/")) {
-    const query = new URL(req.url).search;
-    return new Response(null, { status: 308, headers: { Location: `${mountPath("resource-limits")}${path.slice("/php-resources".length)}${query}` } });
+    return new Response(null, { status: 308, headers: { Location: `${mountPath("resource-limits")}${path.slice("/php-resources".length)}${url.search}` } });
   }
 
   // Polled while this process restarts; the gateway that validates the session
@@ -119,7 +134,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   const managerRoute = await handleManagerRoute(req, path, server, update, gate.auth ?? null);
   if (managerRoute) return managerRoute;
 
-  const hit = splitMount(path, mountedAddons());
+  const hit = splitMount(path, candidateMountedAddons(path));
   if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   if (path === "/update" && req.method === "GET") {
     return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken() });
@@ -134,7 +149,6 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
   }
   if (path === "/access/preview" && req.method === "GET") {
     const csrf = newCsrfToken();
-    const url = new URL(req.url);
     const result = await accessGet();
     if (!result.ok || !result.data) {
       return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, csrf });
@@ -158,13 +172,16 @@ async function handleSignedIn(req: Request, server: Server<unknown>, path: strin
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf });
     }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    setupOpened(user, view, req);
     return setupPage(view, notice, { job, csrf });
   }
   if (path === "/") {
     const enabled = ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
+    const enabledSet = new Set(enabled);
+    const available = ADDON_NAMES.filter((name) => !enabledSet.has(name));
     const [job, news, holds] = await Promise.all([latestManagerJobView(), seenNews(), panelHolds()]);
     return indexPage(enabled, notice, {
-      available: offeredAddonNames().filter((name) => !enabled.includes(name)),
+      available,
       job,
       holds,
       ...news,
@@ -182,14 +199,12 @@ export function installCrashGuards(): void {
 export function serveOptions(unix: string) {
   return {
     unix,
-    // Bun renders its own error page, stack trace included, unless NODE_ENV
-    // is production, and the unit sets no NODE_ENV.
+    // Bun.serve defaults to production; keep development off explicitly so
+    // stack traces are never rendered even if NODE_ENV changes.
     development: false,
     // Bun's 10-second default drops a request whose gateway call takes
     // longer; Nginx and each call's own deadline bound the wait instead.
-    // Its types offer idleTimeout to TCP servers only, and per-request
-    // server.timeout() does not reach a Unix socket, but this does.
-    ...({ idleTimeout: 0 } as object),
+    idleTimeout: 0,
     error(error: Error) {
       console.error("[clp-addons] request failed:", error);
       return jsonResponse({ ok: false, error: "internal error" }, { status: 500 });

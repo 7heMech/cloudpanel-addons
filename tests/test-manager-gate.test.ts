@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
 import { serveOptions } from "../manager/server";
+import { CLI_VERSION } from "../lib/version";
 
 const repo = join(import.meta.dir, "..");
 
@@ -73,7 +74,7 @@ for (const { path, method, headers, body: requestBody } of ${JSON.stringify(requ
   const res = await handleRequest(new Request("https://panel.example" + path, { method: method || "GET", headers, body: requestBody }), {});
   let body = null;
   try { body = JSON.parse(await res.text()); } catch (e) { /* the page is HTML */ }
-  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), body, reached: [...reached] });
+  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, reached: [...reached] });
 }
 console.log(JSON.stringify(out));
 `;
@@ -568,4 +569,101 @@ test("the Setup checklist asks root for the signed-in administrator's own list",
   const [managerRead] = probe({ user: "mea", roles: ["ROLE_SITE_MANAGER"] }, [{ path: "/addons/api/setup" }]);
   expect(managerRead!.status).toBe(403);
   expect(managerRead!.reached).toEqual([]);
+});
+
+test("the Setup guide answers administrators only, and asks root only when it may have something to show", () => {
+  const quiet = { ok: true, data: { off: false, hidden: false, actions: [], steps: [], usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } } };
+  const [first, second, bar] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup/guide" },
+    { path: "/addons/api/setup/guide" },
+    { path: "/addons/api/setup/guide?bar=%3Cb%3E" },
+  ], false, { "manager:setup": quiet, "manager:setup-pref": quiet });
+  expect(first!.body).toEqual({ ok: true });
+  expect(first!.reached).toContain("gateway manager setup --user=ops");
+  expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=close");
+  expect(first!.setCookie).toBeNull();
+  expect(second!.body).toEqual({ ok: true });
+  expect(second!.reached).not.toContain("gateway");
+  expect(bar!.body).toEqual({ ok: true });
+  expect(bar!.reached).not.toContain("gateway");
+
+  const due = { ok: true, data: { ...quiet.data, usageSharing: { ...quiet.data.usageSharing, answered: false } } };
+  const [popup, back] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup/guide" },
+    { path: "/addons/api/setup/guide?bar=panel-gate" },
+  ], false, { "manager:setup": due });
+  expect(popup!.body).toMatchObject({ ok: true, bar: "" });
+  expect((popup!.body as { popup: string }).popup).toInclude('data-guide-page="consent"');
+  expect((popup!.body as { script: string }).script).toInclude("__clpGuide");
+  expect(popup!.setCookie).toInclude("clp_addons_csrf=");
+  expect((back!.body as { bar: string }).bar).toInclude('href="/addons/setup#panel-gate"');
+
+  const off = { ok: true, data: { ...quiet.data, off: true } };
+  const [noBar] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/setup/guide?bar=panel-gate" }], false, { "manager:setup": off });
+  expect(noBar!.body).toEqual({ ok: true });
+
+  const [denied] = probe({ user: "someone", roles: ["ROLE_USER"] }, [{ path: "/addons/api/setup/guide" }]);
+  expect(denied!.status).toBe(403);
+  expect(denied!.reached).toEqual([]);
+});
+
+test("the pop-up's answer reaches root with the tunnel or proxy the administrator came through", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const release = CLI_VERSION;
+  const user = "ops";
+  const [direct, tunnel, junk, stale, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: { ...csrf, "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" }, body: JSON.stringify({ firstRun: "seen", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "never", release, user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "seen", release: "0.0.1-old", user }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release, user: "previous" }) },
+  ], false, { "manager:setup-pref": view });
+  expect(direct!.reached).toContain("gateway manager setup-pref --user=ops --first-run=later");
+  expect(tunnel!.reached).toContain("gateway manager setup-pref --user=ops --first-run=seen --proxy-host=clp.example.com");
+  expect(junk!.status).toBe(400);
+  expect(junk!.reached).not.toContain("gateway");
+  expect(stale!.status).toBe(409);
+  expect(stale!.reached).not.toContain("gateway");
+  expect(switched!.status).toBe(409);
+  expect(switched!.reached).not.toContain("gateway");
+
+  const [reset] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "reset" }) },
+  ], false, { "manager:setup-pref": view });
+  expect(reset!.reached).toContain("gateway manager setup-pref --user=ops --first-run=reset");
+});
+
+test("opening Setup closes the release's pop-up only while its suggestions show", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const seen = "gateway manager setup-pref --user=ops --first-run=seen";
+  const shown = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const hidden = { ok: true, data: { ...shown.data, hidden: true } };
+  const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/setup" }], false, { "manager:setup": shown });
+  expect(page!.reached).toContain(seen);
+  const [hiddenPage, unhide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/setup" },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ hidden: false }) },
+  ], false, { "manager:setup": hidden, "manager:setup-pref": shown });
+  expect(hiddenPage!.status).toBe(200);
+  expect(hiddenPage!.reached).not.toContain(seen);
+  expect(unhide!.reached).toContain("gateway manager setup-pref --user=ops --hidden=false");
+  expect(unhide!.reached).toContain(seen);
+});
+
+test("a prompt's usage-sharing answer asks root to keep one already given", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const status = { ok: true, data: { answered: true, enabled: false } };
+  const [first, change, guide, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true }) },
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true }) },
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true, release: CLI_VERSION, user: "ops" }) },
+    { path: "/addons/api/usage-sharing", method: "POST", headers: csrf, body: JSON.stringify({ enabled: true, first: true, release: CLI_VERSION, user: "previous" }) },
+  ], false, { "manager:usage-sharing": status });
+  expect(guide!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
+  expect(switched!.status).toBe(409);
+  expect(switched!.reached).not.toContain("gateway");
+  expect(first!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
+  expect(change!.reached).toContain("gateway manager usage-sharing --enabled=true");
+  expect(change!.reached).not.toContain("gateway manager usage-sharing --enabled=true --first=true");
 });

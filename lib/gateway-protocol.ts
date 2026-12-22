@@ -1,3 +1,4 @@
+// Verb allowlist and wire types shared by the manager and the root gateway.
 import { DNS_VERBS } from "../addons/dns/verbs";
 import { FIREWALL_VERBS } from "../addons/firewall/verbs";
 import { GIT_VERBS } from "../addons/git/verbs";
@@ -30,6 +31,7 @@ export type LockDirection = "on" | "newer";
  * `enabled-no`, arguments other than a single `--enabled yes`;
  * `older`, decided by the action, which alone knows the version running now;
  * `raise-access`, decided by the action, which alone knows the current delegated access policy;
+ * `lower`, decided by the action, which alone knows the level in force now;
  * `disable-lockable`, disabling an addon root could lock.
  */
 export type StepUpRule =
@@ -38,6 +40,7 @@ export type StepUpRule =
   | "enabled-no"
   | "older"
   | "raise-access"
+  | "lower"
   | "disable-lockable";
 
 /** Who may ask root for a verb from the web. */
@@ -75,7 +78,7 @@ type VerbDeclaration =
   | { readonly web: WebAccess; readonly stream?: "one-way" | "duplex"; readonly lock?: LockDirection; readonly stepUp?: StepUpRule }
   | { readonly web: false; readonly why: string };
 
-/** The `verbs.ts` files import nothing, so neither does the root gateway. */
+/** The `verbs.ts` files have no runtime imports, so neither does the root gateway. */
 export const ADDON_VERBS = {
   dns: DNS_VERBS,
   firewall: FIREWALL_VERBS,
@@ -96,6 +99,7 @@ export const ADDON_VERBS = {
 
 export type GatewayAddon = keyof typeof ADDON_VERBS;
 type Verbs<A extends GatewayAddon> = (typeof ADDON_VERBS)[A];
+export type AddonVerb<A extends GatewayAddon> = keyof Verbs<A> & string;
 export type WebVerb<A extends GatewayAddon> = A extends GatewayAddon
   ? { [V in keyof Verbs<A>]: Verbs<A>[V] extends { web: false } ? never : V }[keyof Verbs<A>] & string
   : never;
@@ -175,8 +179,6 @@ export interface PanelSnapshot {
    */
   publicIp?: string;
 }
-
-export type PanelInfo = PanelSnapshot;
 
 export type GatewayRequest =
   | { kind: "auth"; sessionId: string }

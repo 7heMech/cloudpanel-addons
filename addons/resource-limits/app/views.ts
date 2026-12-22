@@ -3,8 +3,8 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
-  valueFilters, renderLayout, sectionShellHtml, type SectionTab,
+  createAddonChrome, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
+  valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import {
@@ -167,18 +167,7 @@ ${TWEAK_ROW_JS}
 ${MEMORY_JS}
 ${CLIENT_JS_BODY}`;
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: CLIENT_JS,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
 
 function categoryOptions(categories: PoolCategory[], selected: string | null): string {
   return [`<option value="">${esc(NO_CATEGORY)}</option>`]

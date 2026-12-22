@@ -10,7 +10,8 @@
 // session storage as the form goes, and read back once, so a form CloudPanel
 // sends back with an error still has it, and the page the site lands on can
 // follow the job. Any other form starts from the account's own default, or the
-// server's.
+// server's. Two-factor sign-in, while ticked, records a job too: root picks
+// the secret and hands it back here once, for the landing page to show.
 (function () {
   var box = document.getElementById('clp-wp-plugins');
   var form = box && box.closest('form');
@@ -30,7 +31,9 @@
   var saveButton = document.getElementById('clp-wp-plugins-save');
   var resetButton = document.getElementById('clp-wp-plugins-reset');
   var domainInput = form.querySelector('input[id$="_domainName"]');
-  // { source: 'wordpress.org' | 'upload', slug, name, activate, id?, pending? }
+  var adminInput = form.querySelector('input[id$="_adminUserName"]');
+  var twoFactorBox = document.getElementById('clp-wp-two-factor');
+  // { source: 'wordpress.org' | 'upload', slug, name, icon?, activate, id?, pending? }
   var chosen = [];
   var saved = false;
   var timer = null;
@@ -127,8 +130,12 @@
     chosen.forEach(function (item) {
       var auto = isAutomatic(item);
       var row = element('li', 'clp-wp-plugin-item');
-      row.appendChild(element('span', 'clp-wp-plugin-name', item.name));
-      row.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'upload' ? 'Uploaded zip' : 'WordPress.org'));
+      row.appendChild(icon(item.icon));
+      var text = element('span', 'clp-wp-plugin-item-text');
+      text.title = item.name;
+      text.appendChild(element('span', 'clp-wp-plugin-name', item.name));
+      text.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'upload' ? 'Uploaded zip' : 'WordPress.org'));
+      row.appendChild(text);
       if (!item.pending) {
         // Automation installs it on every new site, so the form leaves it out and has nothing to activate.
         if (auto) {
@@ -136,17 +143,19 @@
           automatic.title = AUTOMATIC_TITLE;
           row.appendChild(automatic);
         } else {
-          var label = element('label', 'form-check clp-wp-plugin-activate');
+          var label = element('label', 'form-switch clp-wp-plugin-activate', 'Activate');
           var check = element('input', 'form-check-input');
           check.type = 'checkbox';
+          check.setAttribute('role', 'switch');
+          check.setAttribute('aria-label', 'Activate ' + item.name);
           check.checked = item.activate;
           check.addEventListener('change', function () { touched(); item.activate = check.checked; paintDefaults(); });
           label.appendChild(check);
-          label.appendChild(element('span', 'form-check-label', 'Activate'));
           row.appendChild(label);
         }
         var remove = element('button', 'btn-close clp-wp-plugin-remove');
         remove.type = 'button';
+        remove.title = 'Remove';
         remove.setAttribute('aria-label', 'Remove ' + item.name);
         remove.addEventListener('click', function () { drop(item); });
         row.appendChild(remove);
@@ -175,40 +184,65 @@
   // --- search ---------------------------------------------------------------
 
   var found = [];
+  // What the list says instead of, or after, results: searching, no match or a failure.
+  var status = null;
+
+  // The icon sits over a placeholder, which shows when a plugin has none or it fails to load.
+  function icon(url) {
+    var holder = element('span', 'clp-wp-plugin-icon');
+    if (typeof url === 'string' && url.indexOf('https://ps.w.org/') === 0) {
+      var image = element('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      image.addEventListener('error', function () { holder.removeChild(image); });
+      image.src = encodeURI(url);
+      holder.appendChild(image);
+    }
+    return holder;
+  }
+
+  // For a screen reader: the list itself is not announced.
+  var live = element('div', 'visually-hidden');
+  live.setAttribute('role', 'status');
+  box.appendChild(live);
+
   function paintResults() {
     results.textContent = '';
     found.forEach(function (plugin) {
-      var row = element('li');
-      row.setAttribute('role', 'presentation');
-      var pick = element('button', 'clp-wp-plugin-result');
-      pick.type = 'button';
-      pick.setAttribute('role', 'option');
-      var head = element('span', 'clp-wp-plugin-result-head');
-      head.appendChild(element('strong', '', plugin.name));
-      var meta = [plugin.author ? 'by ' + plugin.author : '', installs(plugin.activeInstalls)].filter(Boolean).join(' · ');
-      if (meta) head.appendChild(element('span', 'clp-wp-plugin-meta', meta));
-      pick.appendChild(head);
-      if (plugin.summary) pick.appendChild(element('span', 'clp-wp-plugin-summary', plugin.summary));
-      var added = has(plugin.slug);
+      var row = element('li', 'clp-wp-plugin-result');
+      var text = element('span', 'clp-wp-plugin-text');
+      text.title = plugin.summary ? plugin.name + '\n' + plugin.summary : plugin.name;
+      text.appendChild(element('span', 'clp-wp-plugin-title', plugin.name));
+      text.appendChild(element('span', 'clp-wp-plugin-meta',
+        [plugin.author ? 'by ' + plugin.author : '', installs(plugin.activeInstalls)].filter(Boolean).join(' · ')));
       var auto = automatic.indexOf(plugin.slug) !== -1;
-      var state = element('span', 'clp-wp-plugin-add', auto ? AUTOMATIC_LABEL : added ? 'Added' : 'Add');
-      if (auto) state.title = AUTOMATIC_TITLE;
-      pick.appendChild(state);
-      pick.disabled = added || auto;
-      if (auto) pick.classList.add('is-automatic');
-      pick.addEventListener('click', function () {
-        if (has(plugin.slug) || full()) return;
-        showError('');
-        touched();
-        chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: true });
-        paint();
-        paintResults();
-      });
-      row.appendChild(pick);
+      var control;
+      if (auto || has(plugin.slug)) {
+        control = element('span', 'clp-wp-plugin-state' + (auto ? '' : ' is-added'), auto ? AUTOMATIC_LABEL : 'Added');
+        if (auto) control.title = AUTOMATIC_TITLE;
+      } else {
+        control = element('button', 'btn btn-white btn-sm clp-wp-plugin-add', 'Add');
+        control.type = 'button';
+        control.setAttribute('aria-label', 'Add ' + plugin.name);
+        control.addEventListener('click', function () {
+          if (has(plugin.slug) || full()) return;
+          showError('');
+          touched();
+          chosen.push({ source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: true });
+          paint();
+          paintResults();
+          // The Add that was pressed is gone; the search is where the next one starts. On a touch screen that would open the keyboard over the results.
+          if (!window.matchMedia('(pointer: coarse)').matches) search.focus();
+        });
+      }
+      row.appendChild(icon(plugin.icon));
+      row.appendChild(text);
+      row.appendChild(control);
       results.appendChild(row);
     });
-    results.hidden = found.length === 0;
-    search.setAttribute('aria-expanded', found.length ? 'true' : 'false');
+    if (status) results.appendChild(element('li', 'clp-wp-plugin-status' + (status.error ? ' is-error' : ''), status.text));
+    results.hidden = !found.length && !status;
   }
 
   function installs(count) {
@@ -221,17 +255,23 @@
   function find() {
     var term = search.value.trim();
     var ticket = ++asked;
-    if (term.length < 2) { found = []; paintResults(); return; }
+    if (term.length < 2) { found = []; status = null; paintResults(); return; }
     box.classList.add('is-searching');
+    if (!found.length) { status = { text: 'Searching WordPress.org…' }; paintResults(); }
     call('/api/plugin-search?q=' + encodeURIComponent(term)).then(function (data) {
       if (ticket !== asked) return;
       found = data.plugins;
       automatic = data.automatic || [];
-      if (!found.length) showError('WordPress.org has no plugin matching “' + term + '”.'); else showError('');
+      status = found.length ? null : { text: 'No WordPress.org plugin matches “' + term + '”.' };
+      live.textContent = status ? status.text : found.length + (found.length === 1 ? ' plugin found.' : ' plugins found.');
       paint();
       paintResults();
     }, function (failure) {
-      if (ticket === asked) showError(failure.message);
+      if (ticket !== asked) return;
+      found = [];
+      status = { text: failure.message, error: true };
+      live.textContent = failure.message;
+      paintResults();
     }).then(function () {
       if (ticket === asked) box.classList.remove('is-searching');
     });
@@ -244,7 +284,7 @@
   // Enter searches; it must not submit the form.
   search.addEventListener('keydown', function (event) {
     if (event.key === 'Enter') { event.preventDefault(); clearTimeout(timer); find(); }
-    if (event.key === 'Escape' && found.length) { event.preventDefault(); found = []; paintResults(); }
+    if (event.key === 'Escape' && (found.length || status)) { event.preventDefault(); ++asked; box.classList.remove('is-searching'); found = []; status = null; paintResults(); }
   });
 
   // --- uploads --------------------------------------------------------------
@@ -288,7 +328,7 @@
   // --- defaults --------------------------------------------------------------
 
   function fromDefault(plugins) {
-    return plugins.map(function (plugin) { return { source: 'wordpress.org', slug: plugin.slug, name: plugin.name, activate: plugin.activate }; });
+    return plugins.map(function (plugin) { return { source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate }; });
   }
 
   // The WordPress.org plugins on the form: what a default holds, since an uploaded zip is for one site.
@@ -299,7 +339,7 @@
   // What saving sends: automation installs the others, so a default cannot hold them.
   function savable() {
     return directory().filter(function (item) { return !isAutomatic(item); })
-      .map(function (item) { return { slug: item.slug, name: item.name, activate: item.activate }; });
+      .map(function (item) { return { slug: item.slug, name: item.name, icon: item.icon, activate: item.activate }; });
   }
 
   function same(plugins, other) {
@@ -405,9 +445,11 @@
     var pending = chosen.some(function (item) { return item.pending; });
     // A plugin automation installs is left to it.
     var ready = chosen.filter(function (item) { return !item.pending && !isAutomatic(item); });
+    var admin = adminInput ? adminInput.value.trim() : '';
+    var twoFactor = Boolean(twoFactorBox && twoFactorBox.checked && admin);
     var earlier = null;
     try { earlier = JSON.parse(sessionStorage.getItem(JOB) || 'null'); } catch (e) {}
-    var nothing = !ready.length && !pending;
+    var nothing = !ready.length && !pending && !twoFactor;
     var clearing = nothing && earlier && earlier.domain === domain;
     // A form CloudPanel will send back anyway, or nothing chosen now or before.
     if (!domain || (nothing && !clearing)) {
@@ -428,22 +470,39 @@
       body: JSON.stringify({
         domain: domain,
         plugins: ready.filter(function (item) { return item.source !== 'upload'; }).map(function (item) { return { slug: item.slug, activate: item.activate }; }),
-        uploads: ready.filter(function (item) { return item.source === 'upload'; }).map(function (item) { return { id: item.id, activate: item.activate }; })
+        uploads: ready.filter(function (item) { return item.source === 'upload'; }).map(function (item) { return { id: item.id, activate: item.activate }; }),
+        twoFactor: twoFactor ? { user: admin } : undefined
       })
     }).then(function (data) {
-      try {
-        if (data.job) sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id }));
-        else sessionStorage.removeItem(JOB);
-      } catch (e) {}
+      if (data.job) {
+        try {
+          sessionStorage.setItem(JOB, JSON.stringify({ domain: domain, id: data.job.id, twoFactor: data.twoFactor || null }));
+        } catch (e) {
+          if (twoFactor) {
+            call('/api/new-site', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ domain: domain, plugins: [], uploads: [] })
+            }).catch(function () {}).then(function () {
+              busy(false);
+              showError('This browser cannot store the two-factor setup in session storage. Allow site storage or untick two-factor sign-in before creating the site.');
+            });
+            return;
+          }
+        }
+      } else {
+        try { sessionStorage.removeItem(JOB); } catch (e) {}
+      }
       saved = true;
       busy(false);
       remember();
       send();
     }, function (failure) {
       busy(false);
-      showError(clearing
-        ? 'The plugins chosen before could not be cleared: ' + failure.message.replace(/\.?$/, '.') + ' Try again.'
-        : 'The plugins could not be saved: ' + failure.message.replace(/\.?$/, '.') + ' Remove them to create the site without them.');
+      var why = failure.message.replace(/\.?$/, '.');
+      showError(clearing ? 'The plugins chosen before could not be cleared: ' + why + ' Try again.'
+        : twoFactor ? 'Two-factor sign-in and the plugins could not be saved: ' + why + ' Untick two-factor sign-in and remove the plugins to create the site without them.'
+        : 'The plugins could not be saved: ' + why + ' Remove them to create the site without them.');
     });
   }, true);
 

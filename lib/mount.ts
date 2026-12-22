@@ -5,14 +5,14 @@ export function mountPath(addon: string): string {
 }
 
 export function splitMount(path: string, addons: string[]): { addon: string; rest: string } | null {
-  for (const addon of addons) {
-    for (const base of [mountPath(addon), `/${addon}`]) {
-      if (path === base || path === `${base}/`) return { addon, rest: "/" };
-      if (path.startsWith(`${base}/`)) {
-        const rest = path.slice(base.length).replace(/\/+$/, "") || "/";
-        return { addon, rest };
-      }
-    }
-  }
-  return null;
+  if (!path.startsWith("/")) return null;
+  const body = path.startsWith(`${ADDONS_BASE_PATH}/`) ? path.slice(ADDONS_BASE_PATH.length) : path;
+  if (body.length <= 1 || !body.startsWith("/")) return null;
+  const slash = body.indexOf("/", 1);
+  const name = slash === -1 ? body.slice(1) : body.slice(1, slash);
+  if (!addons.includes(name)) return null;
+  if (slash === -1) return { addon: name, rest: "/" };
+  let end = body.length;
+  while (end > slash && body.charCodeAt(end - 1) === 47) end--;
+  return { addon: name, rest: end === slash ? "/" : body.slice(slash, end) };
 }

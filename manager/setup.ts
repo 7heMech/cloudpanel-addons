@@ -2,7 +2,7 @@
 // now, each enabled addon's steps checked against the server, a disabled
 // addon's steps offered with Enable, and what each administrator skipped or hid.
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { ADDONS, addonEnabled, offeredAddonNames } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
@@ -17,9 +17,12 @@ import { readState } from "../lib/root-state";
 import { panelUserUid } from "../lib/sso-auth";
 import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
-import { DELEGATABLE_ADDONS } from "../lib/delegated-access";
+import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
+import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
+
+export { proxyHostFromRequest, validProxyHost };
 
 const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
@@ -51,6 +54,9 @@ export interface SetupItem {
 export interface ActionItem extends ActionNeeded {
   id: string;
   addon: { name: string; title: string } | null;
+  /** The administrator a notice is about, who reads it as `own` instead. */
+  account?: string;
+  own?: ActionNeeded;
 }
 
 /** Local server facts that let /addons/setup render guided inline flows without calling external APIs. */
@@ -78,9 +84,26 @@ export interface SetupView {
   skippedIds?: string[];
   /** Root's usage-sharing answer and the daily check's body as this server would send it. */
   usageSharing?: { answered: boolean; enabled: boolean; lastSentAt: string | null; payload: CheckRequest };
+  /** Where this administrator left the pop-up a release opens with. */
+  firstRun?: FirstRunState;
 }
 
-interface UserPrefs { hidden?: true; skipped?: string[] }
+/** The pop-up after an install or update, per administrator. */
+export interface FirstRunState {
+  release: string;
+  /** What it listed when they last dealt with it, so a later release pops up only for something new. */
+  seen?: string[];
+  /** Dealt with for this release: they went to Setup, or there was nothing new. */
+  closed?: true;
+  /** Ask me later: not before this, and not again in this release after the second time. */
+  laterUntil?: number;
+  snoozes?: number;
+}
+
+export type FirstRunOutcome = "seen" | "later";
+export const FIRST_RUN_LATER_MS = 24 * 60 * 60 * 1000;
+
+interface UserPrefs { hidden?: true; skipped?: string[]; firstRun?: FirstRunState }
 type Prefs = Record<string, UserPrefs>;
 
 /** CloudPanel's own Remote Backups, which no addon sets up. */
@@ -92,10 +115,13 @@ export function remoteBackupsCheck(config: Record<string, string>): SetupCheck {
 }
 
 function panelConfig(panelDb: string): Record<string, string> {
-  return withPanelDb(panelDb, (db) => Object.fromEntries(
-    db.query<{ key: string; value: unknown }, []>("SELECT key, value FROM config WHERE key LIKE 'remote_backup_%'").all()
-      .map((row) => [row.key, String(row.value ?? "")]),
-  ));
+  return withPanelDb(panelDb, (db) => {
+    const out: Record<string, string> = {};
+    for (const row of db.query<{ key: string; value: unknown }, []>("SELECT key, value FROM config WHERE key LIKE 'remote_backup_%'").all()) {
+      out[row.key] = String(row.value ?? "");
+    }
+    return out;
+  });
 }
 
 export const CORE_SETUP: SetupStep[] = [
@@ -184,11 +210,9 @@ interface SetupSource {
   coreActions?: ActionNeededCheck[];
 }
 
-/** Leaves out an addon this box's architecture cannot run, unless it is enabled already. */
-function catalogSource(arch: string = process.arch): SetupSource {
-  const offered = offeredAddonNames(arch);
+function catalogSource(): SetupSource {
   return {
-    addons: offered.flatMap((name) => {
+    addons: ADDON_NAMES.flatMap((name) => {
       const spec = ADDONS[name]!;
       if (!spec.setup?.length && !spec.actionNeeded?.length) return [];
       return [{ name, title: spec.title, enabled: addonEnabled(spec), steps: spec.setup ?? [], actions: spec.actionNeeded ?? [] }];
@@ -327,7 +351,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 /**
@@ -389,13 +413,61 @@ export async function setupView(
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
+  const actions = checked.actions.map((item) => forViewer(item, user));
   return {
-    off: false, hidden, actions: personal ? [personal, ...checked.actions] : checked.actions, steps,
+    off: false, hidden, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
+    ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
   };
+}
+
+/** An Action needed item's id where it sits beside step ids, which some share. */
+export const actionKey = (id: string): string => `action:${id}`;
+
+/** What the pop-up lists: Action needed, then the open steps. */
+export function firstRunIds(view: SetupView): string[] {
+  return [...view.actions.map((item) => actionKey(item.id)), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
+}
+
+/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask me later. */
+function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
+  return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
+}
+
+/** Whether a release's pop-up is due: unanswered usage sharing, or something open it has not listed before. */
+export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
+  if (view.off || view.hidden || firstRunSettled(view.firstRun, release, now)) return false;
+  if (view.usageSharing && !view.usageSharing.answered) return true;
+  const seen = new Set(view.firstRun?.seen ?? []);
+  return firstRunIds(view).some((id) => !seen.has(id));
+}
+
+/** Whether the pop-up would list anything if it opened now, whatever this administrator answered before. */
+export function firstRunHasItems(view: SetupView): boolean {
+  return !view.off && !view.hidden && (view.usageSharing?.answered === false || firstRunIds(view).length > 0);
+}
+
+/** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
+export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
+  return !view.off && !view.hidden && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
+}
+
+/** `ids`: what the pop-up lists now, kept as seen. */
+export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
+  if (outcome === "seen") return { release, seen: ids, closed: true };
+  const same = state?.release === release;
+  // Another tab's Ask me later, after this release was dealt with or while it waits, changes nothing.
+  if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
+  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
+}
+
+/** A notice about the viewer's own account in their words; anyone else's without them. */
+function forViewer(item: ActionItem, user: string): ActionItem {
+  const { account, own, ...shared } = item;
+  return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
 }
 
 /** This administrator's own: 2FA to set up before step-up can be confirmed. Outside the shared cache, since it is theirs. */
@@ -416,31 +488,11 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
   }
 }
 
-const FQDN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
-
-/**
- * Extracts a standard-port HTTPS hostname from a request arriving through an
- * external tunnel or reverse proxy (such as Cloudflare Tunnel). Direct access
- * on port 8443, IP literals, localhost and plain HTTP return null.
- */
-export function proxyHostFromRequest(req: Request): string | null {
-  const rawHost = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").split(",")[0]!.trim().toLowerCase();
-  const host = rawHost.endsWith(":443") ? rawHost.slice(0, -4) : rawHost;
-  if (!host || host.includes(":") || host === "localhost" || /^\d+(?:\.\d+){3}$/.test(host) || !FQDN_RE.test(host)) {
-    return null;
-  }
-  const proto = (req.headers.get("x-forwarded-proto") || "").split(",")[0]!.trim().toLowerCase();
-  if (proto && proto !== "https") return null;
-  const cfVisitor = req.headers.get("cf-visitor") || "";
-  const isHttps = proto === "https" || cfVisitor.includes('"https"') || Boolean(req.headers.get("cf-ray"));
-  return isHttps ? host : null;
-}
-
 /**
  * When CloudPanel has no built-in Custom Domain but the administrator reached
  * the panel over a trusted HTTPS hostname through a tunnel or reverse proxy,
  * mark Panel hostname done, unblock Passkeys (keeping its own reason), and keep
- * Panel gate open with a proxy-specific reminder to confirm port 8443 is closed.
+ * Panel access open with a reminder that Only through its domain closes 8443.
  */
 export function applyRequestOrigin(view: SetupView, proxyHost: string | null): SetupView {
   if (view.off || !proxyHost || view.context?.customDomain) return view;
@@ -458,7 +510,7 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
         state: skipped.has(step.id) ? "skipped" : "todo",
         blockedBy: undefined,
         ownReason: undefined,
-        reason: `Reached via ${proxyHost}; confirm direct port 8443 is blocked and ${proxyHost} is protected at your proxy or tunnel`,
+        reason: `Reached via ${proxyHost}; choose Only through its domain to close direct port 8443`,
       };
     }
     if (step.state === "blocked" && step.blockedBy?.some((req) => req.id === "panel-hostname")) {
@@ -480,15 +532,22 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
   return { ...view, steps, context };
 }
 
-export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean };
+export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
+  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number; ifUnchanged?: FirstRunState | null } | { firstRun: "reset" };
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
     const prefs = readSetupPrefs(file);
     const mine: UserPrefs = { ...prefs[user] };
+    // An automatic close read the record before taking the lock; a reset or answer since then wins.
+    if ("ifUnchanged" in change && JSON.stringify(mine.firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
     const skipped = new Set(mine.skipped ?? []);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
+    else if ("firstRun" in change) {
+      if (change.firstRun === "reset") delete mine.firstRun;
+      else mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
+    }
     else if (change.hidden) mine.hidden = true;
     else delete mine.hidden;
     if (skipped.size) mine.skipped = [...skipped].sort();

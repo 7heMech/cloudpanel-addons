@@ -1,10 +1,11 @@
 /**
  * netcup's server firewall in front of this server, letting only Cloudflare
- * reach its web ports and panel. netcup filters by policies, shared across the
- * account's servers and assigned per interface: the addon owns up to four,
- * found by name and its mark in their description, the same as Hetzner's
- * firewalls, and one per server that keeps CloudPanel's Firewall rules open.
- * See "netcup firewall" in docs/decisions/firewall.md.
+ * reach its web ports, and keeping the panel's port 8443 in line with the
+ * Panel gate. netcup filters by policies, shared across the account's servers
+ * and assigned per interface: the addon owns its role policies, found by name
+ * and its mark in their description, the same as Hetzner's firewalls, and one
+ * per server that keeps CloudPanel's Firewall rules open. See "netcup
+ * firewall" in docs/decisions/firewall.md.
  */
 import { networkInterfaces } from "node:os";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -12,23 +13,25 @@ import { ActionFailure, failAction } from "../../lib/action";
 import { writeOrRemove } from "../../lib/atomic-write";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import { withFileLock } from "../../lib/file-lock";
-import { PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
-import { addonConfigFile, addonStateDir, CLOUDFLARE_IPS_PATH, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, UFW_DIR } from "../../lib/paths";
+import { addonStateDir, LOCK_DIR } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import {
-  ANYONE, canonicalList, CLOUD_ROLES, contains, describeOpenings, disableReview, enableReview, firmwareVendor, mayRewriteAt, OPEN_DESCRIPTION, openToOthers,
-  parseCidr, planFor, portsOf, readCloudflareRangesFrom, readPanelRules, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, sshMissing, sshPorts,
+  ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
+  changePending, formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
+  readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
+  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
-  type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
+  type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
 import {
   NETCUP_HOST, NetcupApi, NetcupAuth, NetcupError, TASK_FAILED, validRefreshToken,
   type NetcupFirewall, type NetcupInterface, type NetcupPolicy, type NetcupRule, type NetcupServer,
 } from "./netcup-api";
-import { DEFAULT_FIREWALL_PATHS } from "./protocols";
+import { withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { panelGateOn } from "./panel-gate-state";
 
 /** Marks a policy as the addon's; a policy with one of its names but not this is never changed. */
 const OWNER_MARK = "Managed by clp-addons";
@@ -62,24 +65,13 @@ interface NetcupPaths extends HostPaths {
 }
 
 export const DEFAULT_NETCUP_PATHS: NetcupPaths = {
+  ...DEFAULT_HOST_PATHS,
   tokenFile: `${addonStateDir("firewall")}/netcup-token.json`,
   deviceFile: `${addonStateDir("firewall")}/netcup-device.json`,
   syncFile: `${addonStateDir("firewall")}/netcup.json`,
   lockFile: `${LOCK_DIR}/firewall-netcup.lock`,
   tokenLockFile: `${LOCK_DIR}/firewall-netcup-token.lock`,
-  ranges: CLOUDFLARE_IPS_PATH,
-  panelDb: PANEL_DB,
-  nginxSitesDir: DISTRO_NGINX_SITES_DIR,
-  customDomain: PANEL_CUSTOM_DOMAIN_FILE,
-  customDomainVhost: PANEL_CUSTOM_DOMAIN_VHOST,
-  protocolsFile: DEFAULT_FIREWALL_PATHS.stateFile,
-  proftpdDir: "/etc/proftpd",
-  ufwDir: UFW_DIR,
-  terminalConfig: addonConfigFile("terminal"),
-  vendor: "/sys/class/dmi/id/sys_vendor",
   timeSyncFile: "/etc/systemd/timesyncd.conf.d/zz-clp-addons-netcup.conf",
-  rootUid: ROOT_UID,
-  panelUid: null,
 };
 
 export interface NetcupOptions {
@@ -93,6 +85,8 @@ export interface NetcupOptions {
   addresses?: () => string[];
   /** The MAC addresses of this server's interfaces. */
   macs?: () => string[];
+  /** Where the Panel gate keeps its state, which 8443 here follows. */
+  gate?: GateOptions;
 }
 
 function pathsOf(options: NetcupOptions): NetcupPaths {
@@ -115,8 +109,13 @@ const TERMINAL_OAUTH_ERRORS = new Set([
   "access_denied", "expired_token", "invalid_grant", "invalid_client", "unauthorized_client", "invalid_request",
 ]);
 
-function readCloudflareRanges(options: NetcupOptions): CloudflareRanges {
-  return readCloudflareRangesFrom(pathsOf(options), "the netcup policies");
+function readCloudflareRanges(options: NetcupOptions, unchanged = "the netcup policies"): CloudflareRanges {
+  return readCloudflareRangesFrom(pathsOf(options), unchanged);
+}
+
+/** Whether only the gate keeps 8443 closed here, as last recorded. */
+export function netcupGateClosed(options: NetcupOptions = {}): boolean {
+  return readSync(pathsOf(options)).gateClosed === true;
 }
 
 // --- Rules ------------------------------------------------------------------
@@ -151,6 +150,12 @@ const NTP_REPLIES: NetcupRule[] = [false, true].map((v6) => ({
   sources: NTP_SOURCES.filter((source) => source.includes(":") === v6), sourcePorts: "123",
 }));
 const FIXED: NetcupRule[] = [ICMPV4, ICMPV6, ...NTP_REPLIES];
+/** What `FIXED` lets in, which following the gate must not take off with the last of the addon's policies. */
+const KEPT: Kept[] = [
+  { what: "ICMP, which path MTU discovery needs", protocol: "icmp", families: [false] },
+  { what: "ICMPv6, which IPv6 needs", protocol: "icmpv6", families: [true] },
+  { what: "NTP replies from the pinned time servers", protocol: "udp", sourcePort: 123, families: [false, true] },
+];
 const isNtpReply = (rule: NetcupRule) => rule.protocol === "UDP" && rule.sourcePorts === "123" && !rule.destinationPorts
   && !rule.destinations?.length && Boolean(rule.sources?.length) && canonicalList(rule.sources).every((source) => NTP_SOURCES.includes(source));
 /** Whether a rule admits its protocol from anyone in the family's `/0`, as an empty source list does. */
@@ -279,7 +284,7 @@ export function publicAddresses(): string[] {
       if (!entry.internal && isPublicAddress(entry.address)) found.add(entry.address);
     }
   }
-  return [...found].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || a.localeCompare(b));
+  return [...found].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":")) || compareAscii(a, b));
 }
 
 export function interfaceMacs(): string[] {
@@ -397,7 +402,7 @@ export function keepNetcupTimeSync(options: NetcupOptions = {}): string | null {
   if (!readToken(paths)) return null;
   const stored = readSyncOrNull(paths);
   if (!stored) return null;
-  return setTimeSync(options, stored.held ?? Boolean(stored.seen?.web || stored.seen?.panel));
+  return setTimeSync(options, stored.held === true);
 }
 
 function withdrawNetcupTimeSync(options: NetcupOptions = {}): string | null {
@@ -618,12 +623,12 @@ export function netcupSetupState(options: NetcupOptions = {}): CloudSetupState {
   const paths = pathsOf(options);
   const token = readToken(paths) !== null;
   const stored = token ? readSync(paths) : {};
-  return { cloud: isNetcup(paths.vendor) || token, token, seen: stored.seen ?? {}, seenAt: stored.seenAt ?? null };
+  return { cloud: isNetcup(paths.vendor) || token, token, seen: stored.seen ? { web: stored.seen.web } : {}, seenAt: stored.seenAt ?? null };
 }
 
-function seenOf(firewall: NetcupFirewall): Record<CloudRole, boolean> {
+function seenOf(firewall: NetcupFirewall): { web: boolean } {
   const user = firewall.active ? firewall.userPolicies ?? [] : [];
-  return { web: owned(user, "web").length > 0, panel: owned(user, "panel").length > 0 };
+  return { web: owned(user, "web").length > 0 };
 }
 
 function heldOf(firewall: NetcupFirewall): boolean {
@@ -639,7 +644,6 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
     return { state: "disconnected", address: addressesOf(options)[0] ?? null };
   }
   const deadline = now + VIEW_BUDGET_MS;
-  const ours = addressesOf(options).map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
   let clean = (text: string) => text;
   try {
     const { api, auth, accountId } = await signIn(paths, options, deadline, 5);
@@ -648,41 +652,34 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
     if ("missing" in read) {
       await withNetcupLock(paths, async () => {
         const stored = readSync(paths);
-        if (readToken(paths) && stored.userId === accountId && (stored.seenAt ?? 0) < now) writeSync(paths, { seen: { web: false, panel: false }, held: false, seenAt: now });
+        if (readToken(paths) && stored.userId === accountId && (stored.seenAt ?? 0) < now) writeSync(paths, { seen: { web: false }, held: false, seenAt: now });
       }, 0).catch(() => {});
       return { state: "error", connected: true, error: `${read.missing}.` };
     }
     const { target, firewall } = read;
-    const attached = attachedOf(firewall);
-    const others = attached.filter((policy) => policy.copied || (!ownerOf(policy) && !isRulesPolicy(policy, target.serverId)));
-    const otherGuards = others.map((policy) => guardOf(policy, ours));
-    const mirror = (firewall.userPolicies ?? []).find((policy) => isRulesPolicy(policy, target.serverId));
-    let panel: PanelRules | null = null;
-    try { panel = readPanelRules(paths); } catch { /* the card says the rules are current until they can be read */ }
-    let ranges: CloudflareRanges | null = null;
-    let rangesProblem: string | null = null;
-    try { ranges = readCloudflareRanges(options); } catch (error) { rangesProblem = errorMessage(error); }
+    const scene = sceneOf(paths, options, target, firewall);
+    const otherGuards = scene.others.map(scene.guard);
+    const mirror = scene.rules;
+    const { list: ranges, rangesProblem, panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, false);
     const user = firewall.userPolicies ?? [];
-    const roles = {} as CloudConnectedView["roles"];
-    for (const role of ROLES) {
-      const on = owned(user, role)[0];
-      const open = owned(user, role, "open")[0];
-      const current = !on || !ranges || netcupSignature(on.rules) === netcupSignature(netcupRules(role, ranges.ranges));
-      roles[role] = roleView(role, Boolean(on), CLOUD_ROLES[role].name, open?.name ?? null, current, otherGuards, ranges, WORDS.noun);
-    }
+    const on = scene.cloudflare.web;
+    const current = !on || !ranges || netcupSignature(on.rules) === netcupSignature(netcupRules("web", ranges.ranges));
+    const web = roleView("web", Boolean(on), CLOUD_ROLES.web.name, scene.open.web?.name ?? null, current, otherGuards, ranges, WORDS.noun);
+    const planning = planContext(scene, ranges?.ranges ?? [], panel, panelGateOn(options.gate));
     await withNetcupLock(paths, async () => {
       const stored = readSync(paths);
       if (readToken(paths) && stored.userId === accountId && (stored.seenAt ?? 0) < now) writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: now });
     }, 0).catch(() => {});
     return {
-      state: "connected", serverId: target.serverId, serverName: target.serverName, roles,
-      others: others.map((policy) => policy.name),
+      state: "connected", serverId: target.serverId, serverName: target.serverName, roles: { web },
+      panel: panelPortView(planning, firewall.active ? gateFollow(planning, paths, options) : null),
+      others: scene.others.map((policy) => policy.name),
       rules: mirror ? {
         name: mirror.name,
-        current: !panel || netcupSignature(mirror.rules) === netcupSignature(netcupServerRules(serverRules(panel.rows, roles.web.on))),
+        current: !panel || netcupSignature(mirror.rules) === netcupSignature(netcupServerRules(serverRules(panel.rows, web.on))),
       } : null,
       terminal: existsSync(paths.terminalConfig),
-      sshClosed: user.some((policy) => ownerOf(policy)) ? sshMissing(sshPorts(options.run), [...otherGuards, ...(mirror ? [guardOf(mirror, ours)] : [])]) : [],
+      sshClosed: user.some((policy) => ownerOf(policy)) ? sshMissing(sshPorts(options.run), [...otherGuards, ...(mirror ? [scene.guard(mirror)] : [])]) : [],
       rangesProblem,
       blocked: firewall.active ? null : `${OFF}.`,
     };
@@ -695,9 +692,10 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
 
 // --- Signing in -------------------------------------------------------------
 
-export interface NetcupSignIn { userCode: string; verificationUri: string; interval: number; expiresIn: number }
+/** `enterCode` when the link lacks the code, so netcup asks for it. */
+export interface NetcupSignIn { userCode: string; verificationUri: string; enterCode: boolean; interval: number; expiresIn: number }
 
-/** Starts netcup's device sign-in: the page shows the code and the link, and polls until the operator has granted access. */
+/** Starts netcup's device sign-in: the page shows the link, and polls until the operator has granted access. */
 export async function connectNetcup(options: NetcupOptions = {}): Promise<NetcupSignIn> {
   const paths = pathsOf(options);
   const auth = new NetcupAuth(options.fetch);
@@ -716,7 +714,7 @@ export async function connectNetcup(options: NetcupOptions = {}): Promise<Netcup
   writeState(paths.deviceFile, {
     deviceCode: device.device_code, userCode: device.user_code, verificationUri: link, interval, expiresAt: nowOf(options) + expiresIn * 1000,
   } satisfies DeviceState, paths.rootUid);
-  return { userCode: device.user_code, verificationUri: link, interval, expiresIn };
+  return { userCode: device.user_code, verificationUri: link, enterCode: link !== device.verification_uri_complete, interval, expiresIn };
 }
 
 /** Asks netcup whether the operator granted access; once they have, keeps the refresh token and finds this server. */
@@ -761,10 +759,13 @@ export async function pollNetcup(options: NetcupOptions = {}): Promise<{ pending
       const previous = await withFileLock(paths.tokenLockFile, 15, "another netcup sign-in is being refreshed", async () => {
         const current = readToken(paths);
         if (current && !found) failAction(unmatched(options));
+        const before = readSyncOrNull(paths);
+        // The same account and server: what the addon recorded about them, such as `gateClosed`, still holds.
+        const same = found && before?.userId === userId && before.serverId === found.serverId && before.mac === found.mac ? before : {};
         writeState(paths.tokenFile, { refreshToken }, paths.rootUid);
         try {
           replaceSync(paths, found
-            ? { userId, serverId: found.serverId, mac: found.mac, serverName: found.serverName }
+            ? { ...same, userId, serverId: found.serverId, mac: found.mac, serverName: found.serverName }
             : { userId, unmatchedAt: nowOf(options) });
         } catch (syncError) {
           try {
@@ -797,6 +798,8 @@ export async function disconnectNetcup(options: NetcupOptions = {}): Promise<{ n
     rmSync(paths.deviceFile, { force: true });
     const token = readToken(paths);
     if (!token) return { notice: "No netcup sign-in is saved." };
+    // Before finding the server, which replaces a netcup.json it cannot read.
+    const closed = gateClosedNote("netcup", () => readSync(paths));
     let unchecked = "";
     let refused = false;
     let active = true;
@@ -826,7 +829,8 @@ export async function disconnectNetcup(options: NetcupOptions = {}): Promise<{ n
     }
     const on = mine.filter((policy) => ownerOf(policy)!.access === "cloudflare");
     if (on.length && active) {
-      failAction(`Turn both switches off first: ${on.map((policy) => policy.name).join(" and ")} would stay on this server and no longer follow Cloudflare's list`);
+      const first = on.some((policy) => ownerOf(policy)!.role === "web") ? `Turn ${SITES_SWITCH} off first` : "Wait for the next repair, which takes it off, first";
+      failAction(`${first}: ${on.map((policy) => policy.name).join(" and ")} would stay on this server and no longer follow Cloudflare's list`);
     }
     const open = mine.filter((policy) => ownerOf(policy)!.access === "open").map((policy) => policy.name);
     const inactive = on.length
@@ -846,7 +850,7 @@ export async function disconnectNetcup(options: NetcupOptions = {}): Promise<{ n
       try { withdrawNetcupTimeSync(options); }
       catch (error) { timeSync = ` This server's time sync could not be put back (${errorMessage(error).replace(/\.$/, "")}); it stays pointed at time.cloudflare.com and ptbtime1.ptb.de.`; }
     }
-    return { notice: `The netcup sign-in is removed${revoked ? " and revoked" : "; netcup could not be asked to revoke it, so it lapses once unused"}.${inactive}${staying}${unchecked}${timeSync}` };
+    return { notice: `The netcup sign-in is removed${revoked ? " and revoked" : "; netcup could not be asked to revoke it, so it lapses once unused"}.${inactive}${staying}${unchecked}${closed}${timeSync}` };
   });
 }
 
@@ -858,6 +862,9 @@ function failureText(clean: (text: string) => string, error: unknown, doing: str
   return `Could not ${doing}: ${clean(errorMessage(error))}`;
 }
 
+/** Whether netcup surely changed nothing for a write that failed: it refused it, or the write was never sent. */
+const refusedByNetcup = (error: unknown) => error instanceof ActionFailure || (error instanceof ProviderError && error.status >= 400 && error.status < 500);
+
 /** Why a write of this server's policies failed, and what it left: netcup took the change once it answered with a task, and changed nothing when it refused it. */
 function writeFailure(clean: (text: string) => string, error: unknown, doing: string): string {
   const detail = error instanceof NetcupError ? clean(error.detail).replace(/\.$/, "") : "";
@@ -865,8 +872,7 @@ function writeFailure(clean: (text: string) => string, error: unknown, doing: st
     return `Could not wait for netcup to ${doing}: netcup ${detail}. Reload the page in a minute to see what this server has.`;
   }
   if (error instanceof NetcupError && TASK_FAILED.has(error.code)) return `Could not ${doing}: netcup ${detail}. See Firewall in SCP for what this server has now.`;
-  const refused = error instanceof ActionFailure || (error instanceof ProviderError && error.status >= 400 && error.status < 500);
-  return `${failureText(clean, error, doing)}. ${refused ? "Nothing on this server was changed." : "netcup may have taken it anyway; reload the page to see what this server has."}`;
+  return `${failureText(clean, error, doing)}. ${refusedByNetcup(error) ? "Nothing on this server was changed." : "netcup may have taken it anyway; reload the page to see what this server has."}`;
 }
 
 type Attached = NetcupPolicy & { copied?: boolean };
@@ -889,8 +895,47 @@ function dropsAnyway(firewall: NetcupFirewall, serverId: number, seen?: boolean)
 /** Whether netcup lets in what the policies leave undecided, once only `after` is on the interface. */
 const fallsOpenWith = (drops: boolean, after: Attached[]) => !drops && !after.some((policy) => !policy.copied && hasIngress(policy));
 
-/** Everything a switch decides from, read once. */
-async function context(options: NetcupOptions, deadline: number) {
+/** This server's policies as a change sees them. */
+function sceneOf(paths: NetcupPaths, options: NetcupOptions, target: Target, firewall: NetcupFirewall) {
+  const attached: Attached[] = attachedOf(firewall);
+  const user = firewall.userPolicies ?? [];
+  const byRole = (access: Access) => Object.fromEntries(ROLES.map((role) => [role, owned(user, role, access)[0] ?? null])) as Record<CloudRole, NetcupPolicy | null>;
+  const userIngress = user.some(hasIngress);
+  const ours = addressesOf(options).map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
+  const stored = readSyncOrNull(paths);
+  return {
+    paths, firewall, attached,
+    serverId: target.serverId,
+    serverName: target.serverName,
+    guard: (policy: NetcupPolicy) => guardOf(policy, ours),
+    others: othersOf(attached, target.serverId),
+    cloudflare: byRole("cloudflare"),
+    open: byRole("open"),
+    rules: user.find((policy) => isRulesPolicy(policy, target.serverId)) ?? null,
+    fallsOpenNow: firewall.ingressImplicitRule ? firewall.ingressImplicitRule === "ACCEPT_ALL" : !userIngress,
+    /** Dropping by default with no inbound rule of the operator's: netcup's own policies did that, and keep doing it. */
+    dropsAnyway: dropsAnyway(firewall, target.serverId, stored?.dropsAnyway),
+    gateClosed: stored?.gateClosed === true,
+    pending: changePending(stored, nowOf(options)),
+  };
+}
+type Scene = ReturnType<typeof sceneOf>;
+
+type Session = Pick<Awaited<ReturnType<typeof signIn>>, "api" | "auth">;
+
+function contextOf(paths: NetcupPaths, options: NetcupOptions, session: Session, target: Target & { userId: number }, firewall: NetcupFirewall, policies: NetcupPolicy[]) {
+  const { api, auth } = session;
+  return {
+    ...sceneOf(paths, options, target, firewall),
+    api, target, policies,
+    now: nowOf(options),
+    clean: (text: string) => auth.clean(api.clean(text)),
+  };
+}
+type Context = ReturnType<typeof contextOf>;
+
+/** Everything a change decides from, read once; a change other than following the gate needs netcup's firewall on. */
+async function context(options: NetcupOptions, deadline: number, requireActive = true): Promise<Context> {
   const paths = pathsOf(options);
   if (!readToken(paths)) failAction("Connect netcup first");
   let session: Awaited<ReturnType<typeof signIn>>;
@@ -905,40 +950,16 @@ async function context(options: NetcupOptions, deadline: number) {
   } catch (error) {
     failAction(failureText((text) => text, error, "read this server's policies"));
   }
-  const { api, auth } = session;
-  const target = { ...found.target, userId };
-  const { firewall } = found;
-  if (!firewall.active) failAction(`${OFF} first`);
-  const attached: Attached[] = attachedOf(firewall);
-  const user = firewall.userPolicies ?? [];
-  const byRole = (access: Access) => Object.fromEntries(ROLES.map((role) => [role, owned(user, role, access)[0] ?? null])) as Record<CloudRole, NetcupPolicy | null>;
-  const userIngress = user.some(hasIngress);
-  const fallsOpenNow = firewall.ingressImplicitRule ? firewall.ingressImplicitRule === "ACCEPT_ALL" : !userIngress;
-  const operators = othersOf(attached, target.serverId);
-  const ours = addressesOf(options).map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
-  return {
-    paths, api, target, firewall, policies, attached,
-    now: nowOf(options),
-    clean: (text: string) => auth.clean(api.clean(text)),
-    guard: (policy: NetcupPolicy) => guardOf(policy, ours),
-    serverName: target.serverName,
-    others: operators,
-    cloudflare: byRole("cloudflare"),
-    open: byRole("open"),
-    rules: user.find((policy) => isRulesPolicy(policy, target.serverId)) ?? null,
-    fallsOpenNow,
-    /** Dropping by default with no inbound rule of the operator's: netcup's own policies did that, and keep doing it. */
-    dropsAnyway: dropsAnyway(firewall, target.serverId, readSyncOrNull(paths)?.dropsAnyway),
-  };
+  if (requireActive && !found.firewall.active) failAction(`${OFF} first`);
+  return contextOf(paths, options, session, { ...found.target, userId }, found.firewall, policies);
 }
-type Context = Awaited<ReturnType<typeof context>>;
 
 /**
  * netcup drops by default once a policy on the interface has an inbound rule.
  * Whether netcup's copied policies count is not documented, so what they do
  * now is what they keep doing.
  */
-function planContext(ctx: Context, ranges: string[], panel: PanelRules | null): PlanContext<Attached> {
+function planContext(ctx: Scene, ranges: string[], panel: PanelRules | null, gateOn: boolean): PlanContext<Attached> {
   return {
     ...ctx,
     fallsOpenAfter: (after) => fallsOpenWith(ctx.dropsAnyway, after),
@@ -947,9 +968,11 @@ function planContext(ctx: Context, ranges: string[], panel: PanelRules | null): 
       description: descriptionFor(access, 0), rules: access === "open" ? netcupOpenRules(role) : netcupRules(role, ranges),
     }),
     rulesStandIn: (webCloudflare) => panel ? {
-      id: ctx.rules?.id ?? 0, name: rulesName(ctx.target.serverId), description: RULES_POLICY_DESCRIPTION,
+      id: ctx.rules?.id ?? 0, name: rulesName(ctx.serverId), description: RULES_POLICY_DESCRIPTION,
       rules: netcupServerRules(serverRules(panel.rows, webCloudflare)),
     } : null,
+    gateOn,
+    keeps: KEPT,
   };
 }
 
@@ -968,7 +991,7 @@ async function rewrite(api: NetcupApi, userId: number, policy: NetcupPolicy, des
  */
 function cloudflareOnly(role: CloudRole, rules: NetcupRule[] | undefined, ranges: string[]): boolean {
   const cloudflare = ranges.map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
-  const ports = CLOUD_ROLES[role].ports.map(String);
+  const ports = CLOUD_ROLES[role].ports.map((port) => String(port));
   const sources = new Map<string, Set<string>>();
   const icmp = { ICMP: false, ICMPv6: false };
   const ntp = new Set<string>();
@@ -1017,37 +1040,46 @@ async function bringOpenCurrent(api: NetcupApi, userId: number, role: CloudRole,
   return true;
 }
 
-/** The role's policy of that access, current, creating it if the account has none; returns its id. */
-async function ensurePolicy(ctx: Context, role: CloudRole, access: Access, list: CloudflareRanges | null): Promise<number> {
-  const { api, target } = ctx;
-  const name = access === "open" ? CLOUD_ROLES[role].open : CLOUD_ROLES[role].name;
-  const existing = owned(ctx.policies, role, access)[0];
-  if (!existing) {
-    if (ctx.policies.some((policy) => policy.name === name)) {
-      failAction(`A policy named ${name} already exists in this netcup account without "${OWNER_MARK}" in its description; rename or delete it in SCP`);
-    }
-    const rules = access === "open" ? netcupOpenRules(role) : netcupRules(role, list!.ranges);
-    return (await api.createPolicy(target.userId, name, descriptionFor(access, list?.refreshedAt ?? 0), rules)).id;
-  }
-  const full = await api.policy(target.userId, existing.id);
-  if (access === "open") await bringOpenCurrent(api, target.userId, role, full);
-  else await bringCurrent(api, target.userId, role, full, list!, ctx.now);
-  return existing.id;
-}
-
-/** This server's policy for CloudPanel's rules with these rules, creating it if the account has none; returns its id. */
-async function ensureRulesPolicy(api: NetcupApi, userId: number, serverId: number, policies: NetcupPolicy[], rules: NetcupRule[]): Promise<number> {
-  const name = rulesName(serverId);
-  const existing = policies.filter((policy) => isRulesPolicy(policy, serverId)).sort((a, b) => a.id - b.id)[0];
+async function ensureOwnedPolicy(
+  api: NetcupApi,
+  userId: number,
+  policies: NetcupPolicy[],
+  name: string,
+  existing: NetcupPolicy | undefined,
+  create: () => Promise<NetcupPolicy>,
+  sync: (full: NetcupPolicy) => Promise<unknown>,
+): Promise<number> {
   if (!existing) {
     if (policies.some((policy) => policy.name === name)) {
       failAction(`A policy named ${name} already exists in this netcup account without "${OWNER_MARK}" in its description; rename or delete it in SCP`);
     }
-    return (await api.createPolicy(userId, name, RULES_POLICY_DESCRIPTION, rules)).id;
+    return (await create()).id;
   }
-  const full = await api.policy(userId, existing.id);
-  if (netcupSignature(full.rules) !== netcupSignature(rules)) await rewrite(api, userId, full, RULES_POLICY_DESCRIPTION, rules);
+  await sync(await api.policy(userId, existing.id));
   return existing.id;
+}
+
+/** The role's policy of that access, current, creating it if the account has none; returns its id. */
+function ensurePolicy(ctx: Context, role: CloudRole, access: Access, list: CloudflareRanges | null): Promise<number> {
+  const { api, target } = ctx;
+  const name = access === "open" ? CLOUD_ROLES[role].open : CLOUD_ROLES[role].name;
+  return ensureOwnedPolicy(
+    api, target.userId, ctx.policies, name, owned(ctx.policies, role, access)[0],
+    () => api.createPolicy(target.userId, name, descriptionFor(access, list?.refreshedAt ?? 0), access === "open" ? netcupOpenRules(role) : netcupRules(role, list!.ranges)),
+    (full) => access === "open" ? bringOpenCurrent(api, target.userId, role, full) : bringCurrent(api, target.userId, role, full, list!, ctx.now),
+  );
+}
+
+/** This server's policy for CloudPanel's rules with these rules, creating it if the account has none; returns its id. */
+function ensureRulesPolicy(api: NetcupApi, userId: number, serverId: number, policies: NetcupPolicy[], rules: NetcupRule[]): Promise<number> {
+  const name = rulesName(serverId);
+  return ensureOwnedPolicy(
+    api, userId, policies, name, policies.filter((policy) => isRulesPolicy(policy, serverId)).sort((a, b) => a.id - b.id)[0],
+    () => api.createPolicy(userId, name, RULES_POLICY_DESCRIPTION, rules),
+    async (full) => {
+      if (netcupSignature(full.rules) !== netcupSignature(rules)) await rewrite(api, userId, full, RULES_POLICY_DESCRIPTION, rules);
+    },
+  );
 }
 
 /**
@@ -1058,15 +1090,15 @@ async function ensureRulesPolicy(api: NetcupApi, userId: number, serverId: numbe
  * before that when it is not on the server yet, and after it when it is, so
  * the rules it already holds stay until the assignment is in place.
  */
-async function apply(ctx: Context, role: CloudRole, enabled: boolean, plan: Plan<Attached>, list: CloudflareRanges | null): Promise<void> {
+async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges | null, words: ApplyWords): Promise<void> {
   const ids = new Map<string, number>();
   const wanted: [CloudRole, Access][] = [...[...plan.cloudflare].map((each) => [each, "cloudflare"] as [CloudRole, Access]), ...[...plan.open].map((each) => [each, "open"] as [CloudRole, Access])];
   for (const [each, access] of wanted) {
     const kept = access === "open" ? ctx.open[each] : ctx.cloudflare[each];
     const name = access === "open" ? CLOUD_ROLES[each].open : CLOUD_ROLES[each].name;
     try {
-      if (kept && enabled && each === role && access === "cloudflare") {
-        await bringCurrent(ctx.api, ctx.target.userId, role, await ctx.api.policy(ctx.target.userId, kept.id), list!, ctx.now);
+      if (kept && each === words.refresh && access === "cloudflare") {
+        await bringCurrent(ctx.api, ctx.target.userId, each, await ctx.api.policy(ctx.target.userId, kept.id), list!, ctx.now);
       }
       ids.set(name, kept?.id ?? await ensurePolicy(ctx, each, access, list));
     } catch (error) {
@@ -1088,30 +1120,47 @@ async function apply(ctx: Context, role: CloudRole, enabled: boolean, plan: Plan
   const operators = user.filter((policy) => !ownerOf(policy) && !isRulesPolicy(policy, ctx.target.serverId)).map((policy) => policy.id);
   const addons = [...user.filter((policy) => keep.has(policy.id)).map((policy) => policy.id),
     ...[...keep].filter((id) => !user.some((policy) => policy.id === id))];
+  // Recorded first: netcup may close 8443 even when the write fails to say it did.
+  if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });
   try {
     await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], (ctx.firewall.copiedPolicies ?? []).map((policy) => policy.id));
-    writeSync(ctx.paths, { dropsAnyway: ctx.dropsAnyway });
   } catch (error) {
-    failAction(writeFailure(ctx.clean, error, enabled ? `put ${CLOUD_ROLES[role].name} on this server` : `take ${CLOUD_ROLES[role].name} off this server`));
+    if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
+    else if (!refusedByNetcup(error) && !(error instanceof NetcupError && TASK_FAILED.has(error.code))) writeSync(ctx.paths, { pendingAt: ctx.now });
+    failAction(writeFailure(ctx.clean, error, words.doing));
   }
+  // What the plan leaves on this server, which the time sync and the Setup checklist read.
+  writeSync(ctx.paths, {
+    dropsAnyway: ctx.dropsAnyway, seen: { web: plan.cloudflare.has("web") }, held: plan.cloudflare.size + plan.open.size > 0,
+    seenAt: ctx.now, gateClosed: words.gateClosed || undefined, pendingAt: undefined,
+  });
   if (plan.rules && mirror && netcupSignature(mirror.rules) !== netcupSignature(plan.rules.rules)) {
     try {
       await rewrite(ctx.api, ctx.target.userId, mirror, RULES_POLICY_DESCRIPTION, plan.rules.rules ?? []);
     } catch (error) {
-      failAction(`${CLOUD_ROLES[role].title} is ${enabled ? "on" : "off"}, but ${failureText(ctx.clean, error, `update ${mirror.name}`).replace(/^C/, "c")}; repair tries again.`);
+      failAction(`${words.done}, but ${failureText(ctx.clean, error, `update ${mirror.name}`).replace(/^C/, "c")}; repair tries again.`);
     }
   }
 }
 
+interface ApplyWords {
+  /** The role whose attached Cloudflare policy is brought current first. */
+  refresh: CloudRole | null;
+  /** What the write does, for its failure. */
+  doing: string;
+  /** What is true once the write held, for a later failure. */
+  done: string;
+  gateClosed: boolean;
+}
+
 /**
- * The two switches. Turning one on puts the role's Cloudflare policy on this
- * server after the safeguards pass and the operator confirmed the review; off
- * takes it off, likewise confirmed. Either also puts on or takes off the open
+ * The sites switch. Turning it on puts the Cloudflare policy on this server
+ * after the safeguards pass and the operator confirmed the review; off takes
+ * it off, likewise confirmed. Either also puts on or takes off the open
  * policies the plan calls for, in the same write. Each check runs here, never
  * only in the page.
  */
-export async function setNetcupRole(
-  role: CloudRole,
+export async function setNetcupSites(
   enabled: boolean,
   confirm: unknown,
   options: NetcupOptions = {},
@@ -1119,44 +1168,65 @@ export async function setNetcupRole(
 ): Promise<{ review: CloudReview } | { notice: string }> {
   const paths = pathsOf(options);
   const deadline = nowOf(options) + SWITCH_BUDGET_MS;
-  return withNetcupLock(paths, async () => {
+  const change = () => withNetcupLock(paths, async () => {
     const ctx = await context(options, deadline);
-    const title = CLOUD_ROLES[role].title;
-    const on = ctx.cloudflare[role];
-    const stale = ctx.open[role];
-    if (enabled && on && !stale) return { notice: `${title} is already on.` };
-    if (!enabled && !on) return { notice: `${title} is already off.` };
-    let list: CloudflareRanges | null = null;
-    if (enabled) {
-      try { list = readCloudflareRanges(options); } catch (error) { failAction(errorMessage(error)); }
-    } else {
-      try { list = readCloudflareRanges(options); } catch { /* turning off needs no list */ }
-    }
-    // Turning on reads the role's policy as it will be: an attached one is brought current first.
-    let panel: PanelRules | null = null;
-    try { panel = readPanelRules(paths); } catch { /* the review refuses turning on, and turning off leaves the policy for them as it is */ }
-    const planning = planContext(enabled ? { ...ctx, cloudflare: { ...ctx.cloudflare, [role]: null } } : ctx, list?.ranges ?? [], panel);
-    const plan = planFor(planning, role, enabled);
+    const on = ctx.cloudflare.web;
+    const stale = ctx.open.web;
+    if (enabled && on && !stale) return { notice: `${SITES_SWITCH} is already on.` };
+    if (!enabled && !on) return { notice: `${SITES_SWITCH} is already off.` };
+    const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, enabled);
+    // Turning on reads the policy as it will be: an attached one is brought current first.
+    const planning = planContext(enabled ? { ...ctx, cloudflare: { ...ctx.cloudflare, web: null } } : ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
+    const plan = planFor(planning, enabled);
     const words = timesyncdInUse(options) ? WORDS : { ...WORDS, closesMore: `${WORDS.closesMore}${NO_TIMESYNCD}` };
-    const review = enabled
-      ? await enableReview(role, planning, plan, list!.ranges, paths, options, words)
-      : disableReview(role, planning, plan, list?.ranges ?? null, paths, options, words);
-    if (confirm !== review.digest) return { review };
-    if (review.typed && (typeof typed !== "string" || typed.trim() !== review.typed)) {
-      failAction(`Type the server's name, ${review.typed}, to confirm`);
-    }
-    await apply(ctx, role, enabled, plan, list);
+    const review = await checkSwitchConfirmation(enabled, confirm, typed, planning, plan, list, paths, options, words);
+    if (review) return { review };
+    await apply(ctx, plan, list, {
+      refresh: enabled ? "web" : null,
+      doing: enabled ? `put ${CLOUD_ROLES.web.name} on this server` : `take ${CLOUD_ROLES.web.name} off this server`,
+      done: `${SITES_SWITCH} is ${enabled ? "on" : "off"}`,
+      gateClosed: gateClosedAfter(planning, plan),
+    });
     if (enabled) writeSync(paths, { rangesHash: list!.hash });
-    writeSync(paths, { seen: { web: plan.cloudflare.has("web"), panel: plan.cloudflare.has("panel") }, held: plan.cloudflare.size + plan.open.size > 0, seenAt: nowOf(options) });
     let timeSync = "";
     try { keepNetcupTimeSync(options); } catch (error) { timeSync = timeSyncFailed(error); }
-    if (!enabled) return { notice: `${title} is off.${timeSync}` };
-    const stillOpen = describeOpenings(openToOthers(role, ctx.others.map(ctx.guard), list!.ranges), WORDS.noun);
-    return {
-      notice: `${stillOpen.length
-        ? `${CLOUD_ROLES[role].name} is on this server, but has no effect yet: ${stillOpen.join(" ")}`
-        : `netcup now lets only Cloudflare reach ${portsOf(role)}.`}${timeSync}`,
-    };
+    return { notice: switchNotice(enabled, ctx.others.map(ctx.guard), list?.ranges ?? null, WORDS, "is on this server", timeSync) };
+  }, 60);
+  // A confirmed change keeps the Panel gate as it read it until 8443 here is planned and carried out.
+  return typeof confirm === "string" ? withPanelGateLocks("netcup firewall", change, options.gate) : change();
+}
+
+/**
+ * Brings 8443 here in line with the Panel gate, the sites switch as it is.
+ * It needs no review: it closes nothing but 8443, which the gate already
+ * keeps from anyone but loopback, and refuses when it would.
+ */
+async function followGate(ctx: Context, options: NetcupOptions): Promise<string | null> {
+  const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), ctx.paths, false);
+  const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
+  const follow = gateFollow(planning, ctx.paths, options);
+  if (!follow) {
+    if (staleGateClosed(planning)) writeSync(ctx.paths, { gateClosed: undefined });
+    return null;
+  }
+  if (follow.held.length) failAction(heldText(follow.held));
+  const done = "Port 8443 follows Panel access";
+  await apply(ctx, follow.plan, list, { refresh: null, doing: "make port 8443 follow Panel access", done, gateClosed: gateClosedAfter(planning, follow.plan) });
+  return followLine(planning, follow.plan, "netcup", "put on");
+}
+
+/** After the Panel gate turns on or off: 8443 here follows it, while one of the addon's policies is on this server. */
+export async function followGateNetcup(options: NetcupOptions = {}, deadline = nowOf(options) + SWITCH_BUDGET_MS): Promise<string | null> {
+  const paths = pathsOf(options);
+  if (!existsSync(paths.tokenFile)) return null;
+  return withNetcupLock(paths, async () => {
+    if (!readToken(paths)) return null;
+    const ctx = await context(options, deadline, false);
+    if (!ctx.firewall.active) return null;
+    const line = await followGate(ctx, options);
+    if (!line) return null;
+    try { keepNetcupTimeSync(options); } catch (error) { return `${line}.${timeSyncFailed(error)}`; }
+    return line;
   }, 60);
 }
 
@@ -1217,26 +1287,35 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
  * writing only what differs. `ranges` is the list watcher's pass, which asks
  * netcup nothing unless the list changed since the last pass; `rules` is the
  * ufw watcher's, which likewise waits for CloudPanel's Firewall rules or their
- * protocols to change; `repair` reads
- * the policies and this server every time, so a change made in SCP is put
- * back and the switches as last seen stay current. Policies are never
- * deleted: netcup does not say whether deleting one still in use takes it off
- * the servers that have it.
+ * protocols to change; `repair` reads the policies and this server every
+ * time, so a change made in SCP is put back, 8443 follows the Panel gate, and
+ * the switch as last seen stays current. Policies are never deleted: netcup
+ * does not say whether deleting one still in use takes it off the servers
+ * that have it.
  */
 export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: NetcupOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
   return withNetcupLock(paths, async () => {
     if (!readToken(paths)) return null;
+    const dropped = withoutPanelSwitch(readSyncOrNull(paths) ?? {});
+    if (dropped) writeSync(paths, dropped);
     if (mode === "rules") return syncNetcupRules(paths, options);
-    const list = readCloudflareRanges(options);
+    const failures: string[] = [];
+    let list: CloudflareRanges | null = null;
+    // Repair still keeps the rest without the list; only the Cloudflare policy's rules need it.
+    try { list = readCloudflareRanges(options, mode === "repair" ? `the rules of ${CLOUD_ROLES.web.name}` : undefined); } catch (error) {
+      if (mode !== "repair") throw error;
+      failures.push(`netcup policies: ${errorMessage(error)}`);
+    }
     const stored = readSyncOrNull(paths) ?? {};
-    if (mode === "ranges" && stored.rangesHash === list.hash) return null;
+    if (mode === "ranges" && stored.rangesHash === list!.hash) return null;
     let clean = (text: string) => text;
     let rewritten = 0, reopened = 0, newer = 0, stale = 0;
     let missing = "";
-    let failure = "";
     let rulesLine: string | null = null;
+    let followed: string | null = null;
+    let current = false;
     try {
       const { api, auth, access } = await signIn(paths, options);
       clean = (text) => auth.clean(api.clean(text));
@@ -1250,20 +1329,23 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           if (await bringOpenCurrent(api, userId, owner.role, policy)) reopened++;
           continue;
         }
+        // 8443 follows the Panel gate, so the panel's Cloudflare policy is only taken off.
+        if (owner.role === "panel" || !list) continue;
         const result = await bringCurrent(api, userId, owner.role, policy, list, nowOf(options));
         if (result === "rewritten") rewritten++;
         if (result === "newer") newer++;
       }
+      current = true;
       if (mode === "repair") {
         const read = await readFirewall(paths, options, api, true);
         if ("missing" in read) {
           missing = read.missing;
-          writeSync(paths, { seen: { web: false, panel: false }, held: false, seenAt: nowOf(options) });
+          writeSync(paths, { seen: { web: false }, held: false, seenAt: nowOf(options) });
         } else {
           const { target, firewall } = read;
           const user = firewall.userPolicies ?? [];
-          // An open policy beside its role's Cloudflare one only lets everyone else in.
-          const extra = ROLES.flatMap((role) => owned(user, role).length ? owned(user, role, "open") : []);
+          // An open policy beside the Cloudflare one only lets everyone else in.
+          const extra = owned(user, "web").length ? owned(user, "web", "open") : [];
           if (extra.length && firewall.active) {
             const keep = user.filter((policy) => !extra.includes(policy)).map((policy) => policy.id);
             await api.setFirewall(target.serverId, target.mac, keep, (firewall.copiedPolicies ?? []).map((policy) => policy.id));
@@ -1271,34 +1353,33 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           }
           writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
           let panel: PanelRules | null = null;
-          try { panel = readPanelRules(paths); } catch (error) { failure = `netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`; }
+          try { panel = readPanelRules(paths); } catch (error) { failures.push(`netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`); }
           const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };
           const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
           if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
           rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
           if (panel) writeSync(paths, { rulesHash: panel.hash });
+          if (firewall.active) {
+            try {
+              const [now, all] = await Promise.all([api.firewall(target.serverId, target.mac), api.policies(userId)]);
+              if (now.active) followed = await followGate(contextOf(paths, options, { api, auth }, { ...target, userId }, now, all), options);
+            } catch (error) {
+              failures.push(`netcup policies: ${failureText(clean, error, "read this server's policies")}`);
+            }
+          }
         }
       }
     } catch (error) {
-      failure = signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`;
+      failures.push(signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`);
     }
-    // From the switches as last seen, so a repair that cannot reach netcup still puts the drop-in back.
+    // From the policies as last seen, so a repair that cannot reach netcup still puts the drop-in back.
     let timeSync: string | null = null;
     if (mode === "repair") {
-      try { timeSync = keepNetcupTimeSync(options); } catch (error) { failure = [failure, `netcup time sync: ${errorMessage(error)}`].filter(Boolean).join("; "); }
+      try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
     }
-    if (failure) throw new Error(failure);
-    if (stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
-    const count = (n: number, what: string) => `${n} ${what.replace("{s}", n === 1 ? "y" : "ies")}`;
-    const lines = [
-      rewritten ? `${count(rewritten, "netcup polic{s}")} set to Cloudflare's list` : "",
-      reopened ? `${count(reopened, "netcup polic{s}")} open to anyone put back` : "",
-      stale ? `${count(stale, "netcup polic{s}")} open to anyone taken off beside a Cloudflare one` : "",
-      newer ? `${newer} netcup polic${newer === 1 ? "y follows" : "ies follow"} a newer Cloudflare list from another server` : "",
-      rulesLine ?? "",
-      missing,
-      timeSync ?? "",
-    ].filter(Boolean);
+    const lines = formatSyncSummary("netcup policy", "netcup policies", { rewritten, reopened, stale, newer }, [rulesLine, followed, missing, timeSync]);
+    if (current && list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
+    if (failures.length) throw new Error([...failures, ...lines].join("; "));
     return lines.join("; ") || null;
   });
 }

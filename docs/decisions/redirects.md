@@ -268,7 +268,7 @@ belongs to `consumer: "redirects"`. Redirects' token template requires `DNS:
 Edit` (for placeholder records), `Single Redirect: Edit`, `Zone: Read`, and
 `API Tokens: Read`. The shared Connect Cloudflare dialog
 (`lib/cloudflare/connect-dialog.ts`) lets operators select any combination of
-DNS records, Redirect domains, and Panel gate. When Redirects is enabled with
+DNS records, Redirect domains, and Panel access. When Redirects is enabled with
 active Cloudflare connections and auto-mode redirects under those zones (or
 refused redirect permissions), `addons/redirects/setup.ts` reports missing
 `DNS: Edit` or `Single Redirect: Edit` permissions under Setup's Action needed

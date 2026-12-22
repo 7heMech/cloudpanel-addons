@@ -4,19 +4,18 @@
  * manage the same connections here so none requires enabling the others, and
  * one token can serve all three without duplicate copies on disk.
  */
-import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { failAction } from "../action";
-import { writeFileAtomic } from "../atomic-write";
 import { connectionId, secretText } from "../dns-name";
 import { errorMessage } from "../errors";
 import { withFileLock } from "../file-lock";
 import { log } from "../log";
+import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../migration";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
 import { type ApiFetch, ProviderError, redact } from "../provider-http";
 import { readState, writeState } from "../root-state";
-import { isTrustedFile } from "../trusted-file";
 import { oneLine } from "../validate";
 import {
   accessView, grants, readAccess, selfReadPermission, targetFor, uncertain, type AccessView, type Reached, type TokenAccess,
@@ -35,7 +34,229 @@ export const LOCK_WAIT_S = 30;
 export const VERIFY_MS = 75_000;
 export const CLOUDFLARE_ACTION_MS = 120_000;
 const BUSY = "another Cloudflare connection change is running";
-const INACTIVE_ZONES = new Set(["moved", "deleted", "deactivated"]);
+export const INACTIVE_ZONES = new Set(["moved", "deleted", "deactivated"]);
+
+export function zoneMapKey(connectionId: string, zoneId: string): string {
+  return `${connectionId}:${zoneId}`;
+}
+
+export function jsonHash(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
+}
+
+export interface PlanChange {
+  action: "create" | "update" | "delete" | "note";
+  subject: string;
+  detail: string;
+  before?: string;
+  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
+  waits?: true;
+}
+
+export interface PlanLogEntry {
+  at: string;
+  /** The sites the write was for; empty for a zone-wide one. */
+  sites: string[];
+  zone: string;
+  action: "create" | "update" | "delete";
+  subject: string;
+  detail: string;
+  before?: string;
+}
+
+export interface PlanReview<TPlan> {
+  token: string;
+  title: string;
+  text: string;
+  sites: TPlan[];
+  /** Planning found problems, so there is nothing that can be confirmed yet. */
+  blocked: boolean;
+  confirmLabel: string;
+  danger: boolean;
+}
+
+/** Shared root-owned JSON file accessors for DNS and Redirects state directories. */
+export class JsonStateDir<TPending, TLog> {
+  constructor(
+    protected readonly stateDir: string,
+    protected readonly rootUid: number,
+    private readonly maxLog: number,
+  ) {}
+
+  protected path(name: string): string {
+    return `${this.stateDir}/${name}.json`;
+  }
+
+  protected read<T>(name: string, fallback: () => T): T {
+    return readState<T>(this.path(name), this.rootUid, fallback);
+  }
+
+  protected write(name: string, value: unknown): void {
+    writeState(this.path(name), value, this.rootUid);
+  }
+
+  pending(): TPending | null {
+    return this.read<TPending | null>("pending", () => null);
+  }
+
+  savePending(pending: TPending | null): void {
+    this.write("pending", pending);
+  }
+
+  log(): TLog[] {
+    return this.read<TLog[]>("log", () => []);
+  }
+
+  appendLog(lines: TLog[]): void {
+    if (!lines.length) return;
+    this.write("log", [...lines.reverse(), ...this.log()].slice(0, this.maxLog));
+  }
+}
+
+export function sameIdList(prev: readonly string[] | undefined, current: readonly string[]): boolean {
+  return prev !== undefined && prev.length === current.length && prev.every((id, index) => id === current[index]);
+}
+
+/** Runs locked provider work, redacting secrets from any thrown error and flushing logs/backoff in finally. */
+export function withRedactedActionLock<T>(
+  options: {
+    lockFile: string;
+    wait: number;
+    busyMessage: string;
+    secrets: () => string[];
+    after: () => Promise<void> | void;
+  },
+  work: () => Promise<T>,
+): Promise<T> {
+  return withFileLock(options.lockFile, options.wait, options.busyMessage, async () => {
+    let failed = false;
+    try {
+      return await work();
+    } catch (error) {
+      failed = true;
+      if (!(error instanceof Error)) throw error;
+      // Redaction is best effort: state that cannot be read now must not
+      // replace the failure the operator needs to see.
+      let secretValues: string[];
+      try { secretValues = options.secrets(); } catch { throw error; }
+      const message = redact(error.message, secretValues);
+      if (message === error.message) throw error;
+      failAction(message);
+    } finally {
+      try {
+        await options.after();
+      } catch (afterError) {
+        if (!failed) throw afterError;
+      }
+    }
+  });
+}
+
+export function cloudflarePathsFor(
+  paths: { stateDir: string; lockFile: string; rootUid: number; cloudflareDir?: string; cloudflareLockFile?: string },
+  defaultStateDir: string,
+): CloudflareStorePaths {
+  const customState = paths.stateDir !== defaultStateDir;
+  return {
+    stateDir: paths.cloudflareDir ?? (customState ? `${paths.stateDir}/cloudflare` : CLOUDFLARE_STATE_DIR),
+    lockFile: paths.cloudflareLockFile ?? (customState ? `${paths.lockFile}.cloudflare` : `${LOCK_DIR}/cloudflare.lock`),
+    rootUid: paths.rootUid,
+  };
+}
+
+/** Validates an incoming confirmation token against a stored pending review and current policy hash. */
+export function requirePendingReview<P extends { token: string; expiresAt: number; base: string }>(
+  pending: P | null,
+  token: unknown,
+  currentPolicy: unknown,
+  now: number,
+): P {
+  if (!pending || typeof token !== "string" || !token || pending.token !== token || pending.expiresAt < now) {
+    failAction("This review has expired; make the change again to see a fresh plan");
+  }
+  if (pending.base !== jsonHash(currentPolicy)) {
+    failAction("The settings changed after this review; make the change again to see a fresh plan");
+  }
+  return pending;
+}
+
+/** Whether a readable token holds every listed permission on `zone`; null when unknown or uncertain. */
+export function tokenHoldsPermissions(
+  token: TokenAccess | undefined,
+  zone: { id: string; accountId: string },
+  permissions: readonly PermissionName[],
+): boolean | null {
+  if (!token?.readable) return null;
+  let known = true;
+  for (const name of permissions) {
+    const permission = PERMISSIONS[name];
+    const held = grants(token.grants, permission, targetFor(permission, zone, token));
+    if (uncertain(token.grants, permission, held ? "yes" : "no")) known = false;
+    else if (!held) return false;
+  }
+  return known ? true : null;
+}
+
+export type ZoneMatchResult<R> =
+  | { kind: "none" }
+  | { kind: "zone"; ref: R }
+  | { kind: "choose"; candidates: R[]; name: string; lost?: boolean };
+
+/** Indexes active zones by name for O(labels) suffix lookup in `resolveZoneMatch`. */
+export function indexActiveZones<R extends { zone: { name: string; status: string } }>(refs: readonly R[]): Map<string, R[]> {
+  const byName = new Map<string, R[]>();
+  for (let i = 0; i < refs.length; i++) {
+    const ref = refs[i]!;
+    if (INACTIVE_ZONES.has(ref.zone.status)) continue;
+    let list = byName.get(ref.zone.name);
+    if (!list) {
+      list = [];
+      byName.set(ref.zone.name, list);
+    }
+    list.push(ref);
+  }
+  return byName;
+}
+
+/**
+ * Resolves `domain` to the longest active matching zone across connections,
+ * honoring saved `zoneChoices`, same-zone fallback, and caller preference.
+ */
+export function resolveZoneMatch<R extends { connectionId: string; zone: { id: string; name: string; status: string } }>(
+  domain: string,
+  activeByName: ReadonlyMap<string, R[]>,
+  zoneChoices: Record<string, { connectionId: string; zoneId: string }>,
+  options: {
+    prefer: (candidates: R[]) => R;
+    sameZoneFilter?: (ref: R) => boolean;
+    identityKey: (ref: R) => string;
+  },
+): ZoneMatchResult<R> {
+  let candidates: R[] | undefined;
+  for (let cur = domain;;) {
+    const hit = activeByName.get(cur);
+    if (hit) {
+      candidates = hit;
+      break;
+    }
+    const dot = cur.indexOf(".");
+    if (dot < 0) break;
+    cur = cur.slice(dot + 1);
+  }
+  if (!candidates || !candidates.length) return { kind: "none" };
+  const name = candidates[0]!.zone.name;
+  const choice = zoneChoices[name];
+  const chosen = choice && candidates.find((ref) => ref.connectionId === choice.connectionId && ref.zone.id === choice.zoneId);
+  if (chosen) return { kind: "zone", ref: chosen };
+  const sameZone = choice
+    ? candidates.filter((ref) => ref.zone.id === choice.zoneId && (!options.sameZoneFilter || options.sameZoneFilter(ref)))
+    : [];
+  if (sameZone.length) return { kind: "zone", ref: options.prefer(sameZone) };
+  // The chosen zone is out of reach, and what is left is a zone the operator did not pick.
+  if (choice) return { kind: "choose", candidates, name, lost: true };
+  if (new Set(candidates.map(options.identityKey)).size === 1) return { kind: "zone", ref: options.prefer(candidates) };
+  return { kind: "choose", candidates, name };
+}
 
 export interface CloudflareConnection {
   id: string;
@@ -184,7 +405,7 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
     const status = readState<{ trackedManagedRules?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
     const raw = status?.trackedManagedRules;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map(String) : []]));
+      tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map((key) => String(key)) : []]));
     }
   } catch { /* no cleanup known */ }
   const cleanup = pendingRuleCleanup(defaults, tracked);
@@ -331,6 +552,52 @@ export async function readTokenAccess(api: CloudflareApi, verified: Verified, re
   }
 }
 
+export interface CloudflareDiscoverResult {
+  active: boolean;
+  status: string;
+  verified?: Verified;
+  accounts: CfAccount[];
+  zones: CfZone[];
+  zoneNames: string[];
+  token?: TokenAccess;
+  error: string | null;
+}
+
+/** Verifies an existing CloudflareApi client, lists its zones/accounts, and optionally reads token policies. */
+export async function discoverCloudflareApi(
+  api: CloudflareApi,
+  readTokens: boolean,
+  redactSecrets: readonly string[],
+): Promise<CloudflareDiscoverResult> {
+  try {
+    const verified = await api.verify();
+    if (!verified.active) {
+      return { active: false, status: verified.status, verified, accounts: [], zones: [], zoneNames: [], error: `Cloudflare reports this token as ${verified.status}` };
+    }
+    const [zones, accounts] = await Promise.all([api.zones(), api.accounts()]);
+    const known = new Map(accounts.map((account) => [account.id, account]));
+    for (const zone of zones) if (!known.has(zone.account.id)) known.set(zone.account.id, zone.account);
+    const accountList = [...known.values()];
+    const tokenAccess = readTokens
+      ? await readTokenAccess(api, verified, {
+          zones: zones.map((zone) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })),
+          accounts: accountList,
+        })
+      : undefined;
+    const zoneNames = [...new Set(zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
+    return {
+      active: true, status: verified.status, verified, accounts: accountList, zones, zoneNames,
+      ...(tokenAccess ? { token: tokenAccess } : {}), error: null,
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    return {
+      active: false, status: "error", accounts: [], zones: [], zoneNames: [],
+      error: redactSecrets.length ? redact(message, [...redactSecrets]) : message,
+    };
+  }
+}
+
 /** Verifies one token against Cloudflare and reads its zones, accounts and permissions. */
 export async function verifyCloudflareToken(
   id: string,
@@ -340,26 +607,15 @@ export async function verifyCloudflareToken(
 ): Promise<{ report: CloudflareConnectionReport; zones: CfZone[]; backoffUntil: number }> {
   const backoff = options.backoff ?? { until: 0 };
   const api = new CloudflareApi(token, options.fetch, backoff);
-  const report: CloudflareConnectionReport = { id, label, active: false, status: "missing", accounts: [], zones: 0, error: null };
-  try {
-    const verified = await api.verify();
-    report.status = verified.status;
-    if (!verified.active) return { report: { ...report, error: `Cloudflare reports this token as ${verified.status}` }, zones: [], backoffUntil: backoff.until };
-    const [zones, accounts] = await Promise.all([api.zones(), api.accounts()]);
-    const known = new Map(accounts.map((account) => [account.id, account]));
-    for (const zone of zones) if (!known.has(zone.account.id)) known.set(zone.account.id, zone.account);
-    const tokenAccess = options.readTokens !== false
-      ? await readTokenAccess(api, verified, { zones: zones.map((zone) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })), accounts: [...known.values()] })
-      : undefined;
-    const zoneNames = [...new Set(zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
-    return {
-      report: { ...report, active: true, accounts: [...known.values()], zones: zones.length, zoneNames, ...(tokenAccess ? { token: tokenAccess } : {}) },
-      zones,
-      backoffUntil: backoff.until,
-    };
-  } catch (error) {
-    return { report: { ...report, status: "error", error: redact(errorMessage(error), [token]) }, zones: [], backoffUntil: backoff.until };
-  }
+  const discovered = await discoverCloudflareApi(api, options.readTokens !== false, [token]);
+  const report: CloudflareConnectionReport = {
+    id, label, active: discovered.active, status: discovered.status,
+    accounts: discovered.accounts, zones: discovered.zones.length,
+    ...(discovered.active ? { zoneNames: discovered.zoneNames } : {}),
+    error: discovered.error,
+    ...(discovered.token ? { token: discovered.token } : {}),
+  };
+  return { report, zones: discovered.zones, backoffUntil: backoff.until };
 }
 
 /**
@@ -511,43 +767,21 @@ export function cloudflareTokenHolds(
 ): boolean | null {
   const store = readCloudflareStore(paths);
   const connection = store.reports.find((entry) => entry.id === id);
-  const token = connection?.active ? connection.token : undefined;
-  if (!token?.readable) return null;
-  const held = grants(token.grants, PERMISSIONS[permission], targetFor(PERMISSIONS[permission], zone, token));
-  return uncertain(token.grants, PERMISSIONS[permission], held ? "yes" : "no") ? null : held;
+  return tokenHoldsPermissions(connection?.active ? connection.token : undefined, zone, [permission]);
 }
 
 // ---------------------------------------------------------------------------
 // Migration from legacy addons/dns/ state into /var/lib/clp-addons/cloudflare/
 // ---------------------------------------------------------------------------
 
-interface SavedFile { path: string; text: string; mode: number; uid: number; gid: number }
-
-function snapshotFile(path: string, expectedUid: number): SavedFile | null {
-  if (!existsSync(path)) return null;
-  const info = lstatSync(path);
-  if (!isTrustedFile(info, expectedUid)) throw new Error(`refusing untrusted migration file ${path}`);
-  return { path, text: readFileSync(path, "utf8"), mode: info.mode & 0o777, uid: info.uid, gid: info.gid };
-}
-
-function restoreFile(file: SavedFile): void {
-  writeFileAtomic(file.path, file.text, { mode: file.mode, owner: { uid: file.uid, gid: file.gid }, createParent: true });
-}
-
 export function legacyDnsCloudflarePending(dnsDir = addonStateDir("dns")): boolean {
   try {
-    const policyPath = join(dnsDir, "policy.json");
-    if (existsSync(policyPath)) {
-      const parsed = JSON.parse(readFileSync(policyPath, "utf8")) as { connections?: unknown };
-      if (Array.isArray(parsed?.connections) && parsed.connections.length > 0) return true;
-    }
+    const policy = parseJsonObject(existsSync(join(dnsDir, "policy.json")) ? readFileSync(join(dnsDir, "policy.json"), "utf8") : null);
+    if (Array.isArray(policy?.connections) && policy.connections.length > 0) return true;
   } catch { /* ignore unreadable */ }
   try {
-    const secretsPath = join(dnsDir, "secrets.json");
-    if (existsSync(secretsPath)) {
-      const parsed = JSON.parse(readFileSync(secretsPath, "utf8")) as { cloudflare?: unknown };
-      if (parsed?.cloudflare && typeof parsed.cloudflare === "object" && Object.keys(parsed.cloudflare).length > 0) return true;
-    }
+    const secrets = parseJsonObject(existsSync(join(dnsDir, "secrets.json")) ? readFileSync(join(dnsDir, "secrets.json"), "utf8") : null);
+    if (secrets?.cloudflare && typeof secrets.cloudflare === "object" && Object.keys(secrets.cloudflare).length > 0) return true;
   } catch { /* ignore unreadable */ }
   return false;
 }
@@ -581,29 +815,16 @@ export function migrateCloudflareFromDns(
     throw new Error(`DNS's Cloudflare connections were not moved to shared state: ${errorMessage(error)}`);
   }
 
-  let policyJson: Record<string, unknown> | null = null;
-  let secretsJson: Record<string, unknown> | null = null;
-  let statusJson: Record<string, unknown> | null = null;
-  try { if (policySnap) policyJson = JSON.parse(policySnap.text) as Record<string, unknown>; } catch { policyJson = null; }
-  try { if (secretsSnap) secretsJson = JSON.parse(secretsSnap.text) as Record<string, unknown>; } catch { secretsJson = null; }
-  try { if (statusSnap) statusJson = JSON.parse(statusSnap.text) as Record<string, unknown>; } catch { statusJson = null; }
+  const policyJson = parseJsonObject(policySnap?.text);
+  const secretsJson = parseJsonObject(secretsSnap?.text);
+  const statusJson = parseJsonObject(statusSnap?.text);
 
   const legacyConns = parseConnectionsList(policyJson?.connections);
   const legacyTokens = parseTokensMap(secretsJson?.cloudflare);
   const legacyReports = Array.isArray(statusJson?.connections) ? statusJson.connections as CloudflareConnectionReport[] : [];
   if (!legacyConns.length && !Object.keys(legacyTokens).length) return null;
 
-  const targetDirExisted = existsSync(resolved.stateDir);
-  const originals = new Map<string, SavedFile | null>();
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshotFile(path, uid)); };
-  const undo = () => {
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restoreFile(before); else rmSync(path, { force: true });
-    }
-    if (!targetDirExisted && existsSync(resolved.stateDir)) {
-      try { rmdirSync(resolved.stateDir); } catch { /* non-empty */ }
-    }
-  };
+  const { keep, undo } = createFileRollback(uid, resolved.stateDir);
 
   try {
     const existing = readCloudflareStore(resolved);

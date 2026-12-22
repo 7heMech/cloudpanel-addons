@@ -1,26 +1,15 @@
 import { getNextAvailablePort, readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
-import { callGatewayAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
-import type { WebVerb } from "../../../lib/gateway-protocol";
+import { createAddonAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 export { type ActionResult };
 
-// create pulls an image and waits on a health check.
-const TIMEOUTS: Partial<Record<WebVerb<"instatic">, number>> = {
-  create: 300_000,
-  update: 300_000,
-  // Recreate may snapshot and migrate a legacy instance into its site home.
-  recreate: 300_000,
-  delete: 180_000,
-  snapshot: 120_000,
-};
-const DEFAULT_TIMEOUT = 60_000;
-
-async function callAction<T = unknown>(verb: WebVerb<"instatic">, args: string[]): Promise<ActionResult<T>> {
-  return callGatewayAction("instatic", verb, args, undefined, {
-    timeout: TIMEOUTS[verb] ?? DEFAULT_TIMEOUT,
-    maxBuffer: 8 * 1024 * 1024,
-  });
-}
+// create pulls an image and waits on a health check; recreate may snapshot and
+// migrate a legacy instance into its site home.
+const callAction = createAddonAction("instatic", {
+  timeouts: { create: 300_000, update: 300_000, recreate: 300_000, delete: 180_000, snapshot: 120_000 },
+  defaultTimeout: 60_000,
+  maxBuffer: 8 * 1024 * 1024,
+});
 
 // Mirrors the action's validation for a useful UI message; the action is the
 // boundary and re-checks.

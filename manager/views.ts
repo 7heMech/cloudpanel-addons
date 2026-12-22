@@ -3,14 +3,15 @@
 import { ADDONS, addonHandler, addonNews } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, renderLayout, type SetupNavState } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
-import { type LockState, lockState } from "../lib/root-locks";
+import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
+import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
-import { setupPanelHtml } from "./setup-view";
+import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -22,12 +23,11 @@ import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
 import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
-function addonRow(name: string, enabled: boolean, job: ManagerJobView | null, news: { version: string; since: string; seen: string[] }, locks: (addon: string) => LockState): string {
+function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState): string {
   const spec = ADDONS[name];
   if (!spec) return "";
   const title = spec.title ?? spec.name;
   const href = addonHandler(spec.name) !== undefined ? `${mountPath(spec.name)}/` : null;
-  const live = liveManagerJob(job);
   const addonJob = live && live.addon === spec.name ? live : null;
   const heading = enabled && href ? `<a href="${esc(href)}">${esc(title)}</a>` : esc(title);
   const lock = locks(spec.name);
@@ -46,10 +46,9 @@ function addonRow(name: string, enabled: boolean, job: ManagerJobView | null, ne
       ${toggle}`
     : toggle;
   // Opening the addon from this row reads its notice for every administrator.
-  const notice = addonNews(spec.name, news.version, news.since, news.seen);
-  return `<article class="addon-row" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
+  return `<article class="addon-row" id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
   <div class="addon-about">
-    <h3>${heading}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
+    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
       : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>
     ${spec.description ? `<p>${esc(spec.description)}</p>` : ""}${notice?.notes.length
       ? `<ul class="addon-changed">${notice.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
@@ -131,36 +130,60 @@ function panelHoldsNotice(holds: PanelHold[]): string {
 </section>`;
 }
 
+function lockSnapshot(): (addon: string) => LockState {
+  let locked: Set<string> | null = null;
+  let damaged = false;
+  try {
+    locked = new Set(lockedAddons());
+  } catch {
+    damaged = true;
+  }
+  return (addon: string) => {
+    if (!isLockable(addon)) return "unlocked";
+    if (damaged) return "damaged";
+    return locked!.has(addon) ? "locked" : "unlocked";
+  };
+}
+
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState } = {},
 ): Response {
   const available = options.available ?? [];
-  const news = { version: options.version ?? CLI_VERSION, since: options.since ?? "0.0.0", seen: options.seen ?? [] };
-  const locks = options.locks ?? lockState;
-  const rows = (names: string[], on: boolean) => names.map((name) => addonRow(name, on, options.job ?? null, news, locks)).join("");
+  const version = options.version ?? CLI_VERSION;
+  const since = options.since ?? "0.0.0";
+  const seen = options.seen ?? [];
+  const locks = options.locks ?? lockSnapshot();
+  const live = liveManagerJob(options.job ?? null);
+  let unread = false;
+  const rows = (names: string[], on: boolean) => names.map((name) => {
+    const notice = addonNews(name, version, since, seen);
+    if (notice) unread = true;
+    return addonRow(name, on, live, notice, locks);
+  }).join("");
   const list = (title: string, names: string[], on: boolean) =>
     `<section class="card addon-list"><h2>${title} <span class="hint">${names.length}</span></h2>${rows(names, on)}</section>`;
 
-  const live = liveManagerJob(options.job ?? null);
-  const claimed = live && [...enabled, ...available].includes(managerJobKey(live)) ? managerJobKey(live) : null;
+  const liveKey = live ? managerJobKey(live) : null;
+  const claimed = liveKey && (enabled.includes(liveKey) || available.includes(liveKey)) ? liveKey : null;
   const search = enabled.length + available.length > 0
     ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>`
     : "";
-  const unread = [...enabled, ...available].some((name) => addonNews(name, news.version, news.since, news.seen));
+  const enabledHtml = enabled.length
+    ? list("Enabled", enabled, true)
+    : `<div class="card empty">${esc(available.length
+      ? "No addons are enabled. Enable one below to add it to CloudPanel."
+      : "No addons are currently available.")}</div>`;
+  const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
   const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
     search +
-    (enabled.length
-      ? list("Enabled", enabled, true)
-      : `<div class="card empty">${esc(available.length
-        ? "No addons are enabled. Enable one below to add it to CloudPanel."
-        : "No addons are currently available.")}</div>`) +
-    (available.length ? list("Available", available, false) : "") +
+    enabledHtml +
+    availableHtml +
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
   return managerPage("CloudPanel Addons", content, update, options);
@@ -208,6 +231,7 @@ export function setupPage(
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     activeNav: "setup",
+    setupNav: { show: setupShows(view), attention: view.actions.length > 0 },
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });
@@ -275,13 +299,14 @@ function managerPage(
   title: string,
   content: string,
   update: UpdateNotice | null | undefined,
-  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; extraCss?: string; extraScript?: string; status?: number },
+  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; setupNav?: SetupNavState; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
     activeNav: options.activeNav,
+    setupNav: options.setupNav,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');

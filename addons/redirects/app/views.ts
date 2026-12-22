@@ -1,16 +1,18 @@
 import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
-import { PHONE_CUT, phoneMoreHtml, renderLayout, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
+import {
+  changeLogCardHtml, checkedAgo, createAddonChrome, formFieldHtml, PHONE_CUT, phoneMoreHtml, plural, sectionShellHtml, type SectionTab,
+} from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_SCOPE_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml,
+  CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { mountPath } from "../../../lib/mount";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
-const CLIENT = `${CLOUDFLARE_SCOPE_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${CLIENT_BODY}`;
+const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${CLIENT_BODY}`;
 
 const REDIRECT_STATUS_LABELS: Record<number, string> = {
   301: "301 Moved permanently",
@@ -19,22 +21,7 @@ const REDIRECT_STATUS_LABELS: Record<number, string> = {
   308: "308 Permanent, same method",
 };
 
-const LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
-
-const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? "" : "s"}`;
-
-export function layout(title: string, content: string, notice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, { base: BASE, css: STYLE, script: CLIENT, updateNotice: notice });
-}
-
-function ago(iso: string | null, now: number): string {
-  if (!iso) return "Not checked yet";
-  const minutes = Math.round((now - Date.parse(iso)) / 60_000);
-  if (minutes < 1) return "Checked just now";
-  if (minutes < 60) return `Checked ${plural(minutes, "minute")} ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `Checked ${plural(hours, "hour")} ago` : `Checked ${new Date(iso).toISOString().slice(0, 10)}`;
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
 /** What one redirect's status amounts to, in a badge label, tone, and short hint. */
 export function redirectStatus(redirect: RedirectView, automatic: boolean, singleConnection = false): { label: string; tone: string; hint: string } {
@@ -104,7 +91,7 @@ function setupCard(): string {
     )}
     ${step(
       "Or add a redirect on this server",
-      "Domains outside Cloudflare are served by a static stand-in site on this server with a Let's Encrypt certificate covering every effective host.",
+      "Domains outside Cloudflare are served by a small stand-in site on this server, with its own Let's Encrypt certificate.",
       '<button class="btn" type="button" onclick="redirEdit(\'\')">Add redirect</button>',
     )}
     ${step(
@@ -131,7 +118,7 @@ function redirectsCard(state: RedirectsState, now: number): string {
   const hasCf = state.connections.length > 0;
   const tools = `<div class="redir-tools">${hasCf ? '<button class="btn" type="button" onclick="redirFind(this)">Find redirects in Cloudflare</button>' : ""}
     <button class="btn btn-primary" type="button" onclick="redirEdit('')">Add redirect</button></div>`;
-  const footer = `<div class="card-footer"><span class="hint">${esc(ago(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
+  const footer = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
   return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
       <p class="hint">Domains forwarded to another address. Mail for these domains is set in DNS.</p></div>${tools}</div>
     ${state.redirects.length
@@ -145,32 +132,23 @@ function redirectsCard(state: RedirectsState, now: number): string {
 }
 
 function syncModeCard(state: RedirectsState): string {
-  return `<div class="card split-card" id="redir-mode"><div><h2>Automatic sync</h2>
-      <p class="hint">${state.automatic
-        ? "On. Redirects keeps Cloudflare Single Redirect rules and local stand-in sites in sync."
-        : "Ask first. Redirects previews changes without writing to Cloudflare or creating stand-in sites."}</p></div>
+  const cloudflare = state.connections.length > 0;
+  const text = state.automatic
+    ? cloudflare
+      ? "On. One way, from this page: each redirect becomes a Cloudflare redirect rule or a stand-in site here. Edits made in Cloudflare are put back."
+      : "On. One way, from this page: each redirect is served by a stand-in site on this server."
+    : `Ask first. New and changed redirects wait for this; deletions still apply after review.${cloudflare ? " Import Cloudflare's rules with Find redirects in Cloudflare." : ""}`;
+  return `<div class="card split-card" id="redir-mode"><div><h2>Sync redirects to ${cloudflare ? "Cloudflare" : "this server"}</h2>
+      <p class="hint">${text}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="redirSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
-function connectionRow(connection: RedirectsState["connections"][number]): string {
-  const accounts = connection.accounts.map((account) => account.name || account.id).join(", ");
-  const status = connection.active ? '<span class="tone-ok">Active</span>' : `<span class="tone-bad">${esc(connection.status === "unchecked" ? "Not checked" : "Not working")}</span>`;
-  const reach = connection.access?.reach ? `${connection.access.reach} · ${plural(connection.zones, "zone")} now` : plural(connection.zones, "zone");
-  const line = `${esc(reach)} · ${status}${connection.error ? ` · ${esc(connection.error)}` : ""}`;
-  return `<div class="dns-setting-row dns-connection-row" data-connection="${esc(connection.id)}">
-    <div class="dns-setting-main">
-      <strong>${esc(connection.label)}</strong>${accounts ? `<span class="hint">${esc(accounts)}</span>` : ""}
-      ${connection.access ? cloudflareAccessDetailsHtml(connection.id, connection.access, line, "redir-cf") : `<span class="hint">${line}</span>`}
-    </div>
-    <div class="actions">
-      <button class="btn" type="button" onclick="redirEditConnection('${esc(connection.id)}')">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="redirRemoveConnection('${esc(connection.id)}')">Remove</button>
-    </div>
-  </div>`;
-}
-
 function connectionsCard(state: RedirectsState): string {
-  const rows = state.connections.map(connectionRow).join("");
+  const rows = state.connections.map((connection) => cloudflareConnectionRowHtml(connection, {
+    prefix: "redir-cf",
+    onEdit: "redirEditConnection",
+    onRemove: "redirRemoveConnection",
+  })).join("");
   const headerButton = state.connections.length
     ? '<button class="btn" type="button" onclick="redirEditConnection(\'\')">Add Cloudflare connection</button>'
     : "";
@@ -180,25 +158,6 @@ function connectionsCard(state: RedirectsState): string {
         <button class="btn btn-primary" type="button" onclick="redirEditConnection('')">Connect Cloudflare</button></div>`;
   return `<div class="card" id="redir-connection"><div class="card-header"><div><h2>Cloudflare connections</h2>
       <p class="hint">Shared with DNS and Firewall. Redirects needs DNS: Edit and Single Redirect: Edit on zones it redirects.</p></div>${headerButton}</div>${body}</div>`;
-}
-
-function logRow(line: RedirectsState["log"][number]): string {
-  const when = line.at.slice(0, 16).replace("T", " ");
-  const where = [line.sites.join(", "), line.zone && !line.sites.includes(line.zone) ? line.zone : ""].filter(Boolean).join(" · ");
-  return `<tr><td class="redir-log-when"><span class="mono">${esc(when)}</span> <span class="hint">${esc(line.cause)}</span></td>
-    <td><span class="badge redir-${esc(line.action)}">${LOG_LABELS[line.action] ?? esc(line.action)}</span></td>
-    <td class="wide-cell"><strong>${esc(line.subject)}</strong>${where ? `<span class="hint">${esc(where)}</span>` : ""}</td>
-    <td class="wide-cell redir-change-detail">${esc(line.detail)}${line.before ? `<span class="hint">Was: ${esc(line.before)}</span>` : ""}</td></tr>`;
-}
-
-function connectionAttention(state: RedirectsState): "bad" | "warn" | undefined {
-  let warn = false;
-  for (const connection of state.connections) {
-    if (!connection.active) return "bad";
-    if (connection.access?.rows.some((row) => !row.optional && (row.held === "no" || row.held === "some"))) return "bad";
-    if (connection.access && connection.access.reach === null) warn = true;
-  }
-  return warn ? "warn" : undefined;
 }
 
 export function dashboardContent(state: RedirectsState, now = Date.now()): string {
@@ -225,26 +184,23 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
 
   const redirectsPanel = `${waiting}${modeBar(state)}${redirectsCard(state, now)}`;
   const settingsPanel = `${syncModeCard(state)}${connectionsCard(state)}`;
-  const logPanel = `<div class="card card-table"><div class="card-header"><div><h2>Change log</h2>
-      <p class="hint">Cloudflare redirect rule, placeholder record, and stand-in site changes, newest first.</p></div></div>
-    ${state.log.length
-      ? `<div class="table-scroll"><table class="fleet-table redir-log-table"><tbody>${state.log.slice(0, 10).map(logRow).join("")}</tbody></table></div>
-        ${state.log.length > 10 ? `<details class="redir-log-more"><summary>Show ${plural(state.log.length - 10, "earlier change")}</summary>
-          <div class="table-scroll"><table class="fleet-table redir-log-table"><tbody>${state.log.slice(10).map(logRow).join("")}</tbody></table></div></details>` : ""}`
-      : `<div class="empty">${state.automatic ? "No changes yet." : "No changes yet. Redirects asks first, so it writes nothing until you turn on Automatic."}</div>`}
-  </div>`;
+  const logPanel = changeLogCardHtml(
+    "redir",
+    "Cloudflare redirect rule, placeholder record, and stand-in site changes, newest first.",
+    state.log,
+    state.automatic ? "No changes yet." : "No changes yet. Redirects asks first, so it writes nothing until you turn on Automatic.",
+  );
 
   const tabs: SectionTab[] = [
     { id: "redirects", label: "Redirects", count: state.redirects.length, attention: redirectsAttention, content: redirectsPanel },
-    { id: "settings", label: "Settings", attention: connectionAttention(state), content: settingsPanel },
+    { id: "settings", label: "Settings", attention: cloudflareConnectionAttention(state.connections), content: settingsPanel },
     { id: "activity", label: "Activity", content: logPanel },
   ];
 
   return `${heading}${sectionShellHtml("redirects", "Redirects sections", tabs, "redirects")}`;
 }
 
-const field = (id: string, label: string, control: string, hint = ""): string =>
-  `<div class="form-field"><label for="${id}">${label}</label>${control}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
+const field = formFieldHtml;
 
 const switchField = (name: string, label: string, hint: string): string =>
   `<label class="redir-switch-row"><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong><span class="hint">${hint}</span></span></label>`;
@@ -253,7 +209,7 @@ function dialogsHtml(state: RedirectsState): string {
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "redir-cf",
     onSubmit: "redirSaveConnection(event)",
-    copyFn: "redirCopyElement",
+    copyFn: "copyText",
     defaultDns: state.dnsEnabled,
     defaultRedirects: true,
     defaultEdge: false,
@@ -265,13 +221,13 @@ function dialogsHtml(state: RedirectsState): string {
   <dialog id="redir-edit-dialog" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
     <div class="dialog-header"><h2 id="redir-edit-heading">Add redirect</h2></div>
     <div class="form-grid">
-      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A zone's apex also covers its www. Any other host is redirected alone.")}
-      ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" type="url" required autocomplete="off" spellcheck="false" placeholder="https://example.com">')}
+      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
+      ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com">', "A domain or a full address. Without http:// or https://, https is used.")}
       ${field("redir-status", "Status", `<select id="redir-status" name="status">${Object.entries(REDIRECT_STATUS_LABELS).map(([code, label]) => `<option value="${code}">${label}</option>`).join("")}</select>`)}
       <div class="form-field" id="redir-mode-field"><label for="redir-mode-select">Serve through</label>
         <select id="redir-mode-select" name="mode" onchange="redirSyncWhere()">
-          <option value="auto">Automatic (Cloudflare when available, else local stand-in)</option>
-          <option value="local">Local stand-in site on this server</option>
+          <option value="auto">Automatic</option>
+          <option value="local">Stand-in site on this server</option>
         </select></div>
     </div>
     ${switchField("keepPath", "Keep path", "/about on the old domain goes to /about on the target.")}

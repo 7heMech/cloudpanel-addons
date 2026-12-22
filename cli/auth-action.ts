@@ -9,10 +9,11 @@ import {
   addonConfigFile, addonStateDir, CLI_BIN, PANEL_DB, SERVICE_GROUP, SERVICE_USER, SESSION_DIR,
 } from "../lib/paths";
 import net from "node:net";
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { dlopen, FFIType } from "bun:ffi";
-import { Database } from "bun:sqlite";
+import { Database, type Statement } from "bun:sqlite";
 import { requireRoot } from "../lib/log";
+import { groupGid, passwdUid } from "../lib/unix-ids";
 import { mfaMark, passkeyFor } from "../addons/security-keys/sign-ins";
 import {
   MAX_SESSION_ID_LENGTH,
@@ -39,7 +40,8 @@ import {
 } from "../lib/gateway-protocol";
 import { getLivePanelInfo } from "../lib/panel-snapshot";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
-import { effectiveAddonAccess, isDelegatableAddon, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { effectiveAddonAccess, levelSatisfies, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import {
   addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
 } from "../lib/root-locks";
@@ -88,24 +90,38 @@ const SOL_SOCKET = 1;
 const SO_PEERCRED = 17;
 const PEER_CREDENTIAL_BYTES = 12;
 
-const peerCredLibc = process.platform === "linux"
-  ? dlopen("libc.so.6", {
-      getsockopt: {
-        args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.pointer, FFIType.pointer],
-        returns: FFIType.i32,
-      },
-    })
-  : null;
+type PeerCredLib = ReturnType<typeof loadPeerCredLib>;
 
-function accountId(path: string, name: string, field: number): number | null {
-  try {
-    const line = readFileSync(path, "utf-8").split("\n").find((entry) => entry.startsWith(`${name}:`));
-    const value = Number.parseInt(line?.split(":")[field] ?? "", 10);
-    return Number.isInteger(value) && value >= 0 ? value : null;
-  } catch {
-    return null;
-  }
+function loadPeerCredLib() {
+  return dlopen("libc.so.6", {
+    getsockopt: {
+      args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.pointer, FFIType.pointer],
+      returns: FFIType.i32,
+    },
+  });
 }
+
+let peerCredLoaded = false;
+let peerCredCache: PeerCredLib | null = null;
+
+function peerCredLib(): PeerCredLib | null {
+  if (!peerCredLoaded) {
+    peerCredLoaded = true;
+    if (process.platform === "linux") {
+      try {
+        peerCredCache = loadPeerCredLib();
+      } catch {
+        peerCredCache = null;
+      }
+    }
+  }
+  return peerCredCache;
+}
+
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+const peerCredentialsBuf = new Int32Array(3);
+const peerLengthBuf = new Uint32Array(1);
 
 /**
  * Check the process at the other end of a gateway connection. Socket mode and
@@ -116,17 +132,19 @@ function accountId(path: string, name: string, field: number): number | null {
  * unrelated process under the same account therefore fails closed.
  */
 function trustedManagerPeer(socket: net.Socket): boolean {
-  if (!peerCredLibc) return false;
+  const libc = peerCredLib();
+  if (!libc) return false;
   const fd = Number((socket as unknown as { _handle?: { fd?: unknown } })._handle?.fd);
   if (!Number.isInteger(fd) || fd < 0) return false;
-  const credentials = new Int32Array(3);
-  const length = new Uint32Array([PEER_CREDENTIAL_BYTES]);
+  peerLengthBuf[0] = PEER_CREDENTIAL_BYTES;
   try {
-    if (peerCredLibc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, credentials, length) !== 0
-      || length[0]! < PEER_CREDENTIAL_BYTES) return false;
-    const [pid, uid, gid] = credentials;
-    const expectedUid = accountId("/etc/passwd", SERVICE_USER, 2);
-    const expectedGid = accountId("/etc/group", SERVICE_GROUP, 2);
+    if (libc.symbols.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, peerCredentialsBuf, peerLengthBuf) !== 0
+      || peerLengthBuf[0]! < PEER_CREDENTIAL_BYTES) return false;
+    const pid = peerCredentialsBuf[0];
+    const uid = peerCredentialsBuf[1];
+    const gid = peerCredentialsBuf[2];
+    const expectedUid = passwdUid(SERVICE_USER);
+    const expectedGid = groupGid(SERVICE_GROUP);
     if (pid === undefined || uid === undefined || gid === undefined
       || expectedUid === null || expectedGid === null
       || uid !== expectedUid || gid !== expectedGid || pid <= 0) return false;
@@ -149,34 +167,89 @@ function invalidReply(): string {
 
 function decodeInput(input: Uint8Array): string | null {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(input);
+    return UTF8_FATAL.decode(input);
   } catch {
+    return null;
+  }
+}
+
+interface RoleDbHandle {
+  path: string;
+  dev: number;
+  ino: number;
+  db: Database;
+  stmt: Statement<{ role: string | null; status: number | boolean | null }, [string]>;
+}
+
+let cachedRoleDb: RoleDbHandle | null = null;
+
+function closeRoleDb(): void {
+  if (!cachedRoleDb) return;
+  const existing = cachedRoleDb;
+  cachedRoleDb = null;
+  try { existing.db.close(); } catch {}
+}
+
+function openRoleDb(dbPath: string): RoleDbHandle | null {
+  let info: ReturnType<typeof statSync>;
+  try {
+    info = statSync(dbPath);
+  } catch {
+    if (cachedRoleDb?.path === dbPath) closeRoleDb();
+    return null;
+  }
+  if (cachedRoleDb && cachedRoleDb.path === dbPath && cachedRoleDb.dev === info.dev && cachedRoleDb.ino === info.ino) {
+    return cachedRoleDb;
+  }
+  closeRoleDb();
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.exec("PRAGMA busy_timeout = 5000;");
+    const stmt = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
+      "SELECT role, status FROM user WHERE user_name = ?",
+    );
+    cachedRoleDb = { path: dbPath, dev: info.dev, ino: info.ino, db, stmt };
+    return cachedRoleDb;
+  } catch {
+    if (db) try { db.close(); } catch {}
     return null;
   }
 }
 
 /** CloudPanel's user table marks an active account with status 1. */
 function lookupUserRole(dbPath: string, username: string): string | null {
+  const handle = openRoleDb(dbPath);
+  if (!handle) return null;
   try {
-    if (!existsSync(dbPath)) return null;
-    const db = new Database(dbPath, { readonly: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000;");
-      const row = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
-        "SELECT role, status FROM user WHERE user_name = ?"
-      ).get(username);
-      if (!row) return null;
-      const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
-      if (status !== 1) return null;
-      const role = typeof row.role === "string" ? row.role : null;
-      if (!role || !ROLE_RE.test(role)) return null;
-      return role;
-    } finally {
-      db.close();
-    }
+    const row = handle.stmt.get(username) as { role: string | null; status: number | boolean | null } | null;
+    if (!row) return null;
+    const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
+    if (status !== 1) return null;
+    const role = typeof row.role === "string" ? row.role : null;
+    if (!role || !ROLE_RE.test(role)) return null;
+    return role;
   } catch {
+    closeRoleDb();
     return null;
   }
+}
+
+async function authReplyForSessionId(
+  sessionId: string,
+  options: AuthActionOptions,
+): Promise<string> {
+  if (!sessionId || sessionId.length > MAX_SESSION_ID_LENGTH || !SESSION_ID_RE.test(sessionId)) return invalidReply();
+  const session = await checkSession(sessionId, options);
+  if (!session) return invalidReply();
+
+  const reply = JSON.stringify({
+    valid: true,
+    user: session.user,
+    roles: session.roles,
+    expiresAt: session.expiresAt,
+  }) + "\n";
+  return Buffer.byteLength(reply, "utf8") <= MAX_AUTH_REPLY_BYTES ? reply : invalidReply();
 }
 
 export async function runAuthAction(
@@ -184,7 +257,7 @@ export async function runAuthAction(
   options: AuthActionOptions = {},
 ): Promise<string> {
   try {
-    const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+    const bytes = typeof input === "string" ? UTF8_ENCODER.encode(input) : input;
     if (bytes.byteLength > MAX_AUTH_INPUT_BYTES) return invalidReply();
     const text = decodeInput(bytes);
     let sessionId: string | null = null;
@@ -199,17 +272,8 @@ export async function runAuthAction(
         }
       } catch {}
     }
-    if (!sessionId || !SESSION_ID_RE.test(sessionId)) return invalidReply();
-    const session = await checkSession(sessionId, options);
-    if (!session) return invalidReply();
-
-    const reply = JSON.stringify({
-      valid: true,
-      user: session.user,
-      roles: session.roles,
-      expiresAt: session.expiresAt,
-    }) + "\n";
-    return Buffer.byteLength(reply, "utf8") <= MAX_AUTH_REPLY_BYTES ? reply : invalidReply();
+    if (!sessionId) return invalidReply();
+    return await authReplyForSessionId(sessionId, options);
   } catch {
     return invalidReply();
   }
@@ -235,7 +299,10 @@ function sessionSeen(binding: string, session: ParsedPanelSession, now = Date.no
     return known.at;
   }
   if (seenSessions.size >= MAX_SEEN_SESSIONS) {
-    for (const [stale, entry] of seenSessions) if (entry.expires * 1000 <= now) seenSessions.delete(stale);
+    for (const stale of seenSessions.keys()) {
+      const entry = seenSessions.get(stale);
+      if (entry && entry.expires * 1000 <= now) seenSessions.delete(stale);
+    }
     // Still full: the oldest go first, and their next sighting counts as their first.
     for (const stale of seenSessions.keys()) {
       if (seenSessions.size < MAX_SEEN_SESSIONS) break;
@@ -538,7 +605,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
       if (chunk.includes(10)) {
         closed = true;
         cleanup();
-        const received = Buffer.concat(chunks, total);
+        const received = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total);
         const lineEnd = received.indexOf(10) + 1;
         const trailing = received.subarray(lineEnd);
         const request = parseGatewayRequest(received.subarray(0, lineEnd).toString("utf8"));
@@ -660,7 +727,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
         };
 
         if (request.kind === "auth") {
-          const reply = await runAuthAction(request.sessionId + "\n", options);
+          const reply = await authReplyForSessionId(request.sessionId, options).catch(() => invalidReply());
           socket.end(reply);
           return;
         }
@@ -682,23 +749,20 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           return;
         }
 
+        const endError = (error: string): void => {
+          socket.end(JSON.stringify({ ok: false, error }) + "\n");
+        };
+
         if (request.kind === "action") {
           // "manager" is not an addon; it is this project's own provisioning,
           // reached through the same gateway because enabling an addon and
           // replacing the binary are root work requested from an unprivileged
           // web process.
-          if (!isGatewayAddon(request.addon)) {
-            socket.end(JSON.stringify({ ok: false, error: "unknown addon" }) + "\n");
-            return;
-          }
+          if (!isGatewayAddon(request.addon)) return endError("unknown addon");
           // A duplex verb is only ever a stream: this path checks no session
           // and would hand the worker the manager's own arguments and stdin.
           const declared = webVerb(request.addon, request.verb);
-          if (!declared || declared.stream === "duplex") {
-            socket.end(JSON.stringify({ ok: false, error: "invalid verb" }) + "\n");
-            return;
-          }
-
+          if (!declared || declared.stream === "duplex") return endError("invalid verb");
           if (refuseLocked(request.addon, request.verb, request.input)) return;
 
           // An own-account or delegated verb is told whose account by the
@@ -708,8 +772,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           const delegated = isDelegatedAccess(declared.web);
           const requiresSession = ownAccount || delegated;
           if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
-            return;
+            return endError(requiresSession ? "a panel session is required" : "invalid verb");
           }
           let args = request.args ?? [];
           const stepUpEnv = await stepUpGate(request.addon, request.verb, args, request.input, request.sessionId);
@@ -723,57 +786,28 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           // The gateway's own environment never carries a session's answer.
           let env: Record<string, string | undefined> = { ...process.env, [SESSION_BINDING_ENV]: "", [SESSION_2FA_ENV]: "0", [SESSION_SEEN_ENV]: "", [SESSION_SIGNED_IN_ENV]: "", [STEP_UP_ENV]: "0", ...stepUpEnv };
           if (ownAccount) {
-            if (args.some((arg) => arg.startsWith("--panel-user"))) {
-              socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
-              return;
-            }
+            if (args.some((arg) => arg.startsWith("--panel-user"))) return endError("invalid arguments");
             const account = await sessionUser(request.sessionId!, options);
-            if (!account) {
-              socket.end(JSON.stringify({ ok: false, error: "the panel session is not valid" }) + "\n");
-              return;
-            }
+            if (!account) return endError("the panel session is not valid");
             args = [...args, `--panel-user=${account.user}`];
             env = { ...env, ...account.env };
           }
 
-          let actionTimeout = DEFAULT_GATEWAY_TIMEOUT_MS;
-          if (typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs)) {
-            const bounded = Math.trunc(request.timeoutMs);
-            if (bounded >= MIN_GATEWAY_TIMEOUT_MS && bounded <= MAX_GATEWAY_TIMEOUT_MS) {
-              actionTimeout = bounded;
-            } else if (bounded > MAX_GATEWAY_TIMEOUT_MS) {
-              actionTimeout = MAX_GATEWAY_TIMEOUT_MS;
-            } else {
-              actionTimeout = MIN_GATEWAY_TIMEOUT_MS;
-            }
-          }
+          const actionTimeout = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs)
+            ? Math.min(MAX_GATEWAY_TIMEOUT_MS, Math.max(MIN_GATEWAY_TIMEOUT_MS, Math.trunc(request.timeoutMs)))
+            : DEFAULT_GATEWAY_TIMEOUT_MS;
           timeout = setTimeout(() => {
-            try {
-              socket.end(JSON.stringify({ ok: false, error: "action execution timed out" }) + "\n");
-            } catch {
-              // already closed
-            }
+            try { endError("action execution timed out"); } catch { /* already closed */ }
           }, actionTimeout + 2_000);
 
           try {
             const stdin = request.input !== undefined ? new Blob([request.input]) : "ignore";
             const proc = (options.spawn ?? Bun.spawn)(
               [CLI_BIN, "action", request.addon, request.verb, ...args],
-              {
-                stdin,
-                stdout: "pipe",
-                stderr: "pipe",
-                env,
-                timeout: actionTimeout,
-                maxBuffer: 16 * 1024 * 1024,
-              },
+              { stdin, stdout: "pipe", stderr: "pipe", env, timeout: actionTimeout, maxBuffer: 16 * 1024 * 1024 },
             );
 
-            const [stdout, stderr, exitCode] = await Promise.all([
-              proc.stdout.text(),
-              proc.stderr.text(),
-              proc.exited,
-            ]);
+            const [stdout, stderr, exitCode] = await Promise.all([proc.stdout.text(), proc.stderr.text(), proc.exited]);
             cleanup();
             // An action's own account of what went wrong, kept even when it answered in JSON.
             const said = stderr.trim();
@@ -785,41 +819,24 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
               // After the answer, so counting can neither slow nor fail the action.
               if (exitCode === 0) setImmediate(() => void countAction(request.addon, request.verb));
             } else {
-              const err =
-                stderr.trim() ||
-                (exitCode !== 0
-                  ? `action process exited with code ${exitCode}`
-                  : "action returned non-json output");
-              socket.end(JSON.stringify({ ok: false, error: err }) + "\n");
+              endError(stderr.trim() || (exitCode !== 0 ? `action process exited with code ${exitCode}` : "action returned non-json output"));
             }
           } catch (err) {
             cleanup();
-            socket.end(
-              JSON.stringify({
-                ok: false,
-                error: errorMessage(err),
-              }) + "\n",
-            );
+            endError(errorMessage(err));
           }
         }
 
         if (request.kind === "stream-action") {
-          if (!isGatewayAddon(request.addon)) {
-            socket.end(JSON.stringify({ ok: false, error: "unknown addon" }) + "\n");
-            return;
-          }
+          if (!isGatewayAddon(request.addon)) return endError("unknown addon");
           const declared = webVerb(request.addon, request.verb);
-          if (!declared?.stream) {
-            socket.end(JSON.stringify({ ok: false, error: "invalid verb" }) + "\n");
-            return;
-          }
+          if (!declared?.stream) return endError("invalid verb");
           if (refuseLocked(request.addon, request.verb)) return;
           const duplex = declared.stream === "duplex";
           const delegated = isDelegatedAccess(declared.web);
           const requiresSession = duplex || delegated;
           if (requiresSession ? request.sessionId === undefined : request.sessionId !== undefined && declared.stepUp === undefined) {
-            socket.end(JSON.stringify({ ok: false, error: requiresSession ? "a panel session is required" : "invalid verb" }) + "\n");
-            return;
+            return endError(requiresSession ? "a panel session is required" : "invalid verb");
           }
           cleanup();
           if (!duplex) {
@@ -845,15 +862,9 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             else pending.push(bytes);
           };
           const args = request.args ?? [];
-          if (args.some((arg) => arg.startsWith("--panel-user"))) {
-            socket.end(JSON.stringify({ ok: false, error: "invalid arguments" }) + "\n");
-            return;
-          }
+          if (args.some((arg) => arg.startsWith("--panel-user"))) return endError("invalid arguments");
           const account = await adminSessionUser(request.sessionId!, options);
-          if (!account) {
-            socket.end(JSON.stringify({ ok: false, error: "the panel session is not an active administrator's" }) + "\n");
-            return;
-          }
+          if (!account) return endError("the panel session is not an active administrator's");
           await runStreamAction(
             socket,
             [CLI_BIN, "action", request.addon, request.verb, ...args, `--panel-user=${account.user}`],

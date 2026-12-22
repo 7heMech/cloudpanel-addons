@@ -27,6 +27,7 @@ mock.module("./lib/paths.ts", () => ({
   CLI_BIN: root + "/clp-addons",
   LIBEXEC_DIR: root + "/libexec",
   STATE_DIR: root + "/state",
+  SYSTEMD_DIR: root + "/systemd",
 }));
 const realCatalog = await import("./addons/catalog.ts");
 mock.module("./addons/catalog.ts", () => ({
@@ -57,7 +58,7 @@ mock.module("./lib/log.ts", () => ({
   ...realLog,
   Fatal: TestFatal,
   fatal: (message) => { throw new TestFatal(message); },
-  log: { step: () => {}, ok: () => {}, warn: () => {}, err: () => {}, plain: () => {} },
+  log: { step: () => {}, ok: () => {}, warn: (msg) => event("warn:" + msg), err: () => {}, plain: () => {} },
   requireRoot: () => {},
 }));
 
@@ -82,7 +83,7 @@ function uninstall(args: readonly string[], nginxFails = false): { ok: boolean; 
 }
 
 beforeEach(() => {
-  for (const path of [stateDir, libexec]) {
+  for (const path of [stateDir, libexec, join(root, "systemd")]) {
     rmSync(path, { recursive: true, force: true });
     mkdirSync(path, { recursive: true });
   }
@@ -132,6 +133,16 @@ test("a CloudPanel change it cannot undo stops it before the units or the binary
   expect(result.events).toEqual(["anchors nav=false", "maintenance false", "nginx false"]);
   expect(existsSync(binary)).toBe(true);
   expect(existsSync(identityPath)).toBe(true);
+});
+
+test("warns when a Cloudflare Tunnel unit is left running", () => {
+  writeFileSync(join(root, "systemd", "clp-addons-tunnel.service"), "[Unit]\n");
+  const dry = uninstall([]);
+  expect(dry.ok).toBe(false);
+  expect(dry.error).toContain("clp-addons-tunnel.service");
+  const ran = uninstall(["--yes"]);
+  expect(ran.ok).toBe(true);
+  expect(ran.events.some((line) => line.startsWith("warn:") && line.includes("clp-addons-tunnel.service"))).toBe(true);
 });
 
 afterAll(() => rmSync(root, { recursive: true, force: true }));

@@ -19,7 +19,7 @@ role.
 
 For a domain in a connected Cloudflare zone, Redirects writes a Single Redirect
 rule and a proxied placeholder record, so visitors never reach this server. Any
-other domain, or one set to **Local stand-in site on this server**, is served by
+other domain, or one set to **Stand-in site on this server**, is served by
 a static stand-in site here with a Let's Encrypt certificate. Other addons leave
 stand-ins out of their site lists, and Panel Tweaks hides them on CloudPanel's
 Sites page.

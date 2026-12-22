@@ -1,18 +1,11 @@
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
-import { renderLayout } from "../../../lib/app-ui";
+import { createAddonChrome } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { KeyView, Settings, UserKeysView } from "./service";
 
-export function layout(title: string, content: string, updateNotice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, {
-    base: mountPath("security-keys"),
-    css: STYLE,
-    script: CLIENT_JS,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: mountPath("security-keys"), css: STYLE, script: CLIENT_JS });
 
 const DAY_MS = 86_400_000;
 /** A key unused this long, or never, is one an administrator should look at. */
@@ -68,25 +61,26 @@ function settingsCard(settings: Settings, users: UserKeysView[]): string {
           <label class="sk-tile"><input id="role-${role}" type="checkbox" ${on ? "checked" : ""} onchange="saveSettings(this)"><strong>${label}</strong>${note}</label>`;
   };
   const synced = users.reduce((total, entry) => total + entry.keys.filter((key) => key.synced).length, 0);
-  const warning = settings.roles.length === 0
-    ? "Every role is off, so nobody can add a key or sign in with one."
-    : !settings.syncedPasskeys && synced
-      ? `${synced} synced passkey${synced === 1 ? " is" : "s are"} on file and refused while this is off.`
-      : "";
+  // Each warning sits under the setting it is about.
+  const nobody = settings.roles.length === 0 ? '<div class="notice sk-notice">Every role is off, so nobody can add a key or sign in with one.</div>' : "";
+  const refused = !settings.syncedPasskeys && synced
+    ? `<div class="notice sk-notice">${synced} synced passkey${synced === 1 ? " is" : "s are"} on file and refused while this is off.</div>`
+    : "";
   return `
     <div class="card settings-card">
       <div class="card-header"><h2>Settings</h2></div>
-      ${warning ? `<div class="notice">${warning}</div>` : ""}
       <div class="sk-setting">
         <h3>Who can use security keys</h3>
         <p class="hint">Accounts in a role that is off keep their keys and their password, but cannot add or use a key.</p>
         <div class="sk-tiles">${ROLE_LABELS.map(tile).join("")}
-        </div>
+        </div>${nobody}
       </div>
-      <div class="sk-setting sk-switch-row">
-        <h3>Accept synced passkeys</h3>
-        <p class="hint">Passkeys a password manager or your devices copy between them, such as Bitwarden, iCloud Keychain or Google Password Manager. Off, only hardware keys and passkeys that stay on one device are accepted.</p>
-        <label class="switch"><input id="synced-passkeys" type="checkbox" aria-label="Accept synced passkeys" ${settings.syncedPasskeys ? "checked" : ""} onchange="saveSettings(this)"><span></span></label>
+      <div class="sk-setting">
+        <div class="sk-switch-row">
+          <h3>Accept synced passkeys</h3>
+          <p class="hint">Passkeys synced by Bitwarden, iCloud Keychain, Google Password Manager and the like. Off, only hardware keys and single-device passkeys work.</p>
+          <label class="switch"><input id="synced-passkeys" type="checkbox" aria-label="Accept synced passkeys" ${settings.syncedPasskeys ? "checked" : ""} onchange="saveSettings(this)"><span></span></label>
+        </div>${refused}
       </div>
     </div>`;
 }

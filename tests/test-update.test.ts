@@ -14,6 +14,7 @@ afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
 const calls: string[] = [];
+const fetchVerifiedCalls: { names: string[]; options?: { quiet?: boolean; sums?: Map<string, string> } }[] = [];
 mock.module("../lib/php-guard", () => ({ reconcilePhpGuard: () => calls.push("reconcilePhpGuard") }));
 let hasInstalledAddon = true;
 let artifactsAvailable = false;
@@ -55,6 +56,7 @@ function installedOnBox(binary: boolean, manifest = binary): void {
 }
 function resetState(): void {
   calls.length = 0;
+  fetchVerifiedCalls.length = 0;
   hasInstalledAddon = true;
   artifactsAvailable = false;
   artifactTampered = false;
@@ -196,7 +198,14 @@ mock.module("../cli/release", () => ({
     calls.push("resolveRelease");
     return { tag: resolvedReleaseTag, assets: new Map<string, string>(releaseRange === null ? [] : [["cloudpanel.json", "url"]]) };
   },
-  fetchVerified: async (_release: unknown, names: string[] = []) => {
+  fetchVerified: async (
+    _release: unknown,
+    names: string[] = [],
+    _onStep?: unknown,
+    _onProgress?: unknown,
+    options?: { quiet?: boolean; sums?: Map<string, string> },
+  ) => {
+    fetchVerifiedCalls.push({ names, options });
     calls.push(`fetchVerified${names.includes("cloudpanel.json") ? ":cloudpanel.json" : ""}`);
     return names.map((name) => ({ name, bytes: Buffer.from(name === "cloudpanel.json" ? releaseRange ?? "" : name, "utf-8") }));
   },
@@ -734,6 +743,19 @@ test("a malformed range only warns, and the update goes on", async () => {
   await cmdUpdate([]);
   expect(calls).toContain("log.warn:cloudpanel.json in release v1.3.0 is not a CloudPanel version range; updating without checking it");
   expect(calls).toContain(handoffCall("v1.3.0"));
+});
+
+test("an update fetches cloudpanel.json quietly and shares one checksum cache with the binary", async () => {
+  releaseRange = '{"min":"2.5.0","max":"2.5.4"}';
+  resolvedReleaseTag = "v1.3.0";
+  await cmdUpdate([]);
+  expect(fetchVerifiedCalls).toHaveLength(2);
+  expect(fetchVerifiedCalls[0]!.names).toEqual(["cloudpanel.json"]);
+  expect(fetchVerifiedCalls[0]!.options?.quiet).toBe(true);
+  expect(fetchVerifiedCalls[0]!.options?.sums).toBeInstanceOf(Map);
+  expect(fetchVerifiedCalls[1]!.names).toEqual([CLI_ARTIFACT]);
+  expect(fetchVerifiedCalls[1]!.options?.quiet).toBeUndefined();
+  expect(fetchVerifiedCalls[1]!.options?.sums).toBe(fetchVerifiedCalls[0]!.options?.sums);
 });
 
 test("install warns on a CloudPanel outside the release's range but installs", async () => {

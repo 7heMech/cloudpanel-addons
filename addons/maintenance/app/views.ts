@@ -1,10 +1,9 @@
 import { esc, escJs } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_NONE_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, valueFilters, renderFragment, renderLayout, type AddonChrome,
+  ATTENTION_RANK, createAddonChrome, FLEET_NONE_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, plural, valueFilters,
 } from "../../../lib/app-ui";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
 import { mountPath } from "../../../lib/mount";
-import { siteTypeLabel, type SiteContext } from "../../../lib/site-context";
+import { siteTypeLabel } from "../../../lib/site-context";
 import type { MaintenanceFleet, MaintenancePageView, MaintenanceSiteView, MaintenanceTemplateView } from "./service";
 
 const BASE = mountPath("maintenance");
@@ -15,34 +14,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 
 export const CLIENT_JS = `${FLEET_ROW_SELECTION_JS}\n${CLIENT_BODY}`;
 
-const CHROME: AddonChrome = { base: BASE, css: STYLE, script: CLIENT_JS };
-
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "maintenance" } } : {}),
-  });
-}
-
-/**
- * The same page as `layout`, as a fragment for mounting inside CloudPanel's own
- * site page. No site context: the panel is already drawing it.
- */
-export function fragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, CHROME);
-}
-
-function plural(count: number, word: string, many = `${word}s`): string {
-  return `${count} ${count === 1 ? word : many}`;
-}
+export const { layout, fragment } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS }, "maintenance");
 
 /** Whether visitors to the site get the maintenance page right now. */
 function serving(site: MaintenanceSiteView, globalEnabled: boolean): boolean {
@@ -60,8 +32,8 @@ function statusBadge(site: MaintenanceSiteView, globalEnabled = false): string {
   // override, which Nginx serves from one file for every site. Unavailable is
   // what is unknown about the site, not what its visitors are getting.
   if (site.error && !globalEnabled) return `<span class="badge state-unavailable" ${attrs}>Unavailable</span>`;
-  if (site.enabled && !site.error) return `<span class="badge state-maintenance" ${attrs}>Maintenance Mode (503)</span>`;
-  if (globalEnabled) return `<span class="badge state-maintenance" ${attrs}>Maintenance (Global)</span>`;
+  if (site.enabled && !site.error) return `<span class="badge state-maintenance" ${attrs}>In maintenance</span>`;
+  if (globalEnabled) return `<span class="badge state-maintenance" ${attrs}>In maintenance (global)</span>`;
   return `<span class="badge state-live" ${attrs}>Live</span>`;
 }
 
@@ -206,7 +178,7 @@ function siteRow(site: MaintenanceSiteView, globalEnabled: boolean): string {
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${site.error ? " disabled" : ""}></td>
     <td class="site-cell"><a href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a>${notes ? `<div class="hint">${esc(notes)}</div>` : ""}${site.error ? `<div class="hint">${esc(site.error)}</div>` : ""}${site.uncovered ? `<div class="hint">${esc(uncoveredText(site.uncovered))}</div>` : ""}</td>
     <td class="type-cell">${esc(siteTypeLabel(site.type))}</td>
-    <td data-label="Effective status">${statusBadge(site, globalEnabled)}</td>
+    <td data-label="Status">${statusBadge(site, globalEnabled)}</td>
     <td class="action-cell" data-label="Site setting"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label></td>
   </tr>`;
 }
@@ -229,7 +201,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
     ? `${fleetFilterHtml({ count: sites.length, filters, summary: plural(sites.length, "site") })}
       <div class="table-scroll"><table class="fleet-table maintenance-fleet-table"><thead><tr>
         <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="status">Effective status</th><th scope="col" class="action-cell">Site setting</th>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="status">Status</th><th scope="col" class="action-cell">Site setting</th>
       </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
       ${FLEET_NONE_HTML}`
     : '<div class="empty">No CloudPanel sites were found.</div>';
@@ -260,7 +232,7 @@ export function siteView(
   const preview = options.preview === true;
   const admin = options.admin !== false && !preview;
   const domain = escJs(site.domain);
-  const globalNotice = `<div id="global-notice" class="notice"${globalEnabled && !site.enabled && !site.uncovered ? "" : " hidden"}>Global maintenance is on, so this site serves the maintenance page even though its own setting is off. Turning the setting off does not take this site out of global maintenance.</div>`;
+  const globalNotice = `<div id="global-notice" class="notice"${globalEnabled && !site.enabled && !site.uncovered ? "" : " hidden"}>Global maintenance is on, so this site serves the maintenance page even with its own setting off.</div>`;
   const coverage = site.uncovered
     ? `<div class="notice" id="coverage-notice">Nginx does not run the maintenance check for this site because ${esc(site.uncovered)}, so visitors get the site whatever is set here.</div>`
     : "";

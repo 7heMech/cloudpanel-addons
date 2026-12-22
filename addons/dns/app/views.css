@@ -1,23 +1,10 @@
 @import "../../../lib/assets/fleet-row-selection.css";
-.numeric { text-align:right; font-variant-numeric:tabular-nums; }
+@import "../../../lib/assets/cloudflare-connect.css";
 .card-header p.hint { margin:5px 0 0; }
 .card-header > .btn { flex-shrink:0; white-space:nowrap; }
 .fleet-table .hint { display:block; }
 .dns-status .badge { margin-bottom:4px; }
-.dns-clamp { display:-webkit-box !important; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .hint.inline { display:inline; margin-left:6px; }
-.dns-setup { border-color:var(--primary); }
-.dns-setup h2 { margin:0 0 4px; }
-.dns-checklist { list-style:none; margin:0; padding:0; counter-reset:step; }
-.dns-checklist > li { display:flex; align-items:center; gap:16px 24px; padding:16px 0; border-top:1px solid var(--row-border); counter-increment:step; }
-.dns-checklist > li:first-child { border-top:0; }
-.dns-checklist > li::before { content:counter(step); flex:0 0 28px; height:28px; border:1px solid var(--button-border); border-radius:50%;
-  display:flex; align-items:center; justify-content:center; font-size:13px; color:var(--muted); }
-.dns-checklist > li.done::before { content:"✓"; color:var(--ok); border-color:currentColor; }
-.dns-checklist > li > div:first-child { flex:1 1 auto; min-width:0; }
-.dns-checklist strong { display:block; font-weight:600; }
-.dns-step-control { flex:0 0 auto; text-align:right; }
-.dns-step-control .btn { white-space:nowrap; }
 .dns-setup-actions { justify-content:flex-end; flex-wrap:wrap; }
 .dns-connection-actions { flex-shrink:0; flex-wrap:wrap; }
 .dns-connection-title { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
@@ -29,22 +16,14 @@
 .dns-pdns-create-wrap { margin-top:20px; }
 .dns-mixed-note { margin:10px 0 0; }
 .dns-rows.dns-no-proxy .dns-proxy-col { display:none; }
-.dns-mode-bar { display:flex; justify-content:space-between; align-items:center; gap:16px; }
-.dns-mode-bar .btn { flex-shrink:0; white-space:nowrap; }
 /* Automatic is the settled state, not a warning. */
 .notice.dns-mode-on { color:var(--text); background:var(--panel); border-color:var(--card-border); }
 .dns-mode-on strong { color:var(--ok); }
-.dns-log-table td { vertical-align:top; }
-.dns-log-when { white-space:nowrap; width:1%; }
-.dns-log-table td.dns-change-detail { word-break:break-word; }
-.dns-log-more > summary { padding:12px 32px; cursor:pointer; color:var(--muted); }
 #dns-zone-account { width:auto; min-width:240px; max-width:100%; display:block; margin-bottom:4px; }
 .dns-profile-tools { display:flex; align-items:flex-end; gap:12px; flex-shrink:0; }
 .dns-default-field label { display:block; margin:0 0 4px; }
 .dns-default-field select { width:auto; min-width:200px; }
 .dns-profile-tools .btn { white-space:nowrap; }
-.card-footer { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:16px 32px; border-top:1px solid var(--row-border); }
-.card-footer .hint { margin:0; }
 .dns-site-table td select { min-width:118px; padding:7px 30px 7px 11px; background-position:right 9px center; font-size:14px; }
 .dns-site-table td.dns-mail-cell select { min-width:162px; }
 .dns-site-card .bulk-assign { flex-wrap:wrap; }
@@ -61,9 +40,10 @@
 .dns-mailcow-head h2 { margin:0; }
 .dns-mailcow-alert { margin:12px 0 16px; color:var(--text); border-color:var(--warn); }
 .dns-mailcow-value { text-align:right; }
+.dns-mailcow-http { white-space:nowrap; }
+@media (max-width: 940px) { .dns-mailcow-http { white-space:normal; overflow-wrap:anywhere; } }
 .dns-mailcow-value strong { display:block; font-weight:600; }
 .dns-mailcow-value .hint { display:block; margin-top:2px; }
-.dns-dialog-start { margin-right:auto; }
 .dns-settings-table td:first-child { width:220px; }
 .dns-settings-table .mono { color:var(--muted); font-size:13px; }
 .dns-profile-table .switch-state { font-weight:400; color:var(--muted); min-width:84px; }
@@ -71,8 +51,11 @@
   .dns-site-table td select { min-width:108px; }
   .dns-site-table td.dns-mail-cell select { min-width:142px; }
   .dns-status { min-width:0; }
+  .fleet-table.dns-site-table td.type-cell { white-space:normal; }
 }
-/* Tables, not cards: a hostname breaks only when it cannot fit its column. */
+@media (max-width:1100px) {
+  .fleet-table.dns-site-table td.site-cell { max-width:220px; }
+}
 @media (min-width:941px) {
   .dns-site-table .site-cell, .dns-profile-table .site-cell { overflow-wrap:break-word; }
   :is(.dns-site-table,.dns-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
@@ -84,7 +67,7 @@
 /* The profile editor */
 .dns-wide-dialog { max-width:1100px; }
 #dns-review-dialog { max-width:900px; }
-#dns-site-dialog { max-width:760px; }
+#dns-site-dialog, #dns-connection-dialog, #dns-mailcow-dialog, #dns-server-dialog { max-width:760px; }
 .dns-section-head { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin:28px 0 12px; }
 .dns-section-head h3 { margin:0; }
 .dns-section-head select { width:auto; min-height:38px; padding-top:6px; padding-bottom:6px; font-size:14px; }
@@ -111,7 +94,6 @@ h3.dns-section { margin:30px 0 12px; }
 .dns-rows input.dns-priority { flex:0 0 64px; width:64px; padding-right:4px; }
 .dns-name { position:relative; }
 .dns-row-tags { position:absolute; top:50%; right:16px; transform:translateY(-50%); display:flex; gap:4px; pointer-events:none; }
-
 .dns-rows .dns-tagged input { padding-right:96px; }
 .dns-rows .dns-unproxiable .switch { visibility:hidden; }
 .dns-check { display:flex; align-items:center; gap:6px; margin:0 6px 0 0; font-size:14px; color:var(--muted); cursor:pointer; white-space:nowrap; }
@@ -122,73 +104,42 @@ h3.dns-section { margin:30px 0 12px; }
 .dns-rows .switch input:checked + span::after { transform:translateX(20px); }
 .dns-remove-btn { padding:4px 0; width:32px; font-size:18px; line-height:1; }
 .dns-empty-rows { margin:12px 0 0; }
-.visually-hidden { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
 .dns-placeholders { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:12px; }
 .dns-placeholders .hint { margin:0 4px 0 0; }
 .dns-chip { font:12px/1.4 var(--mono); padding:3px 8px; border:1px solid var(--button-border); border-radius:4px; background:var(--surface); color:var(--text); cursor:pointer; }
 .dns-chip:hover { border-color:var(--accent); color:var(--accent); }
-.dns-switch-row { display:flex; align-items:flex-start; gap:14px; margin:0 0 16px; cursor:pointer; }
-.dns-switch-row .switch { margin-top:2px; }
-.dns-switch-row strong { display:block; font-weight:500; }
-.dns-switch-row .hint { margin-top:2px; }
-.dns-inline { display:flex; gap:10px; }
 .dns-inline select { width:auto; flex-shrink:0; }
-.dns-inline .btn { white-space:nowrap; }
 p.dns-dialog-note { margin:20px 0 0; }
-.form-grid + .dns-switch-row { margin-top:22px; }
-
-/* Plans */
-.dns-changes { list-style:none; margin:0; padding:0; }
-.dns-changes li { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-top:1px solid var(--row-border); }
-.dns-changes li:first-child { border-top:0; }
-.dns-changes li > div { min-width:0; }
-.dns-changes .badge { flex:0 0 58px; text-align:center; margin-top:2px; }
-.dns-changes strong { display:block; font-weight:600; overflow-wrap:anywhere; }
-.dns-change-detail { display:block; font:13px/1.5 var(--mono); overflow-wrap:anywhere; }
-.badge.dns-create { color:var(--ok); }
-.badge.dns-update { color:var(--accent); }
-.badge.dns-delete { color:var(--bad); }
-.dns-review-site { padding:16px 0 4px; border-top:1px solid var(--border); }
-.dns-review-site:first-child { border-top:0; padding-top:0; }
-.dns-review-site h3 { margin:0 0 8px; overflow-wrap:anywhere; }
-#dns-review-text { margin:0 0 20px; }
-.dns-facts { display:grid; grid-template-columns:130px minmax(0,1fr); gap:6px 16px; margin:0 0 20px; }
-.dns-facts dt { color:var(--muted); }
-.dns-facts dd { margin:0; overflow-wrap:anywhere; }
-.dns-choice { margin:0 0 20px; }
 .dns-choice .dns-inline select { flex:1 1 auto; width:100%; }
-#dns-site-body .alert { margin-bottom:16px; }
-
-/* Connecting */
-#dns-connection-dialog, #dns-mailcow-dialog, #dns-server-dialog { max-width:760px; }
-.dns-steps { margin:0; padding-left:22px; }
-.dns-steps > li { margin-bottom:24px; }
-.dns-steps > li:last-child { margin-bottom:0; }
-.dns-steps p { margin:6px 0 12px; }
-.cf-scope-picks { display:flex; flex-wrap:wrap; gap:8px 18px; margin:10px 0 6px; }
-.cf-scope-pick { display:inline-flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
-.cf-scope-pick input { margin:0; }
-.dns-token-grid { margin-top:12px; }
 #dns-token-link { white-space:normal; }
-.dns-copy { display:flex; align-items:center; gap:6px; margin-bottom:12px; }
-.dns-copy code { overflow-wrap:anywhere; }
-.dns-clip { display:inline-flex; flex-shrink:0; padding:4px; border:0; border-radius:4px; background:none; color:var(--muted); cursor:pointer; }
-.dns-clip:hover, .dns-clip:focus-visible { color:var(--accent); background:var(--surface); }
-.notice.dns-nameservers { display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; color:var(--text); border-color:var(--warn); }
-.dns-nameservers .dns-copy { margin:0; }
-#dns-site-heading { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-#dns-site-heading .badge { font-size:13px; }
-#dns-site-body > h3.dns-section:first-child { margin-top:0; }
 .dns-card-sites { display:none; }
+.dns-connection-row > td { vertical-align:top; }
+
+.dns-panel-host-body { display:flex; flex-direction:column; gap:12px; }
+.dns-panel-host-form { display:flex; flex-wrap:wrap; gap:8px; }
+.dns-panel-host-form input { flex:0 1 320px; min-width:0; }
+.dns-panel-host-status { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
+.dns-panel-host-status .hint { margin:0; }
+.dns-panel-host-changes { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
+.dns-panel-host-changes .hint { margin:0; }
+.dns-panel-host-next { margin:0; }
+.dns-wildcard-note { margin:0 0 8px; }
+.dns-adopt-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0; color:var(--text); background:var(--surface); border-color:var(--border); }
+.dns-adopt-bar .btn { flex-shrink:0; white-space:nowrap; }
+.dns-setting-main .mono { color:var(--muted); font-size:13px; }
+.dns-setting-control { flex:0 0 auto; }
+.dns-disclosure-row { padding:0; border-top:0; align-items:center; }
+#dns-mailcow .btn-danger:not(:hover):not(:focus-visible),
+.dns-panel-host-form .btn-danger:not(:hover):not(:focus-visible) { color:var(--button-text); border-color:var(--button-border); }
+@media (min-width:941px) {
+  .dns-site-card:not(:has(tr[aria-selected="true"])) .fleet-selection,
+  .dns-site-card:not(:has(tr[aria-selected="true"])) .bulk-assign { display:none; }
+}
 @media (max-width:940px) {
-  /* A site card: the status and its hints get the full width, then the
-     HTTP and Mail role pickers with Details beside them. */
   .fleet-table.dns-site-table td.dns-status { flex-basis:100%; }
   .fleet-table.dns-site-table td.dns-http-cell,
   .fleet-table.dns-site-table td.dns-mail-cell { flex:1 1 130px; order:1; }
   .fleet-table.dns-site-table td.action-cell:has(.btn) { flex:0 0 auto; order:2; align-self:flex-end; }
-  /* A profile card: name, site count and its buttons on the first line;
-     records, then the zone settings. */
   .fleet-table.dns-profile-table td.site-cell { flex:1 1 calc(100% - 220px); }
   .fleet-table.dns-profile-table .dns-card-sites { display:inline; color:var(--muted); font-weight:400; }
   .fleet-table.dns-profile-table td.action-cell { flex:0 0 auto; order:-1; }
@@ -202,27 +153,15 @@ p.dns-dialog-note { margin:20px 0 0; }
   .fleet-table.dns-mailcow-table td.site-cell,
   .fleet-table.dns-mailcow-table td.dns-status { flex-basis:100%; }
   .dns-mailcow-value { text-align:left; }
-  /* A log card: time and cause on the first line with the action at its end,
-     then the record and the change across the width. The table's 1% width
-     would otherwise squeeze the time to a letter per line. */
-  .fleet-table.dns-log-table td.dns-log-when { flex:1 1 0; width:auto; min-width:0; }
-  .dns-log-table .dns-log-when .mono { white-space:nowrap; margin-right:4px; }
-  .dns-log-table .dns-log-when .hint { display:inline-block; }
-  .card-footer { padding:16px 20px; }
 }
-/* The editor's rows become cards: type, name and the remove button on top, content beneath, then the rest. */
 @media (max-width:760px) {
-  .dns-checklist > li { display:grid; grid-template-columns:28px minmax(0,1fr); gap:10px 14px; align-items:start; }
-  .dns-step-control { grid-column:2; text-align:left; }
   .dns-setup-actions { justify-content:flex-start; }
   .card-header:not(.toolbar):has(> .dns-connection-actions),
-  #dns-mailcow > .card-header { flex-direction:column; align-items:stretch; }
-  .dns-mode-bar { flex-direction:column; align-items:stretch; }
+  #dns-mailcow > .card-header,
+  .card-header:not(.toolbar):has(> .btn, > .dns-profile-tools) { flex-direction:column; align-items:stretch; }
   .dns-profile-tools { width:100%; flex-wrap:wrap; }
   .dns-default-field { flex:1 1 200px; }
   .dns-default-field select { width:100%; min-width:0; }
-  .card-header:not(.toolbar):has(> .btn, > .dns-profile-tools) { flex-direction:column; align-items:stretch; }
-  .card-footer { flex-direction:column; align-items:stretch; }
   .dns-rows-wrap { border:0; overflow:visible; }
   .dns-rows, .dns-rows tbody { display:block; }
   .dns-rows thead { display:none; }
@@ -241,71 +180,6 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-remove-btn { width:40px; height:36px; }
   .dns-section-head .actions { width:100%; }
   .dns-section-head select { flex:1 1 auto; }
-  .dns-facts { grid-template-columns:minmax(0,1fr); gap:0; }
-  .dns-facts dd { margin-bottom:8px; }
-  .dns-inline { flex-wrap:wrap; }
-}
-
-/* What each connection's token holds */
-.dns-connection-row > td { vertical-align:top; }
-.dns-access-details > summary { cursor:pointer; list-style:none; }
-.dns-access-details > summary::-webkit-details-marker { display:none; }
-.dns-access-problems { display:block; margin-top:4px; font-size:14px; }
-.dns-access-toggle { color:var(--accent); white-space:nowrap; }
-.dns-access-toggle::after { content:" ▸"; }
-.dns-access-details[open] .dns-access-toggle::after { content:" ▾"; }
-.dns-access { margin-top:12px; max-width:760px; }
-.dns-access-foot { margin:8px 0 0; }
-.dns-access-section { border-top-width:2px; }
-.dns-access-grid { border:1px solid var(--row-border); border-radius:4px; font-size:14px; }
-.dns-access-row { display:grid; grid-template-columns:170px minmax(0,1fr) 150px; gap:2px 16px; padding:8px 12px; border-top:1px solid var(--row-border); align-items:baseline; }
-.dns-access-row:first-child { border-top:0; }
-.dns-access-cols { font-size:12px; font-weight:600; color:var(--muted); padding-top:6px; padding-bottom:6px; }
-.dns-access-perm { font-weight:500; }
-.dns-access-use { color:var(--muted); }
-.dns-access-held { text-align:right; }
-.dns-access-held .tone-ok { font-weight:700; }
-.dns-access-held .badge { white-space:normal; }
-@media (max-width:940px) {
-  .dns-access-row { grid-template-columns:minmax(0,1fr) auto; }
-  .dns-access-use { grid-column:1 / -1; grid-row:2; font-size:13px; }
-  .dns-access-cols:not(.dns-access-section) { display:none; }
-  .dns-access-section > :not(:first-child) { display:none; }
-}
-
-.dns-panel-host-body { display:flex; flex-direction:column; gap:12px; }
-.dns-panel-host-form { display:flex; flex-wrap:wrap; gap:8px; }
-.dns-panel-host-form input { flex:0 1 320px; min-width:0; }
-.dns-panel-host-status { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
-.dns-panel-host-status .hint { margin:0; }
-.dns-panel-host-changes { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; }
-.dns-panel-host-changes .hint { margin:0; }
-.dns-panel-host-next { margin:0; }
-.dns-wildcard-note { margin:0 0 8px; }
-.dns-adopt-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0; color:var(--text); background:var(--surface); border-color:var(--border); }
-.dns-adopt-bar .btn { flex-shrink:0; white-space:nowrap; }
-.dns-setting-list { display:flex; flex-direction:column; }
-.dns-setting-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px 24px; padding:16px 0; border-top:1px solid var(--row-border); }
-.dns-setting-row:first-child { border-top:0; padding-top:0; }
-.dns-setting-row:last-child { padding-bottom:0; }
-.dns-setting-main { flex:1 1 auto; min-width:0; }
-.dns-setting-main > strong { display:block; font-weight:600; }
-.dns-setting-main .hint { display:block; margin-top:2px; }
-.dns-setting-main .mono { color:var(--muted); font-size:13px; }
-.dns-setting-control { flex:0 0 auto; }
-.dns-disclosure-row { padding:0; border-top:0; align-items:center; }
-.dns-setting-row .btn-danger:not(:hover):not(:focus-visible),
-#dns-mailcow .btn-danger:not(:hover):not(:focus-visible),
-.dns-panel-host-form .btn-danger:not(:hover):not(:focus-visible) { color:var(--button-text); border-color:var(--button-border); }
-.dns-setting-row > .actions { flex-shrink:0; flex-wrap:nowrap; }
-.dns-setting-row > .actions .btn { white-space:nowrap; }
-/* Keep the Sites header calm on desktop until at least one site is ticked. */
-@media (min-width:941px) {
-  .dns-site-card:not(:has(tr[aria-selected="true"])) .fleet-selection,
-  .dns-site-card:not(:has(tr[aria-selected="true"])) .bulk-assign { display:none; }
-}
-@media (max-width:760px) {
-  .dns-setting-row, .dns-adopt-bar { flex-direction:column; align-items:stretch; }
-  .dns-setting-row > .actions { flex-wrap:wrap; }
+  .dns-adopt-bar { flex-direction:column; align-items:stretch; }
   .dns-panel-host-form input { flex:1 1 100%; }
 }

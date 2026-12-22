@@ -7,27 +7,18 @@
  * verbatim and removes newly created Redirects state/config if the update
  * rolls back.
  */
-import { existsSync, lstatSync, readFileSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { writeFileAtomic } from "../../lib/atomic-write";
 import { errorMessage } from "../../lib/errors";
+import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../../lib/migration";
 import { addonConfigFile, addonStateDir, ROOT_UID } from "../../lib/paths";
 import { readState, writeState } from "../../lib/root-state";
-import { isTrustedFile } from "../../lib/trusted-file";
 import {
   cloudflareId, connectionId, emptyPolicy, hostname, parsePolicy, parseRedirect, parseRedirects,
   type Policy, type Redirect, type ZoneChoice,
 } from "./model";
 import { standInHosts } from "./rules";
 import type { StandInRecord } from "./stand-in";
-
-interface SavedFile {
-  path: string;
-  text: string;
-  mode: number;
-  uid: number;
-  gid: number;
-}
 
 export interface RedirectsMigrationOptions {
   dnsDir?: string;
@@ -41,17 +32,6 @@ export interface RedirectsMigrationOptions {
    * DNS; without it the redirects are dropped from DNS's policy as they are.
    */
   upgradeDnsPolicy?: (raw: unknown) => Record<string, unknown>;
-}
-
-function snapshotFile(path: string, expectedUid: number): SavedFile | null {
-  if (!existsSync(path)) return null;
-  const info = lstatSync(path);
-  if (!isTrustedFile(info, expectedUid)) throw new Error(`refusing untrusted migration file ${path}`);
-  return { path, text: readFileSync(path, "utf8"), mode: info.mode & 0o777, uid: info.uid, gid: info.gid };
-}
-
-function restoreFile(file: SavedFile): void {
-  writeFileAtomic(file.path, file.text, { mode: file.mode, owner: { uid: file.uid, gid: file.gid }, createParent: true });
 }
 
 export function redirectsMigrationPending(dnsDir = addonStateDir("dns")): boolean {
@@ -103,30 +83,20 @@ export function migrateRedirectsFromDns(
     throw new Error(`DNS's redirect domains were not moved to Redirects: ${errorMessage(error)}`);
   }
 
-  let dnsPolicyJson: Record<string, unknown> | null = null;
-  let dnsStatusJson: Record<string, unknown> | null = null;
-  let dnsStandInsJson: Record<string, StandInRecord> | null = null;
-  try { if (dnsPolicySnap) dnsPolicyJson = JSON.parse(dnsPolicySnap.text) as Record<string, unknown>; } catch { dnsPolicyJson = null; }
-  try { if (dnsStatusSnap) dnsStatusJson = JSON.parse(dnsStatusSnap.text) as Record<string, unknown>; } catch { dnsStatusJson = null; }
-  try { if (dnsStandInsSnap) dnsStandInsJson = JSON.parse(dnsStandInsSnap.text) as Record<string, StandInRecord>; } catch { dnsStandInsJson = null; }
+  const dnsPolicyJson = parseJsonObject(dnsPolicySnap?.text);
+  const dnsStatusJson = parseJsonObject(dnsStatusSnap?.text);
+  const dnsStandInsJson = parseJsonObject(dnsStandInsSnap?.text) as Record<string, StandInRecord> | null;
 
   const rawLegacyRedirects = Array.isArray(dnsPolicyJson?.redirects) ? dnsPolicyJson!.redirects : [];
   if (!rawLegacyRedirects.length && !dnsStandInsSnap) return null;
 
-  const targetDirExisted = existsSync(redirectsDir);
   const configExisted = existsSync(redirectsConfigFile);
   let configCreated = false;
-  const originals = new Map<string, SavedFile | null>();
-  const keep = (path: string) => { if (!originals.has(path)) originals.set(path, snapshotFile(path, uid)); };
-
+  const rollback = createFileRollback(uid, redirectsDir);
+  const { keep } = rollback;
   const undo = () => {
-    for (const [path, before] of [...originals].reverse()) {
-      if (before) restoreFile(before); else rmSync(path, { force: true });
-    }
+    rollback.undo();
     if (configCreated) rmSync(redirectsConfigFile, { force: true });
-    if (!targetDirExisted && existsSync(redirectsDir)) {
-      try { rmdirSync(redirectsDir); } catch { /* non-empty */ }
-    }
   };
 
   try {

@@ -18,7 +18,8 @@ test("the reproduced tab strip applies CloudPanel's own conditions", () => {
   const withVarnish = siteTabs({ ...php, varnishCache: true }).map((tab) => tab.label);
   expect(withVarnish).toEqual([
     "Settings", "Vhost", "Databases", "Varnish Cache", "SSL/TLS", "Security",
-    "SSH/FTP", "File Manager", "Cron Jobs", "Logs", "DNS", "Git", "Maintenance", "Staging",
+    "SSH/FTP", "File Manager", "Cron Jobs", "Logs",
+    ...ADDON_SITE_TABS.map((tab) => tab.label),
   ]);
 
   // Varnish Cache is a PHP-with-Varnish tab; Databases is for anything but static.

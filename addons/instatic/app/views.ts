@@ -3,9 +3,10 @@
 // an operator whose session can create and delete sites.
 
 import { esc, escJs } from "../../../lib/app-http";
+import { compareAscii } from "../../../lib/compare";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
-  renderLayout, whenText,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 
@@ -20,20 +21,7 @@ import STYLE from "./views.css" with { type: "text" };
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: JOB_WATCH_JS + FLEET_ROW_SELECTION_JS + CLIENT_JS,
-    updateNotice,
-    admin,
-  });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: JOB_WATCH_JS + FLEET_ROW_SELECTION_JS + CLIENT_JS });
 
 /** A running container is healthy, unlike a running job, which is busy. */
 function stateClass(state: string): string {
@@ -56,7 +44,7 @@ export function pendingCreations(jobs: InstaticJobView[], instances: InstanceVie
   return [...newestJobs(jobs).values()]
     .filter((job) => job.kind !== "update")
     .filter((job) => active(job) || (job.state === "failed" && !instances.some((i) => i.domain === job.domain)))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => compareAscii(b.createdAt, a.createdAt));
 }
 
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
@@ -64,9 +52,9 @@ const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stop
 /** How a site's Instatic sends mail through this server's Postfix, and so through SMTP Relay. */
 function mailHint(instances: InstanceView[]): string {
   const behind = instances.filter((i) => i.mail === false).map((i) => i.domain);
-  return `<p class="hint mail-hint">Email goes through this server's Postfix and SMTP Relay. Instatic gets the connector once, when a site
-  is first created, updated or recreated with email and has no email setup; a connector removed later stays removed. By hand: host
-  <span class="mono">${MAIL_HOST}</span>, port <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` Update or recreate ${behind.length === 1 ? "this site" : "these sites"} first: ${behind.map(esc).join(", ")}.` : ""}</p>`;
+  return `<p class="hint mail-hint">Instatic sends mail through this server, so SMTP Relay's choice for the site applies. A site without mail settings gets an SMTP
+  connector once, when it is created, updated or recreated. To add one yourself: host <span class="mono">${MAIL_HOST}</span>, port
+  <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` ${behind.length === 1 ? "This site needs" : "These sites need"} an update or recreate before mail can work: ${behind.map(esc).join(", ")}.` : ""}</p>`;
 }
 
 export interface InstaticDashboardOptions {
@@ -159,7 +147,7 @@ export function dashboardView(
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
       return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
   ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || updating ? " disabled" : ""}></td>` : ""}
-  <td class="site-cell">${missing ? `<span class="mono">${esc(i.domain)}</span>` : esc(i.domain)}</td>
+  <td class="site-cell">${esc(i.domain)}</td>
   <td data-label="Version">
     <span class="badge">${esc(i.tag)}</span>
     ${behind ? `<span class="badge behind" title="${esc(latest)} is available">${esc(latest)} available</span>` : ""}
@@ -197,7 +185,7 @@ export function dashboardView(
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${
     instances.length === 0 && creations.length === 0
-      ? `<div class="empty">No Instatic instances yet.${canCreate ? ` <a href="${BASE}/new">Create one</a>.` : ""}</div>`
+      ? `<div class="empty">No Instatic sites yet.${canCreate ? ` <a href="${BASE}/new">Create one</a>.` : ""}</div>`
       : `<div class="card-header toolbar">
     <h2>Sites</h2>
     ${canWrite ? `${FLEET_SELECTION_HTML}
@@ -248,8 +236,8 @@ ${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
 <dialog id="update-dialog" aria-labelledby="update-title">
   <div class="dialog-header"><h2 id="update-title">Update <span id="update-domain" class="mono"></span></h2></div>
   <p class="hint">Currently running <span id="update-current" class="mono"></span>.
-    A snapshot is taken first; if the new version fails its health check the instance is rolled
-    back to the current tag automatically.</p>
+    A snapshot is taken first. If the new version fails its health check, the site goes back to
+    this version.</p>
   <label for="update-tag">Target version</label>
   <select id="update-tag">${
     (latest === null ? [] : available.tags)
@@ -276,7 +264,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
   const done = job.state === "done";
   const update = job.kind === "update";
   const certificateWarning = done && job.certificate === "failed"
-    ? `<div class="notice job-alert">No certificate yet. Point DNS at this server and issue one under Site → SSL/TLS.</div>`
+    ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
   const links = done && update
     ? `<div class="actions job-links"><a class="btn btn-primary" href="${BASE}/">Back to sites</a>

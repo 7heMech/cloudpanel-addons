@@ -9,12 +9,13 @@
  * serves the redirect.
  */
 import { isIP } from "node:net";
-import { grants, targetFor, uncertain, type TokenAccess } from "../../lib/cloudflare/access";
+import { compareAscii } from "../../lib/compare";
+import type { TokenAccess } from "../../lib/cloudflare/access";
 import { CloudflareApi, type Verified, type CfRecord, type CfRuleset, type CfZone, type RecordWrite } from "../../lib/cloudflare/api";
 import {
-  readTokenAccess, type CloudflareConnection, type CloudflareConnectionReport,
+  discoverCloudflareApi, INACTIVE_ZONES, indexActiveZones, readTokenAccess, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey,
+  type CloudflareConnection, type CloudflareConnectionReport, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
-import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
 import type { Policy, Redirect } from "./model";
@@ -25,7 +26,6 @@ import {
 import type { StandIns } from "./stand-in";
 
 const RECORD_COMMENT = "Managed by CloudPanel Redirects";
-const INACTIVE_ZONES = new Set(["moved", "deleted", "deactivated"]);
 const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
 /** What a stand-in whose vhost was never written serves. */
 const NOT_REDIRECTING = "A static site that does not redirect yet";
@@ -40,24 +40,8 @@ export interface ZoneView {
   connectionId: string;
 }
 
-export interface Change {
-  action: "create" | "update" | "delete" | "note";
-  subject: string;
-  detail: string;
-  before?: string;
-  /** Waits for an administrator's review (provider transition hold). */
-  waits?: true;
-}
-
-export interface LogEntry {
-  at: string;
-  sites: string[];
-  zone: string;
-  action: "create" | "update" | "delete";
-  subject: string;
-  detail: string;
-  before?: string;
-}
+export type Change = PlanChange;
+export type LogEntry = PlanLogEntry;
 
 export interface RedirectPlan {
   domain: string;
@@ -112,12 +96,19 @@ interface ZoneRef {
   connectionId: string;
 }
 
+interface ZoneRecordsIndex {
+  source: CfRecord[];
+  webByName: Map<string, CfRecord[]>;
+  delegations: string[];
+}
+
 interface ZoneState {
   ref: ZoneRef;
   records: CfRecord[] | null;
   ruleset: CfRuleset | null;
   rulesetLoaded: boolean;
   error: string | null;
+  recordsIndex?: ZoneRecordsIndex;
 }
 
 interface RecordOp {
@@ -162,10 +153,6 @@ type Resolution =
   | { kind: "choose"; candidates: ZoneRef[]; name: string; lost?: boolean }
   | { kind: "unreachable"; reason: string };
 
-function zoneMapKey(connectionId: string, zoneId: string): string {
-  return `${connectionId}:${zoneId}`;
-}
-
 function canonicalIpv6(value: string): string {
   return isIP(value) === 6 ? new URL(`http://[${value}]/`).hostname.slice(1, -1) : value;
 }
@@ -180,28 +167,62 @@ function sameHosts(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((host, index) => host === right[index]);
 }
 
+function indexZoneRecords(zoneName: string, published: CfRecord[]): ZoneRecordsIndex {
+  const webByName = new Map<string, CfRecord[]>();
+  const delegationSet = new Set<string>();
+  for (let i = 0; i < published.length; i++) {
+    const record = published[i]!;
+    if (record.type === "NS" && record.name !== zoneName) {
+      delegationSet.add(record.name);
+    } else if (WEB_TYPES.has(record.type)) {
+      let bucket = webByName.get(record.name);
+      if (!bucket) {
+        bucket = [];
+        webByName.set(record.name, bucket);
+      }
+      bucket.push(record);
+    }
+  }
+  return { source: published, webByName, delegations: [...delegationSet] };
+}
+
 /**
  * Computes web placeholder ops for `hosts` in `zoneName` without touching any
  * non-web records (MX, TXT, SRV, CAA, NS, SOA) or any other hostname.
  */
-function diffPlaceholders(hosts: string[], zoneName: string, published: CfRecord[]): PlaceholderDiff {
+function diffPlaceholders(hosts: string[], zoneName: string, published: CfRecord[], index?: ZoneRecordsIndex): PlaceholderDiff {
+  const idx = index ?? indexZoneRecords(zoneName, published);
   const problems: string[] = [];
-  const hostSet = new Set(hosts);
-  const delegations = published.filter((current) => current.type === "NS" && current.name !== zoneName);
-  for (const name of new Set(delegations.map((current) => current.name))) {
-    if (hosts.some((host) => host === name || host.endsWith(`.${name}`))) {
-      problems.push(`${name} is delegated to other nameservers by NS records`);
+  if (idx.delegations.length > 0) {
+    for (let i = 0; i < idx.delegations.length; i++) {
+      const name = idx.delegations[i]!;
+      const suffix = `.${name}`;
+      if (hosts.some((host) => host === name || host.endsWith(suffix))) {
+        problems.push(`${name} is delegated to other nameservers by NS records`);
+      }
     }
   }
 
-  const pool = published.filter((current) => hostSet.has(current.name) && WEB_TYPES.has(current.type));
+  const pool: CfRecord[] = [];
+  const seenHosts = new Set<string>();
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i]!;
+    if (seenHosts.has(host)) continue;
+    seenHosts.add(host);
+    const bucket = idx.webByName.get(host);
+    if (bucket) {
+      for (let j = 0; j < bucket.length; j++) pool.push(bucket[j]!);
+    }
+  }
   const used = new Set<CfRecord>();
   const updates: RecordOp[] = [];
   const creates: RecordOp[] = [];
 
-  for (const host of hosts) {
+  for (let i = 0; i < hosts.length; i++) {
+    const host = hosts[i]!;
     const wanted: RecordWrite = { type: "AAAA", name: host, content: PLACEHOLDER, proxied: true, ttl: 1, priority: null };
-    const candidates = pool.filter((current) => !used.has(current) && current.name === host && current.type === "AAAA");
+    const bucket = idx.webByName.get(host);
+    const candidates = bucket ? bucket.filter((current) => !used.has(current) && current.type === "AAAA") : [];
     const exact = candidates.find((current) => canonicalIpv6(current.content) === PLACEHOLDER && current.proxied);
     if (exact) {
       used.add(exact);
@@ -229,6 +250,9 @@ export class RedirectsRun {
   readonly log: LogEntry[] = [];
   private readonly apis = new Map<string, CloudflareApi>();
   private readonly zoneRefs: ZoneRef[] = [];
+  private zoneRefsIndexedLen = -1;
+  private activeZonesByName = new Map<string, ZoneRef[]>();
+  private readonly connectionLabels: Map<string, string>;
   private readonly zones = new Map<string, ZoneState>();
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, PlaceholderDiff>();
@@ -248,6 +272,7 @@ export class RedirectsRun {
     this.redirects = new Map(context.policy.redirects.map((redirect) => [redirect.source, redirect]));
     this.held = new Set(context.policy.held);
     this.cloudflareBackoff = { until: context.backoff };
+    this.connectionLabels = new Map(context.connections.map((connection) => [connection.id, connection.label]));
     for (const connection of context.connections) {
       const token = context.tokens[connection.id];
       if (token) this.apis.set(connection.id, new CloudflareApi(token, context.fetch, this.cloudflareBackoff));
@@ -265,39 +290,25 @@ export class RedirectsRun {
   async discover(readTokens = false): Promise<void> {
     this.hostOwners = null;
     const results = await Promise.all(this.context.connections.map(async (connection): Promise<CloudflareConnectionReport & { refs?: ZoneRef[] }> => {
-      const report: CloudflareConnectionReport = {
+      const base: CloudflareConnectionReport = {
         id: connection.id, label: connection.label, active: false, status: "missing", accounts: [], zones: 0, error: null,
       };
       const api = this.apis.get(connection.id);
       const token = this.context.tokens[connection.id];
-      if (!api || !token) return { ...report, error: "No token is saved for this connection" };
-      try {
-        const verified = await api.verify();
-        report.status = verified.status;
-        this.verified.set(connection.id, verified);
-        if (!verified.active) return { ...report, error: `Cloudflare reports this token as ${verified.status}` };
-        const [zones, accounts] = await Promise.all([api.zones(), api.accounts()]);
-        const known = new Map(accounts.map((account) => [account.id, account]));
-        for (const zone of zones) if (!known.has(zone.account.id)) known.set(zone.account.id, zone.account);
-        const tokenAccess = readTokens
-          ? await readTokenAccess(api, verified, {
-              zones: zones.map((zone) => ({ id: zone.id, name: zone.name, accountId: zone.account.id })),
-              accounts: [...known.values()],
-            })
-          : undefined;
-        const zoneNames = [...new Set(zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
-        return {
-          ...report,
-          active: true,
-          accounts: [...known.values()],
-          zones: zones.length,
-          zoneNames,
-          ...(tokenAccess ? { token: tokenAccess } : {}),
-          refs: zones.map((zone) => ({ zone, connectionId: connection.id })),
-        };
-      } catch (error) {
-        return { ...report, status: "error", error: redact(errorMessage(error), [token]) };
-      }
+      if (!api || !token) return { ...base, error: "No token is saved for this connection" };
+      const checked = await discoverCloudflareApi(api, readTokens, [token]);
+      if (checked.verified) this.verified.set(connection.id, checked.verified);
+      if (!checked.active) return { ...base, status: checked.status, error: checked.error };
+      return {
+        ...base,
+        active: true,
+        status: checked.status,
+        accounts: checked.accounts,
+        zones: checked.zones.length,
+        zoneNames: checked.zoneNames,
+        ...(checked.token ? { token: checked.token } : {}),
+        refs: checked.zones.map((zone) => ({ zone, connectionId: connection.id })),
+      };
     }));
     for (const { refs, ...report } of results) {
       if (refs) this.zoneRefs.push(...refs);
@@ -330,27 +341,35 @@ export class RedirectsRun {
   }
 
   private connectionLabel(id: string): string {
-    return this.context.connections.find((connection) => connection.id === id)?.label ?? id;
+    return this.connectionLabels.get(id) ?? id;
+  }
+
+  private activeZoneMap(): Map<string, ZoneRef[]> {
+    if (this.zoneRefsIndexedLen === this.zoneRefs.length) return this.activeZonesByName;
+    this.activeZonesByName = indexActiveZones(this.zoneRefs);
+    this.zoneRefsIndexedLen = this.zoneRefs.length;
+    return this.activeZonesByName;
+  }
+
+  private recordsIndexFor(state: ZoneState): ZoneRecordsIndex {
+    const records = state.records!;
+    if (state.recordsIndex && state.recordsIndex.source === records) return state.recordsIndex;
+    const idx = indexZoneRecords(state.ref.zone.name, records);
+    state.recordsIndex = idx;
+    return idx;
   }
 
   /** Whether the connection's token can write both the zone's placeholder records and its Single Redirect rule; null when unknown. */
   private writesRedirect(ref: ZoneRef): boolean | null {
     const token = this.connections.find((connection) => connection.id === ref.connectionId)?.token ?? this.context.storedTokens?.[ref.connectionId];
-    if (!token?.readable) return null;
-    let known = true;
-    for (const permission of [PERMISSIONS.dns, PERMISSIONS.redirects]) {
-      const held = grants(token.grants, permission, targetFor(permission, { id: ref.zone.id, accountId: ref.zone.account.id }, token));
-      if (uncertain(token.grants, permission, held ? "yes" : "no")) known = false;
-      else if (!held) return false;
-    }
-    return known ? true : null;
+    return tokenHoldsPermissions(token, { id: ref.zone.id, accountId: ref.zone.account.id }, ["dns", "redirects"]);
   }
 
   /** The connection to a zone known to write both, else one not known to lack either, else the first. */
-  private preferred(group: ZoneRef[]): ZoneRef | undefined {
+  private preferred(group: ZoneRef[]): ZoneRef {
     return group.find((ref) => this.writesRedirect(ref) === true)
       ?? group.find((ref) => this.writesRedirect(ref) === null)
-      ?? group[0];
+      ?? group[0]!;
   }
 
   /** Why the zone inventory is incomplete: a connection that failed could hold a longer matching zone or another rule. */
@@ -364,22 +383,11 @@ export class RedirectsRun {
     if (redirect.mode === "local" || !this.context.connections.length) return { kind: "local" };
     const failure = this.discoveryFailure();
     if (failure) return { kind: "unreachable", reason: failure };
-    const source = redirect.source;
-    const matches = this.zoneRefs.filter(({ zone }) => !INACTIVE_ZONES.has(zone.status) && (source === zone.name || source.endsWith(`.${zone.name}`)));
-    if (!matches.length) return { kind: "local" };
-    const longest = Math.max(...matches.map(({ zone }) => zone.name.length));
-    const candidates = matches.filter(({ zone }) => zone.name.length === longest);
-    const name = candidates[0]!.zone.name;
-    const choice = this.context.policy.zoneChoices[name];
-    const chosen = choice && candidates.find((ref) => ref.connectionId === choice.connectionId && ref.zone.id === choice.zoneId);
-    if (chosen) return { kind: "zone", ref: chosen };
-    const sameZone = choice ? candidates.filter((ref) => ref.zone.id === choice.zoneId) : [];
-    const same = this.preferred(sameZone);
-    if (same) return { kind: "zone", ref: same };
-    if (choice) return { kind: "choose", candidates, name, lost: true };
-    const ids = new Set(candidates.map((ref) => ref.zone.id));
-    if (ids.size === 1) return { kind: "zone", ref: this.preferred(candidates)! };
-    return { kind: "choose", candidates, name };
+    const match = resolveZoneMatch(redirect.source, this.activeZoneMap(), this.context.policy.zoneChoices, {
+      prefer: (group) => this.preferred(group),
+      identityKey: (ref) => ref.zone.id,
+    });
+    return match.kind === "none" ? { kind: "local" } : match;
   }
 
   /** Whether `redirect` would be served by a local stand-in site. */
@@ -421,9 +429,9 @@ export class RedirectsRun {
         continue;
       }
       if (!connection.accounts.some((account) => account.id === accountId)) continue;
-      for (const permission of [PERMISSIONS.dns, PERMISSIONS.redirects]) {
-        const held = grants(token.grants, permission, { accountId, zoneId: entry.zoneId });
-        if (uncertain(token.grants, permission, held ? "yes" : "no")) unknown = true;
+      for (const name of ["dns", "redirects"] as const) {
+        const held = tokenHoldsPermissions(token, { id: entry.zoneId, accountId }, [name]);
+        if (held === null) unknown = true;
         else if (held) return "gone";
       }
     }
@@ -530,17 +538,28 @@ export class RedirectsRun {
   }
 
   /** The hosts `redirect` answers for where it resolves now. */
-  private effectiveHosts(redirect: Redirect): string[] {
-    const resolved = this.resolve(redirect);
+  private effectiveHosts(redirect: Redirect, resolved: Resolution = this.resolve(redirect)): string[] {
     if (resolved.kind === "zone") return redirectHosts(redirect.source, resolved.ref.zone.name);
     if (resolved.kind === "choose") return redirectHosts(redirect.source, resolved.name);
     return this.standInHostsFor(redirect);
   }
 
   /** The real CloudPanel site at `redirect`'s source or at a host it answers for, here or through a rule still tracked elsewhere. */
-  replacingSite(redirect: Redirect): string | null {
-    const tracked = this.liveTracked(redirect.source).flatMap((rule) => redirectHosts(redirect.source, rule.zoneName));
-    return [redirect.source, ...this.effectiveHosts(redirect), ...tracked].find((host) => this.context.siteDomains.has(host)) ?? null;
+  replacingSite(redirect: Redirect, resolved?: Resolution): string | null {
+    if (this.context.siteDomains.size === 0) return null;
+    if (this.context.siteDomains.has(redirect.source)) return redirect.source;
+    const hosts = this.effectiveHosts(redirect, resolved);
+    for (let i = 0; i < hosts.length; i++) {
+      if (this.context.siteDomains.has(hosts[i]!)) return hosts[i]!;
+    }
+    const tracked = this.liveTracked(redirect.source);
+    for (let i = 0; i < tracked.length; i++) {
+      const trackedHosts = redirectHosts(redirect.source, tracked[i]!.zoneName);
+      for (let j = 0; j < trackedHosts.length; j++) {
+        if (this.context.siteDomains.has(trackedHosts[j]!)) return trackedHosts[j]!;
+      }
+    }
+    return null;
   }
 
   /** One problem per other redirect that answers for any of `redirect`'s hosts. */
@@ -548,13 +567,23 @@ export class RedirectsRun {
     if (!this.hostOwners) {
       this.hostOwners = new Map();
       for (const entry of this.context.policy.redirects) {
-        for (const host of this.effectiveHosts(entry)) this.hostOwners.set(host, [...this.hostOwners.get(host) ?? [], entry.source]);
+        for (const host of this.effectiveHosts(entry)) {
+          let owners = this.hostOwners.get(host);
+          if (!owners) { owners = []; this.hostOwners.set(host, owners); }
+          owners.push(entry.source);
+        }
       }
     }
     const shared = new Map<string, string[]>();
     for (const host of hosts) {
-      for (const other of this.hostOwners.get(host) ?? []) {
-        if (other !== redirect.source) shared.set(other, [...shared.get(other) ?? [], host]);
+      const owners = this.hostOwners.get(host);
+      if (!owners) continue;
+      for (const other of owners) {
+        if (other !== redirect.source) {
+          let names = shared.get(other);
+          if (!names) { names = []; shared.set(other, names); }
+          names.push(host);
+        }
       }
     }
     return [...shared].map(([other, names]) =>
@@ -599,7 +628,8 @@ export class RedirectsRun {
     };
     this.diffs.delete(redirect.source);
     this.seen.delete(redirect.source);
-    const site = this.replacingSite(redirect);
+    const resolved = this.resolve(redirect);
+    const site = this.replacingSite(redirect, resolved);
     if (site) {
       const removal = this.removal(redirect.source);
       this.removals.set(redirect.source, removal);
@@ -612,11 +642,10 @@ export class RedirectsRun {
     }
     if (this.held.has(redirect.source) || this.awaitsReview(redirect.source)) plan.held = true;
     plan.changes.push(...this.unlistedNotes(redirect.source));
-    const served = this.effectiveHosts(redirect);
+    const served = this.effectiveHosts(redirect, resolved);
     plan.problems.push(...this.overlaps(redirect, served));
     plan.problems.push(...this.failures.get(redirect.source) ?? []);
 
-    const resolved = this.resolve(redirect);
     if (resolved.kind === "local") {
       this.planStandInChanges(redirect, plan);
       return plan;
@@ -666,7 +695,7 @@ export class RedirectsRun {
       }
     }
 
-    const diff = diffPlaceholders(hosts, resolved.ref.zone.name, state.records);
+    const diff = diffPlaceholders(hosts, resolved.ref.zone.name, state.records, this.recordsIndexFor(state));
     this.diffs.set(redirect.source, diff);
     plan.problems.push(...diff.problems);
     for (const op of diff.ops) {
@@ -1068,7 +1097,7 @@ export class RedirectsRun {
       }
     }
     return {
-      redirects: [...redirects.values()].sort((a, b) => a.source.localeCompare(b.source)),
+      redirects: [...redirects.values()].sort((a, b) => compareAscii(a.source, b.source)),
       notes: [...failed].map(([error, names]) => `${names.length === 1 ? names[0] : `${names.length} zones`} could not be read: ${error}`),
     };
   }

@@ -2,7 +2,8 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, valueFilters, renderLayout,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, sectionShellHtml, valueFilters,
+  type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { SmtpProfileView, SmtpSiteView, SmtpState } from "../action";
@@ -15,9 +16,7 @@ const DONT_SEND_LABEL = "Discard (never delivered)";
 /** Not a valid profile id, so no profile can be mistaken for it. */
 const BULK_NONE = "-";
 
-export function layout(title: string, content: string, notice?: { current: string; latest: string } | null): string {
-  return renderLayout(title, content, { base: BASE, css: STYLE, script: CLIENT, updateNotice: notice });
-}
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
 const TEMPLATE_HINT = "<code>{site}</code> is the site's domain. A leading www. is removed only when the bare domain contains a dot and is not another CloudPanel site. <code>{from.local}</code> and <code>{from.domain}</code> are the name and domain of the From the app asked for, used only when that domain is the site's own or one of its extra sending domains. <code>{from.local}@{site}</code> keeps <code>wordpress@</code> or <code>orders@</code> on the site's domain.";
 
@@ -84,17 +83,27 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
   </tr>`;
 }
 
-/** Until a profile has an SMTP server: the three steps that relay a site. */
-function setupCard(state: SmtpState): string {
+/** Until a profile has an SMTP server: the three steps that relay a site. Alone on the page, it holds the new-site default, so Discard needs no relay. */
+function setupCard(state: SmtpState, alone: boolean): string {
   if (relays(state.profiles).length) return "";
   const step = (title: string, hint: string, control: string): string =>
     `<li><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="smtp-step-control">${control}</div></li>`;
   return `<div class="card smtp-setup"><h2>Set up SMTP Relay</h2><ol class="smtp-checklist">
     ${step("Create a profile", "One SMTP account: its server, login and the From its sites send with.",
       '<button class="btn btn-primary" type="button" onclick="smtpEditProfile(\'\')">New profile</button>')}
-    ${step("Assign sites, or choose the profile new sites join", "Pick it in a site's Mail column, in bulk, or under Profiles.", '<span class="hint">After step 1</span>')}
+    ${step("Assign sites, or choose the profile new sites join", "Pick it in a site's Mail column, in bulk, or under Profiles.", alone ? defaultField(state) : '<span class="hint">After step 1</span>')}
     ${step("Send a test", "Test on a site's row sends one and shows what the SMTP server answered.", '<span class="hint">After step 2</span>')}
   </ol></div>`;
+}
+
+function defaultField(state: SmtpState): string {
+  return `<div class="smtp-default-field"><label class="hint" for="smtp-default">New sites</label>
+          <select id="smtp-default" onchange="smtpSetDefault(this)">${profileOptions(state.profiles, state.defaultProfileId)}</select></div>`;
+}
+
+/** Anything to show beyond the setup card: a relay profile, a default, a site (each can be discarded without a relay), or one SMTP Relay cannot bind. */
+function configured(state: SmtpState): boolean {
+  return relays(state.profiles).length > 0 || state.defaultProfileId !== null || state.sites.length > 0 || state.skipped.length > 0;
 }
 
 export function dashboardView(state: SmtpState): string {
@@ -112,10 +121,7 @@ export function dashboardContent(state: SmtpState): string {
   const dialogActions = (save: string, close = "Cancel") => `<div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">${close}</button><button class="btn btn-primary" type="submit">${save}</button></div>`;
   const discardDefault = state.defaultProfileId === DONT_SEND
     ? `<div class="notice">New sites start on <strong>Discard</strong>: their mail is never delivered until you choose where it goes.</div>` : "";
-  return `<script type="application/json" id="smtp-state">${data}</script>
-    <div class="page-heading"><div><h1>SMTP Relay</h1>
-      <p>Send each site's mail through its profile's SMTP account. Postfix lets a site send only as its own domains, so never through another profile.</p></div></div>
-    ${setupCard(state)}${discardDefault}
+  const sitesPanel = `
     <div class="card card-table">
     ${total ? `<div class="card-header toolbar">
         <h2>Sites</h2>
@@ -137,16 +143,25 @@ export function dashboardContent(state: SmtpState): string {
       : '<div class="empty">CloudPanel has no sites yet.</div>'}
     ${state.skipped.length ? `<p class="hint skipped-note">Can't be relayed: ${state.skipped
       .map((site) => `${esc(site.domain)} (${esc(site.reason)})`).join("; ")}.</p>` : ""}
-    </div>
+    </div>`;
+  const profilesPanel = `
     <div class="card card-table" id="smtp-profiles"><div class="card-header smtp-profiles-header"><div><h2>Profiles</h2>
       <p class="hint">A profile is one SMTP account. Its provider must accept the From addresses its sites send as.</p></div>
       <div class="smtp-profile-tools">
-        <div class="smtp-default-field"><label class="hint" for="smtp-default">New sites</label>
-          <select id="smtp-default" onchange="smtpSetDefault(this)">${profileOptions(state.profiles, state.defaultProfileId)}</select></div>
+        ${defaultField(state)}
         <button class="btn btn-primary" type="button" onclick="smtpEditProfile('')">New profile</button></div></div>
       ${profiles ? `<div class="table-scroll"><table class="fleet-table smtp-profile-table"><thead><tr><th>Profile</th><th>Sends through</th><th>From</th><th class="numeric">Sites</th><th class="action-cell">Actions</th></tr></thead><tbody>${profiles}</tbody></table></div>`
         : '<div class="empty">No profiles yet. Create one for each SMTP account.</div>'}
-    </div>
+    </div>`;
+  const tabs: SectionTab[] = [
+    { id: "sites", label: "Sites", count: total, content: sitesPanel },
+    { id: "profiles", label: "Profiles", count: relays(state.profiles).length, content: profilesPanel },
+  ];
+  return `<script type="application/json" id="smtp-state">${data}</script>
+    <div class="page-heading"><div><h1>SMTP Relay</h1>
+      <p>Send each site's mail through an SMTP account you choose. A site sends only as its own domains, and only through its own profile.</p></div></div>
+    ${setupCard(state, !configured(state))}${discardDefault}
+    ${configured(state) ? sectionShellHtml("smtp", "SMTP Relay sections", tabs, "sites") : ""}
     <dialog id="smtp-profile-dialog" aria-labelledby="smtp-profile-heading"><form id="smtp-profile-form" onsubmit="smtpSaveProfile(event)">
       <div class="dialog-header"><h2 id="smtp-profile-heading">New profile</h2></div><input type="hidden" name="id">
       <div class="form-grid">

@@ -73,9 +73,12 @@ async function checkPanelRange(
   release: Awaited<ReturnType<typeof resolveRelease>>,
   target: string,
   options: UpdateOptions,
+  sums: Map<string, string>,
 ): Promise<FetchedArtifact[]> {
   if (!release.assets.has(CLOUDPANEL_RANGE_ASSET)) return [];
-  const fetched = await fetchVerified(release, [CLOUDPANEL_RANGE_ASSET], options.onStep, options.onProgress);
+  const fetched = await fetchVerified(
+    release, [CLOUDPANEL_RANGE_ASSET], options.onStep, options.onProgress, { quiet: true, sums },
+  );
   // Read after the fetch, which can take a while: dpkg may have finished meanwhile.
   const reading = readPanelVersion();
   const installed = reading.version;
@@ -173,8 +176,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   if (!artifactsCurrent) {
     const release = await resolve();
     (options.onStep ?? log.step)(`installing clp-addons ${release.tag}`);
-    const range = await checkPanelRange(release, target, options);
-    artifacts = await fetchVerified(release, artifactNames(), options.onStep, options.onProgress);
+    const sums = new Map<string, string>();
+    const range = await checkPanelRange(release, target, options, sums);
+    artifacts = await fetchVerified(release, artifactNames(), options.onStep, options.onProgress, { sums });
     await verifyAttestation(release, [...range, ...artifacts], flags["skip-attestation"] === true);
   }
 

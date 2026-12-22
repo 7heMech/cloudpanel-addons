@@ -169,7 +169,7 @@ export const MOTD_TWEAK = tweak<{ serverInfoMotd: boolean }, { motd?: MotdOption
     key: "serverInfoMotd",
     title: "Server info at SSH login",
     description: [
-      "Replaces CloudPanel's welcome banner with uptime, load, memory, disk, IP addresses, pending updates and whether a reboot is required. Site users who log in over SSH see it too.",
+      "Replaces CloudPanel's welcome banner with uptime, load, memory, disk, IP addresses, pending updates and whether a reboot is needed. Site users see it too.",
       "CloudPanel's banner looks up the server's address online at every login, which holds the login up when that lookup is slow. Off puts the banner back.",
     ],
     checked: motd.enabled,

@@ -3,7 +3,7 @@ import { pruneInstaticJobs, runInstaticAction } from "./action";
 import { INSTATIC_TARGETS } from "./inject/targets";
 import { ensureMailBridge, mailGateway, syncMailFirewall, withdrawMailBridge } from "./mail-bridge";
 import { runInstaticMail } from "./mail";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
 
@@ -16,7 +16,7 @@ function keepMailBridge(): void {
   }
 }
 
-export const INSTATIC_ADDON: AddonDefinition = {
+export const INSTATIC_ADDON = defineAddon({
   name: "instatic",
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
@@ -26,16 +26,10 @@ export const INSTATIC_ADDON: AddonDefinition = {
     { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
   ],
   requiresUnits: ["docker"],
-  // ghcr.io/corebunch/instatic publishes linux/amd64 images only.
-  supportedArches: ["x64"],
   targets: INSTATIC_TARGETS,
   handler: handle,
   action: runInstaticAction,
-  // Delegatable per role and per user under /addons/access (defaults to Site
-  // Write for Site Managers and Off for Users). Creating and deleting sites
-  // always requires Site Manager or Administrator.
-  delegatable: true,
-  commands: { "instatic-mail": { root: true, enabledOnly: true, run: () => runInstaticMail() } },
+  commands: { "instatic-mail": { root: true, enabledOnly: true, run: runInstaticMail } },
   // The network exists once a container has been started on it.
   activate: () => { keepMailBridge(); },
   deactivate: () => withdrawMailBridge(),
@@ -52,4 +46,4 @@ export const INSTATIC_ADDON: AddonDefinition = {
       return removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : null;
     },
   },
-};
+});

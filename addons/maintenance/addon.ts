@@ -6,9 +6,9 @@ import { log } from "../../lib/log";
 import { rebaselineNote } from "../../lib/panel-holds";
 import { NGINX_GLOBAL_SETTINGS, addonStateDir } from "../../lib/paths";
 import { MAINTENANCE_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 
-export const MAINTENANCE_ADDON: AddonDefinition = {
+export const MAINTENANCE_ADDON = defineAddon({
   name: "maintenance",
   title: "Maintenance Mode",
   description: "Show a per-site maintenance page with instant toggles and IP bypasses.",
@@ -23,7 +23,6 @@ export const MAINTENANCE_ADDON: AddonDefinition = {
   stateDirMode: 0o711,
   handler: handle,
   action: runMaintenanceAction,
-  delegatable: true,
   // A site deleted from CloudPanel leaves its state behind, and a site created
   // again under its name would otherwise come back serving the 503 page.
   panelBlock: {
@@ -66,4 +65,4 @@ export const MAINTENANCE_ADDON: AddonDefinition = {
       return removed.length ? `removed the state of ${removed.length} deleted site${removed.length === 1 ? "" : "s"}` : null;
     },
   },
-};
+});

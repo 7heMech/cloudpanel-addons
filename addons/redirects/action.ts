@@ -9,25 +9,21 @@
  * that exact plan digest. A CloudPanel site at a redirect's host replaces it
  * without a review once Redirects is Automatic.
  */
-import { Database } from "bun:sqlite";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { ActionFailure, failAction, readJsonRequest, replyToAction } from "../../lib/action";
+import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction, requireRoot } from "../../lib/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
-  cloudflareConnectionViews, readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus,
-  readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection, saveCloudflareConnection,
-  type CloudflareConnectionView, type CloudflareStorePaths,
+  cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
+  readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
+  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, withRedactedActionLock,
+  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
-import { withFileLock } from "../../lib/file-lock";
 import { issuedForAll } from "../../lib/panel-custom-domain";
-import { withPanelDb } from "../../lib/panel-db";
-import {
-  addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB,
-} from "../../lib/paths";
-import { type ApiFetch, redact } from "../../lib/provider-http";
-import { readState, writeState } from "../../lib/root-state";
+import { readPanelSites } from "../../lib/panel-db";
+import { addonConfigFile, addonStateDir, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB } from "../../lib/paths";
+import { type ApiFetch } from "../../lib/provider-http";
 import { DEFAULT_SITE_VHOST_PATHS } from "../../lib/site-vhost";
 import { panelUserUid } from "../../lib/sso-auth";
 import { isStandInSite } from "../../lib/stand-ins";
@@ -44,9 +40,10 @@ import {
   clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
   type CertificateIssue, type StandInAccounts, type StandInPaths, type StandIns,
 } from "./stand-in";
-import { REDIRECTS_VERBS } from "./verbs";
+import { REDIRECTS_VERBS, type RedirectsVerbResults } from "./verbs";
 
 type RedirectsVerb = keyof typeof REDIRECTS_VERBS;
+const reply = createVerbEmitter<RedirectsVerbResults>();
 
 const VERBS = Object.keys(REDIRECTS_VERBS) as RedirectsVerb[];
 const NO_BODY: RedirectsVerb[] = ["list", "check", "find-redirects", "create-site-helper", "reconcile", "sync-sites"];
@@ -54,7 +51,6 @@ const MAX_BODY = 256 * 1024;
 const REVIEW_LIFETIME = 15 * 60_000;
 const MAX_LOG = 1000;
 const PAGE_LOG = 200;
-const SELF_SIGNED = "1";
 
 export interface PanelSiteInfo {
   id: number;
@@ -115,15 +111,7 @@ export interface RedirectView extends Redirect {
   plan: RedirectPlan | null;
 }
 
-export interface Review {
-  token: string;
-  title: string;
-  text: string;
-  sites: RedirectPlan[];
-  blocked: boolean;
-  confirmLabel: string;
-  danger: boolean;
-}
+export type Review = PlanReview<RedirectPlan>;
 
 export type LogLine = LogEntry & { cause: string };
 
@@ -200,104 +188,29 @@ interface Pending {
 }
 
 const emptyStatus = (): Status => ({ checkedAt: null, plans: {} });
-const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value) ?? "null").digest("hex");
+const hash = jsonHash;
 
-function cloudflarePathsOf(paths: RedirectsPaths): CloudflareStorePaths {
-  const customState = paths.stateDir !== DEFAULT_REDIRECTS_PATHS.stateDir;
-  return {
-    stateDir: paths.cloudflareDir ?? (customState ? `${paths.stateDir}/cloudflare` : CLOUDFLARE_STATE_DIR),
-    lockFile: paths.cloudflareLockFile ?? (customState ? `${paths.lockFile}.cloudflare` : `${LOCK_DIR}/cloudflare.lock`),
-    rootUid: paths.rootUid,
-  };
-}
-
-class Files {
-  readonly cfPaths: CloudflareStorePaths;
-
-  constructor(private readonly paths: RedirectsPaths) {
-    this.cfPaths = cloudflarePathsOf(paths);
-  }
-
-  private path(name: string): string {
-    return `${this.paths.stateDir}/${name}.json`;
+class Files extends JsonStateDir<Pending, LogLine> {
+  constructor(paths: RedirectsPaths) {
+    super(paths.stateDir, paths.rootUid, MAX_LOG);
   }
 
   policy(): Policy {
-    const raw = readState<unknown>(this.path("policy"), this.paths.rootUid, () => null);
+    const raw = this.read<unknown>("policy", () => null);
     return raw === null ? emptyPolicy() : parsePolicy(raw);
   }
 
-  savePolicy(policy: Policy): void {
-    writeState(this.path("policy"), parsePolicy(policy), this.paths.rootUid);
-  }
-
-  status(): Status {
-    return { ...emptyStatus(), ...readState<Partial<Status>>(this.path("status"), this.paths.rootUid, emptyStatus) };
-  }
-
-  saveStatus(status: Status): void {
-    writeState(this.path("status"), status, this.paths.rootUid);
-  }
-
-  pending(): Pending | null {
-    return readState<Pending | null>(this.path("pending"), this.paths.rootUid, () => null);
-  }
-
-  savePending(pending: Pending | null): void {
-    writeState(this.path("pending"), pending, this.paths.rootUid);
-  }
-
-  log(): LogLine[] {
-    return readState<LogLine[]>(this.path("log"), this.paths.rootUid, () => []);
-  }
-
-  appendLog(lines: LogLine[]): void {
-    if (!lines.length) return;
-    writeState(this.path("log"), [...lines.reverse(), ...this.log()].slice(0, MAX_LOG), this.paths.rootUid);
-  }
+  savePolicy(policy: Policy): void { this.write("policy", parsePolicy(policy)); }
+  status(): Status { return { ...emptyStatus(), ...this.read<Partial<Status>>("status", emptyStatus) }; }
+  saveStatus(status: Status): void { this.write("status", status); }
 }
 
 // ---------------------------------------------------------------------------
 // CloudPanel's sites
 // ---------------------------------------------------------------------------
 
-function columns(db: Database, table: string): Set<string> {
-  return new Set(db.query<{ name: string }, []>(`PRAGMA table_info(${table});`).all().map((row) => row.name));
-}
-
 export function panelSites(panelDb: string): PanelSiteInfo[] {
-  return withPanelDb(panelDb, (db) => {
-    const site = columns(db, "site");
-    const certCols = site.has("certificate_id") ? columns(db, "certificate") : new Set<string>();
-    const certificate = certCols.has("type");
-    const certPem = certificate && certCols.has("certificate");
-    const rows = db.query<{
-      id: number; domain_name: string; user: string | null; cert: string | null; cert_pem: string | null;
-    }, []>(
-      `SELECT s.id, s.domain_name, ${site.has("user") ? "s.user" : "NULL"} AS user,
-              ${certificate ? "c.type" : "NULL"} AS cert,
-              ${certPem ? "c.certificate" : "NULL"} AS cert_pem
-         FROM site s ${certificate ? "LEFT JOIN certificate c ON c.id = s.certificate_id" : ""}
-        ORDER BY s.domain_name`,
-    ).all();
-    const sites: PanelSiteInfo[] = [];
-    for (const row of rows) {
-      let domain: string;
-      try {
-        domain = hostname(row.domain_name, "a site");
-      } catch {
-        continue;
-      }
-      sites.push({
-        id: Number(row.id),
-        domain,
-        ...(row.user ? { user: row.user } : {}),
-        selfSigned: String(row.cert) === SELF_SIGNED,
-        ...(row.cert_pem ? { certificatePem: row.cert_pem } : {}),
-      });
-    }
-    return sites;
-  });
+  return readPanelSites(panelDb, (raw) => hostname(raw, "a site"));
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +219,7 @@ export function panelSites(panelDb: string): PanelSiteInfo[] {
 
 class Action {
   readonly files: Files;
+  readonly cfPaths: CloudflareStorePaths;
   readonly now: number;
   private cachedSites: PanelSiteInfo[] | null = null;
   private cachedStandIns: StandIns | null = null;
@@ -315,6 +229,7 @@ class Action {
 
   constructor(readonly paths: RedirectsPaths, readonly options: RedirectsActionOptions) {
     this.files = new Files(paths);
+    this.cfPaths = cloudflarePathsFor(paths, DEFAULT_REDIRECTS_PATHS.stateDir);
     this.now = options.now?.() ?? Date.now();
   }
 
@@ -354,9 +269,9 @@ class Action {
 
   /** `reviewed`: the redirects an administrator is reviewing in this run. */
   run(policy: Policy, reviewed: string[] = []): RedirectsRun {
-    const connections = readCloudflareConnections(this.files.cfPaths);
-    const tokens = readCloudflareSecrets(this.files.cfPaths);
-    const { reports, backoffUntil } = readCloudflareStatus(this.files.cfPaths);
+    const connections = readCloudflareConnections(this.cfPaths);
+    const tokens = readCloudflareSecrets(this.cfPaths);
+    const { reports, backoffUntil } = readCloudflareStatus(this.cfPaths);
     const run = new RedirectsRun({
       policy,
       connections,
@@ -379,11 +294,11 @@ class Action {
 
   async rememberBackoff(): Promise<void> {
     if (!this.runs.length) return;
-    const { backoffUntil } = readCloudflareStatus(this.files.cfPaths);
+    const { backoffUntil } = readCloudflareStatus(this.cfPaths);
     let maxUntil = backoffUntil;
     for (const run of this.runs) maxUntil = Math.max(maxUntil, run.backoff());
     if (maxUntil > backoffUntil) {
-      await recordCloudflareReports([], maxUntil, false, {}, this.files.cfPaths);
+      await recordCloudflareReports([], maxUntil, false, {}, this.cfPaths);
     }
   }
 
@@ -412,7 +327,7 @@ class Action {
       redirectRules,
     });
     if (run.connections.length || domains === "all") {
-      await recordCloudflareReports(run.reports(), run.backoff(), domains === "all", run.tokens, this.files.cfPaths);
+      await recordCloudflareReports(run.reports(), run.backoff(), domains === "all", run.tokens, this.cfPaths);
     }
   }
 
@@ -421,7 +336,7 @@ class Action {
     const status = this.files.status();
     const standIns = this.standIns().current;
     const edge = readFirewallEdgeNeeds({ rootUid: this.paths.rootUid });
-    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: true }, this.files.cfPaths);
+    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: true }, this.cfPaths);
     const detected = this.addresses();
     const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {
@@ -496,12 +411,10 @@ class Action {
    * redirect between Cloudflare and a local stand-in site is always reviewed.
    */
   noticeConnections(): void {
-    const currentIds = readCloudflareConnections(this.files.cfPaths).map((connection) => connection.id);
+    const currentIds = readCloudflareConnections(this.cfPaths).map((connection) => connection.id);
     const status = this.files.status();
     const prevIds = status.connectionIds;
-    if (prevIds !== undefined && prevIds.length === currentIds.length && prevIds.every((id, index) => id === currentIds[index])) {
-      return;
-    }
+    if (sameIdList(prevIds, currentIds)) return;
     const activeIds = new Set(currentIds);
     const policy = this.files.policy();
     const nextChoices = { ...policy.zoneChoices };
@@ -738,7 +651,7 @@ class Action {
     const redirect = policy.redirects.find((candidate) => candidate.source === source)!;
     const tracked = this.files.status().redirectRules?.[source] ?? [];
     const run = this.run(policy, [source]);
-    if (readCloudflareConnections(this.files.cfPaths).length || tracked.length) {
+    if (readCloudflareConnections(this.cfPaths).length || tracked.length) {
       await run.discover();
       await run.loadRedirectDeletion(source, tracked);
     }
@@ -765,7 +678,7 @@ class Action {
     const policy = this.files.policy();
     if (!policy.redirects.some((redirect) => redirect.source === source)) failAction("That redirect no longer exists");
     const tracked = this.files.status().redirectRules?.[source] ?? [];
-    const cloudflare = readCloudflareConnections(this.files.cfPaths).length > 0 || tracked.length > 0;
+    const cloudflare = readCloudflareConnections(this.cfPaths).length > 0 || tracked.length > 0;
     const { removal, plans, digest } = await this.deletionPlan(source);
     const blocked = removal.problems.length > 0;
     const token = blocked ? "" : randomBytes(24).toString("hex");
@@ -861,14 +774,8 @@ class Action {
   }
 
   async confirm(token: unknown): Promise<RedirectsReply> {
-    const pending = this.files.pending();
     const current = this.files.policy();
-    if (!pending || typeof token !== "string" || !token || pending.token !== token || pending.expiresAt < this.now) {
-      failAction("This review has expired; make the change again to see a fresh plan");
-    }
-    if (pending.base !== hash(current)) {
-      failAction("The settings changed after this review; make the change again to see a fresh plan");
-    }
+    const pending = requirePendingReview(this.files.pending(), token, current, this.now);
     if (pending.deleteSource) return this.confirmDeletion(pending);
 
     const next = parsePolicy(pending.policy);
@@ -929,7 +836,7 @@ class Action {
   }
 
   async findRedirects(): Promise<RedirectsReply> {
-    if (!readCloudflareConnections(this.files.cfPaths).length) failAction("Connect Cloudflare first");
+    if (!readCloudflareConnections(this.cfPaths).length) failAction("Connect Cloudflare first");
     const policy = this.files.policy();
     const run = this.run(policy);
     await run.discover();
@@ -956,14 +863,14 @@ class Action {
   }
 
   async saveConnection(body: Record<string, unknown>): Promise<RedirectsReply> {
-    const saved = await saveCloudflareConnection(body, { paths: this.files.cfPaths, fetch: this.options.fetch });
+    const saved = await saveCloudflareConnection(body, { paths: this.cfPaths, fetch: this.options.fetch });
     this.noticeConnections();
     await this.tryRefresh("all");
     return this.reply({ notice: saved.notice });
   }
 
   async removeConnection(id: string): Promise<RedirectsReply> {
-    const removed = await removeCloudflareConnection(id, { paths: this.files.cfPaths });
+    const removed = await removeCloudflareConnection(id, { paths: this.cfPaths });
     this.noticeConnections();
     await this.tryRefresh("all");
     return this.reply({ notice: removed.notice });
@@ -979,31 +886,31 @@ async function perform(action: Action, verb: RedirectsVerb, body: Record<string,
     case "check":
       action.cause = "Check now";
       await action.check(false);
-      return action.reply({ notice: "Checked every redirect." });
+      return reply.result("check", action.reply({ notice: "Checked every redirect." }));
     case "reconcile":
       await action.check(true);
-      return { checked: action.files.policy().redirects.length };
+      return reply.result("reconcile", { checked: action.files.policy().redirects.length });
     case "sync-sites":
-      return action.syncSites();
+      return reply.result("sync-sites", await action.syncSites());
     case "set-automatic": {
       if (typeof body.automatic !== "boolean") failAction("Say whether Redirects is Automatic");
       const next = structuredClone(action.files.policy());
       next.automatic = body.automatic;
-      return action.change(next, body.automatic ? "Redirects is Automatic." : "Redirects asks first. Nothing in Cloudflare or on this server was changed.");
+      return reply.result("set-automatic", await action.change(next, body.automatic ? "Redirects is Automatic." : "Redirects asks first. Nothing in Cloudflare or on this server was changed."));
     }
     case "save-redirect":
-      return action.saveRedirect(body);
+      return reply.result("save-redirect", await action.saveRedirect(body));
     case "delete-redirect":
       action.cause = "Redirect deleted";
-      return action.deleteRedirect(hostname(body.source, "the redirect's domain"));
+      return reply.result("delete-redirect", await action.deleteRedirect(hostname(body.source, "the redirect's domain")));
     case "review-redirect":
-      return action.reviewRedirect(hostname(body.source, "the redirect's domain"));
+      return reply.result("review-redirect", await action.reviewRedirect(hostname(body.source, "the redirect's domain")));
     case "confirm":
-      return action.confirm(body.token);
+      return reply.result("confirm", await action.confirm(body.token));
     case "find-redirects":
-      return action.findRedirects();
+      return reply.result("find-redirects", await action.findRedirects());
     case "take-over":
-      return action.takeOver(body);
+      return reply.result("take-over", await action.takeOver(body));
     case "choose-zone": {
       const zone = hostname(body.zone, "the zone");
       const next = structuredClone(action.files.policy());
@@ -1011,19 +918,19 @@ async function perform(action: Action, verb: RedirectsVerb, body: Record<string,
       const inZone = next.redirects
         .map((redirect) => redirect.source)
         .filter((source) => source === zone || source.endsWith(`.${zone}`));
-      return action.change(next, `${zone} is managed through the chosen connection.`, inZone);
+      return reply.result("choose-zone", await action.change(next, `${zone} is managed through the chosen connection.`, inZone));
     }
     case "save-connection":
-      return action.saveConnection(body);
+      return reply.result("save-connection", await action.saveConnection(body));
     case "remove-connection":
-      return action.removeConnection(connectionId(body.id));
+      return reply.result("remove-connection", await action.removeConnection(connectionId(body.id)));
     default:
       failAction(`unknown Redirects verb '${verb}'`);
   }
 }
 
 export async function executeRedirectsAction(argv: string[], options: RedirectsActionOptions = {}): Promise<unknown> {
-  if ((options.processUid ?? process.getuid?.()) !== 0) failAction("Redirects actions must run as root");
+  requireRoot("Redirects", options.processUid);
   const [rawVerb, ...args] = argv;
   const verb = VERBS.find((candidate) => candidate === rawVerb);
   if (!verb) failAction(`usage: clp-addons action redirects {${VERBS.join("|")}}`);
@@ -1031,34 +938,27 @@ export async function executeRedirectsAction(argv: string[], options: RedirectsA
   const paths = { ...DEFAULT_REDIRECTS_PATHS, ...options.paths };
   const body = NO_BODY.includes(verb) ? {} : await readJsonRequest(options.input, MAX_BODY);
   const action = new Action(paths, options);
-  if (verb === "list") return action.state();
-  if (verb === "create-site-helper") return action.createSiteHelper();
+  if (verb === "list") return reply.result("list", action.state());
+  if (verb === "create-site-helper") return reply.result("create-site-helper", action.createSiteHelper());
   // A throwaway read: the locked run reads stand-ins afresh, after anything retired while it waited.
-  if (verb === "sync-sites" && (!existsSync(paths.configFile) || !new Action(paths, options).siteCandidates().length)) return { replaced: [], waiting: [], blocked: [] };
+  if (verb === "sync-sites" && (!existsSync(paths.configFile) || !new Action(paths, options).siteCandidates().length)) {
+    return reply.result("sync-sites", { replaced: [], waiting: [], blocked: [] });
+  }
 
   const wait = verb === "reconcile" ? 240 : 30;
-  return withFileLock(paths.lockFile, wait, "Redirects is busy checking Cloudflare; try again in a moment", async () => {
-    if (verb === "reconcile" && !existsSync(paths.configFile)) return { checked: 0 };
-    let failed = false;
-    try {
-      action.noticeConnections();
-      return await perform(action, verb, body);
-    } catch (error) {
-      failed = true;
-      if (!(error instanceof Error)) throw error;
-      let tokens: Record<string, string>;
-      try { tokens = readCloudflareSecrets(action.files.cfPaths); } catch { throw error; }
-      const message = redact(error.message, Object.values(tokens));
-      if (message === error.message) throw error;
-      failAction(message);
-    } finally {
-      try {
-        action.writeLog();
-        await action.rememberBackoff();
-      } catch (afterError) {
-        if (!failed) throw afterError;
-      }
-    }
+  return withRedactedActionLock({
+    lockFile: paths.lockFile,
+    wait,
+    busyMessage: "Redirects is busy checking Cloudflare; try again in a moment",
+    secrets: () => Object.values(readCloudflareSecrets(action.cfPaths)),
+    after: async () => {
+      action.writeLog();
+      await action.rememberBackoff();
+    },
+  }, async () => {
+    if (verb === "reconcile" && !existsSync(paths.configFile)) return reply.result("reconcile", { checked: 0 });
+    action.noticeConnections();
+    return perform(action, verb, body);
   });
 }
 

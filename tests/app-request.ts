@@ -1,3 +1,5 @@
+export const ADMIN_AUTH = { user: "admin", roles: ["ROLE_ADMIN"] };
+
 export function appRequest(path: string, method = "GET", body?: unknown, guarded = true): Request {
   return new Request("https://panel.test" + path, {
     method,

@@ -12,12 +12,14 @@
  * this file meant to say.
  */
 import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, statSync } from "node:fs";
+import { compareAscii } from "../../lib/compare";
+import { systemTimezone } from "../../lib/timezone";
 import { basename, dirname, join } from "node:path";
 import { failAction } from "../../lib/action";
 import { commandOutput } from "../../lib/command";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { SYSTEMD_DIR } from "../../lib/paths";
-import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "./packages";
+import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
 import { tweak } from "./tweak";
 import type { UploadProgressOptions } from "./upload-progress";
@@ -222,23 +224,77 @@ export function parsePolicy(output: string): AptSource[] {
   return sources;
 }
 
+function matchCharClass(ch: string, pattern: string, start: number, end: number, negated: boolean): boolean {
+  const code = ch.charCodeAt(0);
+  let matched = false;
+  for (let k = start; k < end; k++) {
+    if (k + 2 < end && pattern[k + 1] === "-") {
+      if (code >= pattern.charCodeAt(k) && code <= pattern.charCodeAt(k + 2)) {
+        matched = true;
+        break;
+      }
+      k += 2;
+    } else if (pattern[k] === ch) {
+      matched = true;
+      break;
+    }
+  }
+  return negated ? !matched : matched;
+}
+
 /** Python's `fnmatch.fnmatchcase`, which is what unattended-upgrades matches with on Linux. */
 export function fnmatch(value: string, pattern: string): boolean {
-  let source = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const char = pattern[i]!;
-    if (char === "*") source += ".*";
-    else if (char === "?") source += ".";
-    else if (char === "[") {
-      const end = pattern.indexOf("]", i + 2);
-      if (end < 0) { source += "\\["; continue; }
-      let set = pattern.slice(i + 1, end).replace(/\\/g, "\\\\");
-      if (set.startsWith("!")) set = `^${set.slice(1)}`;
-      source += `[${set}]`;
-      i = end;
-    } else source += char.replace(/[.+^${}()|\\/]/g, "\\$&");
+  let vi = 0;
+  let pi = 0;
+  let starPi = -1;
+  let starVi = 0;
+
+  while (vi < value.length) {
+    const p = pi < pattern.length ? pattern[pi] : undefined;
+    if (p === "*") {
+      starPi = pi++;
+      starVi = vi;
+    } else if (p === "?") {
+      pi++;
+      vi++;
+    } else if (p === "[") {
+      let j = pi + 1;
+      const negated = j < pattern.length && pattern[j] === "!";
+      if (negated) j++;
+      const setStart = j;
+      if (j < pattern.length && pattern[j] === "]") j++;
+      const end = pattern.indexOf("]", j);
+      if (end < 0) {
+        if (value[vi] === "[") {
+          pi++;
+          vi++;
+        } else if (starPi !== -1) {
+          pi = starPi + 1;
+          vi = ++starVi;
+        } else {
+          return false;
+        }
+      } else if (matchCharClass(value[vi]!, pattern, setStart, end, negated)) {
+        pi = end + 1;
+        vi++;
+      } else if (starPi !== -1) {
+        pi = starPi + 1;
+        vi = ++starVi;
+      } else {
+        return false;
+      }
+    } else if (p !== undefined && p === value[vi]) {
+      pi++;
+      vi++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      vi = ++starVi;
+    } else {
+      return false;
+    }
   }
-  return new RegExp(`^${source}$`, "s").test(value);
+  while (pi < pattern.length && pattern[pi] === "*") pi++;
+  return pi === pattern.length;
 }
 
 const MATCH_FIELDS: Record<string, keyof AptSource> = {
@@ -313,7 +369,7 @@ const COMPONENT_ORDER = ["main", "restricted", "universe", "multiverse", "contri
 
 function byComponent(a: string, b: string): number {
   const rank = (component: string) => (COMPONENT_ORDER.indexOf(component) + 1) || COMPONENT_ORDER.length + 1;
-  return rank(a) - rank(b) || a.localeCompare(b);
+  return rank(a) - rank(b) || compareAscii(a, b);
 }
 
 function compareVersions(a: string, b: string): number {
@@ -504,7 +560,7 @@ export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
     rebootTime: scalar(config, "Unattended-Upgrade::Automatic-Reboot-Time"),
     rebootWithUsers: scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers") === ""
       || truthy(scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers")),
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    timezone: systemTimezone(),
     timer,
     coverage: coverageOf(policy.ok ? parsePolicy(policy.stdout) : [], allowedPatterns(config), distro),
     lastRun: lastRun(ctx),
@@ -528,7 +584,7 @@ export function effectiveReboot(options: UpdatesOptions = {}): Pick<UpdateSettin
 
 function readOptional(path: string): string | null {
   try {
-    return readFileSync(path, "utf8");
+    return String(readFileSync(path, "utf8"));
   } catch {
     return null;
   }

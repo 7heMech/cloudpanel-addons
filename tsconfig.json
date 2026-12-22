@@ -13,5 +13,5 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["cli", "lib", "addons"]
+  "include": ["cli", "lib", "manager", "addons"]
 }

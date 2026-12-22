@@ -36,6 +36,12 @@ describe("the card list", () => {
     expect(page).not.toInclude("Live");
   });
 
+  test("marks a recommended addon only while it is off", async () => {
+    const off = await indexPage([], null, { available: ["system-tweaks", "instatic"] }).text();
+    expect(off.match(/>Recommended</g)).toHaveLength(1);
+    expect(await indexPage(["system-tweaks"]).text()).not.toInclude(">Recommended<");
+  });
+
   test("says so when there is nothing to list", () => {
     expect(empty).toInclude("No addons are currently available.");
   });

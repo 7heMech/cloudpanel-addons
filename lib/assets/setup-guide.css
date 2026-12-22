@@ -1,0 +1,78 @@
+/* The Setup guide in its shadow root: the pop-up a release opens with, and the
+   bar back to Setup. On top of the addons' own stylesheet. */
+.guide-x { flex: 0 0 auto; display: grid; place-items: center; width: 32px; height: 32px; margin: -4px -8px 0 0; padding: 0;
+  border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
+.guide-x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.guide-x:hover { background: var(--button-hover); color: var(--text); }
+
+dialog.guide-pop { max-width: 580px; }
+/* The header and the buttons stay put; only a long page scrolls between them. */
+dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden; }
+.guide-head { display: flex; align-items: flex-start; gap: 12px; padding-top: 22px; padding-bottom: 20px; }
+.guide-head-text { flex: 1 1 auto; min-width: 0; }
+.guide-sub { margin: 3px 0 0; color: var(--muted); font-size: 13.5px; }
+.guide-body { flex: 1 1 auto; min-height: 0; overflow: auto; margin: 0 -30px; padding: 0 30px; }
+.guide-page[hidden] { display: none; }
+.guide-title { margin: 0 0 8px; font-size: 18px; }
+.guide-title:focus { outline: 0; }
+.guide-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.guide-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+.guide-error { margin: 12px 0 0; color: var(--bad); font-size: 14px; }
+.guide-more { margin: 0 0 4px; color: var(--muted); font-size: 13.5px; }
+.guide-more summary { display: inline; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.guide-more summary:hover { color: var(--accent); }
+.guide-more pre { max-height: 220px; margin: 8px 0 0; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.guide-choice { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+
+.guide-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--row-border); }
+.guide-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) 12px; column-gap: 12px; padding: 12px 4px;
+  border-bottom: 1px solid var(--row-border); color: var(--text); text-decoration: none; }
+.guide-row:hover { background: var(--surface); color: var(--text); text-decoration: none; }
+.guide-row:hover strong { color: var(--accent); }
+li:last-child > .guide-row { border-bottom: 0; }
+.guide-mark { display: block; width: 16px; height: 16px; margin-top: 3px; }
+.guide-mark svg { display: block; width: 16px; height: 16px; }
+.guide-row-text { min-width: 0; }
+.guide-row strong { display: block; font-size: 15px; font-weight: 500; }
+.guide-row small { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+  margin-top: 2px; color: var(--muted); font-size: 13px; }
+.guide-row.is-warn small { color: var(--warn); }
+.guide-go { width: 12px; height: 12px; align-self: center; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.guide-row:hover .guide-go { stroke: var(--accent); }
+
+.guide-foot { align-items: center; justify-content: space-between; gap: 10px 16px; }
+.guide-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; }
+.guide-textbtn { padding: 6px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
+.guide-textbtn:hover { color: var(--accent); text-decoration: underline; }
+
+/* The width of the page, which keeps its own last row clear of it. Below the
+   pages' own menus and dropdowns, so one opened just above it is not cut off. */
+.guide-bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 990; background: var(--panel);
+  border-top: 1px solid var(--border); box-shadow: 0 -6px 18px rgb(0 0 0 / 7%); }
+html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
+.guide-bar-inner { display: flex; align-items: center; gap: 12px; max-width: 1200px; min-height: 58px; margin: 0 auto; padding: 9px 12px 9px 20px; }
+.guide-bar-text { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.guide-bar-kicker { margin-right: 4px; color: var(--muted); font-size: 11.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+.guide-bar-text strong { font-weight: 600; }
+.guide-bar-note { margin-left: 10px; color: var(--muted); }
+.guide-bar .btn { flex: 0 0 auto; }
+.guide-bar .guide-x { margin: 0; }
+
+@media (max-width: 760px) {
+  .guide-body { margin: 0 -20px; padding: 0 20px; }
+  .guide-head { padding-top: 16px; padding-bottom: 14px; }
+  .guide-row small { -webkit-line-clamp: 2; }
+  .guide-foot > .btn { flex: 1 1 100%; order: -1; }
+  .guide-links { flex: 1 1 100%; justify-content: center; }
+  .guide-bar-inner { padding: 8px 6px 8px 16px; }
+  .guide-bar-note { display: none; }
+}
+
+.guide-pop.is-entering[open] { animation: guide-rise .18s cubic-bezier(.2, .8, .2, 1) both; }
+.guide-pop.is-entering[open]::backdrop { animation: guide-fade .18s ease-out both; }
+.guide-bar.is-entering { animation: guide-rise .18s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes guide-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes guide-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .guide-pop.is-entering[open], .guide-pop.is-entering[open]::backdrop, .guide-bar.is-entering { animation: none; }
+}

@@ -53,11 +53,11 @@ export const SETUP_GUIDES: SetupGuide[] = [
         linkLabel: "Open Firewall",
       },
       {
-        title: "Put Panel gate in front of CloudPanel",
-        detail: "Require Cloudflare Access sign-in on your panel hostname and close direct port 8443.",
+        title: "Lock Panel access to the panel's domain",
+        detail: "Let the sign-in answer only at the panel's domain, optionally behind a Cloudflare Access sign-in, and close direct port 8443.",
         stepId: "panel-gate",
         href: "/addons/firewall/#panel-gate-card",
-        linkLabel: "Go to Panel gate",
+        linkLabel: "Go to Panel access",
       },
     ],
   },
@@ -75,11 +75,11 @@ export const SETUP_GUIDES: SetupGuide[] = [
         linkLabel: "Go to Automatic DNS records",
       },
       {
-        title: "Enable Certificate at site creation",
+        title: "Turn on SSL after site creation",
         detail: "Request a Let's Encrypt certificate right after each new site finishes creating.",
         stepId: "auto-ssl",
         href: "/addons/panel-tweaks/#pt-sites",
-        linkLabel: "Go to Certificate at site creation",
+        linkLabel: "Go to SSL after site creation",
       },
       {
         title: "Configure new-site WordPress defaults",

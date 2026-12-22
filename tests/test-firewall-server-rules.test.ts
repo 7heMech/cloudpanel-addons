@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ftpPorts, planFor, serverRules, ufwTcpPorts, type Guard, type PlanContext } from "../addons/firewall/cloud-firewall";
+import { ftpPorts, gateClosedAfter, planFor, serverRules, ufwTcpPorts, type Guard, type PlanContext } from "../addons/firewall/cloud-firewall";
 import type { PanelRulePorts } from "../addons/firewall/protocols";
 
 const dirs: string[] = [];
@@ -61,7 +61,7 @@ describe("the rules for CloudPanel's own rules", () => {
 
 describe("planning the firewall for CloudPanel's rules", () => {
   const guard = (name: string, ports: string[] = []): Guard => ({ name, rules: ports.map((port) => ({ protocol: "tcp", port, sources: ["0.0.0.0/0", "::/0"], accept: true })) });
-  function context(attached: Guard[], rules: Guard | null = null): PlanContext<Guard> {
+  function context(attached: Guard[], rules: Guard | null = null, gate: { gateOn?: boolean; gateClosed?: boolean } = {}): PlanContext<Guard> {
     const named = (name: string) => attached.find((each) => each.name === name) ?? null;
     return {
       serverName: "cp-1", attached,
@@ -72,29 +72,86 @@ describe("planning the firewall for CloudPanel's rules", () => {
       standIn: (role, access) => guard(access === "open" ? `clp-addons-open-${role}` : `clp-addons-cloudflare-${role}`, role === "web" ? ["80", "443"] : ["8443"]),
       rules,
       rulesStandIn: (web) => guard("clp-addons-rules-1", web ? ["22"] : ["22", "443"]),
+      gateOn: gate.gateOn ?? false, gateClosed: gate.gateClosed ?? false,
     };
   }
+  const names = (plan: { after: Guard[] }) => plan.after.map((each) => each.name);
+  const web = guard("clp-addons-cloudflare-web", ["80", "443"]);
+  const mirror = guard("clp-addons-rules-1", ["22"]);
 
   test("goes on with the first switch where nothing of the operator's is attached", () => {
-    const plan = planFor(context([]), "web", true);
+    const plan = planFor(context([]), true);
     expect(plan.rules?.name).toBe("clp-addons-rules-1");
     expect(plan.after.map((each) => each.name)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-1"]);
   });
 
   test("is not added beside a firewall of the operator's, which already decides what else is closed", () => {
-    expect(planFor(context([guard("office", ["22"])]), "web", true).rules).toBeNull();
+    expect(planFor(context([guard("office", ["22"])]), true).rules).toBeNull();
   });
 
-  test("stays while a switch is, follows the sites switch, and comes off with the last switch", () => {
-    const mirror = guard("clp-addons-rules-1", ["22"]);
+  test("stays while a role firewall does, follows the sites switch, and comes off with the last", () => {
     const office = guard("office", ["22", "8443"]);
-    const web = guard("clp-addons-cloudflare-web", ["80", "443"]);
-    const panel = guard("clp-addons-cloudflare-panel", ["8443"]);
-    const both = planFor(context([office, web, panel, mirror], mirror), "web", false);
-    expect(both.rules?.rules.map((rule) => rule.port)).toEqual(["22", "443"]);
-    const last = planFor(context([web, guard("clp-addons-open-panel", ["8443"]), mirror], mirror), "web", false);
+    const kept = planFor(context([office, web, mirror], mirror), false);
+    expect(names(kept)).toEqual(["office", "clp-addons-open-web", "clp-addons-rules-1"]);
+    expect(kept.rules?.rules.map((rule) => rule.port)).toEqual(["22", "443"]);
+    const last = planFor(context([web, guard("clp-addons-open-panel", ["8443"]), mirror], mirror), false);
     expect(last.rules).toBeNull();
     expect(last.after).toEqual([]);
+  });
+});
+
+describe("port 8443 at the provider follows the Panel gate", () => {
+  const guard = (name: string, ports: string[] = []): Guard => ({ name, rules: ports.map((port) => ({ protocol: "tcp", port, sources: ["0.0.0.0/0", "::/0"], accept: true })) });
+  const openPanel = guard("clp-addons-open-panel", ["8443"]);
+  const web = guard("clp-addons-cloudflare-web", ["80", "443"]);
+  const mirror = guard("clp-addons-rules-1", ["22"]);
+  function context(attached: Guard[], gateOn: boolean, gateClosed = false): PlanContext<Guard> {
+    const named = (name: string) => attached.find((each) => each.name === name) ?? null;
+    return {
+      serverName: "cp-1", attached,
+      others: attached.filter((each) => !each.name.startsWith("clp-addons-")),
+      cloudflare: { web: named("clp-addons-cloudflare-web"), panel: named("clp-addons-cloudflare-panel") },
+      open: { web: named("clp-addons-open-web"), panel: named("clp-addons-open-panel") },
+      fallsOpenNow: !attached.length, guard: (each) => each, fallsOpenAfter: (after) => !after.length,
+      standIn: (role, access) => guard(access === "open" ? `clp-addons-open-${role}` : `clp-addons-cloudflare-${role}`, role === "web" ? ["80", "443"] : ["8443"]),
+      rules: named("clp-addons-rules-1"),
+      rulesStandIn: () => mirror,
+      gateOn, gateClosed,
+    };
+  }
+  const names = (plan: { after: Guard[] }) => plan.after.map((each) => each.name);
+
+  test("gate on: no firewall of the addon's admits it; gate off: the open one does", () => {
+    expect(names(planFor(context([], true), true))).toEqual(["clp-addons-cloudflare-web", "clp-addons-rules-1"]);
+    expect(names(planFor(context([], false), true))).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-1"]);
+    expect(names(planFor(context([web, openPanel, mirror], true), true))).toEqual(["clp-addons-cloudflare-web", "clp-addons-rules-1"]);
+    expect(names(planFor(context([web, openPanel, mirror], false), true))).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-1"]);
+  });
+
+  test("gate off opens it again only where the gate closed it, never where something else did", () => {
+    expect(planFor(context([web, mirror], false), true).open.has("panel")).toBe(false);
+    expect(planFor(context([web, mirror], false, true), true).open.has("panel")).toBe(true);
+    expect(planFor(context([guard("office", ["22", "8443"]), web], false, true), true).open.has("panel")).toBe(false);
+  });
+
+  test("the gate remembers closing it only while a firewall of the addon's stays", () => {
+    const closing = context([web, openPanel, mirror], true);
+    expect(gateClosedAfter(closing, planFor(closing, true))).toBe(true);
+    expect(gateClosedAfter(closing, planFor(closing, false))).toBe(false);
+    const never = context([web, mirror], true);
+    expect(gateClosedAfter(never, planFor(never, true))).toBe(false);
+    const offAgain = context([web, mirror], false, true);
+    expect(gateClosedAfter(offAgain, planFor(offAgain, true))).toBe(false);
+    const fresh = context([], true);
+    expect(gateClosedAfter(fresh, planFor(fresh, true))).toBe(true);
+  });
+
+  test("a Cloudflare firewall for 8443 that an earlier release left only comes off", () => {
+    const panel = guard("clp-addons-cloudflare-panel", ["8443"]);
+    const on = planFor(context([web, panel, mirror], true), true);
+    expect([...on.cloudflare]).toEqual(["web"]);
+    expect(names(on)).toEqual(["clp-addons-cloudflare-web", "clp-addons-rules-1"]);
+    expect(names(planFor(context([web, panel, mirror], false), true))).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-1"]);
   });
 });
 

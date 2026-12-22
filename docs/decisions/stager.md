@@ -63,9 +63,9 @@ under the source's domain, without a leading `www.`; `expandTarget` in
 `app/service.ts` is the one copy, and the page's script carries its source.
 
 Staging is a tab on CloudPanel's own site page, beside Maintenance, on the site
-types Clone works on (PHP, static and reverse proxy); the injected Twig and
-`lib/site-context` apply the same condition. The addon declares
-`delegatable: true` (defaulting to `Off`), restricted strictly to
+types Clone works on (PHP, static and reverse proxy); the injected Twig,
+the reproduced tab strip and the action share `STAGER_SITE_TYPES` in
+`lib/delegated-addons.ts`. Its entry there (defaulting to `Off`) is restricted strictly to
 `ROLE_SITE_MANAGER` and `ROLE_ADMIN`: `ROLE_USER` cannot be granted Stager
 access in `manager/access.json`, is refused by the root gateway, root actions,
 and HTTP handler, and never receives Stager's injected Twig tab or Clone row

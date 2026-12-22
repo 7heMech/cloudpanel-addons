@@ -1,3 +1,4 @@
+// Offline Ed25519 signature check of SHA256SUMS against the pinned release keys.
 import { createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { RELEASE_KEYS } from "./release-keys";
 

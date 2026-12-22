@@ -2,7 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { handle } from "../addons/dns/app/index";
 import { dnsService, forgetSiteDetail } from "../addons/dns/app/service";
 import * as gatewayClient from "../lib/gateway-client";
-import { appRequest } from "./app-request";
+import { ADMIN_AUTH, appRequest } from "./app-request";
 
 afterEach(() => mock.restore());
 
@@ -65,7 +65,7 @@ test("panel-host-helper returns local helper state over GET /api/panel-host-help
     serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
   };
   const helper = spyOn(dnsService, "panelHostHelper").mockResolvedValue({ ok: true, data: payload });
-  const response = await handle(new Request("http://127.0.0.1/api/panel-host-helper"), "/api/panel-host-helper");
+  const response = await handle(new Request("http://127.0.0.1/api/panel-host-helper"), "/api/panel-host-helper", undefined, undefined, ADMIN_AUTH);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ ok: true, data: payload });
   expect(helper).toHaveBeenCalledTimes(1);
@@ -74,11 +74,11 @@ test("panel-host-helper returns local helper state over GET /api/panel-host-help
 test("POST /api/panel-host forwards prepareOnly to set-panel-host with mutation guard", async () => {
   const change = spyOn(dnsService, "change").mockResolvedValue({ ok: false, error: "Add a Cloudflare connection first" });
   const unguarded = appRequest("/api/panel-host", "POST", { name: "panel.example.com", prepareOnly: true }, false);
-  expect((await handle(unguarded, "/api/panel-host")).status).toBe(403);
+  expect((await handle(unguarded, "/api/panel-host", undefined, undefined, ADMIN_AUTH)).status).toBe(403);
   expect(change).not.toHaveBeenCalled();
 
   const req = appRequest("/api/panel-host", "POST", { name: "panel.example.com", prepareOnly: true });
-  const response = await handle(req, "/api/panel-host");
+  const response = await handle(req, "/api/panel-host", undefined, undefined, ADMIN_AUTH);
   expect(response.status).toBe(400);
   expect(change).toHaveBeenCalledWith("set-panel-host", { name: "panel.example.com", prepareOnly: true });
 });

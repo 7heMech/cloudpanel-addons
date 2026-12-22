@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
-import { actionItems } from "../manager/setup";
+import { actionItems, setupView } from "../manager/setup";
 import { ADDON_VERBS } from "../lib/gateway-protocol";
 import { ACCESS_STEP_UP_WORDING, lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
@@ -142,10 +142,11 @@ test("only switching off needs step-up", () => {
   expect(weakens("system-tweaks", "set-updates", [], '{"enabled":true}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"schedule":"daily"}')).toBe("no");
   expect(weakens("system-tweaks", "set-updates", [], '{"reboot":false,"rebootTime":"03:00"}')).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "yes"], "{}")).toBe("no");
-  expect(weakens("firewall", "hetzner-switch", ["--role", "web", "--enabled", "no"], "{}")).toBe("yes");
-  expect(weakens("firewall", "panel-gate-switch", ["--enabled", "yes", "--enabled", "no"], "{}")).toBe("yes");
-  expect(weakens("firewall", "panel-gate-switch", ["--enabled=yes"], "{}")).toBe("yes");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "yes"], "{}")).toBe("no");
+  expect(weakens("firewall", "hetzner-switch", ["--enabled", "no"], "{}")).toBe("yes");
+  // Only root knows the level in force, so it decides whether a choice lowers Panel access.
+  expect(weakens("firewall", "panel-gate-switch", ["--level", "access"], "{}")).toBe("action");
+  expect(weakens("firewall", "panel-gate-switch", ["--level", "open"], "{}")).toBe("action");
   expect(weakens("firewall", "set", ["--enabled", "no"], '{"domains":["a.example"]}')).toBe("yes");
   expect(weakens("firewall", "set", ["--enabled", "yes"], '{"domains":["a.example"]}')).toBe("no");
   expect(weakens("firewall", "policy", ["--enabled", "no"], undefined)).toBe("yes");
@@ -190,7 +191,10 @@ test("automatic updates and Cloudflare-only sites ask only when switched off, on
 
 test("switching on never asks, with or without a session", async () => {
   expect((await ask({ ...realIpOff, input: '{"enabled":true}', sessionId: undefined })).argv).not.toBeNull();
-  expect((await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--enabled", "yes"], input: "{}" })).argv).not.toBeNull();
+  // Only root knows whether a level raises Panel access, so the gateway runs it and hands on the refusal for a lowering.
+  const panelAccess = await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" });
+  expect(panelAccess.argv).not.toBeNull();
+  expect(stepUpHeld(panelAccess.env)?.message).toBe("Switching this off needs the panel session that asks for it.");
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns"] })).argv).not.toBeNull();
   // A session on any other admin verb is still refused rather than ignored.
   expect((await ask({ kind: "action", addon: "system-tweaks", verb: "state", sessionId: "live" })).reply).toEqual({ ok: false, error: "invalid verb" });
@@ -320,8 +324,8 @@ test("a ledger of another version counts nothing, even at install or update, unt
   const { accounts } = JSON.parse(readFileSync(paths.ledger, "utf8"));
   writeFileSync(paths.ledger, JSON.stringify({ accounts }), { mode: 0o600 });
   rmSync(`${dirname(paths.ledger)}/seeded`);
-  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toStartWith("Step-up has no record of administrators' 2FA");
-  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toStartWith("This server has no record of administrators' 2FA");
+  expect(() => seedLedger(paths, now)).toThrow("This server has no record of administrators' 2FA");
   resetStepUp(paths, now);
   expect(JSON.parse(readFileSync(paths.ledger, "utf8"))).toMatchObject({ version: 2, accounts: { [USER]: { since: now, keys: { [passkeyPin("old", publicKey("old"))]: now } } } });
 });
@@ -366,6 +370,13 @@ test("a root lock still wins over a fresh step-up", async () => {
   // Disabling it, from a session that has not passed step-up, gets the lock's answer rather than a prompt.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=system-tweaks"], sessionId: "other" }, locks)).reply)
     .toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+});
+
+test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {
+  const request = { kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "open"], input: "{}", sessionId: "live" };
+  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: STEP_UP_PROMPT, data: { stepUp: true } });
+  confirm();
+  expect((await ask(request)).env.CLP_ADDONS_STEP_UP).toBe("1");
 });
 
 test("the panel's PHP is left to its action, which is told whether the session passed step-up", async () => {
@@ -425,15 +436,15 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   const now = Date.now();
   rmSync(paths.ledger);
   const refused = stepUpRefusal(USER, hold("live"), "x", paths, now);
-  expect(refused?.error).toStartWith("Step-up has no record of administrators' 2FA, so nothing can be switched off from the panel. Root can run clp-addons step-up reset");
+  expect(refused?.error).toStartWith("This server has no record of administrators' 2FA, so nothing can be switched off from the panel. Root can run clp-addons step-up reset");
   expect(refused?.data).toBeUndefined();
-  expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("Step-up has no record");
+  expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("This server has no record");
   expect(() => trustStepUp(USER, paths, now)).toThrow("run clp-addons step-up reset first");
-  expect(stepUpNotices(paths, now)).toEqual([expect.objectContaining({ title: "Step-up needs root" })]);
+  expect(stepUpNotices(paths, now)).toEqual([{ title: "Turning protections off is blocked", reason: expect.stringContaining("clp-addons step-up reset") }]);
   observeFactors(() => {}, paths, now);
   expect(existsSync(paths.ledger)).toBe(false);
   // A ledger was written here before, so even install or update leaves it to root.
-  expect(() => seedLedger(paths, now)).toThrow("Step-up has no record of administrators' 2FA");
+  expect(() => seedLedger(paths, now)).toThrow("This server has no record of administrators' 2FA");
   expect(existsSync(paths.ledger)).toBe(false);
   seedAgain(now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
@@ -479,7 +490,7 @@ test("an administrator whose only 2FA is a passkey is told to enable Security Ke
   seedAgain(now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.error).toBe(
     `Switching this off needs 2FA, and ${USER}'s passkeys count only while Security Keys is enabled. Enable Security Keys or set up a 2FA code in Account → Security, or run as root: x`);
-  expect(personalStepUpNotice(USER, paths, now)).toMatchObject({ title: "Enable Security Keys or set up a 2FA code", href: "/addons/" });
+  expect(personalStepUpNotice(USER, paths, now)).toMatchObject({ title: "Enable Security Keys or set up a 2FA code", href: "/addons/#addon-security-keys" });
   writeFileSync(paths.factors.securityKeys, "");
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
   expect(personalStepUpNotice(USER, paths, now)).toBeNull();
@@ -537,4 +548,18 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   const items = await actionItems({ addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] });
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
+});
+
+test("Setup tells the administrator whose 2FA is new when it counts, and the others whose it is", async () => {
+  const now = Date.now();
+  stepUpRefusal(USER, hold("live"), "x", paths, now);
+  change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
+  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
+  const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
+  const own = await seenBy(USER);
+  expect(own).toEqual([{ id: "step-up", addon: null, title: expect.stringMatching(/^Your new 2FA counts from \d{4}-\d\d-\d\d \d\d:\d\d UTC$/),
+    reason: expect.stringContaining("If you did not, remove it in Account → Security."), href: "/security", label: "Open Account → Security" }]);
+  const other = await seenBy("someone-else");
+  expect(other).toEqual([expect.objectContaining({ title: `2FA changed for ${USER}`, href: "/admin/users", label: "Open Users" })]);
+  expect(other[0]).not.toHaveProperty("own");
 });

@@ -1,15 +1,13 @@
 // Addons root has locked: the gateway lets their `lock` verbs only move toward
 // the safer state and the manager refuses to disable them, so only a root shell
 // can weaken what they protect. See docs/decisions/security.md#root-locks.
-import {
-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
-} from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { CONFIG_DIR, LOCK_DIR } from "./paths";
 import { ActionFailure } from "./action";
 import { ADDON_VERBS, STEP_UP_ENV, type GatewayAddon, type LockDirection, type StepUpRule } from "./gateway-protocol";
 import { writeFileAtomic } from "./atomic-write";
-import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
+import { readTrustedJsonFile } from "./trusted-file";
 
 export const ROOT_LOCKS_FILE = `${CONFIG_DIR}/locks.json`;
 export const ROOT_LOCKS_LOCK = `${LOCK_DIR}/locks.lock`;
@@ -112,7 +110,7 @@ export function stepUpHeld(
 export function weakens(addon: string, verb: string, args: readonly string[], input: string | undefined): "yes" | "action" | "no" {
   const rule = stepUpRule(addon, verb);
   if (rule === null) return "no";
-  if (rule === "older" || rule === "raise-access") return "action";
+  if (rule === "older" || rule === "raise-access" || rule === "lower") return "action";
   if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
   if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
   if (rule === "enabled-no") {
@@ -126,8 +124,6 @@ export function weakens(addon: string, verb: string, args: readonly string[], in
 export function namedAddons(args: readonly string[]): string[] {
   return args.flatMap((arg) => arg.startsWith("--addon=") ? [arg.slice("--addon=".length)] : [arg]);
 }
-
-const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 
 /**
  * The lock file, or with `directory` its directory, is wrong. Root recovers
@@ -145,38 +141,13 @@ export class UntrustedLockFile extends Error {
  * fails closed. The file is checked and read through one descriptor.
  */
 export function lockedAddons(file = ROOT_LOCKS_FILE, rootUid = 0): string[] {
-  const dir = dirname(file);
-  let dirInfo: Stats;
-  try {
-    dirInfo = lstatSync(dir);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return [];
-    throw error;
-  }
-  if (!isTrustedDirectory(dirInfo, rootUid)) throw new UntrustedLockFile(`${dir} is not a directory only root can write`, true);
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return [];
-    // O_NOFOLLOW refuses a link with ELOOP.
-    if (errno(error) === "ELOOP") throw new UntrustedLockFile(`${file} is not a trusted regular file`);
-    throw error;
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) throw new UntrustedLockFile(`${file} is not a trusted regular file`);
-    let stored: { addons?: unknown } | null;
-    try {
-      stored = JSON.parse(readFileSync(fd, "utf8"));
-    } catch {
-      throw new UntrustedLockFile(`${file} is not valid JSON`);
-    }
-    if (!Array.isArray(stored?.addons)) throw new UntrustedLockFile(`${file} has no addons list`);
-    return stored.addons.filter((addon): addon is string => typeof addon === "string");
-  } finally {
-    closeSync(fd);
-  }
+  const result = readTrustedJsonFile(file, rootUid);
+  if (result.kind === "missing") return [];
+  if (result.kind === "untrusted") throw new UntrustedLockFile(result.message, result.directory);
+  if (result.kind === "error") throw result.error;
+  const stored = result.value as { addons?: unknown } | null;
+  if (!Array.isArray(stored?.addons)) throw new UntrustedLockFile(`${file} has no addons list`);
+  return stored.addons.filter((addon): addon is string => typeof addon === "string");
 }
 
 /** "damaged" when the lock file cannot be read or trusted, which locks every lockable addon. */

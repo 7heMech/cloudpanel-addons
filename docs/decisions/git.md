@@ -141,7 +141,7 @@ selections and named disclosures survive repainting.
 ## Who reaches it
 
 Administrators always reach both the fleet overview (`/addons/git/`) and every
-site's Git tab. The addon declares `delegatable: true` so administrators can
+site's Git tab. It is listed in `lib/delegated-addons.ts` so administrators can
 delegate per-site Git access to CloudPanel Site Managers (`ROLE_SITE_MANAGER`,
 defaulting to `Site Write`) and Users (`ROLE_USER`, defaulting to `Off`) under
 `/addons/access`, with per-user overrides.

@@ -97,7 +97,9 @@ export function activeWpJobs(jobsDir: string): WpJobs {
   const jobs: WpJobs = { varnish: null, mainwp: null };
   for (const id of listJobIds(jobsDir)) {
     const view = wpJobView(jobsDir, id);
-    if (view && view.policy !== "plugins" && active(view.state) && !jobs[view.policy]) jobs[view.policy] = view;
+    if (!view || !active(view.state)) continue;
+    if (view.policy === "varnish" && !jobs.varnish) jobs.varnish = view;
+    else if (view.policy === "mainwp" && !jobs.mainwp) jobs.mainwp = view;
   }
   return jobs;
 }
@@ -147,6 +149,8 @@ export function startWpJob(options: {
   chosenBy?: string;
   /** The newest CloudPanel event when a site manager chose; their site's creation is logged after it. */
   eventsAfter?: string;
+  /** A new site's two-factor plan, secret and all, which the job drops when it ends. */
+  twoFactor?: string;
 }): WpJobView {
   const { jobsDir, task, domains } = options;
   const policy = policyOf(task);
@@ -162,10 +166,12 @@ export function startWpJob(options: {
       ...(options.plugins ? { plugins: JSON.stringify(options.plugins) } : {}),
       ...(options.chosenBy ? { chosenBy: options.chosenBy } : {}),
       ...(options.eventsAfter ? { eventsAfter: options.eventsAfter } : {}),
+      ...(options.twoFactor ? { twoFactor: options.twoFactor } : {}),
     },
     description: `clp-addons: WordPress Tools ${task}`,
     actionBinary: options.actionBinary,
     runtimeSeconds: JOB_RUNTIME_SECONDS,
+    secrets: ["twoFactor"],
     start: options.start,
   });
   return wpJobView(jobsDir, id)!;

@@ -1,7 +1,7 @@
 import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
 import {
-  FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderLayout, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
   secondFactorFormHtml, THEME_SWITCH_ICONS,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -25,18 +25,11 @@ export const XTERM_ASSETS = {
   "addon-webgl-0.19.0/addon-webgl.js": "text/javascript; charset=utf-8",
 } as const;
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: FLEET_STYLE,
-    script: `${OPEN_JS}${FLEET_ROW_SELECTION_JS}\n${FLEET_JS}`,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({
+  base: BASE,
+  css: FLEET_STYLE,
+  script: `${OPEN_JS}${FLEET_ROW_SELECTION_JS}\n${FLEET_JS}`,
+});
 
 function siteRow(site: SanitizedSite): string {
   return `
@@ -73,7 +66,7 @@ function rootButton(root: RootAccess, user: string): string {
           <pre id="root-allow-command">clp-addons terminal root allow ${esc(user)}</pre>
           <button class="btn copy-button" type="button" onclick="copyText('root-allow-command', 'Command')" title="Copy command" aria-label="Copy command">${CLIPBOARD}</button>
         </div>
-        <p class="hint">Your account needs 2FA on first.</p>
+        <p class="hint">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
         <form method="dialog" class="actions dialog-actions">
           <button class="btn" type="submit">Close</button>
         </form>
@@ -101,6 +94,7 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
     <div class="page-heading">
       <div>
         <h1>Terminal</h1>
+        <p>A shell as a site's user, in a window of its own.</p>
       </div>${rootButton(root, user)}
     </div>
     <div class="card card-table">

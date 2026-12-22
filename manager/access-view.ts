@@ -3,14 +3,20 @@
 import { esc } from "../lib/app-http";
 import { sectionShellHtml, type SectionTab } from "../lib/app-ui";
 import {
-  ACCESS_LEVELS, DELEGATABLE_ADDONS, DELEGATED_ADDON_META, accessLevelLabel, isDelegatedRole,
-  roleLabel, roleMayDelegateAddon, type AccessLevel, type DelegatableAddon, type EffectiveAccess,
+  ACCESS_LEVELS, accessLevelLabel, isDelegatedRole,
+  roleLabel, roleMayDelegateAddon, type AccessLevel, type EffectiveAccess,
 } from "../lib/delegated-access";
+import {
+  DELEGATABLE_ADDONS, DELEGATED_ADDONS, PREVIEWABLE_ADDONS, SITE_TAB_ADDONS, type DelegatableAddon,
+} from "../lib/delegated-addons";
 import type { AccessAdminView, AccessUserRow } from "./action";
 
-export const PREVIEWABLE_ADDONS: readonly DelegatableAddon[] = DELEGATABLE_ADDONS.filter(
-  (addon) => DELEGATED_ADDON_META[addon].previewable,
-);
+/** `DNS, Git Deploy, and Stager`, from the addons' own titles. */
+export function addonTitles(addons: readonly DelegatableAddon[], word: "and" | "or"): string {
+  const titles = addons.map((addon) => DELEGATED_ADDONS[addon].title);
+  if (titles.length < 3) return titles.join(` ${word} `);
+  return `${titles.slice(0, -1).join(", ")}, ${word} ${titles.at(-1)}`;
+}
 
 function levelBadge(level: AccessLevel): string {
   const tone = level === "write" ? "tone-ok" : level === "read" ? "tone-info" : "";
@@ -34,47 +40,88 @@ function levelOptions(selected: AccessLevel): string {
   ).join("");
 }
 
+const ADMIN_ONLY_AREAS = [
+  "API credentials",
+  "Shared DNS profiles",
+  "Panel hostname",
+  "DNS-only domains",
+  "Redirects",
+  "Firewall (including per-site Cloudflare switches)",
+  "Whole-zone Cloudflare and WAF settings",
+  "SMTP Relay",
+  "Resource Limits",
+  "System Tweaks",
+  "Terminal",
+  "Manager",
+  "Panel Tweaks admin pages",
+  "Security Keys admin pages",
+  "WP Tools admin pages",
+] as const;
+
+function actionListHtml(items: readonly string[]): string {
+  return `<ul class="access-level-list">${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>`;
+}
+
 function roleDefaultsPanel(view: AccessAdminView): string {
   const enabledSet = new Set(view.enabled);
   const rows = DELEGATABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const enabled = enabledSet.has(addon);
     const smLevel = view.policy.roles.ROLE_SITE_MANAGER[addon];
     const userLevel = view.policy.roles.ROLE_USER[addon];
+    const notes = [meta.scopeNote, meta.userNote]
+      .filter((note): note is string => Boolean(note))
+      .map((note) => `<p class="access-level-note">${esc(note)}</p>`).join("");
     const userControl = roleMayDelegateAddon("ROLE_USER", addon)
       ? `<select class="access-select" data-role-grant="ROLE_USER" data-addon="${addon}" aria-label="${esc(meta.title)} default for Users" onchange="syncAccessDirty()">${levelOptions(userLevel)}</select>`
-      : `<span class="hint access-locked">Not available for Users</span>`;
+      : `<div class="access-unavailable"><span><span class="visually-hidden">${esc(meta.title)} for Users: </span>Not available</span><span class="hint">Site Manager only</span></div>`;
     return `<tr>
-      <td class="access-addon-cell">
-        <strong>${esc(meta.title)}</strong>
-        ${enabled ? '<span class="badge tone-ok">Enabled</span>' : '<span class="badge">Disabled</span>'}
+      <td class="wide-cell access-addon-cell">
+        <div class="access-addon-head">
+          <strong>${esc(meta.title)}</strong>
+          ${enabled ? '<span class="badge tone-ok">Enabled</span>' : '<span class="badge">Disabled</span>'}
+        </div>
+        <p class="access-addon-summary">${esc(meta.summary)}</p>
+        <details class="access-actions-detail" id="access-actions-${addon}" ontoggle="syncAccessDetailsToggle()">
+          <summary>Read and Site Write actions<span class="visually-hidden"> for ${esc(meta.title)}</span></summary>
+          <div class="access-actions-panel">
+            <div class="access-actions-grid">
+              <div class="access-level-block">
+                <span class="badge tone-info">Read</span>
+                ${actionListHtml(meta.readActions)}
+              </div>
+              <div class="access-level-block">
+                <span class="badge tone-ok">Site Write</span>
+                ${actionListHtml(meta.writeActions)}
+              </div>
+            </div>
+            ${notes}
+          </div>
+        </details>
       </td>
-      <td class="wide-cell access-desc-cell">
-        <div><span class="access-scope-label">Read:</span> ${esc(meta.readSummary)}</div>
-        <div><span class="access-scope-label">Site Write:</span> ${esc(meta.writeSummary)}</div>
-        ${meta.userNote ? `<div class="hint">${esc(meta.userNote)}</div>` : ""}
-      </td>
-      <td data-label="Site Manager">
+      <td class="access-role-cell" data-label="Site Manager">
         <select class="access-select" data-role-grant="ROLE_SITE_MANAGER" data-addon="${addon}" aria-label="${esc(meta.title)} default for Site Managers" onchange="syncAccessDirty()">${levelOptions(smLevel)}</select>
       </td>
-      <td data-label="User">${userControl}</td>
+      <td class="access-role-cell" data-label="User">${userControl}</td>
     </tr>`;
   }).join("");
 
+  const adminOnlyItems = ADMIN_ONLY_AREAS.map((area) => `<li>${esc(area)}</li>`).join("");
+
   return `<div class="card card-table">
-    <div class="card-header">
+    <div class="card-header access-role-header">
       <div>
         <h2>Default access by role</h2>
-        <p class="hint">Site Managers reach every site in CloudPanel. Users reach only the sites assigned to them in CloudPanel.</p>
+        <p class="hint">Site Managers reach every site in CloudPanel. Users reach only sites assigned to them.</p>
       </div>
+      <button class="btn access-details-toggle" type="button" data-access-toggle-details aria-expanded="false" onclick="toggleAllAccessDetails()">Show action details</button>
     </div>
     <div class="table-scroll">
       <table class="fleet-table access-role-table">
         <thead><tr>
           <th scope="col">Addon</th>
-          <th scope="col">Allowed actions</th>
-          <th scope="col">Site Manager</th>
-          <th scope="col">User</th>
+          <th scope="col" class="access-role-col">Site Manager<span class="access-col-scope">All sites</span></th>
+          <th scope="col" class="access-role-col">User<span class="access-col-scope">Assigned sites</span></th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -84,15 +131,34 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       <button class="btn btn-primary" type="button" data-access-save disabled onclick="saveAccessPolicy()">Save changes</button>
     </div>
   </div>
-  <div class="card access-admin-only-note">
-    <h2>Always administrator-only</h2>
-    <p class="hint">Redirects, DNS-only domains, Firewall (including per-site Cloudflare switches), SMTP Relay, Resource Limits, System Tweaks, Terminal, Manager, Panel Tweaks, Security Keys, and WP Tools admin pages are never exposed to non-administrators, even with Site Write.</p>
-    <p class="hint">DNS, Git Deploy, Maintenance Mode, and Staging appear as site tabs inside CloudPanel's site pages. Instatic CMS opens its list of owned sites at /addons/instatic/. Non-administrators never receive an Addons link in the top header.</p>
+  <div class="card access-boundaries">
+    <div class="access-boundaries-col">
+      <h2>Always administrator-only</h2>
+      <p class="hint">Never exposed to non-administrators, even with Site Write.</p>
+      <ul class="access-admin-list">${adminOnlyItems}</ul>
+    </div>
+    <div class="access-boundaries-col access-boundaries-where">
+      <h2>Where delegated tools appear</h2>
+      <dl class="access-locations">
+        <div>
+          <dt>Site tabs</dt>
+          <dd>${esc(addonTitles(SITE_TAB_ADDONS, "and"))} appear inside CloudPanel's site pages.</dd>
+        </div>
+        <div>
+          <dt>Instatic CMS</dt>
+          <dd>Opens its owned-sites list at <span class="mono">/addons/instatic/</span>.</dd>
+        </div>
+        <div>
+          <dt>Top header</dt>
+          <dd>Non-administrators never receive an Addons link.</dd>
+        </div>
+      </dl>
+    </div>
   </div>`;
 }
 
 function userOverrideSelect(user: AccessUserRow, addon: DelegatableAddon, view: AccessAdminView): string {
-  const meta = DELEGATED_ADDON_META[addon];
+  const meta = DELEGATED_ADDONS[addon];
   const role = isDelegatedRole(user.role) ? user.role : null;
   if (!role || !roleMayDelegateAddon(role, addon)) {
     return `<div class="access-override-cell">
@@ -117,13 +183,12 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
   const enabledSet = new Set(view.enabled);
   const ownedSites = user.sites === "all" ? view.sites : user.sites;
   const ownedSet = new Set(ownedSites.map((domain) => domain.toLowerCase()));
-  const visibleTabs = DELEGATABLE_ADDONS.filter((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
-    return meta.tabSlug && enabledSet.has(addon) && user.effective[addon].level !== "off";
-  }).map((addon) => DELEGATED_ADDON_META[addon].title);
+  const visibleTabs = SITE_TAB_ADDONS
+    .filter((addon) => enabledSet.has(addon) && user.effective[addon].level !== "off")
+    .map((addon) => DELEGATED_ADDONS[addon].title);
 
   const grantRows = DELEGATABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const eff = user.effective[addon];
     const enabled = enabledSet.has(addon);
     const caveat = !enabled && eff.level !== "off" ? " · Addon disabled (takes effect when enabled)" : "";
@@ -143,7 +208,7 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
       : "No sites assigned in CloudPanel.";
 
   const previewAddonOptions = PREVIEWABLE_ADDONS.map((addon) => {
-    const meta = DELEGATED_ADDON_META[addon];
+    const meta = DELEGATED_ADDONS[addon];
     const eff = user.effective[addon].level;
     const tag = !enabledSet.has(addon) ? "disabled" : eff === "off" ? "Off" : accessLevelLabel(eff);
     return `<option value="${addon}">${esc(meta.title)} (${esc(tag)})</option>`;
@@ -279,7 +344,7 @@ export function accessPreviewBanner(meta: AccessPreviewMeta, allowed: boolean): 
     <div class="access-preview-banner-main">
       <div>
         <div class="access-preview-title">
-          <strong>Previewing ${esc(DELEGATED_ADDON_META[meta.addon].title)} on <span class="mono">${esc(meta.domain)}</span></strong>
+          <strong>Previewing ${esc(DELEGATED_ADDONS[meta.addon].title)} on <span class="mono">${esc(meta.domain)}</span></strong>
           ${statusBadge}
         </div>
         <p class="hint">As <span class="mono">${esc(meta.userName)}</span> (${esc(roleLabel(meta.role))}${meta.active ? "" : ", inactive"} · ${esc(sourceLabel(meta.effective, meta.role))}). Read-only preview: no changes can be made here.</p>
@@ -293,7 +358,7 @@ export function accessPreviewDenied(meta: AccessPreviewMeta, reasons: string[]):
   const items = reasons.map((reason) => `<li>${esc(reason)}</li>`).join("");
   return `${accessPreviewBanner(meta, false)}
   <div class="card access-preview-denied">
-    <h2>This account cannot open ${esc(DELEGATED_ADDON_META[meta.addon].title)} on ${esc(meta.domain)}</h2>
+    <h2>This account cannot open ${esc(DELEGATED_ADDONS[meta.addon].title)} on ${esc(meta.domain)}</h2>
     <p class="hint">CloudPanel hides the tab and the root gateway refuses requests for this combination:</p>
     <ul class="access-denied-reasons">${items}</ul>
   </div>`;

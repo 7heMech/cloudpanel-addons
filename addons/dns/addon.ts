@@ -1,4 +1,4 @@
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
@@ -6,7 +6,7 @@ import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
 import { DNS_ACTIONS, DNS_SETUP } from "./setup";
 
-export const DNS_ADDON: AddonDefinition = {
+export const DNS_ADDON = defineAddon({
   name: "dns",
   title: "DNS",
   description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
@@ -27,7 +27,6 @@ export const DNS_ADDON: AddonDefinition = {
   actionNeeded: DNS_ACTIONS,
   handler: handle,
   action: runDnsAction,
-  delegatable: true,
   // From the page a new site lands on and from its SSL/TLS page, by whoever
   // can open them; root refuses a site that is not the caller's.
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],
@@ -55,4 +54,4 @@ export const DNS_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

@@ -229,6 +229,22 @@ test("fnmatch follows Python's fnmatchcase", () => {
   expect(fnmatch("axb", "a.b")).toBe(false);
   expect(fnmatch("c", "[abc]")).toBe(true);
   expect(fnmatch("c", "[!abc]")).toBe(false);
+  expect(fnmatch("d", "[!abc]")).toBe(true);
+  expect(fnmatch("5", "[0-9]")).toBe(true);
+  expect(fnmatch("]", "[]a]")).toBe(true);
+  expect(fnmatch("a[b", "a[b")).toBe(true);
+  expect(fnmatch("a\nb", "a*b")).toBe(true);
+  expect(fnmatch("a\nb", "a?b")).toBe(true);
+  expect(fnmatch("abcc", "a*c*c")).toBe(true);
+  expect(fnmatch("abc", "a*c*c")).toBe(false);
+  expect(fnmatch("^", "[^a]")).toBe(true);
+  expect(fnmatch("b", "[^a]")).toBe(false);
+  expect(fnmatch("]", "[!]]")).toBe(false);
+  expect(fnmatch("a", "[!]]")).toBe(true);
+  expect(fnmatch("m", "[z-a]")).toBe(false);
+  expect(fnmatch("m", "[!z-a]")).toBe(true);
+  expect(fnmatch("-", "[a-]")).toBe(true);
+  expect(fnmatch("a", "[a-]")).toBe(true);
 });
 
 // --- a fake box ---------------------------------------------------------------
@@ -703,7 +719,7 @@ test("Hardening's header offers Lock settings until root's lock is there, then s
     expect(html).not.toContain("lockSettings(this)");
     expect(header(html)).toContain(">Locked by root</span>");
     expect(pageHeading(html)).not.toContain("notice");
-    expect(html.indexOf('class="notice st-lock-notice"')).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
+    expect(html.indexOf(lock === "locked" ? 'class="hint st-lock-note"' : 'class="notice st-lock-notice"')).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
   }
 });
 
@@ -1582,10 +1598,10 @@ test("a loaded block the kernel does not enforce is not called blocked, and one 
   // A unit that never ran proves nothing, even when its error reads like the filter's.
   b.agent.probe = "unit-failed";
   expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("could not be checked") });
-  // Refused inside and outside the filter: something else refuses it.
+  // Refused outside the filter too: something else refuses it.
   b.agent.probe = "refused";
   b.agent.control = "refused";
-  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("also refuses the test send") });
+  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: false, problem: expect.stringContaining("even outside the block") });
 
   b.agent.control = "sent";
   b.options.telemetry!.run = (command, args) => args[0] === "daemon-reload" ? { ok: false, stdout: "", stderr: "Access denied" } : { ok: true, stdout: "", stderr: "" };
@@ -2467,15 +2483,17 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
     panel: true, ssh: false, missing: [], service: "active" as const, running: ["clp-addons-panel", "clp-addons-domain"], panelLog: true, problem: "",
     customDomain: null as { name: string; logged: boolean; supported: boolean } | null,
     bans: [{ jail: "clp-addons-panel", ip: "203.0.113.7", until: "2026-11-04 12:18:24" }],
-    sshd: { password: true, rootLogin: "yes" },
+    sshd: { password: true, keyboard: false, rootLogin: "yes" },
   };
   const html = dashboardView({ ...base, loginJails: jails });
   expect(html).toContain(`data-jail="clp-addons-panel" data-ip="203.0.113.7" onclick="unban(this)">Unblock</button>`);
   expect(html).toContain("Panel, until 2026-11-04 12:18:24");
   expect(html).toContain(`<details class="st-fold" id="st-bans">`);
-  expect(html).toContain("SSH accepts passwords, and root can log in with a password.");
+  expect(html).toContain("SSH accepts passwords, root's too. Once your key logs in, put <code>PasswordAuthentication no</code> and <code>PermitRootLogin prohibit-password</code> in");
+  const keyboard = dashboardView({ ...base, loginJails: { ...jails, sshd: { password: false, keyboard: true, rootLogin: "prohibit-password" } } });
+  expect(keyboard).toContain("SSH accepts passwords. Once your key logs in, put <code>KbdInteractiveAuthentication no</code> in");
   expect(html).toContain("fail2ban is watching.");
-  const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, rootLogin: "prohibit-password" } } });
+  const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
   expect(quiet).toContain("Blocked addresses: none");
   expect(quiet).not.toContain("SSH accepts");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("no separate panel nginx");
@@ -2697,4 +2715,20 @@ test("System Tweaks already on under root's lock keeps its switches when activat
   writeFileSync(b.locks.file, JSON.stringify({ addons: ["system-tweaks"] }), { mode: 0o644 });
   restoreSystemTweaks(b.options, true);
   expect(readSettings(b.options.paths as SystemTweaksPaths)).toMatchObject({ confineFileManager: false, isolatePhpPools: false });
+});
+
+test("on an IPv6-only server the block is checked with an IPv6 send", async () => {
+  const b = box();
+  await act(b, ["set-telemetry"], { enabled: true });
+  const unreachable = "clp-addons-probe:refused:/bin/bash: connect: Network is unreachable\n";
+  const sent = "clp-addons-probe:sent\n";
+  const refused = "clp-addons-probe:refused:/bin/bash: line 1: echo: write error: Operation not permitted\n";
+  const agentRun = b.options.telemetry!.run!;
+  b.options.telemetry!.run = (command, args) => {
+    const ipv6 = args.at(-1)!.includes("2001:db8::1");
+    if (command === "/bin/bash") return { ok: true, stdout: ipv6 ? sent : unreachable, stderr: "" };
+    if (command === "systemd-run") return { ok: true, stdout: ipv6 ? refused : unreachable, stderr: "" };
+    return agentRun(command, args);
+  };
+  expect((await act(b, ["state"])).telemetry).toMatchObject({ blocked: true, problem: "" });
 });

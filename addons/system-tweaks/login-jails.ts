@@ -11,9 +11,10 @@ import { failAction } from "../../lib/action";
 import { commandOutput, type CommandResult } from "../../lib/command";
 import { cloudflareRanges, nginxFileChange, trustedVhost, withNginxTransaction } from "../../lib/nginx-transaction";
 import { CLOUDFLARE_IPS_PATH, ROOT_UID, nginxLayout } from "../../lib/paths";
+import { afterPanelAccessLines } from "../../lib/panel-custom-domain";
 import { writeOrRemove } from "../../lib/atomic-write";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
-import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "./packages";
+import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
 import { tweak, type TweakContext } from "./tweak";
 
@@ -77,6 +78,8 @@ export interface Ban {
 
 export interface SshLogin {
   password: boolean;
+  /** Keyboard-interactive through PAM, which asks for the password too. */
+  keyboard: boolean;
   /** sshd's PermitRootLogin. */
   rootLogin: string;
 }
@@ -238,7 +241,8 @@ export function withoutDomainLog(content: string): string {
 
 /**
  * CloudPanel's custom-domain vhost with the maps before its server block and
- * the log after its `server_name`; null when it has no single server block.
+ * the log after its `server_name` and any Panel access lines; null when it
+ * has no single server block.
  * The sites' nginx sees the client's own connection, where the panel sees only
  * this proxy's loopback one.
  */
@@ -246,7 +250,7 @@ export function withDomainLog(content: string): string | null {
   const upstream = withoutDomainLog(content);
   const names = [...upstream.matchAll(SERVER_NAME_RE)];
   if (names.length !== 1 || (upstream.match(/^[ \t]*server[ \t]*\{/gm) ?? []).length !== 1) return null;
-  const at = names[0]!.index! + names[0]![0].length + 1;
+  const at = afterPanelAccessLines(upstream, names[0]!.index! + names[0]![0].length + 1);
   const block = ["# clp-addons:login-log:start", ...loginMaps(), "# clp-addons:login-log:end", ""].join("\n");
   return `${block}${upstream.slice(0, at)}${names[0]![1]}${syslogLog(DOMAIN_TAG)} ${DOMAIN_LINE}\n${upstream.slice(at)}`;
 }
@@ -513,8 +517,11 @@ export function parseBans(jail: string, text: string): Ban[] {
 
 export function sshLogin(config: Map<string, string>): SshLogin | null {
   if (!config.size) return null;
-  const pam = config.get("usepam") === "yes" && config.get("kbdinteractiveauthentication") === "yes";
-  return { password: config.get("passwordauthentication") === "yes" || pam, rootLogin: config.get("permitrootlogin") ?? "" };
+  return {
+    password: config.get("passwordauthentication") === "yes",
+    keyboard: config.get("usepam") === "yes" && config.get("kbdinteractiveauthentication") === "yes",
+    rootLogin: config.get("permitrootlogin") ?? "",
+  };
 }
 
 export function loginJailsStatus(options: LoginJailOptions = {}): LoginJailsStatus {

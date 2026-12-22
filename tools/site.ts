@@ -36,13 +36,10 @@ function docsUrl(docs: string): string {
   return `${GITHUB}/blob/main/${docs}`;
 }
 
-const archNames: Record<string, string> = { x64: "x86-64", arm64: "64-bit Arm" };
-
 const addonRows = ADDON_NAMES.map((name) => {
   const addon = ADDONS[name]!;
   const title = addon.docs ? `<a href="${esc(docsUrl(addon.docs))}">${esc(addon.title)}</a>` : esc(addon.title);
-  const only = addon.supportedArches ? ` <small>${addon.supportedArches.map((arch) => archNames[arch] ?? arch).join(", ")} only</small>` : "";
-  return `      <li><b>${title}</b>${only} <span>${esc(addon.description)}</span></li>`;
+  return `      <li><b>${title}</b> <span>${esc(addon.description)}</span></li>`;
 }).join("\n");
 
 const figures: { file: string; width: number; height: number; caption: string }[] = [

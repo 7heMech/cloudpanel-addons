@@ -5,11 +5,11 @@
 
 import { errorMessage } from "../../../lib/errors";
 import {
-  errorBlock, guardMutation, validateDomain, htmlResponse, jsonResponse, newCsrfToken, redirectResponse, safeDecodePathSegment, readBody, readMutation,
+  actionReply, authContext, decodedDomain, guardMutation, jsonResponse, readBody, readMutation, validateDomain,
+  type RequestAuth,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
-import { embedLandingUrl } from "../../../lib/shadow-embed";
-import { visibleAddonTabSlugs } from "../../../lib/delegated-access";
+import { createSitePages } from "../../../lib/site-pages";
 import { fleetView, fragment, layout, siteView } from "./views";
 import { gitService, type GitSettings } from "./service";
 
@@ -18,12 +18,9 @@ async function sitePage(
   canWrite: boolean,
 ): Promise<{ title: string; content: string; context: Awaited<ReturnType<typeof gitService.site>>["context"] }> {
   const page = await gitService.site(domain);
-  let log = "";
-  if (page.site.lastJob) {
-    const record = await gitService.getJob(page.site.lastJob.id);
-    if (record.ok && record.data) log = record.data.log;
-  }
-  return { title: `Git — ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context };
+  const record = page.site.lastJob ? await gitService.getJob(page.site.lastJob.id) : null;
+  const log = record?.ok && record.data ? record.data.log : "";
+  return { title: `Git: ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context };
 }
 
 /** The change has landed even when its view cannot be drawn; the page then asks for the view again. */
@@ -34,21 +31,16 @@ async function change(domain: string, result: { ok: boolean }, canWrite: boolean
 }
 
 function settingsFrom(body: Record<string, unknown>): GitSettings | string {
-  const text = (field: string): string | null => {
-    const value = body[field];
-    if (value === undefined || value === null) return "";
-    return typeof value === "string" ? value : null;
-  };
-  const remote = text("remote");
-  const branch = text("branch");
-  const directory = text("directory");
-  const postDeploy = text("postDeploy");
-  if (remote === null || branch === null || directory === null || postDeploy === null) {
-    return "every setting must be a string";
+  const fields: Record<string, string> = {};
+  for (const key of ["remote", "branch", "directory", "postDeploy"]) {
+    const value = body[key];
+    if (value === undefined || value === null) fields[key] = "";
+    else if (typeof value === "string") fields[key] = value;
+    else return "every setting must be a string";
   }
-  if (!remote.trim()) return "enter the repository URL";
-  if (!branch.trim()) return "enter the branch to deploy";
-  return { remote, branch, directory, postDeploy };
+  if (!fields.remote!.trim()) return "enter the repository URL";
+  if (!fields.branch!.trim()) return "enter the branch to deploy";
+  return fields as unknown as GitSettings;
 }
 
 /** The one flag the deploy key and the webhook URL both take: mint a new one. */
@@ -61,63 +53,31 @@ async function readReplaceFlag(req: Request): Promise<boolean | Response> {
   return body.replace === true;
 }
 
+const sitePages = createSitePages({
+  addon: "git",
+  title: "Git Deploy",
+  layout,
+  fragment,
+  overview: async () => fleetView(await gitService.listSites()),
+  site: (domain, { canWrite }) => sitePage(domain, canWrite),
+});
+
 export async function handle(
   req: Request,
   path: string,
   updateNotice?: { current: string; latest: string } | null,
   _server?: unknown,
-  auth?: { user: string; roles: string[]; accessLevel?: "read" | "write" } | null,
+  auth?: RequestAuth | null,
 ): Promise<Response> {
   const method = req.method;
   const url = new URL(req.url);
-  const admin = auth === undefined ? true : Boolean(auth?.roles.includes("ROLE_ADMIN"));
-  const canWrite = admin || auth?.accessLevel === "write";
-  // The reproduced strip draws only the site tabs this user can reach.
-  const slugs = visibleAddonTabSlugs(auth?.roles, auth?.user);
-  const tabs = slugs ? { addonSlugs: slugs } : {};
+  const { admin, canWrite } = authContext(auth ?? null);
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS).
   if (path === "/health") return jsonResponse({ ok: true, service: "git-manager" });
 
-  if (method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    const selected = url.searchParams.get("domain");
-    if (!selected && !admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
-    // A site-scoped page belongs to the panel's site page. Send a direct visit
-    // there and let the injected loader pull this page into it; ?embed=0 keeps
-    // the standalone page.
-    if (selected && url.searchParams.get("embed") !== "0") {
-      const target = validateDomain(selected);
-      if (target) return redirectResponse(embedLandingUrl(target, "git"));
-    }
-    try {
-      if (!selected) return htmlResponse(layout("Git Deploy", fleetView(await gitService.listSites()), updateNotice, undefined, admin), { csrf });
-      const domain = validateDomain(selected);
-      if (!domain) return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), updateNotice, undefined, admin), { status: 400, csrf });
-      const page = await sitePage(domain, canWrite);
-      return htmlResponse(layout(page.title, page.content, updateNotice, { ...page.context, ...tabs }, admin), { csrf });
-    } catch (error) {
-      const message = errorMessage(error);
-      const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
-      return htmlResponse(layout("Git Deploy", errorBlock(error), updateNotice, undefined, admin), { status, csrf });
-    }
-  }
-
-  // The same page as GET /?domain=, without a document around it, for the
-  // loader injected into CloudPanel's site pages.
-  if (method === "GET" && path === "/fragment") {
-    const csrf = newCsrfToken();
-    const domain = validateDomain(url.searchParams.get("domain") ?? "");
-    if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
-    try {
-      const page = await sitePage(domain, canWrite);
-      return jsonResponse(fragment(page.title, page.content), { csrf });
-    } catch (error) {
-      const message = errorMessage(error);
-      const status = /not one of yours|access denied/i.test(message) ? 403 : /not found/i.test(message) ? 404 : 500;
-      return jsonResponse({ ok: false, error: message }, status);
-    }
-  }
+  const page = await sitePages({ req, path, method, url, auth: auth ?? null, updateNotice: updateNotice ?? null, server: null });
+  if (page) return page;
 
   if (method === "GET" && path === "/api/view") {
     const selected = url.searchParams.get("domain");
@@ -125,8 +85,8 @@ export async function handle(
     const domain = selected === null ? null : validateDomain(selected);
     if (selected !== null && !domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     try {
-      const content = domain ? (await sitePage(domain, canWrite)).content : fleetView(await gitService.listSites());
-      return jsonResponse({ ok: true, html: content });
+      const html = domain ? (await sitePage(domain, canWrite)).content : fleetView(await gitService.listSites());
+      return jsonResponse({ ok: true, html });
     } catch (error) {
       const message = errorMessage(error);
       return jsonResponse({ ok: false, error: message }, /not one of yours|access denied/i.test(message) ? 403 : 500);
@@ -144,10 +104,7 @@ export async function handle(
   }
 
   const jobApi = await jobApiRoute({
-    req,
-    path,
-    method,
-    addon: "git",
+    req, path, method, addon: "git",
     getJob: (id) => gitService.getJob(id),
     watchJob: (id, handlers) => gitService.watchJob(id, handlers),
   });
@@ -158,8 +115,7 @@ export async function handle(
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);
     const denied = guardMutation(req);
     if (denied) return denied;
-    const decoded = safeDecodePathSegment(siteRoute[1]!);
-    const domain = decoded === null ? null : validateDomain(decoded);
+    const domain = decodedDomain(siteRoute[1]!);
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
 
     if (siteRoute[2] === "config" && method === "PUT") {
@@ -167,19 +123,12 @@ export async function handle(
       if (body instanceof Response) return body;
       const settings = settingsFrom(body);
       if (typeof settings === "string") return jsonResponse({ ok: false, error: settings }, 400);
-      const result = await gitService.configure(domain, settings);
-      return change(domain, result, canWrite);
+      return change(domain, await gitService.configure(domain, settings), canWrite);
     }
-    if (siteRoute[2] === "config" && method === "DELETE") {
-      const result = await gitService.forget(domain);
-      return change(domain, result, canWrite);
-    }
+    if (siteRoute[2] === "config" && method === "DELETE") return change(domain, await gitService.forget(domain), canWrite);
     // A mode, not an action: POST mints the URL, DELETE invalidates it, and
     // `replace` is what Rotate sends. The key works the same way.
-    if (siteRoute[2] === "webhook" && method === "DELETE") {
-      const result = await gitService.setWebhook(domain, false);
-      return change(domain, result, canWrite);
-    }
+    if (siteRoute[2] === "webhook" && method === "DELETE") return change(domain, await gitService.setWebhook(domain, false), canWrite);
     if ((siteRoute[2] === "webhook" || siteRoute[2] === "key") && method === "POST") {
       const replace = await readReplaceFlag(req);
       if (replace instanceof Response) return replace;
@@ -199,8 +148,7 @@ export async function handle(
     const domain = validateDomain(body.domain);
     if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     try {
-      const result = await gitService.deploy(domain);
-      return jsonResponse(result, result.ok ? 200 : 400);
+      return actionReply(await gitService.deploy(domain));
     } catch (error) {
       const message = errorMessage(error);
       console.error("[git] deployment request failed:", message);

@@ -1,8 +1,9 @@
 // What Firewall adds to CloudPanel's own Firewall pages: a Protocol field
 // after Port Range on the add and edit forms, and a Protocol column after Port
 // Range in the rules table. CloudPanel's table has no protocol, so both fill
-// themselves from Firewall, and stay hidden while its Protocol switch is off;
-// see "Protocols" in docs/decisions/firewall.md.
+// themselves from Firewall, and stay hidden while its Protocol switch is off.
+// The same script marks the table's rows for 8443 while Panel access holds that
+// port closed; see "Protocols" and "Port 8443 in ufw" in docs/decisions/firewall.md.
 //
 // None is `required`: a CloudPanel release that reshapes these pages should
 // cost the field, not stop Firewall from being enabled.

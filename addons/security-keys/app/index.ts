@@ -60,11 +60,11 @@ export async function handle(
     const result = await securityKeysService.users();
     if (!result.ok || !result.data) {
       return htmlResponse(
-        layout("Security Keys", errorBlock(result.error ?? "security keys are unavailable"), updateNotice),
+        layout("Security Keys", errorBlock(result.error ?? "security keys are unavailable"), { notice: updateNotice, admin: true }),
         { status: 500, csrf },
       );
     }
-    return htmlResponse(layout("Security Keys", dashboardView(result.data), updateNotice), { csrf });
+    return htmlResponse(layout("Security Keys", dashboardView(result.data), { notice: updateNotice, admin: true }), { csrf });
   }
 
   if (method === "POST" && path === "/api/revoke") {

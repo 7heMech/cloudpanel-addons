@@ -14,7 +14,7 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
    - **Cloudflare.** Choose whether the token is for DNS records, redirect
-     domains, Firewall's Cloudflare edge defaults, Panel gate, or any
+     domains, Firewall's Cloudflare edge defaults, Panel access, or any
      combination. **Create token in Cloudflare** opens Cloudflare's token form
      with those permissions selected. Check the permissions listed beside the
      link, pick the accounts and zones, limit the token to the server addresses
@@ -71,14 +71,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.
 
-Under **Settings**, each Cloudflare connection says which permissions its token
-is missing for what your profiles use; **Permissions** lists them with what uses
-each. If you later need another permission, such as **Single Redirect: Edit** or
-**Zone: Edit**, **Edit in Cloudflare** opens your API tokens there; add it to
-this token. A token made before 2.0.0-rc.10 needs **API Tokens: Read**,
-or Account API Tokens: Read for an account-owned token, before DNS can show
-this; until then the row lists only what Cloudflare has refused it. While a
-token lacks a permission DNS needs, **Setup** shows it under **Action needed**.
+Under **Settings**, each Cloudflare connection says which required DNS
+permissions its token is missing; **Permissions** lists required and optional
+permissions with what uses each. If you later need another permission, such as
+**Single Redirect: Edit** or **Zone Settings: Edit**, **Edit in Cloudflare**
+opens your API tokens there; add it to this token. A token created without
+**API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
+token, cannot inspect its own permissions; until you add it, the row lists only
+what Cloudflare has refused it. While a token lacks a permission DNS needs,
+**Setup** shows it under **Action needed**.
 
 ## Everyday use
 
@@ -141,8 +142,8 @@ hostname**, or adopt an existing CloudPanel custom domain there.
 
 Let's Encrypt publishes issued certificate names in public Certificate
 Transparency logs, so a random name avoids casual guessing rather than hiding
-the panel on its own. Turn on Firewall's **Panel gate** to block requests that
-have not passed Cloudflare Access on Cloudflare-proxied panels.
+the panel on its own. Set Firewall's **Panel access** to Cloudflare Access to
+block requests that have not passed a Cloudflare Access sign-in.
 
 On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
 Encrypt the moment you save, and a check sent through Cloudflare can fail on the

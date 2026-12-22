@@ -10,12 +10,30 @@ const START = "# clp-addons:maintenance-include:start";
 const END = "# clp-addons:maintenance-include:end";
 const BLOCK = /\r?\n[ \t]*# clp-addons:maintenance-include:start\r?\n[ \t]*include [^\r\n]+;\r?\n[ \t]*# clp-addons:maintenance-include:end[ \t]*\r?\n/g;
 
+const REDIRECT_STATUS_RE = /^30[1278]$/;
+const LISTEN_8080_RE = /^(?:.*:)?8080$/;
+
 function servingBlock(content: string, domain: string): NginxBlock {
-  const candidates = nginxServers(content).filter((block) => block.directives.some(({ words }) =>
-    words[0] === "server_name" && (words[1] === domain || words[1] === "{{server_name}}")) &&
-    !block.directives.some(({ words }) => words[0] === "return" && /^30[1278]$/.test(words[1] ?? "")));
-  const backends = candidates.filter((block) => block.directives.some(({ words }) =>
-    words[0] === "listen" && /^(?:.*:)?8080$/.test(words[1] ?? "")));
+  const servers = nginxServers(content);
+  const candidates: NginxBlock[] = [];
+  const backends: NginxBlock[] = [];
+  for (let i = 0; i < servers.length; i++) {
+    const block = servers[i]!;
+    let matchesDomain = false;
+    let isRedirect = false;
+    let is8080 = false;
+    for (let j = 0; j < block.directives.length; j++) {
+      const words = block.directives[j]!.words;
+      const head = words[0];
+      if (head === "server_name" && (words[1] === domain || words[1] === "{{server_name}}")) matchesDomain = true;
+      else if (head === "return" && REDIRECT_STATUS_RE.test(words[1] ?? "")) isRedirect = true;
+      else if (head === "listen" && LISTEN_8080_RE.test(words[1] ?? "")) is8080 = true;
+    }
+    if (matchesDomain && !isRedirect) {
+      candidates.push(block);
+      if (is8080) backends.push(block);
+    }
+  }
   const selected = backends.length ? backends : candidates;
   if (selected.length !== 1) throw new Error(`${domain}: serving Nginx server block is missing or ambiguous`);
   return selected[0]!;
@@ -70,9 +88,15 @@ export function stageMaintenanceVhosts(db: Database, changes: NginxChange[], pat
         rendered = null;
       }
       let change: NginxChange | null = null;
-      if (rendered !== null && transformMaintenanceVhost(rendered, domain, enabled, paths.includePath) !== rendered) {
-        const backup = trustedVhost(path, paths.vhostUid);
-        change = { backup, content: transformMaintenanceVhost(backup.content, domain, enabled, paths.includePath) };
+      if (rendered !== null) {
+        const nextRendered = transformMaintenanceVhost(rendered, domain, enabled, paths.includePath);
+        if (nextRendered !== rendered) {
+          const backup = trustedVhost(path, paths.vhostUid);
+          change = {
+            backup,
+            content: backup.content === rendered ? nextRendered : transformMaintenanceVhost(backup.content, domain, enabled, paths.includePath),
+          };
+        }
       }
       staged = { template, change, domain };
     } catch {

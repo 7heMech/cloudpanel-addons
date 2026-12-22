@@ -158,25 +158,36 @@ function validKey(value: unknown): value is StoredKey {
     && (ALGORITHMS as readonly number[]).includes(key.publicKey.alg) && typeof key.publicKey.jwk === "object";
 }
 
-function readStore(paths: SecurityKeysPaths): Store {
-  const path = storePath(paths);
-  if (!existsSync(path)) return { version: STORE_VERSION, users: {} };
-  trustedFile(path, paths.stateUid);
-  let raw: Store;
+function readTrustedJson<T>(path: string, uid: number, empty: () => T, parse: (raw: unknown) => T | null): T {
+  if (!existsSync(path)) return empty();
+  trustedFile(path, uid);
+  let raw: unknown;
   try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { failAction(`${path} is not valid JSON`); }
-  if (raw?.version !== STORE_VERSION || typeof raw.users !== "object" || raw.users === null) failAction(`${path} is malformed`);
-  const users: Record<string, StoredUser> = Object.create(null);
-  for (const [name, user] of Object.entries(raw.users)) {
-    if (!PANEL_USER_NAME_RE.test(name) || !Number.isInteger(user?.userId) || typeof user.handle !== "string"
-      || !Array.isArray(user.keys) || !user.keys.every(validKey)) failAction(`${path} is malformed`);
-    users[name] = user;
-  }
-  return { version: STORE_VERSION, users };
+  return parse(raw) ?? failAction(`${path} is malformed`);
+}
+
+function writeTrustedJson(path: string, uid: number, data: unknown, pretty = true): void {
+  const body = pretty ? JSON.stringify(data, null, 2) : JSON.stringify(data);
+  writeFileAtomic(path, `${body}\n`, { mode: 0o600, owner: { uid, gid: process.getgid?.() ?? 0 }, createParent: true });
+}
+
+function readStore(paths: SecurityKeysPaths): Store {
+  return readTrustedJson(storePath(paths), paths.stateUid, () => ({ version: STORE_VERSION, users: {} }), (value) => {
+    const raw = value as Store;
+    if (raw?.version !== STORE_VERSION || typeof raw.users !== "object" || raw.users === null) return null;
+    const users: Record<string, StoredUser> = Object.create(null);
+    for (const [name, user] of Object.entries(raw.users)) {
+      if (!PANEL_USER_NAME_RE.test(name) || !Number.isInteger(user?.userId) || typeof user.handle !== "string"
+        || !Array.isArray(user.keys) || !user.keys.every(validKey)) return null;
+      users[name] = user;
+    }
+    return { version: STORE_VERSION, users };
+  });
 }
 
 function writeStore(paths: SecurityKeysPaths, store: Store): void {
   const users = Object.fromEntries(Object.entries(store.users).filter(([, user]) => user.keys.length > 0).sort());
-  writeFileAtomic(storePath(paths), `${JSON.stringify({ version: STORE_VERSION, users }, null, 2)}\n`, { mode: 0o600, owner: { uid: paths.stateUid, gid: process.getgid?.() ?? 0 }, createParent: true });
+  writeTrustedJson(storePath(paths), paths.stateUid, { version: STORE_VERSION, users });
 }
 
 function removedPath(paths: SecurityKeysPaths): string {
@@ -188,17 +199,14 @@ function removedPath(paths: SecurityKeysPaths): string {
  * so one freed for reuse could stand in for the key that held it.
  */
 function readRemoved(paths: SecurityKeysPaths): string[] {
-  const path = removedPath(paths);
-  if (!existsSync(path)) return [];
-  trustedFile(path, paths.stateUid);
-  let raw: { ids?: unknown };
-  try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { failAction(`${path} is not valid JSON`); }
-  if (!Array.isArray(raw?.ids) || !raw.ids.every((id) => typeof id === "string")) failAction(`${path} is malformed`);
-  return raw.ids as string[];
+  return readTrustedJson(removedPath(paths), paths.stateUid, () => [], (value) => {
+    const raw = value as { ids?: unknown };
+    return Array.isArray(raw?.ids) && raw.ids.every((id) => typeof id === "string") ? raw.ids as string[] : null;
+  });
 }
 
 function writeRemoved(paths: SecurityKeysPaths, ids: string[]): void {
-  writeFileAtomic(removedPath(paths), `${JSON.stringify({ ids })}\n`, { mode: 0o600, owner: { uid: paths.stateUid, gid: process.getgid?.() ?? 0 }, createParent: true });
+  writeTrustedJson(removedPath(paths), paths.stateUid, { ids }, false);
 }
 
 function settingsPath(paths: SecurityKeysPaths): string {
@@ -213,16 +221,11 @@ function parseSettings(value: unknown): Settings | null {
 }
 
 function readSettings(paths: SecurityKeysPaths): Settings {
-  const path = settingsPath(paths);
-  if (!existsSync(path)) return { ...DEFAULT_SETTINGS, roles: [...DEFAULT_SETTINGS.roles] };
-  trustedFile(path, paths.stateUid);
-  let raw: unknown;
-  try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { failAction(`${path} is not valid JSON`); }
-  return parseSettings(raw) ?? failAction(`${path} is malformed`);
+  return readTrustedJson(settingsPath(paths), paths.stateUid, () => ({ ...DEFAULT_SETTINGS, roles: [...DEFAULT_SETTINGS.roles] }), parseSettings);
 }
 
 function writeSettings(paths: SecurityKeysPaths, settings: Settings): void {
-  writeFileAtomic(settingsPath(paths), `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600, owner: { uid: paths.stateUid, gid: process.getgid?.() ?? 0 }, createParent: true });
+  writeTrustedJson(settingsPath(paths), paths.stateUid, settings);
 }
 
 function allowedRole(settings: Settings, account: PanelAccount): boolean {

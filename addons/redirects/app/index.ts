@@ -1,9 +1,11 @@
-import { errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation } from "../../../lib/app-http";
-import type { WebVerb } from "../../../lib/gateway-protocol";
-import { redirectsService } from "./service";
+import { actionReply, createAddonApp, jsonResponse, newCsrfToken, type PostRoute } from "../../../lib/app-http";
+import { unwrapAction } from "../../../lib/gateway-client";
+import { redirectsService, type RedirectsChangeVerb } from "./service";
 import { dashboardContent, dashboardView, layout } from "./views";
 
-const CHANGES: Record<string, WebVerb<"redirects">> = {
+const MAX_REDIRECTS_BODY = 256 * 1024;
+
+const CHANGES: Record<string, RedirectsChangeVerb> = {
   "/api/check": "check",
   "/api/automatic": "set-automatic",
   "/api/redirects": "save-redirect",
@@ -17,30 +19,30 @@ const CHANGES: Record<string, WebVerb<"redirects">> = {
   "/api/connections/remove": "remove-connection",
 };
 
-export async function handle(
-  req: Request,
-  path: string,
-  notice?: { current: string; latest: string } | null,
-): Promise<Response> {
-  if (req.method === "GET" && path === "/api/session") return jsonResponse({ ok: true }, { csrf: newCsrfToken() });
-  if (req.method === "GET" && path === "/api/create-site-helper") {
-    const result = await redirectsService.createSiteHelper();
-    return jsonResponse(result, { status: result.ok ? 200 : 400 });
-  }
-  if (req.method === "GET" && path === "/") {
-    const csrf = newCsrfToken();
-    const result = await redirectsService.state();
-    if (!result.ok || !result.data) {
-      return htmlResponse(layout("Redirects", errorBlock(result.error ?? "Redirects state is unavailable"), notice), { status: 500, csrf });
-    }
-    return htmlResponse(layout("Redirects", dashboardView(result.data), notice), { csrf });
-  }
-  if (req.method === "POST" && CHANGES[path]) {
-    const body = await readMutation(req, 256 * 1024);
-    if (body instanceof Response) return body;
-    const result = await redirectsService.change(CHANGES[path]!, body);
-    if (result.ok && result.data) return jsonResponse({ ...result, html: dashboardContent(result.data) });
-    return jsonResponse(result, { status: 400 });
-  }
-  return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
-}
+const changeRoutes: Record<string, PostRoute> = Object.fromEntries(
+  Object.entries(CHANGES).map(([route, verb]) => [
+    route,
+    {
+      maxBodyBytes: MAX_REDIRECTS_BODY,
+      handle: async (_ctx, body) => {
+        const result = await redirectsService.change(verb, body);
+        if (result.ok && result.data) return jsonResponse({ ...result, html: dashboardContent(result.data) });
+        return jsonResponse(result, { status: 400 });
+      },
+    } satisfies PostRoute,
+  ]),
+);
+
+export const handle = createAddonApp({
+  page: {
+    title: "Redirects",
+    layout,
+    admin: true,
+    render: async () => dashboardView(unwrapAction(await redirectsService.state(), "Redirects state is unavailable")),
+  },
+  get: {
+    "/api/session": () => jsonResponse({ ok: true }, { csrf: newCsrfToken() }),
+    "/api/create-site-helper": async () => actionReply(await redirectsService.createSiteHelper()),
+  },
+  post: changeRoutes,
+});

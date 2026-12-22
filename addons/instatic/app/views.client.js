@@ -89,11 +89,7 @@ async function confirmUpdate() {
   document.getElementById('update-dialog').close();
   busy(true);
   try {
-    const reply = await call('/api/instances/' + encodeURIComponent(pendingUpdate) + '/update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tag: tag }),
-    });
+    const reply = await sendJson('/api/instances/' + encodeURIComponent(pendingUpdate) + '/update', { tag: tag });
     if (reply.data && reply.data.job) {
       location.href = CLP_BASE + '/jobs/' + encodeURIComponent(reply.data.job);
       return;
@@ -122,11 +118,7 @@ async function bulkInstatic(verb, tag) {
   if (!accepted) return;
   busy(true);
   try {
-    const reply = await call('/api/bulk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ verb: verb, domains: domains, tag: tag }),
-    });
+    const reply = await sendJson('/api/bulk', { verb: verb, domains: domains, tag: tag });
     if (reply.html) repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
     const failed = (reply.data && reply.data.failed) || [];
     const done = (reply.data && reply.data.done) || [];
@@ -190,11 +182,7 @@ async function submitCreate(ev) {
   const tls = document.getElementById('tls').checked;
   busy(true);
   try {
-    const res = await call('/api/instances', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: domain, tag: tag, tls: tls })
-    });
+    const res = await sendJson('/api/instances', { domain: domain, tag: tag, tls: tls });
     if (res && res.data && res.data.job) {
       location.href = CLP_BASE + '/jobs/' + encodeURIComponent(res.data.job);
     } else {

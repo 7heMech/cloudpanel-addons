@@ -7,7 +7,9 @@
 import { errorMessage } from "../lib/errors";
 import { errorBlock, validateDomain } from "../lib/app-http";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
-import { DELEGATED_ADDON_META, isDelegatableAddon, type DelegatableAddon } from "../lib/delegated-access";
+import {
+  DELEGATED_ADDONS, PREVIEWABLE_ADDONS, type PreviewableAddon,
+} from "../lib/delegated-addons";
 import { dnsService } from "../addons/dns/app/service";
 import { siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -22,7 +24,7 @@ import { siteStagingView } from "../addons/stager/app/views";
 import STAGER_VIEWS_CSS from "../addons/stager/app/views.css" with { type: "text" };
 import type { AccessAdminView } from "./action";
 import {
-  accessPreviewBanner, accessPreviewDenied, PREVIEWABLE_ADDONS, type AccessPreviewMeta,
+  accessPreviewBanner, accessPreviewDenied, addonTitles, type AccessPreviewMeta,
 } from "./access-view";
 
 export interface AccessPreviewResult {
@@ -42,6 +44,64 @@ export interface AccessPreviewFetchers {
   stagerSnapshot?: typeof stagerService.snapshot;
 }
 
+interface PreviewRequest {
+  domain: string;
+  user: string;
+  canWrite: boolean;
+  fetchers: AccessPreviewFetchers;
+}
+
+/** One read-only site view per `previewable` addon in lib/delegated-addons.ts. */
+const PREVIEWS: Record<PreviewableAddon, (request: PreviewRequest) => Promise<{ html: string; css: string }>> = {
+  async dns({ domain, user, canWrite, fetchers }) {
+    const res = await (fetchers.dns ?? dnsService.siteDetail)(domain, { previewUser: user });
+    if (!res.ok || !res.data) throw new Error(res.error ?? "DNS status unavailable");
+    return { html: dnsSiteView(res.data, { canWrite, preview: true }), css: DNS_SITE_CSS };
+  },
+  async git({ domain, user, canWrite, fetchers }) {
+    const page = await (fetchers.gitSite ?? gitService.site.bind(gitService))(domain, user);
+    let log = "";
+    if (page.site.lastJob) {
+      const job = await (fetchers.gitJob ?? gitService.getJob.bind(gitService))(page.site.lastJob.id, user);
+      if (job.ok && job.data) log = job.data.log;
+    }
+    return { html: gitSiteView(page.site, log, { canWrite, preview: true }), css: GIT_VIEWS_CSS };
+  },
+  async maintenance({ domain, user, canWrite, fetchers }) {
+    const [page, template] = await Promise.all([
+      (fetchers.maintenanceSite ?? maintenanceService.site.bind(maintenanceService))(domain, user),
+      (fetchers.maintenanceTemplate ?? maintenanceService.template.bind(maintenanceService))(domain, user),
+    ]);
+    if (!template.ok || !template.data) throw new Error(template.error ?? "maintenance template unavailable");
+    return {
+      html: maintenanceSiteView(page.site, template.data, "", page.site.globalEnabled === true, {
+        canWrite,
+        preview: true,
+        admin: false,
+      }),
+      css: MAINTENANCE_VIEWS_CSS,
+    };
+  },
+  async stager({ domain, user, canWrite, fetchers }) {
+    const [page, snapshot] = await Promise.all([
+      (fetchers.stagerSite ?? stagerService.sitePage.bind(stagerService))(domain, user),
+      (fetchers.stagerSnapshot ?? stagerService.snapshot.bind(stagerService))().catch(() => null),
+    ]);
+    return {
+      html: siteStagingView(
+        page.context.domain,
+        page.jobs,
+        page.clonable,
+        snapshot?.ageSeconds ?? Infinity,
+        snapshot?.snap.sites ?? [],
+        snapshot?.snap.updatedAt ?? "",
+        { canWrite, preview: true },
+      ),
+      css: STAGER_VIEWS_CSS,
+    };
+  },
+};
+
 export async function renderAccessPreview(
   view: AccessAdminView,
   params: { user: string; addon: string; domain: string },
@@ -53,13 +113,13 @@ export async function renderAccessPreview(
   if (!PANEL_USER_NAME_RE.test(userName)) {
     return { status: 400, title: "Preview · Delegated access", html: errorBlock("Invalid panel username."), addonCss: "" };
   }
-  if (!isDelegatableAddon(rawAddon) || !PREVIEWABLE_ADDONS.includes(rawAddon)) {
-    return { status: 400, title: "Preview · Delegated access", html: errorBlock("Select DNS, Git Deploy, Maintenance Mode, or Stager to preview."), addonCss: "" };
+  const addon = PREVIEWABLE_ADDONS.find((name) => name === rawAddon);
+  if (!addon) {
+    return { status: 400, title: "Preview · Delegated access", html: errorBlock(`Select ${addonTitles(PREVIEWABLE_ADDONS, "or")} to preview.`), addonCss: "" };
   }
   if (!domain) {
     return { status: 400, title: "Preview · Delegated access", html: errorBlock("Invalid site hostname."), addonCss: "" };
   }
-  const addon: DelegatableAddon = rawAddon;
   const account = view.users.find((entry) => entry.userName === userName);
   if (!account) {
     return {
@@ -70,7 +130,7 @@ export async function renderAccessPreview(
     };
   }
 
-  const addonTitle = DELEGATED_ADDON_META[addon].title;
+  const addonTitle = DELEGATED_ADDONS[addon].title;
   const addonEnabled = view.enabled.includes(addon);
   const effective = account.effective[addon];
   const owns = account.sites === "all" || account.sites.some((site) => site.toLowerCase() === domain.toLowerCase());
@@ -106,56 +166,13 @@ export async function renderAccessPreview(
 
   const canWrite = effective.level === "write";
   try {
-    let bodyHtml = "";
-    let addonCss = "";
-    if (addon === "dns") {
-      const res = await (fetchers.dns ?? dnsService.siteDetail)(domain, { previewUser: account.userName });
-      if (!res.ok || !res.data) throw new Error(res.error ?? "DNS status unavailable");
-      bodyHtml = dnsSiteView(res.data, { canWrite, preview: true });
-      addonCss = DNS_SITE_CSS;
-    } else if (addon === "git") {
-      const page = await (fetchers.gitSite ?? gitService.site.bind(gitService))(domain, account.userName);
-      let log = "";
-      if (page.site.lastJob) {
-        const job = await (fetchers.gitJob ?? gitService.getJob.bind(gitService))(page.site.lastJob.id, account.userName);
-        if (job.ok && job.data) log = job.data.log;
-      }
-      bodyHtml = gitSiteView(page.site, log, { canWrite, preview: true });
-      addonCss = GIT_VIEWS_CSS;
-    } else if (addon === "maintenance") {
-      const [page, template] = await Promise.all([
-        (fetchers.maintenanceSite ?? maintenanceService.site.bind(maintenanceService))(domain, account.userName),
-        (fetchers.maintenanceTemplate ?? maintenanceService.template.bind(maintenanceService))(domain, account.userName),
-      ]);
-      if (!template.ok || !template.data) throw new Error(template.error ?? "maintenance template unavailable");
-      bodyHtml = maintenanceSiteView(page.site, template.data, "", page.site.globalEnabled === true, {
-        canWrite,
-        preview: true,
-        admin: false,
-      });
-      addonCss = MAINTENANCE_VIEWS_CSS;
-    } else if (addon === "stager") {
-      const [page, snapshot] = await Promise.all([
-        (fetchers.stagerSite ?? stagerService.sitePage.bind(stagerService))(domain, account.userName),
-        (fetchers.stagerSnapshot ?? stagerService.snapshot.bind(stagerService))().catch(() => null),
-      ]);
-      bodyHtml = siteStagingView(
-        page.context.domain,
-        page.jobs,
-        page.clonable,
-        snapshot?.ageSeconds ?? Infinity,
-        snapshot?.snap.sites ?? [],
-        snapshot?.snap.updatedAt ?? "",
-        { canWrite, preview: true },
-      );
-      addonCss = STAGER_VIEWS_CSS;
-    }
+    const { html, css } = await PREVIEWS[addon]({ domain, user: account.userName, canWrite, fetchers });
 
     return {
       status: 200,
       title: `Preview: ${addonTitle} on ${domain} as ${account.userName}`,
-      html: `${accessPreviewBanner(meta, true)}<div class="access-preview-frame">${bodyHtml}</div>`,
-      addonCss,
+      html: `${accessPreviewBanner(meta, true)}<div class="access-preview-frame">${html}</div>`,
+      addonCss: css,
     };
   } catch (error) {
     return {

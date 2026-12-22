@@ -258,7 +258,7 @@ test("failed update rolls back the database, uploads and metadata in the site ho
   const f = fixture();
   try {
     f.db.close();
-    const result = action(f, ["update", "--domain", domain, "--tag", "0.0.19"], { FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
     expect(result.reply.ok).toBe(false);
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
     expect(readFileSync(join(f.storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
@@ -366,7 +366,7 @@ for (const verb of ["create", "run"]) test(`${verb} provisions the site-home lay
       mkdirSync(dir, { recursive: true });
       for (const [field, value] of Object.entries({ domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
     }
-    const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "0.0.18"]);
+    const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "1.0.0"]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
     expect(rows(f.dbFile)).toEqual(["created"]);
     expect(JSON.parse(readFileSync(f.meta, "utf8")).storage).toBe("site-home");

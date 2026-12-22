@@ -58,6 +58,13 @@ describe("opting in and out", () => {
     expect(saveUsageSharing(true, paths).id).not.toBe(on.id);
   });
 
+  test("a prompt's first answer keeps one another administrator already gave", () => {
+    expect(saveUsageSharing(false, paths, true).enabled).toBe(false);
+    expect(saveUsageSharing(true, paths, true)).toEqual({ answered: true, enabled: false, id: null, lastSentAt: null });
+    expect(readUsageSharing(paths).enabled).toBe(false);
+    expect(saveUsageSharing(true, paths).enabled).toBe(true);
+  });
+
   test("refuses loose permissions and symlinks", () => {
     saveUsageSharing(true, paths);
     chmodSync(paths.file, 0o644);

@@ -19,9 +19,11 @@ helper, and the MainWP guard below, are one must-use plugin, **Hosting Tools**
 ## Plugins for a new site
 
 On CloudPanel's **New WordPress Site** form, the **Plugins** row chooses plugins
-to install on the site being created. Search WordPress.org and click a result to
-add it, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Untick
-**Activate** to leave one installed but inactive. Then create the site as usual.
+to install on the site being created. Search WordPress.org and choose **Add** on
+a result, or **Upload .zip** for a plugin from elsewhere, up to 32 MB. Turn off
+**Activate** to leave one installed but inactive, or remove it with **×**. Then
+create the site as usual. Plugins show their icon, which your browser loads from
+WordPress.org.
 
 The row is for administrators. To offer it to site managers too, turn on **Site
 managers choose plugins for new sites** under **CloudPanel's pages**. They get
@@ -29,13 +31,13 @@ WordPress.org plugins only, with no **Upload .zip**, and see only how their own
 choices went. Panel users never get it.
 
 The row starts with default plugins. Set the server's in **Default plugins** on
-the **New sites** tab of WordPress Tools: search WordPress.org to add one, untick
-**Activate** to install it inactive, or **Remove** it. To start your own forms
-differently, change the row and choose **Save as my default**; **Reset to
-server default** goes back to the server's. Defaults are WordPress.org plugins
-only, and each site can still add or remove plugins. While automation installs
-CLP Varnish Cache or MainWP Child, neither can be a default. A site created
-without the form, such as with `clpctl`, gets no default plugins.
+the **New sites** tab of WordPress Tools: search WordPress.org to add one, turn
+off **Activate** to install it inactive, or remove it with **×**. To start your
+own forms differently, change the row and choose **Save as my default**; **Reset
+to server default** goes back to the server's. Defaults are WordPress.org
+plugins only, and each site can still add or remove plugins. While automation
+installs CLP Varnish Cache or MainWP Child, neither can be a default. A site
+created without the form, such as with `clpctl`, gets no default plugins.
 
 WordPress.org plugins are installed first, then uploads, as the site's own user
 once CloudPanel has set up WordPress. The page the new site lands on says how
@@ -47,6 +49,23 @@ install it in WordPress instead.
 A zip must hold one folder with the plugin in it, as WordPress.org's do. An
 upload nobody creates a site with is deleted after six hours. WP-CLI and the
 site's PHP command must be installed on the server, as for CLP Varnish Cache.
+
+## Two-factor sign-in for new sites
+
+Turn on **Two-factor sign-in for new sites** under **CloudPanel's pages** to
+add **Turn on two-factor sign-in for the admin user** below the Plugins row,
+ticked. With it ticked, the new site gets the Two Factor plugin from WordPress.org,
+and its admin user has to enter an authenticator code at `wp-login.php`. The
+page the site lands on shows a QR code and the key once that is done. Scan it
+or enter it in an authenticator app then: only that browser tab has it. **WP
+Login** in CloudPanel still signs in without a code.
+
+Set **Password manager** to **Bitwarden** to get **Download for Bitwarden** on
+that page. It saves a file with the site's admin user, password and
+two-factor code, matched to the site's host and its `www.` name. In Bitwarden,
+choose **Import data** with the **Bitwarden (json)** format, then delete the
+file. The button shows even without two-factor sign-in. Filling in the codes
+needs Bitwarden Premium or an organization plan.
 
 ## CLP Varnish Cache
 
@@ -65,11 +84,12 @@ policy says to, with it off it changes nothing. A site shows **Install** or
 **Activate** only once a check has found the plugin missing or inactive. The
 status badge shows when it was checked.
 
-Checks, installs and MainWP connections run in the background with a progress
-bar under the table. You can keep using the page, or leave and come back; the
-progress is still there. When the job ends the table updates and a message
-says what happened. A job stops starting sites after about an hour; check again
-to continue.
+Checks, installs and MainWP connections run in the background. **Check now**
+shows its progress under its setting, a batch connection under the buttons
+above the sites table, and a single site's action on that site's row. You can
+keep using the page, or leave and come back; the progress is still there. When
+the job ends the table updates and a message says what happened. A job stops
+starting sites after about an hour; check again to continue.
 
 An existing inactive plugin is never activated automatically. A plugin removed
 after a check is never installed again automatically, so removing it in
@@ -156,3 +176,33 @@ it through any firewall or Cloudflare-only rule.
 **Turn off and clean up…** deletes the MainWP Child plugins WordPress Tools
 installed and deactivates any it activated, except on sites a Dashboard has
 connected since.
+
+## WP-Cron
+
+WordPress runs scheduled tasks, such as scheduled posts and plugin jobs, when
+someone visits. Pages served from Varnish, and sites behind basic
+authentication or a maintenance page, can leave them waiting for hours. Under
+**Automation**, turn on **Run WP-Cron from the server** to run them every 5
+minutes instead.
+
+Each WordPress site gets a job in its **Cron Jobs** tab in CloudPanel, running
+`wp cron event run --due-now` as the site's user, and `DISABLE_WP_CRON` in its
+`wp-config.php`, so visits stop starting them. The switch applies at once;
+after that, sites are checked every 15 minutes, so a new site gets the job
+within 15 minutes. You can change the job's schedule in CloudPanel, unless the
+site's domain or path contains `clp`, `root`, `ubuntu` or `www-data`, which
+CloudPanel refuses to save in a command. A job deleted there comes back while
+the switch is on. A site with a job of its own that runs `wp-cron.php` or
+`wp cron event run` for that site's folder or domain keeps it, and gets
+`DISABLE_WP_CRON` (making that job's schedule the site's only cron trigger)
+with no job of ours; editing our job's command into such a
+job makes it yours. Any other command, such as a script of your own, is not
+recognized, and the site gets our job beside it. Multisite networks are left
+alone.
+
+Turning it off removes the jobs WordPress Tools added and, on those sites,
+`DISABLE_WP_CRON`, or nothing would run their scheduled tasks. A site with a
+job of its own loses the constant only if WordPress Tools set it. Disabling
+WordPress Tools leaves both, and they keep working; turn the switch off first
+to remove them. WP-CLI and the site's PHP
+command must be installed, as for CLP Varnish Cache.

@@ -1,13 +1,13 @@
 import { enabledAddons } from "../addons/catalog";
 import { purgeTwigCache } from "./inject";
 import { withOperationLockSync } from "../lib/operation-lock";
-import { CLI_BIN, LIBEXEC_DIR, STATE_DIR } from "../lib/paths";
+import { CLI_BIN, LIBEXEC_DIR, PANEL_TUNNEL_UNIT, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { reconcilePanelIdentity, stopUnits } from "./provision";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { fatal, log, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 
 export function cmdSelfUninstall(argv: string[]): void {
   requireRoot("self-uninstall");
@@ -20,11 +20,13 @@ export function cmdSelfUninstall(argv: string[]): void {
     if (enabled.length > 0) {
       fatal(`disable every addon first, on the Addons page or with: clp-addons disable ${enabled.join(" ")}`);
     }
+    const tunnelKept = existsSync(`${SYSTEMD_DIR}/${PANEL_TUNNEL_UNIT}`);
     if (flags.yes !== true) {
       fatal(
         "self-uninstall removes\n" +
         `  - ${CLI_BIN}, its services and its CloudPanel changes\n` +
         `  - nothing in ${STATE_DIR}, where addon data is kept\n` +
+        (tunnelKept ? `  - not ${PANEL_TUNNEL_UNIT}, which stays running so a tunneled panel stays reachable\n` : "") +
         "Re-run with --yes to proceed.",
       );
     }
@@ -35,6 +37,7 @@ export function cmdSelfUninstall(argv: string[]): void {
     }
     purgeTwigCache();
     stopUnits();
+    if (tunnelKept) log.warn(`${PANEL_TUNNEL_UNIT} was left running because the panel may still be reached through it`);
     reconcilePanelIdentity(true, []);
     reconcilePhpGuard(false, true);
     rmSync(CLI_BIN, { force: true });

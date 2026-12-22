@@ -4,7 +4,7 @@ import { panelCertStatus, type PanelCertStatus } from "./panel-cert";
 import { phpMyAdminStatus, type PhpMyAdminStatus } from "./phpmyadmin";
 import { realIpStatus, type RealIpStatus } from "./real-ip";
 import { updatesStatus, type UpdatesStatus } from "./updates";
-import { systemRun, type Run } from "./packages";
+import { systemRun, type Run } from "../../lib/apt";
 
 const PAGE = "/addons/system-tweaks/";
 
@@ -43,7 +43,7 @@ export function phpMyAdminCheck(status: PhpMyAdminStatus): SetupCheck {
 export function updatesCheck(status: Pick<UpdatesStatus, "installed" | "enabled">): SetupCheck {
   if (!status.installed) return { state: "todo", reason: "unattended-upgrades is not installed" };
   return status.enabled
-    ? { state: "done", reason: "Security updates install daily" }
+    ? { state: "done", reason: "Security updates install automatically" }
     : { state: "todo", reason: "Updates are installed by hand" };
 }
 
@@ -54,7 +54,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
     check: () => panelCertCheck(panelCertStatus()),
   },
   {
-    id: "login-jails", level: "secure", title: "Login jails", href: `${PAGE}#st-failed-logins`,
+    id: "login-jails", level: "secure", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
     why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
     check: () => loginJailsCheck(loginJailsStatus({ run: quick })),
   },
@@ -64,7 +64,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
     check: () => realIpCheck(realIpStatus()),
   },
   {
-    id: "phpmyadmin", level: "secure", title: "phpMyAdmin rules", href: `${PAGE}#tweak-protectPhpMyAdmin`,
+    id: "phpmyadmin", level: "secure", title: "Lock down phpMyAdmin", href: `${PAGE}#tweak-protectPhpMyAdmin`,
     why: "Hardens phpMyAdmin access rules and hides unused phpMyAdmin files.",
     check: () => phpMyAdminCheck(phpMyAdminStatus()),
   },

@@ -79,8 +79,8 @@ Administrators can delegate per-site access to five site addons (`dns`, `git`,
 `maintenance`, `instatic`, and `stager`) for CloudPanel Site Managers
 (`ROLE_SITE_MANAGER`) and Users (`ROLE_USER`), each set to `Off`, `Read`, or
 `Site Write`. Server-wide addons (System Tweaks, Firewall, Resource Limits,
-SMTP Relay, Terminal, Manager), Redirects, Panel Tweaks, Security Keys, WP
-Tools administration, shared DNS profiles, API credentials, whole-zone
+SMTP Relay, Terminal, Manager), Redirects, the administration of Panel Tweaks,
+Security Keys and WP Tools, shared DNS profiles, API credentials, whole-zone
 Cloudflare or WAF settings, DNS-only domains, and the panel hostname remain
 strictly administrator-only and cannot be stored in the delegated policy.
 Stager is restricted to Site Managers; CloudPanel Users cannot be granted
@@ -272,7 +272,7 @@ So on an unlocked addon, everything the lock would refuse needs a fresh second
 factor from the session that asks: a System Tweaks protection or Firewall's
 Cloudflare visitor IPs switched off, the panel's PHP moved to an older version,
 and disabling System Tweaks or Firewall. Turning off a Hetzner or netcup
-Cloudflare-only firewall, the Panel gate, a site's Cloudflare only or its
+Cloudflare-only firewall, lowering Panel access, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
 packages, asks too, though no lock holds them. Raising delegated non-admin
 access via `manager:access-save` (`raise-access`) also requires step-up, while
@@ -293,10 +293,11 @@ addon included, before any prompt. The manager sends a
 step-up verb with the request's CloudPanel session (`gatewaySession` in
 `lib/gateway-client.ts`); the gateway checks it is an active administrator's
 and whether it passed step-up in the last five minutes, and refuses a request
-without one. The panel's PHP (`older`) and delegated access saves
-(`raise-access`) are the two rules the gateway cannot decide alone, so it
-passes its answer to the action in `CLP_ADDONS_STEP_UP`, and each action
-refuses a move to an older PHP version or a widened access policy without it. A
+without one. The panel's PHP (`older`), delegated access saves
+(`raise-access`) and Panel access (`lower`) are the rules the gateway cannot
+decide alone, so it passes its answer to the action in `CLP_ADDONS_STEP_UP`,
+and each action refuses a move to an older PHP version, a widened access
+policy or a lower Panel access level without it. A
 root shell is held to neither.
 
 The factor is a passkey from Security Keys, while that addon is on, or a
@@ -353,7 +354,9 @@ command that makes the same change from a root shell. Setup's Action needed
 asks that administrator to set up 2FA, or to enable Security Keys or set up a
 2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
 administrator or 2FA first seen in the last day, so the real owner notices one
-they did not add.
+they did not add. The administrator it is about reads when their new 2FA
+counts and that Account → Security removes it; the others are pointed at
+Admin Area → Users.
 
 ## CloudPanel authentication
 
@@ -432,11 +435,12 @@ of the gate, runs with its caller and effective delegated grants recorded, and
 the gateway client refuses any verb above them before the socket is reached.
 Root's own checks do not depend on this one.
 
-An addon may also declare `delegatable: true` in its catalog definition, which
-lets the gate admit a signed-in `ROLE_SITE_MANAGER` or `ROLE_USER` to that
+An addon may also have an entry in `lib/delegated-addons.ts`, the one allowlist
+of delegatable addons, from which the policy defaults, the Site Manager only
+rule, the Access page and the site tabs are all derived. It lets the gate admit a signed-in `ROLE_SITE_MANAGER` or `ROLE_USER` to that
 addon's mount only when `manager/access.json` grants that account `Read` or
 `Site Write` for that addon. DNS, Git Deploy, Maintenance Mode, Instatic CMS,
-and Stager declare it (with Stager hard-restricted to `ROLE_SITE_MANAGER`).
+and Stager have one (with Stager hard-restricted to `ROLE_SITE_MANAGER`).
 Each addon's HTTP handler keeps fleet overviews, global settings, and mutations
 beyond the caller's grant strictly refused, while root actions enforce
 site ownership and policy independently. All other addons and the manager's own
@@ -616,5 +620,12 @@ never bypassed. Every MainWP route is administrator-only behind CSRF; Connect an
 cleanup need explicit confirmation. Repair only queues a runtime-bounded policy
 pass; site code and enrollment run outside the global operation lock. Each
 policy checks the enabled config under its lock, and disable holds
-both policy locks while withdrawing it. Revoking MainWP access does not undo
+every policy lock while withdrawing it. Revoking MainWP access does not undo
 what was done through it or end WordPress sessions it opened.
+
+WP-Cron from the server has root write CloudPanel's `cron_job` table and
+`/etc/cron.d/<site user>`, which carry rows panel users make. A row that could
+add a crontab line of its own, a domain or path that is not plain, or a file
+that is not that site user's crontab stops the change for that site; see
+[WordPress Tools](wp-tools.md#wp-cron-from-the-server). The job runs as the site
+user, as CloudPanel's own jobs do.

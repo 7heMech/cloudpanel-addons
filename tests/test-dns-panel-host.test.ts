@@ -39,7 +39,7 @@ function setup() {
     processUid: 0,
     fetch: routed(cf, mailcow),
     sites: () => sites,
-    addresses: () => ({ ipv4: "203.0.113.10", ipv6: "2001:db8::10" }),
+    addresses: (): { ipv4: string | null; ipv6: string | null } => ({ ipv4: "203.0.113.10", ipv6: "2001:db8::10" }),
     customDomain: () => custom.current,
     now: () => START,
   };
@@ -111,6 +111,57 @@ describe("the panel hostname", () => {
     const calls = env.cf.calls.length;
     expect(await DNS_ADDON.certificates!.run(env.options)).toBeNull();
     expect(env.cf.calls.length).toBe(calls);
+  });
+
+  test("behind a Cloudflare Tunnel keeps its record", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
+    await env.automatic();
+    const saved = await env.apply("set-panel-host", { name: "panel.example.com" });
+    expect(saved.panelHost!.plan).toMatchObject({ changes: [], problems: [] });
+    env.custom.current = { name: "panel.example.com", issued: true };
+    await DNS_ADDON.certificates!.run(env.options);
+    expect(env.records()).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied"]);
+  });
+
+  test("behind a Cloudflare Tunnel keeps its record as a DNS-only domain too", async () => {
+    const env = setup();
+    env.custom.current = { name: "panel.example.com", issued: true };
+    env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
+    await env.automatic();
+    const web = seededPolicy().profiles.find((profile) => profile.role === "http")!;
+    await env.apply("add-domain", { domain: "panel.example.com", httpProfileId: web.id, mailProfileId: null });
+    expect(env.records().filter((record) => record.includes(" panel.example.com "))).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied"]);
+  });
+
+  test("behind a Cloudflare Tunnel keeps an uppercase tunnel target and needs no server IP", async () => {
+    const env = setup();
+    env.options.addresses = () => ({ ipv4: null, ipv6: null });
+    env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.CFARGOTUNNEL.COM", proxied: true });
+    await env.automatic();
+    const saved = await env.apply("set-panel-host", { name: "panel.example.com" });
+    expect(saved.panelHost!.plan).toMatchObject({ changes: [], problems: [] });
+    expect(env.records()).toEqual(["CNAME panel.example.com 0b0e7a5e-0000.CFARGOTUNNEL.COM proxied"]);
+  });
+
+  test("behind a Cloudflare Tunnel stays protected when a removed site had tracked that CNAME", async () => {
+    const env = setup();
+    await env.automatic();
+    const savedProfile = await env.act("save-profile", {
+      name: "Old tunnel",
+      role: "http",
+      records: [{ type: "CNAME", name: "panel.{zone}", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true, ttl: 1, priority: null, apexOnly: false }],
+    });
+    const customId = savedProfile.profiles.find((p) => p.name === "Old tunnel")!.id;
+    env.sites.push(site(2, "old.example.com"));
+    await env.apply("assign", { domains: ["old.example.com"], httpProfileId: customId });
+    expect(env.records()).toContain("CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied");
+    // Remove old.example.com so its managed inventory becomes removable, then save panel.example.com as panel host.
+    env.sites.splice(1, 1);
+    await env.apply("set-panel-host", { name: "panel.example.com" });
+    const removal = await env.act("remove-records", { domain: "old.example.com" });
+    expect(removal.review?.blocked).toBe(true);
+    expect(env.records()).toContain("CNAME panel.example.com 0b0e7a5e-0000.cfargotunnel.com proxied");
   });
 
   test("asks first like any other entry, and the certificate watcher leaves it alone then", async () => {

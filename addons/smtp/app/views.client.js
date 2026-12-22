@@ -7,11 +7,7 @@ function smtpFields(form) {
 async function smtpPost(path, body, done) {
   busy(true);
   try {
-    const reply = await call(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
+    const reply = await sendJson(path, body);
     repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
     smtpState = reply.data;
     notify(done, 'ok');
@@ -67,7 +63,7 @@ function smtpSaveProfile(event) {
     name: fields.name,
     relay: { host: fields.host, port: Number(fields.port), username: fields.username, password: fields.password },
     sender: fields.sender,
-  }, fields.id ? 'Saved ' + fields.name + '. Its sites use it now.' : 'Created ' + fields.name + '. Assign sites to it above.');
+  }, fields.id ? 'Saved ' + fields.name + '. Its sites use it now.' : 'Created ' + fields.name + '. Assign sites to it under Sites.');
 }
 
 async function smtpDeleteProfile(id) {
@@ -184,10 +180,7 @@ async function smtpSendTest(event) {
   result.hidden = true;
   busy(true);
   try {
-    const reply = await call('/api/test', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ domain: fields.domain, recipient: fields.recipient, from: fields.from }),
-    });
+    const reply = await sendJson('/api/test', { domain: fields.domain, recipient: fields.recipient, from: fields.from });
     const outcome = smtpTestOutcome(reply.data);
     result.textContent = '';
     const verdict = document.createElement('strong');

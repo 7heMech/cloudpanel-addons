@@ -184,7 +184,7 @@ describe("the target shorthand", () => {
         method: "POST",
         headers: { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=csrf_token", "x-clp-addons-csrf": "csrf_token", "Content-Type": "application/json" },
         body: JSON.stringify({ source: "www.example.com", target: "  STG ", tls: false }),
-      }), "/api/clones");
+      }), "/api/clones", undefined, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
       expect(response.status).toBe(200);
       expect(started).toEqual([["www.example.com", "stg.example.com"]]);
     } finally {

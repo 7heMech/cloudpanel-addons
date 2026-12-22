@@ -16,6 +16,7 @@ export const WP_TOOLS_VERBS = {
   "varnish-settings": { web: "admin" },
   "mainwp-settings": { web: "admin" },
   "domain-link-settings": { web: "admin" },
+  "wp-cron-settings": { web: "admin" },
   start: { web: "admin" },
   job: { web: "admin" },
   "watch-job": { web: "admin", stream: "one-way" },

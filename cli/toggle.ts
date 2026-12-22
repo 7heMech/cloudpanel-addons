@@ -1,6 +1,6 @@
 import { errorMessage } from "../lib/errors";
 import { enabledAddons, addonEnabled, phpGuardOptedOut } from "../addons/catalog";
-import { resolveAddon, resolveEnableable } from "./addons";
+import { resolveAddon } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard, settlePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
@@ -33,9 +33,9 @@ export function bootstrapProvision(specs: AddonSpec[]): void {
   startUnits();
 }
 
-export async function applyEnable(name: string, arch?: string): Promise<void> {
+export async function applyEnable(name: string): Promise<void> {
   requireRoot("enable");
-  const spec = resolveEnableable(name, arch);
+  const spec = resolveAddon(name);
   await withOperationLock(`enable ${spec.name}`, () => enableAddon(spec));
 }
 

@@ -1,9 +1,9 @@
 /**
  * The Cloudflare permissions DNS, Redirects and Firewall know: the dashboard's
  * name, the API's names that grant it, and what uses it. Cloudflare's token-template URL
- * takes `key`/`type`; `config_settings`, `zone_waf` and `dynamic_redirect`
- * are missing from the documented keys but are the dashboard's own. The form
- * drops a key it does not know, so the page lists every permission as well.
+ * takes `key`/`type`; `config_settings`, `zone_waf` and `dynamic_redirect` are missing
+ * from the documented keys but are the dashboard's own, and `argotunnel` is unconfirmed. The
+ * form drops a key it does not know, so the page lists every permission as well.
  * https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/
  * https://developers.cloudflare.com/fundamentals/api/reference/permissions/
  */
@@ -16,7 +16,7 @@ import { DEFAULT_EDGE_DEFAULTS, type EdgeDefaults, type EdgeRuleKey } from "./ed
 export type EdgePermissionNeeds = Pick<EdgeDefaults, "ssl" | "alwaysHttps" | "acmeFullSsl" | "webmailFullSsl" | "skipFirewallIps">
   & { cleanup?: readonly EdgeRuleKey[] };
 
-export type PermissionConsumer = "dns" | "redirects" | "edge" | "panelGate" | "shared";
+export type PermissionConsumer = "dns" | "redirects" | "edge" | "panelGate" | "panelTunnel" | "shared";
 
 export interface TokenTemplate {
   url: string;
@@ -24,7 +24,7 @@ export interface TokenTemplate {
 }
 
 /** The Connect Cloudflare dialog's checkboxes, in the order a template key joins them. */
-export const TOKEN_SCOPES = ["dns", "redirects", "edge", "panelGate"] as const;
+export const TOKEN_SCOPES = ["dns", "redirects", "edge", "panelGate", "panelTunnel"] as const;
 export type TokenScope = typeof TOKEN_SCOPES[number];
 
 type Subsets<T extends readonly string[]> = T extends readonly [infer Head extends string, ...infer Rest extends string[]]
@@ -51,7 +51,8 @@ export interface PermissionDef {
 }
 
 const always = (text: string) => () => text;
-const PANEL_GATE = "Firewall's Panel gate";
+const PANEL_GATE = "Firewall's Cloudflare Access";
+const PANEL_TUNNEL = "Firewall's Cloudflare Tunnel to the panel";
 const REDIRECTS = "Redirects";
 
 /**
@@ -120,6 +121,12 @@ export const PERMISSIONS = {
     grantedBy: ["Access: Organizations, Identity Providers, and Groups Write"],
     scope: "account", usedFor: () => null, enables: always(PANEL_GATE),
   },
+  // Only for setting up Firewall's tunnel, which also changes the panel's DNS record.
+  tunnel: {
+    key: "argotunnel", type: "edit", label: "Cloudflare Tunnel: Edit", consumer: "panelTunnel",
+    grantedBy: ["Cloudflare Tunnel Write", "Cloudflare One Connector: cloudflared Write", "Cloudflare One Connectors Write"],
+    scope: "account", usedFor: () => null, enables: always(PANEL_TUNNEL),
+  },
   tokens: {
     key: "api_tokens", type: "read", label: "API Tokens: Read", consumer: "shared",
     grantedBy: ["API Tokens Read", "API Tokens Write", "Account API Tokens Read", "Account API Tokens Write"],
@@ -146,6 +153,8 @@ export interface PermissionScopeOptions {
   requireRedirects?: boolean;
   /** Require Panel gate permissions instead of marking them optional (default false). */
   requirePanelGate?: boolean;
+  /** Require what setting up the panel's tunnel takes, DNS: Edit included, instead of marking it optional (default false). */
+  requirePanelTunnel?: boolean;
 }
 
 /**
@@ -166,11 +175,12 @@ export function listedPermissions(
   const includeEdge = options.includeEdge === true;
   const requirePanelGate = options.requirePanelGate === true;
   const requireRedirects = options.requireRedirects === true;
-  const all = Object.entries(PERMISSIONS) as [PermissionName, PermissionDef][];
+  const requirePanelTunnel = options.requirePanelTunnel === true;
   const required: ListedPermission[] = [];
   const optional: ListedPermission[] = [];
 
-  for (const [name, permission] of all) {
+  for (const name of Object.keys(PERMISSIONS) as PermissionName[]) {
+    const permission: PermissionDef = PERMISSIONS[name];
     if (permission.consumer === "shared") {
       const usedFor = permission.usedFor(edge);
       if (usedFor) required.push({ name, permission, usedFor, optional: false });
@@ -180,6 +190,10 @@ export function listedPermissions(
       const usedFor = permission.enables?.(edge) ?? PANEL_GATE;
       if (requirePanelGate) required.push({ name, permission, usedFor, optional: false });
       else optional.push({ name, permission, usedFor, optional: true });
+      continue;
+    }
+    if (permission.consumer === "panelTunnel") {
+      (requirePanelTunnel ? required : optional).push({ name, permission, usedFor: PANEL_TUNNEL, optional: !requirePanelTunnel });
       continue;
     }
     if (permission.consumer === "redirects") {
@@ -208,6 +222,8 @@ export function listedPermissions(
       }
     } else if (name === "dns" && requireRedirects) {
       required.push({ name, permission, usedFor: "Placeholder records for redirects", optional: false });
+    } else if (name === "dns" && requirePanelTunnel) {
+      required.push({ name, permission, usedFor: "Pointing the panel's domain at its tunnel", optional: false });
     } else if (name === "dns") {
       // Panel gate reads DNS records to verify the custom domain is proxied; DNS Read or Write satisfies it,
       // and DNS: Edit also unlocks DNS management later.
@@ -229,19 +245,20 @@ const PANEL_GATE_READ_EXTRAS: { key: string; type: "read" | "edit"; label: strin
 
 export function tokenTemplate(
   edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
-  scopes: { dns?: boolean; redirects?: boolean; edge?: boolean; panelGate?: boolean } = {},
+  scopes: { dns?: boolean; redirects?: boolean; edge?: boolean; panelGate?: boolean; panelTunnel?: boolean } = {},
 ): TokenTemplate {
   const dns = scopes.dns !== false;
   const redirects = scopes.redirects === true;
   const includeEdge = scopes.edge === true;
   const panelGate = scopes.panelGate === true;
+  const panelTunnel = scopes.panelTunnel === true;
   const items: { key: string; type: "read" | "edit"; label: string }[] = [];
-  const listed = listedPermissions(edge, { includeDns: dns, includeEdge, requireRedirects: redirects, requirePanelGate: panelGate })
+  const listed = listedPermissions(edge, { includeDns: dns, includeEdge, requireRedirects: redirects, requirePanelGate: panelGate, requirePanelTunnel: panelTunnel })
     .filter(({ optional }) => !optional)
     .map(({ permission }) => ({ key: permission.key, type: permission.type, label: permission.label }));
   const extras = [
     ...(includeEdge || redirects ? EDGE_READ_EXTRAS : []),
-    ...(panelGate ? PANEL_GATE_READ_EXTRAS : []),
+    ...(panelGate || panelTunnel ? PANEL_GATE_READ_EXTRAS : []),
   ];
   for (const extra of extras) {
     if (!listed.some((item) => item.key === extra.key) && !items.some((item) => item.key === extra.key)) {
@@ -252,7 +269,7 @@ export function tokenTemplate(
     if (!items.some((existing) => existing.key === item.key && existing.type === item.type)) items.push(item);
   }
   const keys = encodeURIComponent(JSON.stringify(items.map(({ key, type }) => ({ key, type }))));
-  const firewall = includeEdge || panelGate;
+  const firewall = includeEdge || panelGate || panelTunnel;
   const title = [dns, redirects, firewall].filter(Boolean).length > 1
     ? "CloudPanel Addons"
     : firewall
@@ -272,7 +289,7 @@ export function tokenTemplates(edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS
   for (let mask = 1; mask < 1 << TOKEN_SCOPES.length; mask++) {
     const chosen = TOKEN_SCOPES.filter((_, index) => mask & (1 << index));
     const has = (scope: TokenScope) => chosen.includes(scope);
-    templates[chosen.join("+") as TokenTemplateKey] = tokenTemplate(edge, { dns: has("dns"), redirects: has("redirects"), edge: has("edge"), panelGate: has("panelGate") });
+    templates[chosen.join("+") as TokenTemplateKey] = tokenTemplate(edge, { dns: has("dns"), redirects: has("redirects"), edge: has("edge"), panelGate: has("panelGate"), panelTunnel: has("panelTunnel") });
   }
   return templates as TokenTemplates;
 }

@@ -4,10 +4,13 @@
 // landing page and install.sh are static assets from dist/site. See
 // docs/decisions/releases.md.
 //
-// Self-contained on purpose: wrangler bundles this file, so it imports nothing
-// from the addons, and the Workers runtime types are declared below instead of
-// pulled in as a dependency. worker/main.ts hands it the allowlist `bun run
-// site` writes.
+// Wrangler bundles this file: it imports only `lib/semver` (which has zero
+// imports of its own), staying isolated from addon code, and declares the
+// Workers runtime types below instead of pulling them in as a dependency.
+// worker/main.ts hands it the allowlist `bun run site` writes.
+
+import { compareSemver } from "../lib/semver";
+export { compareSemver };
 
 interface Cache {
   match(request: Request): Promise<Response | undefined>;
@@ -241,36 +244,6 @@ export function trimReleases(data: unknown): Release[] | null {
     releases.push({ tag_name: entry.tag_name, draft: entry.draft === true, prerelease: entry.prerelease === true, ...(urgent ? { urgent } : {}) });
   }
   return releases;
-}
-
-function precedence(value: string): { core: number[]; pre: string[] } {
-  const version = value.replace(/^v/, "").split("+")[0] ?? "";
-  const hyphen = version.indexOf("-");
-  const core = (hyphen < 0 ? version : version.slice(0, hyphen)).split(".").map((n) => parseInt(n, 10) || 0);
-  return { core, pre: hyphen < 0 ? [] : version.slice(hyphen + 1).split(".") };
-}
-
-/** The same order as lib/semver.ts: 2.0.0-rc.1 < 2.0.0-rc.2 < 2.0.0. */
-export function compareSemver(a: string, b: string): number {
-  const pa = precedence(a);
-  const pb = precedence(b);
-  for (let i = 0; i < 3; i++) {
-    const diff = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  if (!pa.pre.length || !pb.pre.length) return pb.pre.length - pa.pre.length;
-  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
-    const x = pa.pre[i];
-    const y = pb.pre[i];
-    if (x === undefined) return -1;
-    if (y === undefined) return 1;
-    if (x === y) continue;
-    const numeric = [/^\d+$/.test(x), /^\d+$/.test(y)];
-    if (numeric[0] && numeric[1]) return Number(x) - Number(y);
-    if (numeric[0] !== numeric[1]) return numeric[0] ? -1 : 1;
-    return x < y ? -1 : 1;
-  }
-  return 0;
 }
 
 export interface ReleasePolicy {
@@ -839,21 +812,32 @@ function shareTable(title: string, head: string[], rows: { label: string; share:
     `<tr><td>${esc(row.label)}</td>${row.cells.map((cell) => `<td class="num">${esc(cell)}</td>`).join("")}<td class="bar"><span style="width:${Math.round(row.share * 100)}%"></span></td></tr>`).join("")}</tbody></table></section>`;
 }
 
-function serversChart(days: Stats["days"]): string {
-  const recent = days.slice(-90);
-  if (!recent.length) return `<p class="muted">No checks counted yet.</p>`;
-  const max = Math.max(...recent.map((day) => day.servers), 1);
-  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
-  const bars = recent.map((day, i) => {
-    const height = Math.max(1, (day.servers / max) * (h - 20));
-    const optIn = day.servers ? ` (${pct(day.optIn / day.servers)} opted in)` : "";
-    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.servers} servers${optIn}</title></rect>`;
+const CHART_DAYS = 90;
+
+function dailyBarChart(
+  items: { day: string; value: number; title: string; minOne?: boolean }[],
+  ariaSubject: string,
+): string {
+  const max = Math.max(...items.map((item) => item.value), 1);
+  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * items.length) / items.length);
+  const bars = items.map((item, i) => {
+    const height = item.value || item.minOne ? Math.max(1, (item.value / max) * (h - 20)) : 0;
+    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${item.title}</title></rect>`;
   }).join("");
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Distinct servers per day, last ${recent.length} days, peak ${max}">${bars}</svg>
-  <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="${ariaSubject}, last ${items.length} days, peak ${max}">${bars}</svg>
+  <p class="axis"><span>${items[0]!.day}</span><span>peak ${max}</span><span>${items.at(-1)!.day}</span></p>`;
 }
 
-const CHART_DAYS = 90;
+function serversChart(days: Stats["days"]): string {
+  const recent = days.slice(-CHART_DAYS);
+  if (!recent.length) return `<p class="muted">No checks counted yet.</p>`;
+  return dailyBarChart(recent.map((day) => ({
+    day: day.day,
+    value: day.servers,
+    minOne: true,
+    title: `${day.day}: ${day.servers} servers${day.servers ? ` (${pct(day.optIn / day.servers)} opted in)` : ""}`,
+  })), "Distinct servers per day");
+}
 
 function installScriptChart(days: Stats["installScript"], today: string): string {
   const earliest = dayOffset(today, -(CHART_DAYS - 1));
@@ -865,19 +849,13 @@ function installScriptChart(days: Stats["installScript"], today: string): string
     if (!first || entry.day < first) first = entry.day;
   }
   if (!first) return `<p class="muted">No install.sh visits counted yet.</p>`;
-  const recent: { day: string; visits: number; unique: number }[] = [];
+  const recent: { day: string; value: number; title: string }[] = [];
   for (let day = first; day <= today && recent.length < CHART_DAYS; day = dayOffset(day, 1)) {
     const entry = byDay.get(day);
-    recent.push({ day, visits: entry?.visits ?? 0, unique: entry?.unique ?? 0 });
+    const visits = entry?.visits ?? 0;
+    recent.push({ day, value: visits, title: `${day}: ${visits} visits (${entry?.unique ?? 0} unique)` });
   }
-  const max = Math.max(...recent.map((day) => day.visits), 1);
-  const w = 720, h = 180, gap = 2, bar = Math.max(2, (w - gap * recent.length) / recent.length);
-  const bars = recent.map((day, i) => {
-    const height = day.visits ? Math.max(1, (day.visits / max) * (h - 20)) : 0;
-    return `<rect x="${(i * (bar + gap)).toFixed(1)}" y="${(h - height).toFixed(1)}" width="${bar.toFixed(1)}" height="${height.toFixed(1)}" rx="2"><title>${day.day}: ${day.visits} visits (${day.unique} unique)</title></rect>`;
-  }).join("");
-  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="install.sh visits per day, last ${recent.length} days, peak ${max}">${bars}</svg>
-  <p class="axis"><span>${recent[0]!.day}</span><span>peak ${max}</span><span>${recent.at(-1)!.day}</span></p>`;
+  return dailyBarChart(recent, "install.sh visits per day");
 }
 
 const POLICY_FIELD_RE = /^(version|hold|stage|urgent|remove)\.([0-9]{1,3})$/;

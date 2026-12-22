@@ -3,9 +3,13 @@
 // callers from silently drifting apart.
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ActionFailure, DELEGATED_FLAG_NAMES, parseActionFlags, parseDelegatedFlags } from "../lib/action";
+import { runStagerAction } from "../addons/stager/action";
+import { readFlatJsonField } from "../lib/files";
+import { tableColumns } from "../lib/panel-db";
 import {
   availableSiteUser, dbNameFor, dbUserFor, panelSiteUserFor, siteUserFor, siteUserTaken,
 } from "../lib/site-user";
@@ -181,4 +185,101 @@ test("a site user is taken when an account or a panel site already has it", () =
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("parseActionFlags", () => {
+  const spec = {
+    values: ["--email", "--panel-user", ...DELEGATED_FLAG_NAMES] as const,
+    booleans: ["--async"] as const,
+  };
+
+  test("refuses a space-separated value flag from swallowing --as-user=bob (with or without --access-level)", async () => {
+    for (const args of [
+      ["--email", "--as-user=bob", "--access-level=write"],
+      ["--email", "--as-user=bob"],
+    ]) {
+      expect(() => parseActionFlags(args, spec)).toThrow(ActionFailure);
+      expect(() => parseActionFlags(args, spec)).toThrow(/--email needs a value/);
+    }
+    // End-to-end through stager's action parser: fails closed and never runs as admin.
+    const stderr = process.stderr.write;
+    const logged: string[] = [];
+    process.stderr.write = ((chunk: string | Uint8Array) => { logged.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    try {
+      for (const argv of [
+        ["sites", "--email", "--as-user=bob", "--access-level=write"],
+        ["sites", "--email", "--as-user=bob"],
+      ]) {
+        expect(await runStagerAction(argv, { rootUid: 0, paths: { emitReply: false } })).toBe(1);
+      }
+    } finally {
+      process.stderr.write = stderr;
+    }
+    expect(logged.join("")).toContain("--email needs a value");
+  });
+
+  test("accepts delegated identity flags only in --flag=value form", () => {
+    for (const args of [
+      ["--as-user", "bob"],
+      ["--access-level", "write"],
+      ["--panel-user", "bob"],
+    ]) {
+      expect(() => parseActionFlags(args, spec)).toThrow(ActionFailure);
+      expect(() => parseActionFlags(args, spec)).toThrow(/must use --.*=<value> form/);
+    }
+    const parsed = parseActionFlags(["--email", "ops@example.test", "--as-user=bob", "--access-level=write", "--async"], spec);
+    expect(parsed.values["--email"]).toBe("ops@example.test");
+    expect(parsed.booleans["--async"]).toBe(true);
+    expect(parseDelegatedFlags(parsed.values)).toEqual({ asUser: "bob", accessLevel: "write", previewUser: "" });
+    // Type-level check: unknown flag names must fail type-checking.
+    // @ts-expect-error misspelled value flag name
+    void parsed.values["--emial"];
+    // @ts-expect-error misspelled boolean flag name
+    void parsed.booleans["--asyn"];
+  });
+});
+
+describe("readFlatJsonField", () => {
+  test("returns top-level primitive fields as strings and ignores objects, arrays, null, and broken JSON", () => {
+    const root = mkdtempSync(join(tmpdir(), "flat-json-"));
+    try {
+      const valid = join(root, "meta.json");
+      writeFileSync(valid, JSON.stringify({
+        domain: "site.example.test",
+        port: 39010,
+        siteCreatedByAddon: true,
+        nested: { a: 1 },
+        list: ["x"],
+        empty: null,
+      }));
+      expect(readFlatJsonField(valid, "domain")).toBe("site.example.test");
+      expect(readFlatJsonField(valid, "port")).toBe("39010");
+      expect(readFlatJsonField(valid, "siteCreatedByAddon")).toBe("true");
+      expect(readFlatJsonField(valid, "nested")).toBe("");
+      expect(readFlatJsonField(valid, "list")).toBe("");
+      expect(readFlatJsonField(valid, "empty")).toBe("");
+      expect(readFlatJsonField(valid, "missing")).toBe("");
+
+      const broken = join(root, "broken.json");
+      writeFileSync(broken, '{"domain": "partial.example.test"');
+      expect(readFlatJsonField(broken, "domain")).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("tableColumns", () => {
+  test("reads valid SQLite table columns and rejects invalid SQL identifiers", () => {
+    const db = new Database(":memory:");
+    try {
+      db.run("CREATE TABLE site (id INTEGER, domain_name TEXT)");
+      expect([...tableColumns(db, "site")]).toEqual(["id", "domain_name"]);
+      for (const bad of ["site; DROP TABLE site; --", "1bad", "site-name", ""]) {
+        expect(() => tableColumns(db, bad)).toThrow(/invalid SQLite table name/);
+      }
+    } finally {
+      db.close();
+    }
+  });
 });

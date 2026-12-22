@@ -9,6 +9,7 @@ import {
 import { executeDnsAction, sslLockPath, type SiteDnsDetail } from "../addons/dns/action";
 import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
+import { levels } from "./fixtures/access-policy";
 import { readState, writeState } from "../lib/root-state";
 import { seededPolicy } from "../addons/dns/presets";
 import type { ApiFetch } from "../lib/provider-http";
@@ -120,8 +121,8 @@ function dnsFixture(tweak?: (policy: ReturnType<typeof seededPolicy>, db: Databa
   writeAccessPolicy({
     version: 1,
     roles: {
-      ROLE_SITE_MANAGER: { dns: "write", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-      ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+      ROLE_SITE_MANAGER: levels({ dns: "write", git: "write", instatic: "write" }),
+      ROLE_USER: levels({ dns: "read" }),
     },
     users: {},
   }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -284,8 +285,8 @@ describe("delegated DNS root actions", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "write", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "write", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "write", git: "write", instatic: "write" }),
+        ROLE_USER: levels({ dns: "write" }),
       },
       users: {},
     }, { file: f.accessFile, lockFile: join(f.dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -346,8 +347,8 @@ describe("delegated DNS root actions", () => {
 const SITE_MANAGER_WRITE_USER_WRITE = {
   version: 1 as const,
   roles: {
-    ROLE_SITE_MANAGER: { dns: "write", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-    ROLE_USER: { dns: "write", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+    ROLE_SITE_MANAGER: levels({ dns: "write", git: "write", instatic: "write" }),
+    ROLE_USER: levels({ dns: "write" }),
   },
   users: {},
 } as const;

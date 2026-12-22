@@ -1,10 +1,32 @@
+// Shared between manager and root gateway: CloudPanel session parsing and SSO/access gating.
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { O_NOFOLLOW, O_NONBLOCK, O_RDONLY } from "node:constants";
 import { dirname } from "node:path";
-import { AUTH_SOCKET_PATH, PANEL_PHP_INI, PANEL_USER } from "./paths";
-import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy, type DelegatableAddon } from "./delegated-access";
+import { AUTH_SOCKET_PATH, PANEL_PHP_INI } from "./paths";
+import { panelUserGid, panelUserUid } from "./unix-ids";
+import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy } from "./delegated-access";
+import type { DelegatableAddon } from "./delegated-addons";
 import { jsonResponse } from "./app-http";
 import { callGatewayAuth } from "./gateway-client";
+
+export { panelUserGid, panelUserUid };
+
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+const UTF8_ENCODER = new TextEncoder();
+const LOGIN_REDIRECT_BYTES = UTF8_ENCODER.encode([
+  "<!DOCTYPE html>",
+  "<html>",
+  "    <head>",
+  '        <meta charset="UTF-8" />',
+  `        <meta http-equiv="refresh" content="0;url='/login'" />`,
+  "",
+  "        <title>Redirecting to /login</title>",
+  "    </head>",
+  "    <body>",
+  '        Redirecting to <a href="/login">/login</a>.',
+  "    </body>",
+  "</html>",
+].join("\n"));
 
 const SESSION_COOKIE = "cloudpanel";
 const SESSION_ID_RE = /^[a-zA-Z0-9,-]+$/;
@@ -80,28 +102,13 @@ function readCookie(req: Request, name: string): string | null {
  * other panel path would not tell it. CloudPanel answers one of those with this
  * response, headers included.
  */
-const LOGIN_REDIRECT_BODY = [
-  "<!DOCTYPE html>",
-  "<html>",
-  "    <head>",
-  '        <meta charset="UTF-8" />',
-  `        <meta http-equiv="refresh" content="0;url='/login'" />`,
-  "",
-  "        <title>Redirecting to /login</title>",
-  "    </head>",
-  "    <body>",
-  '        Redirecting to <a href="/login">/login</a>.',
-  "    </body>",
-  "</html>",
-].join("\n");
-
 export function redirectToLogin(): Response {
   // Streamed because the panel's redirect carries no Content-Length, and Bun
   // computes one for any body whose length it knows. Deleting the header does
   // not work: it is never in the map to delete, and Bun emits it regardless.
   const body = new ReadableStream({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode(LOGIN_REDIRECT_BODY));
+      controller.enqueue(LOGIN_REDIRECT_BYTES);
       controller.close();
     },
   });
@@ -156,31 +163,10 @@ async function callAuthHelper(sessionId: string, socketPath = AUTH_SOCKET_PATH):
 
 function decodeUtf8(bytes: Uint8Array): string | null {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return UTF8_FATAL.decode(bytes);
   } catch {
     return null;
   }
-}
-
-function panelUserId(field: 2 | 3): number | null {
-  try {
-    const line = readFileSync("/etc/passwd", "utf8")
-      .split("\n")
-      .find((entry) => entry.startsWith(`${PANEL_USER}:`));
-    const id = Number.parseInt(line?.split(":")[field] ?? "", 10);
-    return Number.isInteger(id) && id >= 0 ? id : null;
-  } catch {
-    return null;
-  }
-}
-
-export function panelUserUid(): number | null {
-  return panelUserId(2);
-}
-
-/** The panel account's primary group need not have the same ID as its user. */
-export function panelUserGid(): number | null {
-  return panelUserId(3);
 }
 
 interface SessionFileOptions {
@@ -219,14 +205,24 @@ export async function readPanelSessionFile(
     const fileStat = fstatSync(fd);
     if (!fileStat.isFile() || fileStat.uid !== ownerUid
       || !Number.isSafeInteger(fileStat.size) || fileStat.size < 0 || fileStat.size > maxBytes) return null;
-    const bytes = new Uint8Array(maxBytes + 1);
+    // Size the initial buffer to the statted file plus one sentinel byte so
+    // ordinary ~1.5 KiB sessions do not allocate 256 KiB per request, while
+    // still reading up to maxBytes + 1 if the file grows after fstat.
+    const limit = maxBytes + 1;
+    let bytes = new Uint8Array(Math.min(limit, fileStat.size + 1));
     let total = 0;
-    while (total < bytes.byteLength) {
-      const count = readSync(fd, bytes, total, bytes.byteLength - total, total);
-      if (count === 0) break;
-      total += count;
+    for (;;) {
+      while (total < bytes.byteLength) {
+        const count = readSync(fd, bytes, total, bytes.byteLength - total, total);
+        if (count === 0) return total <= maxBytes ? bytes.subarray(0, total) : null;
+        total += count;
+      }
+      if (total > maxBytes) return null;
+      if (bytes.byteLength >= limit) return null;
+      const grown = new Uint8Array(limit);
+      grown.set(bytes);
+      bytes = grown;
     }
-    return total <= maxBytes ? bytes.slice(0, total) : null;
   } catch {
     return null;
   } finally {
@@ -249,6 +245,12 @@ type PhpNode =
   | { type: "object"; className: string; properties: Array<{ key: PhpKey; value: PhpNode }> };
 
 class SerializationError extends Error {}
+
+function keyIdentity(key: PhpKey): string {
+  if (key.type === "integer") return `i:${key.value}`;
+  const value = key.value;
+  return `s:${Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString("latin1")}`;
+}
 
 class PhpScanner {
   private offset = 0;
@@ -300,7 +302,7 @@ class PhpScanner {
     const start = this.offset;
     while (this.offset < this.bytes.byteLength && this.bytes[this.offset] !== 124) this.offset++;
     if (this.offset === start || this.offset >= this.bytes.byteLength) throw new SerializationError("invalid session key");
-    const value = decodeUtf8(this.bytes.slice(start, this.offset));
+    const value = decodeUtf8(this.bytes.subarray(start, this.offset));
     if (value === null) throw new SerializationError("session key is not UTF-8");
     this.offset++;
     return value;
@@ -312,14 +314,14 @@ class PhpScanner {
     if (count < 0 || count > MAX_ARRAY_ITEMS) throw new SerializationError("invalid array size");
     this.expectByte(58);
     this.expectByte(123);
-    const entries: Array<{ key: PhpKey; value: PhpNode }> = [];
+    const entries: Array<{ key: PhpKey; value: PhpNode }> = new Array(count);
     const seen = new Set<string>();
     for (let index = 0; index < count; index++) {
       const key = this.parseKey(depth + 1);
-      const identity = key.type === "integer" ? `i:${key.value}` : `s:${Buffer.from(key.value).toString("base64")}`;
+      const identity = keyIdentity(key);
       if (seen.has(identity)) throw new SerializationError("duplicate array key");
       seen.add(identity);
-      entries.push({ key, value: this.parseValue(depth + 1) });
+      entries[index] = { key, value: this.parseValue(depth + 1) };
     }
     this.expectByte(125);
     return entries;
@@ -333,7 +335,7 @@ class PhpScanner {
     this.expectByte(34);
     const classEnd = this.offset + classLength;
     if (classEnd > this.bytes.byteLength) throw new SerializationError("truncated object class");
-    const className = decodeUtf8(this.bytes.slice(this.offset, classEnd));
+    const className = decodeUtf8(this.bytes.subarray(this.offset, classEnd));
     this.offset = classEnd;
     this.expectByte(34);
     if (className === null || !className) throw new SerializationError("invalid object class");
@@ -342,14 +344,14 @@ class PhpScanner {
     if (count < 0 || count > MAX_ARRAY_ITEMS) throw new SerializationError("invalid object property count");
     this.expectByte(58);
     this.expectByte(123);
-    const properties: Array<{ key: PhpKey; value: PhpNode }> = [];
+    const properties: Array<{ key: PhpKey; value: PhpNode }> = new Array(count);
     const seen = new Set<string>();
     for (let index = 0; index < count; index++) {
       const key = this.parseKey(depth + 1);
-      const identity = key.type === "integer" ? `i:${key.value}` : `s:${Buffer.from(key.value).toString("base64")}`;
+      const identity = keyIdentity(key);
       if (seen.has(identity)) throw new SerializationError("duplicate object property");
       seen.add(identity);
-      properties.push({ key, value: this.parseValue(depth + 1) });
+      properties[index] = { key, value: this.parseValue(depth + 1) };
     }
     this.expectByte(125);
     return { type: "object", className, properties };
@@ -370,7 +372,7 @@ class PhpScanner {
     this.expectByte(34);
     const end = this.offset + length;
     if (end > this.bytes.byteLength) throw new SerializationError("truncated string");
-    const value = this.bytes.slice(this.offset, end);
+    const value = this.bytes.subarray(this.offset, end);
     this.offset = end;
     this.expectByte(34);
     this.expectByte(59);
@@ -378,17 +380,22 @@ class PhpScanner {
   }
 
   private readInteger(): number {
-    const start = this.offset;
-    if (this.bytes[this.offset] === 45) this.offset++;
+    let negative = false;
+    if (this.offset < this.bytes.byteLength && this.bytes[this.offset] === 45) {
+      negative = true;
+      this.offset++;
+    }
     const digits = this.offset;
-    while (this.offset < this.bytes.byteLength && this.bytes[this.offset]! >= 48 && this.bytes[this.offset]! <= 57) {
+    let value = 0;
+    while (this.offset < this.bytes.byteLength) {
+      const ch = this.bytes[this.offset]!;
+      if (ch < 48 || ch > 57) break;
+      value = value * 10 + (ch - 48);
+      if (value > Number.MAX_SAFE_INTEGER) throw new SerializationError("integer is out of range");
       this.offset++;
     }
     if (this.offset === digits) throw new SerializationError("invalid integer");
-    const text = new TextDecoder().decode(this.bytes.slice(start, this.offset));
-    const value = Number(text);
-    if (!Number.isSafeInteger(value)) throw new SerializationError("integer is out of range");
-    return value;
+    return negative ? (value === 0 ? 0 : -value) : value;
   }
 
   private readByte(): number {
@@ -521,7 +528,7 @@ function serviceUnavailableResponse(): Response {
 }
 
 export function parsePanelSession(data: Uint8Array | string, options: { unmarkedMfa?: boolean } = {}): ParsedPanelSession | null {
-  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const bytes = typeof data === "string" ? UTF8_ENCODER.encode(data) : data;
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_SESSION_BYTES) return null;
   try {
     const scanner = new PhpScanner(bytes);

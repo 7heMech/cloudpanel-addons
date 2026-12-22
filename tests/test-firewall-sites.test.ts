@@ -91,7 +91,7 @@ async function captureActionFailure(action: () => Promise<number>): Promise<{ co
 
 const site = (domain: string, enabled: boolean) => ({ domain, enabled });
 const visitorIp = { enabled: true, applied: true, problem: "" };
-const protocols = { available: true, enabled: true, protocols: {}, udpPorts: [] };
+const protocols = { available: true, enabled: true, protocols: {}, udpPorts: [], closed: [] };
 const hetzner = { state: "absent" as const };
 const netcup = { state: "absent" as const };
 const panelGate = { error: "not read" };
@@ -118,7 +118,7 @@ test("dashboard puts the sites first, with the summary in their header and the n
   expect(html).not.toContain("Enable all sites");
   expect(html).not.toContain("Disable all sites");
   expect(html).not.toContain("type-cell");
-  expect(html).toContain('<h2>Cloudflare only</h2><p class="hint" id="cf-summary">2 of 3 are Cloudflare only</p>');
+  expect(html).toContain('<p class="hint" id="cf-summary">2 of 3 are Cloudflare only</p>');
   expect(html.indexOf("cloudflare-site-table")).toBeLessThan(html.indexOf('id="automatic-policy"'));
   expect(html).toContain('<div class="card split-card cf-policy">');
   expect(html).toContain('id="enable-selected" type="button" disabled data-needs-selection');
@@ -154,14 +154,14 @@ test("the switch column ends where the table ends, as the Maintenance table does
 
 test("the Protocols card switches the protocols and names the UDP ports they open", () => {
   const view = (status: Parameters<typeof dashboardView>[0]["protocols"]) => dashboardView({ autoEnableNewSites: false, visitorIp, sites: [], protocols: status, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
-  const open = view({ available: true, enabled: true, protocols: { 5: "udp" }, udpPorts: ["53", "3478-3479"] });
+  const open = view({ available: true, enabled: true, protocols: { 5: "udp" }, udpPorts: ["53", "3478-3479"], closed: [] });
   expect(open).toContain(`CloudPanel's <a href="/admin/firewall">Firewall</a> page`);
   expect(open).toContain("UDP ports open: 53, 3478-3479.");
   expect(open).toMatch(/id="protocols-switch"[^>]* checked/);
-  const off = view({ available: true, enabled: false, protocols: {}, udpPorts: ["53"] });
+  const off = view({ available: true, enabled: false, protocols: {}, udpPorts: ["53"], closed: [] });
   expect(off).not.toMatch(/id="protocols-switch"[^>]* checked/);
   expect(off).not.toContain("UDP ports open");
-  expect(view({ available: false, enabled: true, protocols: {}, udpPorts: [] })).toContain("ufw is not installed on this server.");
+  expect(view({ available: false, enabled: true, protocols: {}, udpPorts: [], closed: [] })).toContain("ufw is not installed on this server.");
   expect(view({ error: "no" })).toContain("The protocols could not be read: no");
 });
 

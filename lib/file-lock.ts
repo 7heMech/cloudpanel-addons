@@ -6,12 +6,42 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "./action";
+import { errorMessage } from "./errors";
 
-const libc = process.platform === "linux"
-  ? dlopen("libc.so.6", {
-      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
-    })
-  : null;
+type FlockLib = ReturnType<typeof loadFlockLib>;
+
+function loadFlockLib() {
+  return dlopen("libc.so.6", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  });
+}
+
+let libcLoaded = false;
+let libcCache: FlockLib | null = null;
+let libcError: string | null = null;
+
+function flockLib(): FlockLib | null {
+  if (!libcLoaded) {
+    libcLoaded = true;
+    if (process.platform === "linux") {
+      try {
+        libcCache = loadFlockLib();
+      } catch (error) {
+        libcCache = null;
+        libcError = errorMessage(error);
+      }
+    } else {
+      libcError = `unsupported platform ${process.platform}`;
+    }
+  }
+  return libcCache;
+}
+
+function requireFlockLib(): FlockLib {
+  const libc = flockLib();
+  if (!libc) failAction(`flock is unavailable (${libcError ?? "unknown error"}); refusing to run a privileged action`);
+  return libc;
+}
 
 const LOCK_EX = 2;
 const LOCK_NB = 4;
@@ -76,21 +106,43 @@ function lockTimeout(message: LockTimeoutMessage, path: string): never {
   failAction(typeof message === "string" ? message : message(lockHolder(path)));
 }
 
-function lockHandle(fd: number, state: { locked: boolean }): FileLockHandle {
+function lockHandle(fd: number, state: { locked: boolean }, libc: FlockLib): FileLockHandle {
   return {
     release: () => {
       if (!state.locked) return;
       ftruncateSync(fd, 0);
-      libc!.symbols.flock(fd, LOCK_UN);
+      libc.symbols.flock(fd, LOCK_UN);
       state.locked = false;
       closeSync(fd);
     },
   };
 }
 
-function takeLock(fd: number, options: FileLockOptions): void {
-  ftruncateSync(fd, 0);
-  if (options.note) writeSync(fd, options.note, 0);
+function claimLock(fd: number, libc: FlockLib, options: FileLockOptions): FileLockHandle {
+  const state = { locked: true };
+  try {
+    ftruncateSync(fd, 0);
+    if (options.note) writeSync(fd, options.note, 0);
+  } catch (error) {
+    libc.symbols.flock(fd, LOCK_UN);
+    closeSync(fd);
+    throw error;
+  }
+  return lockHandle(fd, state, libc);
+}
+
+/** Attempts to acquire the exclusive lock immediately without waiting; returns null if already held. */
+export function tryAcquireFileLockSync(
+  path: string,
+  options: FileLockOptions = {},
+): FileLockHandle | null {
+  const libc = requireFlockLib();
+  const fd = openLockFile(path);
+  if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    closeSync(fd);
+    return null;
+  }
+  return claimLock(fd, libc, options);
 }
 
 export async function acquireFileLock(
@@ -99,27 +151,19 @@ export async function acquireFileLock(
   onTimeout: LockTimeoutMessage,
   options: FileLockOptions = {},
 ): Promise<FileLockHandle> {
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const libc = requireFlockLib();
   const fd = openLockFile(path);
-  const state = { locked: false };
-  let handedOff = false;
+  const deadline = Date.now() + timeoutSeconds * 1000;
   try {
-    const deadline = Date.now() + timeoutSeconds * 1000;
-    while (true) {
-      if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) === 0) break;
+    while (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
       if (Date.now() >= deadline) lockTimeout(onTimeout, path);
       await Bun.sleep(100);
     }
-    state.locked = true;
-    takeLock(fd, options);
-    handedOff = true;
-    return lockHandle(fd, state);
-  } finally {
-    if (!handedOff) {
-      if (state.locked) libc.symbols.flock(fd, LOCK_UN);
-      closeSync(fd);
-    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
   }
+  return claimLock(fd, libc, options);
 }
 
 export function acquireFileLockSync(
@@ -128,50 +172,19 @@ export function acquireFileLockSync(
   onTimeout: LockTimeoutMessage,
   options: FileLockOptions = {},
 ): FileLockHandle {
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
+  const libc = requireFlockLib();
   const fd = openLockFile(path);
-  const state = { locked: false };
-  let handedOff = false;
+  const deadline = Date.now() + timeoutSeconds * 1000;
   try {
-    const deadline = Date.now() + timeoutSeconds * 1000;
-    while (true) {
-      if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) === 0) break;
+    while (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
       if (Date.now() >= deadline) lockTimeout(onTimeout, path);
       Bun.sleepSync(100);
     }
-    state.locked = true;
-    takeLock(fd, options);
-    handedOff = true;
-    return lockHandle(fd, state);
-  } finally {
-    if (!handedOff) {
-      if (state.locked) libc.symbols.flock(fd, LOCK_UN);
-      closeSync(fd);
-    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
   }
-}
-
-/** Attempts to acquire the exclusive lock immediately without waiting; returns null if already held. */
-export function tryAcquireFileLockSync(
-  path: string,
-  options: FileLockOptions = {},
-): FileLockHandle | null {
-  if (!libc) failAction("flock is unavailable; refusing to run a privileged action");
-  const fd = openLockFile(path);
-  const state = { locked: false };
-  let handedOff = false;
-  try {
-    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) return null;
-    state.locked = true;
-    takeLock(fd, options);
-    handedOff = true;
-    return lockHandle(fd, state);
-  } finally {
-    if (!handedOff) {
-      if (state.locked) libc.symbols.flock(fd, LOCK_UN);
-      closeSync(fd);
-    }
-  }
+  return claimLock(fd, libc, options);
 }
 
 export async function withFileLock<T>(

@@ -6,6 +6,8 @@
 import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { failAction } from "../action";
+import { compareAscii } from "../compare";
+import { booleanFlag } from "../dns-name";
 import type { CfRuleset, RuleWrite } from "./api";
 
 export const SSL_MODES = ["off", "flexible", "full", "strict"] as const;
@@ -96,11 +98,6 @@ const ACME_EXPRESSION = `starts_with(http.request.uri.path, "${ACME_PATH}")`;
 const WEBMAIL_EXPRESSION = 'starts_with(http.host, "webmail.")';
 const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as const;
 
-function flag(value: unknown, what: string): boolean {
-  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
-  return value;
-}
-
 function anyIp(value: unknown): string {
   if (typeof value !== "string" || !isIP(value.trim())) failAction(`${String(value)} is not an IP address`);
   return value.trim().toLowerCase();
@@ -110,15 +107,15 @@ export function parseEdgeDefaults(value: unknown): EdgeDefaults {
   const raw = (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
   const ssl = raw.ssl == null || raw.ssl === "" ? null : SSL_MODES.find((mode) => mode === raw.ssl);
   if (ssl === undefined) failAction("the SSL/TLS mode must be Off, Flexible, Full or Full (strict)");
-  const alwaysHttps = raw.alwaysHttps == null || raw.alwaysHttps === "" ? null : flag(raw.alwaysHttps, "Always Use HTTPS");
+  const alwaysHttps = raw.alwaysHttps == null || raw.alwaysHttps === "" ? null : booleanFlag(raw.alwaysHttps, "Always Use HTTPS");
   if (raw.skipFirewallIps != null && !Array.isArray(raw.skipFirewallIps)) failAction("the firewall skip list must be a list");
   const ips = [...new Set(((raw.skipFirewallIps ?? []) as unknown[]).map(anyIp))].sort();
   if (ips.length > MAX_SKIP_IPS) failAction(`at most ${MAX_SKIP_IPS} addresses can skip the firewall`);
   return {
     ssl,
     alwaysHttps,
-    acmeFullSsl: flag(raw.acmeFullSsl ?? false, "the Let's Encrypt rule"),
-    webmailFullSsl: flag(raw.webmailFullSsl ?? false, "the webmail rule"),
+    acmeFullSsl: booleanFlag(raw.acmeFullSsl ?? false, "the Let's Encrypt rule"),
+    webmailFullSsl: booleanFlag(raw.webmailFullSsl ?? false, "the webmail rule"),
     skipFirewallIps: ips,
   };
 }
@@ -252,7 +249,7 @@ function sorted(value: unknown): unknown {
   if (value && typeof value === "object") {
     return Object.fromEntries(
       Object.entries(value)
-        .sort(([a], [b]) => a.localeCompare(b))
+        .sort(([a], [b]) => compareAscii(a, b))
         .map(([key, item]) => [key, sorted(item)]),
     );
   }
@@ -279,7 +276,7 @@ function paramsObject(value: unknown): Record<string, unknown> {
 function sameSkipParams(current: unknown, wanted: unknown): boolean {
   const norm = (params: unknown) => {
     const copy: Record<string, unknown> = { ...paramsObject(params) };
-    if (Array.isArray(copy.phases)) copy.phases = [...copy.phases].map(String).sort();
+    if (Array.isArray(copy.phases)) copy.phases = [...copy.phases].map((phase) => String(phase)).sort();
     return JSON.stringify(sorted(copy));
   };
   return norm(current) === norm(wanted);
@@ -327,7 +324,7 @@ function touchesRuleTarget(rule: CfRuleset["rules"][number], key: EdgeRuleKey): 
     if (rule.action !== "skip") return false;
     if (!/\bip\.src\b/.test(expr)) return false;
     const params = paramsObject(rule.action_parameters);
-    const phases = Array.isArray(params.phases) ? params.phases.map(String) : [];
+    const phases = Array.isArray(params.phases) ? params.phases.map((phase) => String(phase)) : [];
     const ruleset = typeof params.ruleset === "string" ? params.ruleset : "";
     return phases.some((phase) => (SKIP_PHASES as readonly string[]).includes(phase)) || ruleset === "current";
   }

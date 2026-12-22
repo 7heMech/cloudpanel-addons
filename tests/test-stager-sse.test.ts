@@ -1,8 +1,11 @@
 import { describe, it, expect } from "bun:test";
-import { handle } from "../addons/stager/app/index";
+import { handle as rawHandle } from "../addons/stager/app/index";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { CLIENT_JS } from "../addons/stager/app/views";
 import { JOB_WATCH_JS } from "../lib/app-ui";
+
+const ADMIN = { user: "admin", roles: ["ROLE_ADMIN"] };
+const handle = (req: Request, path: string) => rawHandle(req, path, undefined, undefined, ADMIN);
 
 function mockJob(overrides: Partial<JobView> = {}): JobView {
   return {

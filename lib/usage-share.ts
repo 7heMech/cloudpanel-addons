@@ -73,11 +73,15 @@ export function readUsageSharing(options: UsagePaths = {}): UsageSharingState {
   };
 }
 
-/** Saves root's answer. Saying no drops the ID and the counts; nothing more is sent. */
-export function saveUsageSharing(enabled: boolean, options: UsagePaths = {}): UsageSharingState {
+/**
+ * Saves root's answer. Saying no drops the ID and the counts; nothing more is
+ * sent. `first`: a prompt's answer, which keeps one another administrator gave.
+ */
+export function saveUsageSharing(enabled: boolean, options: UsagePaths = {}, first = false): UsageSharingState {
   const { file, activityFile, lockFile, uid } = paths(options);
   return withFileLockSync(lockFile, LOCK_WAIT_S, LOCK_BUSY, () => {
     const current = readUsageSharing(options);
+    if (first && current.answered) return current;
     const state: UsageSharingState = enabled
       ? { ...current, answered: true, enabled: true, id: current.id ?? randomBytes(16).toString("hex") }
       : { ...current, answered: true, enabled: false, id: null, lastSentAt: null };
@@ -128,16 +132,21 @@ export function settleActivity(sent: Activity, id: string, now: Date = new Date(
     const state = readUsageSharing(options);
     if (!state.enabled || state.id !== id) return;
     const activity = readActivity(options);
-    for (const [addon, verbs] of Object.entries(sent)) {
+    const next: Activity = Object.create(null) as Activity;
+    for (const [addon, verbs] of Object.entries(activity)) {
+      const sentVerbs = sent[addon];
+      const kept = counts();
+      let any = false;
       for (const [verb, count] of Object.entries(verbs)) {
-        const left = (activity[addon]?.[verb] ?? 0) - count;
-        if (left > 0) activity[addon]![verb] = left;
-        else if (activity[addon]) delete activity[addon][verb];
+        const left = count - (sentVerbs?.[verb] ?? 0);
+        if (left > 0) { kept[verb] = left; any = true; }
       }
-      if (activity[addon] && !Object.keys(activity[addon]).length) delete activity[addon];
+      if (any) next[addon] = kept;
     }
-    writeState(activityFile, activity, uid);
-    writeState(file, { ...state, lastSentAt: now.toISOString() }, uid);
+    writeState(activityFile, next, uid);
+    writeState(file, {
+      answered: state.answered, enabled: state.enabled, id: state.id, lastSentAt: now.toISOString(),
+    }, uid);
   });
 }
 

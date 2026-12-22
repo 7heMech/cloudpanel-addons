@@ -9,20 +9,21 @@
  * changes (SSL downgrades, disabling Always Use HTTPS, removing rules or skip
  * IPs) and rule conflicts always hold for explicit confirmation review.
  */
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { failAction } from "../../lib/action";
+import { compareAscii } from "../../lib/compare";
 import type { ActionNeeded, SetupCheck } from "../../lib/addon-definition";
 import { connectionPermissions } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfRuleset, type CfZone } from "../../lib/cloudflare/api";
 import {
-  CONFIG_PHASE, DEFAULT_EDGE_DEFAULTS, FIREWALL_PHASE, RULE_PHASES, describeEdgeDefaults, edgeDefaultsDigest, hasActiveEdgeDefaults,
+  CONFIG_PHASE, DEFAULT_EDGE_DEFAULTS, FIREWALL_PHASE, RULE_PHASES, describeEdgeDefaults, edgeDefaultsDigest,
   parseEdgeDefaults, pendingRuleCleanup, planZoneEdge, type EdgeDefaults, type EdgeRuleKey, type LiveZoneEdgeState, type PlannedEdgeChange,
   type ZoneCurrentSummary,
 } from "../../lib/cloudflare/edge";
 import {
-  listCloudflareSecrets, readCloudflareStore, recordCloudflareReports, verifyCloudflareToken,
+  INACTIVE_ZONES, jsonHash, listCloudflareSecrets, readCloudflareStore, recordCloudflareReports, verifyCloudflareToken, zoneMapKey,
   type CloudflareConnectionReport, type CloudflareConnectionSecret, type CloudflareStorePaths,
 } from "../../lib/cloudflare/store";
 import { connectionId, cloudflareId, dnsName } from "../../lib/dns-name";
@@ -36,7 +37,6 @@ const REVIEW_TTL_MS = 15 * 60_000;
 const MAX_LOG_ENTRIES = 100;
 const LOCK_WAIT_S = 60;
 const LOCK_BUSY = "another Cloudflare edge check or update is running";
-const INACTIVE_ZONES = new Set(["moved", "deleted", "deactivated"]);
 
 export interface EdgePaths {
   stateDir: string;
@@ -325,7 +325,7 @@ function updateTrackedManagedRules(
     else map.delete(zoneId);
   }
   const out: Record<string, EdgeRuleKey[]> = {};
-  for (const [zoneId, set] of [...map.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [zoneId, set] of [...map.entries()].sort(([a], [b]) => compareAscii(a, b))) {
     if (set.size > 0) out[zoneId] = [...set].sort();
   }
   return out;
@@ -368,20 +368,16 @@ function clearPending(paths: EdgePaths): void {
 }
 
 function configHashOf(config: EdgeConfig): string {
-  return createHash("sha256").update(JSON.stringify({
+  return jsonHash({
     defaults: config.defaults,
     approved: config.approved,
     approvedDigest: config.approvedDigest,
     zoneChoices: config.zoneChoices,
-  })).digest("hex").slice(0, 32);
+  }).slice(0, 32);
 }
 
 function withEdgeLock<T>(paths: EdgePaths, body: () => Promise<T>): Promise<T> {
   return withFileLock(paths.lockFile, LOCK_WAIT_S, LOCK_BUSY, body);
-}
-
-function zoneMapKey(connId: string, zoneId: string): string {
-  return `${connId}:${zoneId}`;
 }
 
 function isApprovedActive(config: EdgeConfig): boolean {
@@ -484,7 +480,7 @@ async function discoverZones(
   const selected: DiscoveredZone[] = [];
   const ambiguous: AmbiguousZone[] = [];
 
-  for (const [zoneName, list] of [...candidatesByName.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const [zoneName, list] of [...candidatesByName.entries()].sort(([a], [b]) => compareAscii(a, b))) {
     const choice = config.zoneChoices[zoneName];
     if (choice) {
       const matched = list.find((entry) => entry.connection.id === choice.connectionId && entry.zone.id === choice.zoneId);
@@ -672,6 +668,7 @@ async function applyZoneChanges(
   ];
   const plannedRules = new Map(Object.entries(live.rulesets)
     .flatMap(([phase, ruleset]) => (ruleset?.rules ?? []).map((rule) => [`${phase} ${rule.id}`, ruleState(rule)] as const)));
+  let error: string | null = null;
   try {
     for (const change of ordered) {
       if (change.kind === "rule") {
@@ -688,82 +685,52 @@ async function applyZoneChanges(
         if (change.action === "delete") {
           if (!currentRuleset || !change.ruleId) continue;
           await api.deleteRule(zone.id, phase, currentRuleset.id, change.ruleId);
-          live.rulesets[phase] = {
-            ...currentRuleset,
-            rules: currentRuleset.rules.filter((rule) => rule.id !== change.ruleId),
-          };
+          live.rulesets[phase] = { ...currentRuleset, rules: currentRuleset.rules.filter((rule) => rule.id !== change.ruleId) };
         } else if (change.action === "create") {
-          const updated = currentRuleset
+          live.rulesets[phase] = currentRuleset
             ? await api.addRule(zone.id, phase, currentRuleset.id, change.rule!)
             : await api.createEntrypoint(zone.id, phase, [change.rule!], "CloudPanel Firewall");
-          live.rulesets[phase] = updated;
         } else {
           if (!currentRuleset || !change.ruleId) continue;
-          let updated: CfRuleset;
           try {
-            updated = await api.updateRule(zone.id, phase, currentRuleset.id, change.ruleId, change.rule!);
-          } catch (error) {
-            if (!(error instanceof ProviderError) || error.status !== 400 || !change.keepRef || change.keepRef === change.rule!.ref) {
-              throw error;
+            live.rulesets[phase] = await api.updateRule(zone.id, phase, currentRuleset.id, change.ruleId, change.rule!);
+          } catch (updateError) {
+            if (!(updateError instanceof ProviderError) || updateError.status !== 400 || !change.keepRef || change.keepRef === change.rule!.ref) {
+              throw updateError;
             }
-            updated = await api.updateRule(zone.id, phase, currentRuleset.id, change.ruleId, { ...change.rule!, ref: change.keepRef });
+            live.rulesets[phase] = await api.updateRule(zone.id, phase, currentRuleset.id, change.ruleId, { ...change.rule!, ref: change.keepRef });
           }
-          live.rulesets[phase] = updated;
         }
-        logged.push({
-          at: nowIso,
-          cause,
-          zone: zone.name,
-          action: change.action,
-          subject: change.subject,
-          detail: change.detail,
-          ...(change.before !== undefined ? { before: change.before } : {}),
-        });
       } else if (change.kind === "setting") {
         await api.setSetting(zone.id, change.setting!, change.value!);
         live.settings[change.setting!] = change.value!;
-        logged.push({
-          at: nowIso,
-          cause,
-          zone: zone.name,
-          action: "update",
-          subject: change.subject,
-          detail: change.detail,
-          ...(change.before !== undefined ? { before: change.before } : {}),
-        });
+      } else {
+        continue;
       }
+      logged.push({
+        at: nowIso, cause, zone: zone.name,
+        action: change.kind === "setting" ? "update" : change.action,
+        subject: change.subject, detail: change.detail,
+        ...(change.before !== undefined ? { before: change.before } : {}),
+      });
     }
-    const freshPlan = planZoneEdge(defaults, live);
-    return {
-      evaluated: {
-        ...evaluated,
-        live,
-        changes: freshPlan.changes,
-        conflicts: freshPlan.conflicts,
-        managedRules: freshPlan.managedRules,
-        current: freshPlan.current,
-        error: null,
-      },
-      logged,
-      error: null,
-    };
-  } catch (error) {
-    const message = redact(errorMessage(error), [connection.token]);
-    const freshPlan = planZoneEdge(defaults, live);
-    return {
-      evaluated: {
-        ...evaluated,
-        live,
-        changes: freshPlan.changes,
-        conflicts: freshPlan.conflicts,
-        managedRules: freshPlan.managedRules,
-        current: freshPlan.current,
-        error: message,
-      },
-      logged,
-      error: message,
-    };
+  } catch (caught) {
+    error = redact(errorMessage(caught), [connection.token]);
   }
+  const freshPlan = planZoneEdge(defaults, live);
+  return {
+    evaluated: {
+      ...evaluated,
+      live,
+      changes: freshPlan.changes,
+      conflicts: freshPlan.conflicts,
+      managedRules: freshPlan.managedRules,
+      current: freshPlan.current,
+      error,
+    },
+    logged,
+    error,
+  };
 }
 
 async function mergeRefusedPermissions(
@@ -815,7 +782,7 @@ function reviewDigest(
   targets: unknown[],
   zoneKey?: string,
 ): string {
-  return createHash("sha256").update(JSON.stringify({
+  return jsonHash({
     kind,
     approve,
     zoneKey: zoneKey ?? null,
@@ -827,7 +794,7 @@ function reviewDigest(
       error: zone.error,
     })),
     targets,
-  })).digest("hex").slice(0, 32);
+  }).slice(0, 32);
 }
 
 function buildReview(
@@ -881,8 +848,7 @@ function buildReview(
   }
 
   const danger = destructiveCount > 0 || conflictChangeCount > 0;
-  const blocked = kind === "zone" ? actionableZones.length === 0 : (actionableZones.length === 0 && blockingZones.length > 0 && kind === "defaults" && !hasActiveEdgeDefaults(nextDefaults) ? false : false);
-  const zoneBlocked = kind === "zone" && actionableZones.length === 0;
+  const blocked = kind === "zone" && actionableZones.length === 0;
 
   let title: string;
   let text: string;
@@ -902,7 +868,7 @@ function buildReview(
   } else {
     const targetName = evaluated[0]?.discovered.zone.name ?? "this zone";
     title = `Confirm changes for ${targetName}`;
-    text = zoneBlocked
+    text = blocked
       ? `${targetName} has a blocking conflict or read error that must be resolved in Cloudflare before Firewall can apply defaults.`
       : `Apply ${allChanges.length} change${allChanges.length === 1 ? "" : "s"} to ${targetName}.`;
     confirmLabel = danger ? "Confirm and apply" : "Apply changes";
@@ -913,15 +879,7 @@ function buildReview(
   return {
     digest,
     review: {
-      token,
-      kind,
-      title,
-      text,
-      confirmLabel,
-      danger,
-      blocked: zoneBlocked || blocked,
-      warnings,
-      zones,
+      token, kind, title, text, confirmLabel, danger, blocked, warnings, zones,
     },
   };
 }
@@ -1016,7 +974,7 @@ export async function checkCloudflareEdge(
     const zoneStatuses = [
       ...finalEvaluated.map((entry) => zoneStatusOf(entry, approved)),
       ...discovery.ambiguous.map(ambiguousStatusOf),
-    ].sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+    ].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
 
     const nextKnown = [...known].sort();
     if (nextKnown.join(",") !== config.knownZones.join(",")) {
@@ -1127,7 +1085,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
       writeEdgeStatus(paths, {
         version: 1,
         checkedAt: nowIso,
-        zones: evaluated.map((entry) => zoneStatusOf(entry, true)).sort((a, b) => a.zoneName.localeCompare(b.zoneName)),
+        zones: evaluated.map((entry) => zoneStatusOf(entry, true)).sort((a, b) => compareAscii(a.zoneName, b.zoneName)),
         trackedManagedRules: updateTrackedManagedRules(
           status,
           evaluated,
@@ -1316,11 +1274,11 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
       : [
         ...afterEvaluated.map((entry) => zoneStatusOf(entry, true)),
         ...discovery.ambiguous.map(ambiguousStatusOf),
-      ].sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+      ].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
     if (pending.kind === "zone" && !status.zones.some((zone) => zone.zoneKey === pending.zoneKey)) {
       const added = updatedMap.get(pending.zoneKey!);
       if (added) nextZoneStatuses.push(added);
-      nextZoneStatuses.sort((a, b) => a.zoneName.localeCompare(b.zoneName));
+      nextZoneStatuses.sort((a, b) => compareAscii(a.zoneName, b.zoneName));
     }
 
     writeEdgeStatus(paths, {
@@ -1412,7 +1370,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
       items.push({
         title: missing.length > 1 ? "Cloudflare token needs edge permissions" : "Cloudflare token needs an edge permission",
         reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Firewall's Cloudflare edge defaults need; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-        href: "/addons/firewall/#fw-edge-card",
+        href: "/addons/firewall/#fw-cf-card",
       });
     }
   }
@@ -1424,7 +1382,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
     items.push({
       title: "Cloudflare edge changes need review",
       reason: `${names}${more} ${guarded.length === 1 ? "has" : "have"} destructive edge changes or rule conflicts waiting for confirmation`,
-      href: "/addons/firewall/#fw-edge-card",
+      href: "/addons/firewall/#fw-edge-zones-card",
     });
   }
 

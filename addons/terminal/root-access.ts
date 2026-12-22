@@ -4,11 +4,10 @@
  * two-factor setup it had then. See docs/decisions/terminal.md#root.
  */
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import { addonStateDir, CONFIG_DIR, LOCK_DIR, PANEL_DB } from "../../lib/paths";
 import { createHash } from "node:crypto";
-import {
-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
-} from "node:fs";
+import { chmodSync, lstatSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Database } from "bun:sqlite";
 import { failAction } from "../../lib/action";
@@ -18,7 +17,7 @@ import { accountPasskeys } from "../security-keys/sign-ins";
 import { fatal, log, requireRoot } from "../../lib/log";
 import { clearFactorState } from "../security-keys/second-factor";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { isTrustedDirectory, isTrustedFile } from "../../lib/trusted-file";
+import { isTrustedDirectory, readTrustedJsonFile } from "../../lib/trusted-file";
 import { PANEL_USER_NAME_RE } from "../../lib/panel-users";
 
 const ROOT_GRANTS_FILE = `${CONFIG_DIR}/terminal-root.json`;
@@ -51,8 +50,6 @@ interface PanelAccount {
 /** The file is wrong in itself; root recovers by removing it and allowing again. */
 class UntrustedGrants extends Error {}
 
-const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
-
 /**
  * The grants. Only a missing directory or file means none. A file or directory
  * root does not own alone, a link, or contents that do not parse throw
@@ -60,45 +57,21 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * a root shell. The file is checked and read through one descriptor.
  */
 export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): StoredGrant[] {
-  const dir = dirname(file);
-  let dirInfo: Stats;
-  try {
-    dirInfo = lstatSync(dir);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return [];
-    throw error;
-  }
-  if (!isTrustedDirectory(dirInfo, rootUid)) throw new UntrustedGrants(`${dir} is not a directory only root can write`);
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return [];
-    // O_NOFOLLOW refuses a link with ELOOP.
-    if (errno(error) === "ELOOP") throw new UntrustedGrants(`${file} is not a trusted regular file`);
-    throw error;
-  }
-  try {
-    if (!isTrustedFile(fstatSync(fd), rootUid)) throw new UntrustedGrants(`${file} is not a trusted regular file`);
-    let stored: { users?: unknown } | null;
-    try {
-      stored = JSON.parse(readFileSync(fd, "utf8"));
-    } catch {
-      throw new UntrustedGrants(`${file} is not valid JSON`);
-    }
-    if (!Array.isArray(stored?.users)) throw new UntrustedGrants(`${file} has no users list`);
-    const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
-    return stored.users.filter((grant): grant is StoredGrant =>
-      !!grant && typeof grant === "object"
-      && typeof grant.user === "string" && PANEL_USER_NAME_RE.test(grant.user)
-      && Number.isSafeInteger(grant.id) && typeof grant.mfa === "string" && /^[0-9a-f]{64}$/.test(grant.mfa))
-      .map(({ user, id, mfa, passkeys, keys, legacyKeys }) => ({
-        user, id, mfa, passkeys: strings(passkeys).filter((pin) => /^[0-9a-f]{64}$/.test(pin)),
-        ...keys === undefined ? {} : { keys: strings(keys) }, ...legacyKeys === undefined ? {} : { legacyKeys: strings(legacyKeys) },
-      }));
-  } finally {
-    closeSync(fd);
-  }
+  const result = readTrustedJsonFile(file, rootUid);
+  if (result.kind === "missing") return [];
+  if (result.kind === "untrusted") throw new UntrustedGrants(result.message);
+  if (result.kind === "error") throw result.error;
+  const stored = result.value as { users?: unknown } | null;
+  if (!Array.isArray(stored?.users)) throw new UntrustedGrants(`${file} has no users list`);
+  const strings = (list: unknown) => Array.isArray(list) ? list.filter((item): item is string => typeof item === "string") : [];
+  return stored.users.filter((grant): grant is StoredGrant =>
+    !!grant && typeof grant === "object"
+    && typeof grant.user === "string" && PANEL_USER_NAME_RE.test(grant.user)
+    && Number.isSafeInteger(grant.id) && typeof grant.mfa === "string" && /^[0-9a-f]{64}$/.test(grant.mfa))
+    .map(({ user, id, mfa, passkeys, keys, legacyKeys }) => ({
+      user, id, mfa, passkeys: strings(passkeys).filter((pin) => /^[0-9a-f]{64}$/.test(pin)),
+      ...keys === undefined ? {} : { keys: strings(keys) }, ...legacyKeys === undefined ? {} : { legacyKeys: strings(legacyKeys) },
+    }));
 }
 
 const legacyKeysWarning = (user: string) =>
@@ -112,7 +85,7 @@ function writeRootGrants(grants: StoredGrant[], file = ROOT_GRANTS_FILE, rootUid
   if (mkdirSync(dir, { recursive: true })) chmodSync(dir, 0o755);
   // Written into a directory the reader refuses, the list would lock everyone out.
   if (!isTrustedDirectory(lstatSync(dir), rootUid)) fatal(`${dir} must be root's alone to hold the root terminal list: chown root:root and chmod 755 it`);
-  const users = [...grants].sort((a, b) => a.user.localeCompare(b.user)).map(({ user, id, mfa, passkeys, keys, legacyKeys = keys }) =>
+  const users = [...grants].sort((a, b) => compareAscii(a.user, b.user)).map(({ user, id, mfa, passkeys, keys, legacyKeys = keys }) =>
     ({ user, id, mfa, passkeys, ...legacyKeys?.length ? { legacyKeys } : {} }));
   writeFileAtomic(file, `${JSON.stringify({ users }, null, 2)}\n`, { mode: 0o600, owner: { uid: rootUid, gid: process.getgid?.() ?? 0 } });
 }

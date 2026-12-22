@@ -31,9 +31,10 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB } from "../lib/paths";
 import { withPanelDb, withoutStandIns } from "../lib/panel-db";
 import { listPanelUsers, PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../lib/panel-users";
 import {
-  DELEGATABLE_ADDONS, DELEGATED_ADDON_META, effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
-  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type DelegatableAddon, type EffectiveAccess,
+  effectiveLevelMap, effectiveRoleGrants, parseAccessPolicy,
+  policyWidensAccess, readAccessPolicy, writeAccessPolicy, type AccessLevel, type AccessPolicy, type EffectiveAccess,
 } from "../lib/delegated-access";
+import { DELEGATABLE_ADDONS, SITE_TAB_ADDONS, type DelegatableAddon } from "../lib/delegated-addons";
 import { validateDomain } from "../lib/app-http";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
@@ -46,12 +47,11 @@ import {
   markJobRunning, pruneJobs, readJobLog, recordQueuedJob, startJobUnit, watchJobRecord,
   type PruneJobsResult,
 } from "../lib/job-store";
-import { archRefusal } from "../lib/addon-definition";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { changeSetupPrefs, setupStepIds, setupView, type SetupChange } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -98,6 +98,18 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
+}
+
+/** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
+async function setupAsSeen(user: string, proxyHost: string | undefined, setupFile?: string) {
+  const view = await setupView(user, setupFile);
+  return proxyHost && validProxyHost(proxyHost) ? applyRequestOrigin(view, proxyHost) : view;
+}
+
+/** The web server's close of a release with nothing due, checked again here so a reset made since it looked stays. */
+async function closingChange(user: string, proxyHost: string | undefined, release: string, setupFile?: string): Promise<SetupChange | false> {
+  const view = await setupAsSeen(user, proxyHost, setupFile);
+  return firstRunNeedsClosing(view, release) && { firstRun: "seen", ids: firstRunIds(view), release, ifUnchanged: view.firstRun ?? null };
 }
 
 /**
@@ -271,7 +283,7 @@ function enabled(name: string): boolean {
  * by `installedInjections` for the same reason. Taking the installation away
  * altogether is `clp-addons self-uninstall`.
  */
-function rejectImpossible(kind: ManagerJobKind, addon: string, options: Pick<CreateJobOptions, "locks" | "arch">): string | null {
+function rejectImpossible(kind: ManagerJobKind, addon: string, options: Pick<CreateJobOptions, "locks">): string | null {
   if (kind === "update") return null;
   if (!ADDON_NAMES.includes(addon)) return `unknown addon '${addon}'`;
   if (kind === "disable") {
@@ -281,7 +293,6 @@ function rejectImpossible(kind: ManagerJobKind, addon: string, options: Pick<Cre
   const isEnabled = enabled(addon);
   if (kind === "enable" && isEnabled) return `${addon} is already enabled`;
   if (kind === "disable" && !isEnabled) return `${addon} is already disabled`;
-  if (kind === "enable") return archRefusal(ADDONS[addon]!, options.arch);
   return null;
 }
 
@@ -307,8 +318,6 @@ export interface CreateJobOptions {
   onReply?: (res: any) => void;
   /** Tests only: a lock file of their own, owned by them. */
   locks?: { file: string; rootUid: number };
-  /** Tests only: the architecture in place of this box's. */
-  arch?: string;
   /** Tests only: JSON stdin for verbs that take a body. */
   input?: string;
   /** Tests only: step-up state and the gateway's environment. */
@@ -413,14 +422,9 @@ function buildMyAccessView(user: string, domain: string, options: CreateJobOptio
   }
   const admin = role === "ROLE_ADMIN";
   const grants = effectiveLevelMap(state, role, user);
-  const tabs = enabledList
-    .filter((addon) => {
-      const slug = DELEGATED_ADDON_META[addon].tabSlug;
-      if (!slug) return false;
-      if (domain && domainOwned === false) return false;
-      return admin || grants[addon] !== "off";
-    })
-    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  const tabs = domainOwned === false
+    ? []
+    : SITE_TAB_ADDONS.filter((addon) => enabledList.includes(addon) && (admin || grants[addon] !== "off"));
   return {
     user,
     role,
@@ -619,12 +623,19 @@ export async function runManagerAction(
         if (verb === "setup-pref") {
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
-          const change: SetupChange | null = flags.skip !== undefined ? { skip: flags.skip }
+          const firstRun = flags["first-run"];
+          // Off, Setup lists nothing, and "seen" would forget what it listed before.
+          if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
+          const change: SetupChange | false | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
             : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
+            : firstRun === "reset" ? { firstRun }
+            : firstRun === "seen" || firstRun === "later"
+              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options.setupFile)) : [], release: options.version ?? CLI_VERSION }
+            : firstRun === "close" ? await closingChange(user, flags["proxy-host"], options.version ?? CLI_VERSION, options.setupFile)
             : null;
-          if (!change) return failReply("'setup-pref' needs --skip, --unskip or --hidden=true|false", undefined, options.emitReply !== false);
-          changeSetupPrefs(user, change, options.setupFile);
+          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later|close|reset", undefined, options.emitReply !== false);
+          if (change) changeSetupPrefs(user, change, options.setupFile);
         }
         return reply({ ok: true, data: await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh: flags.fresh === "1" }) }, options.emitReply !== false);
       }
@@ -668,7 +679,7 @@ export async function runManagerAction(
       case "usage-sharing": {
         if (flags.enabled !== undefined) {
           if (flags.enabled !== "true" && flags.enabled !== "false") return failReply("'usage-sharing' takes --enabled=true|false", undefined, options.emitReply !== false);
-          saveUsageSharing(flags.enabled === "true");
+          saveUsageSharing(flags.enabled === "true", {}, flags.first === "true");
         }
         return reply({ ok: true, data: usageSharingStatus(enabledAddonNames()) }, options.emitReply !== false);
       }

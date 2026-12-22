@@ -86,8 +86,11 @@ function replyFor({ code, said }: { code: number; said: string }): string {
   return code === 75 ? `451 4.3.0 ${reason}` : `554 5.7.1 ${reason}`;
 }
 
+const FROM_RE = /^FROM:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i;
+const TO_RE = /^TO:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i;
+
 function parsePath(argument: string, verb: "FROM" | "TO"): { address: string; params: string[] } | null {
-  const match = new RegExp(`^${verb}:\\s*<([^<>]*)>((?:\\s+\\S+)*)\\s*$`, "i").exec(argument);
+  const match = (verb === "FROM" ? FROM_RE : TO_RE).exec(argument);
   if (!match) return null;
   return { address: match[1]!, params: match[2]!.trim().split(/\s+/).filter(Boolean) };
 }

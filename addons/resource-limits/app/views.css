@@ -1,7 +1,6 @@
 @import "../../../lib/assets/tweak-rows.css";
 @import "../../../lib/assets/fleet-row-selection.css";
 .name-cell { max-width:340px; }
-.numeric { text-align:right; font-variant-numeric:tabular-nums; }
 .limit-cell { white-space:nowrap; }
 .limit-cell .hint { white-space:normal; }
 .php-sites-table .site-cell .hint { display:block; }

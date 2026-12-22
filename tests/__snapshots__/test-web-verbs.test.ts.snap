@@ -43,7 +43,8 @@ firewall:netcup-disconnect         admin
 firewall:netcup-poll               admin
 firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
-firewall:panel-gate-switch         admin step-up enabled-no
+firewall:panel-gate-switch         admin step-up lower
+firewall:panel-tunnel              admin
 firewall:policy                    admin step-up enabled-no
 firewall:protocols                 admin
 firewall:set                       admin step-up enabled-no
@@ -211,18 +212,19 @@ wp-tools:site-kind                 panel-user
 wp-tools:sites                     admin
 wp-tools:start                     admin
 wp-tools:varnish-settings          admin
-wp-tools:watch-job                 admin stream"
+wp-tools:watch-job                 admin stream
+wp-tools:wp-cron-settings          admin"
 `;
 
 exports[`the routes that do not need an administrator 1`] = `
 "before the gate: /git/hook/
 before the gate: /panel-tweaks/branding/
 before the gate: /security-keys/login/
-delegatable: /dns/
-delegatable: /git/
-delegatable: /instatic/
-delegatable: /maintenance/
-delegatable: /stager/
+delegatable: /dns/; Site Managers and Users; Site Managers start at off; site tab on every site type
+delegatable: /git/; Site Managers and Users; Site Managers start at write; site tab on every site type
+delegatable: /instatic/; Site Managers and Users; Site Managers start at write; no site tab
+delegatable: /maintenance/; Site Managers and Users; Site Managers start at off; site tab on every site type
+delegatable: /stager/; Site Managers only; Site Managers start at off; site tab on php, static, reverse-proxy
 any panel user: GET /dns/api/session
 any panel user: GET /dns/api/site
 any panel user: GET /panel-tweaks/api/panel

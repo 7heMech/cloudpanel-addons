@@ -221,6 +221,14 @@ function uuid(value: unknown): string {
   return value;
 }
 
+/** A Cloudflare Tunnel; `status` is Cloudflare's: inactive, degraded, healthy or down. */
+export interface CfTunnel { id: string; name: string; status: string }
+
+function parseTunnel(value: unknown): CfTunnel {
+  const raw = object(value);
+  return { id: uuid(raw.id), name: typeof raw.name === "string" ? raw.name.slice(0, 200) : "", status: typeof raw.status === "string" ? raw.status : "" };
+}
+
 /** A per-hostname origin-pull certificate, or a hostname's use of one; `status` is Cloudflare's deployment state. */
 export interface CfHostnameAuth {
   hostname: string;
@@ -434,6 +442,14 @@ export class CloudflareApi {
     await this.call(`/zones/${id(zoneId)}/dns_records/${id(recordId)}`, "DELETE");
   }
 
+  /** Deletes and creates records in one transaction, so the name is never without either set. */
+  async swapRecords(zoneId: string, deletes: string[], posts: (RecordWrite & { comment: string | null })[]): Promise<void> {
+    await this.needs(PERMISSIONS.dns.label, () => this.call(`/zones/${id(zoneId)}/dns_records/batch`, "POST", {
+      deletes: deletes.map((recordId) => ({ id: id(recordId) })),
+      posts: posts.map(({ comment, ...record }) => ({ ...recordBody(record), ...comment ? { comment } : {} })),
+    }));
+  }
+
   async setting(zoneId: string, setting: string): Promise<string> {
     const { result } = await this.needs(PERMISSIONS.zoneSettings.label, () => this.call(`/zones/${id(zoneId)}/settings/${setting}`));
     return text(object(result).value, 40);
@@ -609,6 +625,47 @@ export class CloudflareApi {
 
   async deleteAccessPolicy(accountId: string, policyId: string): Promise<void> {
     await this.orNull(() => this.needs(PERMISSIONS.accessApps.label, () => this.call(`/accounts/${id(accountId)}/access/policies/${uuid(policyId)}`, "DELETE")));
+  }
+
+  private async tunnel(accountId: string, rest = "", method = "GET", body?: unknown): Promise<unknown> {
+    return (await this.needs(PERMISSIONS.tunnel.label, () => this.call(`/accounts/${id(accountId)}/cfd_tunnel${rest}`, method, body))).result;
+  }
+
+  /** A tunnel whose routes Cloudflare keeps, so the server needs only its token. */
+  async createTunnel(accountId: string, name: string): Promise<CfTunnel> {
+    return parseTunnel(await this.tunnel(accountId, "", "POST", { name, config_src: "cloudflare" }));
+  }
+
+  /** The tunnel with exactly this name, for one whose creation was never answered. */
+  async tunnelNamed(accountId: string, name: string): Promise<CfTunnel | null> {
+    const result = await this.tunnel(accountId, `?is_deleted=false&name=${encodeURIComponent(name)}`);
+    if (!Array.isArray(result)) throw new ProviderError("Cloudflare", "returned a list this addon does not understand");
+    return result.map(parseTunnel).find((tunnel) => tunnel.name === name) ?? null;
+  }
+
+  async tunnelById(accountId: string, tunnelId: string): Promise<CfTunnel | null> {
+    return this.orNull(async () => {
+      const result = object(await this.tunnel(accountId, `/${uuid(tunnelId)}`));
+      return result.deleted_at ? null : parseTunnel(result);
+    });
+  }
+
+  /** What `cloudflared` runs the tunnel with. */
+  async tunnelToken(accountId: string, tunnelId: string): Promise<string> {
+    const token = text(await this.tunnel(accountId, `/${uuid(tunnelId)}/token`));
+    if (!/^[A-Za-z0-9+/=_-]{20,}$/.test(token)) throw new ProviderError("Cloudflare", "returned a tunnel token this addon does not understand");
+    return token;
+  }
+
+  /** One hostname to one local HTTPS service with its own certificate, and nothing else. */
+  async setTunnelRoute(accountId: string, tunnelId: string, hostname: string, service: string): Promise<void> {
+    await this.tunnel(accountId, `/${uuid(tunnelId)}/configurations`, "PUT", {
+      config: { ingress: [{ hostname, service, originRequest: { noTLSVerify: true } }, { service: "http_status:404" }] },
+    });
+  }
+
+  async deleteTunnel(accountId: string, tunnelId: string): Promise<void> {
+    await this.orNull(() => this.tunnel(accountId, `/${uuid(tunnelId)}`, "DELETE"));
   }
 
   async createZone(accountId: string, name: string): Promise<CfZone> {

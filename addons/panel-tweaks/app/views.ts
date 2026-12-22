@@ -1,6 +1,6 @@
 import { esc } from "../../../lib/app-http";
 import {
-  JOB_PROGRESS_JS, TWEAK_ROW_JS, jobProgressHtml, renderLayout, sectionShellHtml, sinceText, type SectionTab,
+  createAddonChrome, JOB_PROGRESS_JS, TWEAK_ROW_JS, jobProgressHtml, sectionShellHtml, sinceText, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { PanelTweaks, PanelTweaksState } from "../action";
@@ -14,18 +14,11 @@ import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 import BRANDING_SCRIPT from "./branding.client.js" with { type: "text" };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: BASE,
-    css: STYLE,
-    script: TWEAK_ROW_JS + JOB_PROGRESS_JS + SCRIPT + BRANDING_SCRIPT,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({
+  base: BASE,
+  css: STYLE,
+  script: TWEAK_ROW_JS + JOB_PROGRESS_JS + SCRIPT + BRANDING_SCRIPT,
+});
 
 interface TweakCopy {
   key: keyof PanelTweaks;
@@ -65,7 +58,7 @@ const COPY: TweakCopy[] = [
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    description: "Turns the Sites table into readable cards on narrow screens. Switch it off to keep CloudPanel's sideways-scrolling table.",
+    description: "Turns the Sites table into readable cards on narrow screens: windows under 1100px wide, phones included. Switch it off to keep CloudPanel's sideways-scrolling table.",
   },
   {
     key: "actionMenu",

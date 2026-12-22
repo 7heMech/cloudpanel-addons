@@ -1,7 +1,5 @@
 // Shared by the root action and the manager, so it imports nothing.
 
-/** A hung apt-get's guard; `DPkg::Lock::Timeout` is 120 s of it. */
-export const APT_STEP_MS = 280_000;
 /** A hung query's guard: dpkg-query, apt-config, apt-cache, systemctl. */
 export const COMMAND_MS = 30_000;
 /** Everything `install-updates` does, including the state read its reply carries. */

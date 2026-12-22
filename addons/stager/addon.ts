@@ -1,9 +1,9 @@
 import { handle } from "./app/index";
 import { runStagerAction } from "./action";
 import { STAGER_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 
-export const STAGER_ADDON: AddonDefinition = {
+export const STAGER_ADDON = defineAddon({
   name: "stager",
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
@@ -15,8 +15,6 @@ export const STAGER_ADDON: AddonDefinition = {
   targets: STAGER_TARGETS,
   handler: handle,
   action: runStagerAction,
-  // Site Manager only (enforced in lib/delegated-access.ts, gateway, action, and UI).
-  delegatable: true,
   // A clone killed by an OOM, a `systemctl stop` or a reboot leaves its target
   // stuck `running` for ever, and only prune clears that.
   repair: {
@@ -27,4 +25,4 @@ export const STAGER_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

@@ -42,18 +42,28 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const stock = counted.filter((site) => site.categoryId === null || site.drifted);
   const loose = stock.filter((site) => site.categoryId === null).length;
   const stockMb = stock.reduce((sum, site) => sum + worst(site), 0);
-  const fix = loose === stock.length ? "put them in a category" : loose ? "put them in a category, or back in theirs in PHP sites" : "put them back in PHP sites";
-  const biggest = [...Map.groupBy(counted.filter((site) => !stock.includes(site)), (site) => site.categoryName ?? "")]
-    .map(([name, list]) => [name, list.reduce((sum, site) => sum + worst(site), 0)] as const).sort((a, b) => b[1] - a[1])[0];
+  const fix = loose === stock.length ? "give them a category" : loose ? "give them a category, or put them back in theirs," : "put them back in their category";
+  const categoryTotals = new Map<string, number>();
+  for (const site of counted) {
+    if (stock.includes(site)) continue;
+    const name = site.categoryName ?? "";
+    categoryTotals.set(name, (categoryTotals.get(name) ?? 0) + worst(site));
+  }
+  let biggestName = "";
+  let biggestMb = -1;
+  for (const [name, total] of categoryTotals) {
+    if (total > biggestMb) { biggestName = name; biggestMb = total; }
+  }
+  const biggest = biggestMb >= 0 ? ([biggestName, biggestMb] as const) : undefined;
   const why = servicesMb >= plan.ramMb
-    ? "The services alone take more than RAM: choose another profile, or give Varnish or Memcached less."
+    ? esc("The services alone take more than RAM: choose another profile, or give Varnish or Memcached less.")
     : stock.length
-    ? `${size(stockMb)} of it is ${stock.length === 1 ? "1 site" : `${stock.length} sites`} on CloudPanel's ${STOCK_PROFILE.maxChildren} workers: ${stock.length === 1 ? fix.replace("them", "it").replace("theirs", "its") : fix}.`
-    : biggest ? `Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.` : "";
+    ? `${esc(`${size(stockMb)} of it is ${stock.length === 1 ? "1 site" : `${stock.length} sites`} on CloudPanel's ${STOCK_PROFILE.maxChildren} workers: ${stock.length === 1 ? fix.replace("them", "it").replace("their", "its") : fix}`)} in <a href="#sites">PHP sites</a>.`
+    : biggest ? esc(`Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.`) : "";
   const uncounted = sites.length - counted.length;
   const unknown = `${uncounted} ${uncounted === 1 ? "site has" : "sites have"} an unlimited or unreadable memory_limit and ${uncounted === 1 ? "is" : "are"} not counted.`;
   const verdict = over
-    ? `${badge(`${size(overMb)} over`, "warn")} <span>${esc(why)}${uncounted ? ` ${esc(unknown)}` : ""}</span>`
+    ? `${badge(`${size(overMb)} over`, "warn")} <span>${why}${uncounted ? ` ${esc(unknown)}` : ""}</span>`
     : uncounted
       ? `${badge("Unknown", "warn")} <span>${esc(unknown)}</span>`
       : `${badge("Fits", "ok")} <span>Every PHP worker at its memory_limit fits in RAM.</span>`;
@@ -117,7 +127,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         title: "Memory profile",
         description: [
           "How MySQL and Redis share this server's RAM: Balanced, more for the database, or more for the cache. Only the sizing switches enabled below use this profile.",
-          "Only a share is saved. The sizes are worked out again each time MySQL or Redis starts, so a server resized up or down gets new ones at its next boot.",
+          "Sizes are worked out from RAM each time MySQL or Redis starts, so a resized server gets new ones at its next boot.",
         ],
         control: select,
         extra: `${!state.settings.mysql && !state.settings.redis
@@ -126,8 +136,8 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         key: "memory-mysql",
         title: "Size MySQL to this server",
         description: [
-          "Sets MySQL's buffer pool, connection limit and per-connection buffers from the profile. CloudPanel's fixed values let 512 connections of up to 34 MB each, more than a small server has.",
-          "Applies at MySQL's next restart, which Restart MySQL does when it suits you. More connections at once than the limit get Too many connections.",
+          "Sizes MySQL's buffers and connection limit to the profile. CloudPanel's fixed values allow 512 connections of up to 34 MB each, too many for a small server.",
+          "Takes effect when MySQL restarts; a Restart MySQL button appears below while a change waits. Connections over the limit get a Too many connections error.",
         ],
         checked: state.settings.mysql,
         disabled: !state.mysql.installed && !state.settings.mysql,

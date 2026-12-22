@@ -291,6 +291,9 @@ function promoteRequest(body: Record<string, unknown>): Request {
 }
 
 describe("the promote route", () => {
+  const admin = { user: "admin", roles: ["ROLE_ADMIN"] };
+  const callPromote = (req: Request, path: string) => handle(req, path, undefined, undefined, admin);
+
   it("promotes only a finished clone, and reads it backwards", async () => {
     const started: Array<[string, string]> = [];
     const original = { getJob: stagerService.getJob, startPromote: stagerService.startPromote };
@@ -300,7 +303,7 @@ describe("the promote route", () => {
       return { ok: true, data: { job: "20260916T100000Z-ffeedd" } };
     };
     try {
-      const res = await handle(promoteRequest({ job: "20260916T090000Z-a1b2c3" }), "/api/promotions");
+      const res = await callPromote(promoteRequest({ job: "20260916T090000Z-a1b2c3" }), "/api/promotions");
       expect(res.status).toBe(200);
       // The clone ran live -> staging; the promote runs staging -> live.
       expect(started).toEqual([["stg.example.test", "live.example.test"]]);
@@ -324,7 +327,7 @@ describe("the promote route", () => {
         [mockClone({ sourcePanelSite: undefined }), "could not be read"],
       ] as Array<[JobView, string]>) {
         stagerService.getJob = async () => ({ ok: true, data: { job, log: "" } });
-        const res = await handle(promoteRequest({ job: job.id }), "/api/promotions");
+        const res = await callPromote(promoteRequest({ job: job.id }), "/api/promotions");
         expect(res.status).toBe(400);
         expect(((await res.json()) as { error: string }).error).toContain(expected);
       }
@@ -340,7 +343,7 @@ describe("the promote route", () => {
     stagerService.getJob = async () => ({ ok: true, data: { job: mockClone(), log: "" } });
     stagerService.startPromote = async () => { calls++; return { ok: true, data: { job: "x" } }; };
     try {
-      const res = await handle(
+      const res = await callPromote(
         promoteRequest({ job: "20260916T090000Z-a1b2c3", instaticEmail: "a@example.test" }),
         "/api/promotions",
       );
@@ -365,7 +368,7 @@ describe("the promote route", () => {
     let calls = 0;
     stagerService.startPromote = async () => { calls++; return { ok: true, data: { job: "x" } }; };
     try {
-      const res = await handle(
+      const res = await callPromote(
         promoteRequest({
           job: instaticClone.id, instaticEmail: "a@example.test", instaticPassword: "pw",
         }),
@@ -376,7 +379,7 @@ describe("the promote route", () => {
       expect(calls).toBe(0);
 
       // A newline in a password would arrive at the action binary as a shorter one.
-      const newline = await handle(
+      const newline = await callPromote(
         promoteRequest({
           job: instaticClone.id, instaticEmail: "a@example.test", instaticPassword: "pw\nmore",
           liveEmail: "b@example.test", livePassword: "pw",
@@ -392,7 +395,7 @@ describe("the promote route", () => {
   });
 
   it("sends /promote without a clone to the list", async () => {
-    const res = await handle(new Request("https://panel.example.test:8443/addons/stager/promote"), "/promote");
+    const res = await callPromote(new Request("https://panel.example.test:8443/addons/stager/promote"), "/promote");
     expect(res.status).toBe(302);
     expect(res.headers.get("Location")).toBe("/addons/stager/");
   });
@@ -403,7 +406,7 @@ describe("the promote route", () => {
       headers: { "Content-Type": "application/json", Origin: "https://panel.example.test:8443", Host: "panel.example.test:8443" },
       body: JSON.stringify({ job: "20260916T090000Z-a1b2c3" }),
     });
-    const res = await handle(req, "/api/promotions");
+    const res = await callPromote(req, "/api/promotions");
     expect(res.status).toBe(403);
   });
 });
@@ -441,7 +444,7 @@ describe("the promote pages", () => {
     ]);
     expect(html).toContain("promote?job=20260916T090000Z-a1b2c3");
     for (const id of ["b2c3d4", "c3d4e5", "d4e5f6", "e5f6a7"]) expect(html).not.toContain(`promote?job=20260916T090000Z-${id}`);
-    expect(html.match(/>deleted</g)?.length).toBe(1);
+    expect(html.match(/>Deleted</g)?.length).toBe(1);
   });
 
   it("shows a staging site's last promote, which runs from the staging site", () => {
@@ -452,7 +455,7 @@ describe("the promote pages", () => {
     ], true);
     expect(html).toContain("Last promoted</a> 2026-09-17 09:00 UTC");
     expect(html).toContain("Promote to live.example.test");
-    expect(html).not.toContain("No staging copies");
+    expect(html).not.toContain("No staging sites");
   });
 
   it("does not offer Promote on the tab of a staging site whose live site is gone", () => {

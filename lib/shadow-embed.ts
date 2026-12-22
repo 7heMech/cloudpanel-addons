@@ -8,6 +8,7 @@
 // into the panel page instead, so the address bar still names the page and a
 // refresh still works.
 
+import { redirectResponse, validateDomain, validateExactDomain } from "./app-http";
 import SITE_EMBED_SOURCE from "./assets/site-embed.client.js" with { type: "text" };
 import { ADDON_SITE_TABS } from "./site-context";
 
@@ -17,6 +18,13 @@ export const EMBED_MARKER = "clp-addon";
 /** The panel route a deep link is sent to; any site route draws the chrome. */
 export function embedLandingUrl(domain: string, slug: string): string {
   return `/site/${encodeURIComponent(domain)}/settings?${EMBED_MARKER}=${encodeURIComponent(slug)}`;
+}
+
+/** Redirects a direct visit to a site-scoped addon page into CloudPanel's site page unless `?embed=0`. */
+export function embedRedirect(selected: string | null, url: URL, slug: string, exact = false): Response | null {
+  if (!selected || url.searchParams.get("embed") === "0") return null;
+  const target = exact ? validateExactDomain(selected) : validateDomain(selected);
+  return target ? redirectResponse(embedLandingUrl(target, slug)) : null;
 }
 
 /**

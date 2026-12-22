@@ -38,6 +38,10 @@ export class FakeNetcup {
   taskFailures = 0;
   /** Answer this many `GET /tasks/{uuid}` calls with the uuid and no state, which the spec allows. */
   taskNoState = 0;
+  /** When true, `PUT /firewall` takes the list but leaves the interface as it was until `landFirewall()`. */
+  holdFirewall = false;
+  private held: (() => void) | null = null;
+  landFirewall(): void { this.held?.(); this.held = null; }
   /** When true, `PUT /firewall` answers 200 `{}` with no task object. */
   setFirewallNoTask = false;
   /** Override the HTTP status returned when `setFirewallNoTask` is true. */
@@ -46,6 +50,8 @@ export class FakeNetcup {
   updatePolicyNoTask = false;
   /** When true, a task-less policy PUT also leaves the policy as it was and answers with that. */
   updatePolicyIgnored = false;
+  /** When true, the device sign-in gives only the bare link, so netcup asks for the code. */
+  noCompleteLink = false;
   /** Answer the device poll with this HTTP status instead. */
   pollStatus: number | null = null;
   /** Answer the device poll with this OAuth error code instead. */
@@ -161,7 +167,7 @@ export class FakeNetcup {
         return json({
           device_code: "device-code-0123456789abcdefghijklmnopqrstuv", user_code: "BQMU-KITQ",
           verification_uri: "https://www.servercontrolpanel.de/realms/scp/device",
-          verification_uri_complete: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ",
+          ...(this.noCompleteLink ? {} : { verification_uri_complete: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ" }),
           expires_in: 600, interval: 5,
         });
       }
@@ -243,7 +249,9 @@ export class FakeNetcup {
         if (this.refuseFirewall) return json({ code: "VALIDATION", message: "Validation error.", errors: [{ field: "userPolicies", message: this.refuseFirewall }] }, 422);
         const ids = (list: { id: number }[]) => list.map((item) => item.id);
         if (ids(body.userPolicies).some((id) => !this.policies.some((policy) => policy.id === id))) return json({ code: "NOT_FOUND", message: "Firewall policy not found." }, 404);
-        server.firewall = { copied: ids(body.copiedPolicies), user: ids(body.userPolicies), active: body.active ?? true } as never;
+        const land = () => { server.firewall = { copied: ids(body.copiedPolicies), user: ids(body.userPolicies), active: body.active ?? true } as never; };
+        if (this.holdFirewall) this.held = land;
+        else land();
         return this.setFirewallNoTask ? json({}, this.setFirewallNoTaskStatus) : json(this.task(), 202);
       }
     }

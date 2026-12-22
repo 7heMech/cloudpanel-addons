@@ -1,7 +1,7 @@
-import { callGatewayAction, type ActionResult } from "../../../lib/gateway-client";
+import { callGatewayAction, unwrapAction, type ActionResult } from "../../../lib/gateway-client";
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import { fetchPanelInfo } from "../../../lib/snapshot-reader";
-import type { SiteContext } from "../../../lib/site-context";
+import { siteContextFromPanel, type SiteContext } from "../../../lib/site-context";
 import type { DnsReply, PanelHostHelper, ProvisionReply, SiteDnsDetail, SiteDnsStatus } from "../action";
 
 /** Verbs that read Cloudflare and Mailcow wait for them; everything else is a file write. */
@@ -105,18 +105,9 @@ export const dnsService = {
       fetchPanelInfo(),
       siteDetail(domain, options),
     ]);
-    if (!res.ok || !res.data) throw new Error(res.error ?? `DNS status for ${domain} could not be read`);
-    const panelSite = panel.sites.find((candidate) => candidate.domain.toLowerCase() === domain.toLowerCase());
-    if (!panelSite) throw new Error(`CloudPanel site not found: ${domain}`);
     return {
-      detail: res.data,
-      context: {
-        domain: panelSite.domain,
-        user: panelSite.user,
-        type: panelSite.type,
-        varnishCache: panelSite.varnishCache,
-        ...(panel.publicIp ? { publicIp: panel.publicIp } : {}),
-      },
+      detail: unwrapAction(res, `DNS status for ${domain} could not be read`),
+      context: siteContextFromPanel(panel, domain),
     };
   },
   siteSync: (domain: string): Promise<ActionResult<{ detail: SiteDnsDetail; notice: string }>> =>

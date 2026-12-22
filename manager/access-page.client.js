@@ -25,7 +25,25 @@ function initAccessPage() {
   if (!CLP_ROOT.getElementById('access-page-root')) return;
   accessBaseline = JSON.stringify(accessSnapshot());
   syncAccessDirty();
+  syncAccessDetailsToggle();
   filterAccessUsers();
+}
+
+function syncAccessDetailsToggle() {
+  const details = Array.from(CLP_ROOT.querySelectorAll('details.access-actions-detail'));
+  const btn = CLP_ROOT.querySelector('[data-access-toggle-details]');
+  if (!btn || !details.length) return;
+  const allOpen = details.every(function (el) { return el.open; });
+  btn.textContent = allOpen ? 'Hide action details' : 'Show action details';
+  btn.setAttribute('aria-expanded', allOpen ? 'true' : 'false');
+}
+
+function toggleAllAccessDetails() {
+  const details = Array.from(CLP_ROOT.querySelectorAll('details.access-actions-detail'));
+  if (!details.length) return;
+  const openNext = !details.every(function (el) { return el.open; });
+  details.forEach(function (el) { el.open = openNext; });
+  syncAccessDetailsToggle();
 }
 
 function syncAccessDirty() {
@@ -36,6 +54,7 @@ function syncAccessDirty() {
     btn.disabled = !(dirty || damaged);
   });
   CLP_ROOT.querySelectorAll('[data-access-dirty-note]').forEach(function (note) {
+    note.classList.toggle('is-dirty', dirty || damaged);
     if (dirty) note.textContent = 'You have unsaved changes.';
     else if (damaged) note.textContent = 'Save these settings to replace the damaged access policy file.';
     else note.textContent = note.closest('.access-users-save')
@@ -64,11 +83,7 @@ async function saveAccessPolicy() {
   clearNotice();
   busy(true);
   try {
-    const reply = await call('/api/access', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(accessSnapshot()),
-    });
+    const reply = await sendJson('/api/access', accessSnapshot());
     const root = CLP_ROOT.getElementById('access-page-root');
     if (reply.html && root) {
       root.removeAttribute('data-access-damaged');

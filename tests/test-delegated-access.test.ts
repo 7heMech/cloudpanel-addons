@@ -4,9 +4,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, syml
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  InvalidAccessPolicyError, allOffAccessPolicy, defaultAccessPolicy, effectiveAddonAccess, parseAccessPolicy,
-  policyWidensAccess, readAccessPolicy, visibleAddonTabSlugs, writeAccessPolicy, type AccessPolicy,
+  InvalidAccessPolicyError, allOffAccessPolicy, defaultAccessPolicy, effectiveAddonAccess, effectiveRoleGrants,
+  parseAccessPolicy,  policyWidensAccess, readAccessPolicy, visibleAddonTabSlugs, writeAccessPolicy, type AccessPolicy,
 } from "../lib/delegated-access";
+import { levels } from "./fixtures/access-policy";
 import { STEP_UP_ENV } from "../lib/gateway-protocol";
 import { ACCESS_STEP_UP_WORDING } from "../lib/root-locks";
 import { createAuthActionServer } from "../cli/auth-action";
@@ -53,12 +54,8 @@ describe("lib/delegated-access policy store", () => {
     const dir = tempDir("access-defaults-");
     const state = readAccessPolicy(join(dir, "missing/access.json"), uid());
     expect(state.damaged).toBe(false);
-    expect(state.policy.roles.ROLE_SITE_MANAGER).toEqual({
-      dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "off",
-    });
-    expect(state.policy.roles.ROLE_USER).toEqual({
-      dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off",
-    });
+    expect(state.policy.roles.ROLE_SITE_MANAGER).toEqual(levels({ git: "write", instatic: "write" }));
+    expect(state.policy.roles.ROLE_USER).toEqual(levels());
   });
 
   test("parseAccessPolicy rejects non-delegatable addons, ROLE_USER stager grants, and admin overrides", () => {
@@ -94,8 +91,8 @@ describe("lib/delegated-access policy store", () => {
     const policy = parseAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "read", instatic: "write", stager: "write" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", maintenance: "read", instatic: "write", stager: "write" }),
+        ROLE_USER: levels(),
       },
       users: {
         claire: { git: "off", maintenance: "write", dns: "read" },
@@ -180,8 +177,8 @@ describe("lib/delegated-access policy store", () => {
     const policy: AccessPolicy = {
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "read", instatic: "write", stager: "write" },
-        ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "read", git: "write", maintenance: "read", instatic: "write", stager: "write" }),
+        ROLE_USER: levels({ dns: "read" }),
       },
       users: { bob: { git: "write" } },
     };
@@ -299,8 +296,8 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const nextPolicy = {
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "write", instatic: "write", stager: "write" },
-        ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "read", git: "write", maintenance: "write", instatic: "write", stager: "write" }),
+        ROLE_USER: levels({ dns: "read" }),
       },
       users: { bob: { git: "read", dns: "write" } },
     };
@@ -320,7 +317,7 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const bobOwned = await runManager(["my-access", "--panel-user=bob", "--domain=alpha.example.com"], access);
     expect(bobOwned.body.ok).toBe(true);
     expect(bobOwned.body.data.domainOwned).toBe(true);
-    expect(bobOwned.body.data.grants).toEqual({ dns: "write", git: "read", maintenance: "off", instatic: "off", stager: "off" });
+    expect(bobOwned.body.data.grants).toEqual(levels({ dns: "write", git: "read" }));
     expect(bobOwned.body.data.tabs).toEqual(["dns", "git"]);
 
     const bobUnowned = await runManager(["my-access", "--panel-user=bob", "--domain=beta.example.com"], access);
@@ -357,8 +354,8 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const widened = {
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "read", git: "write", instatic: "write" }),
+        ROLE_USER: levels(),
       },
       users: {},
     };
@@ -371,8 +368,8 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const lowered = {
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "read", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "read", instatic: "write" }),
+        ROLE_USER: levels(),
       },
       users: { claire: { instatic: "off" } },
     };
@@ -424,8 +421,8 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     const saved = await runManager(["access-save"], access, JSON.stringify({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "read", git: "read", maintenance: "read", instatic: "read", stager: "read" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "read", git: "read", maintenance: "read", instatic: "read", stager: "read" }),
+        ROLE_USER: levels(),
       },
       users: { bob: { stager: "read" } },
     }));
@@ -452,6 +449,49 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     expect(html).toContain('onsubmit="return openAccessPreview(event)"');
     const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
     expect(client).toMatch(/function openAccessPreview\(event\)[\s\S]*event\.preventDefault\(\)[\s\S]*window\.location\.assign\('\/addons\/access\/preview\?user='/);
+  });
+
+  test("role defaults markup keeps every role control, action disclosure, and admin-only boundary", async () => {
+    const dir = tempDir("mgr-access-roles-view-");
+    const access = {
+      file: join(dir, "manager/access.json"),
+      lockFile: join(dir, "access.lock"),
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: makePanelDb(dir),
+      enabledAddons: ["dns", "git", "maintenance", "instatic"],
+    };
+    const got = await runManager(["access-get"], access);
+    expect(got.body.ok).toBe(true);
+    const html = accessContent(got.body.data as AccessAdminView);
+
+    for (const addon of ["dns", "git", "maintenance", "instatic", "stager"]) {
+      expect(html).toContain(`data-role-grant="ROLE_SITE_MANAGER" data-addon="${addon}"`);
+      expect(html).toContain(`id="access-actions-${addon}"`);
+    }
+    for (const addon of ["dns", "git", "maintenance", "instatic"]) {
+      expect(html).toContain(`data-role-grant="ROLE_USER" data-addon="${addon}"`);
+    }
+    expect(html).not.toContain('data-role-grant="ROLE_USER" data-addon="stager"');
+    expect(html).toContain('<span class="badge tone-ok">Enabled</span>');
+    expect(html).toContain('<span class="badge">Disabled</span>');
+    expect(html).toContain('onclick="toggleAllAccessDetails()"');
+    expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');
+    expect(html).toContain("Always administrator-only");
+    expect(html).toContain("Firewall (including per-site Cloudflare switches)");
+    for (const area of ["API credentials", "Shared DNS profiles", "Panel hostname", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
+      expect(html).toContain(`<li>${area}</li>`);
+    }
+    expect(html).toContain("/addons/instatic/");
+    expect(html).toContain('Read and Site Write actions<span class="visually-hidden"> for Git Deploy</span>');
+    expect(html).toContain("Set a post-deploy shell command, run as the site user");
+    expect(html).toContain("Instatic sites also need Instatic CMS Site Write");
+    expect(html).toContain("Site Manager only. Stager creates new CloudPanel sites");
+    expect(html).not.toMatch(/<div class="access-unavailable"[^>]*aria-label/);
+
+    const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
+    expect(client).toContain("function toggleAllAccessDetails()");
+    expect(client).toContain("function syncAccessDetailsToggle()");
   });
 });
 
@@ -493,8 +533,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "read", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-        ROLE_USER: { dns: "read", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ dns: "read", git: "write", instatic: "write" }),
+        ROLE_USER: levels({ dns: "read" }),
       },
       users: {},
     }, { file: accessFile, lockFile: join(dir, "access.lock"), rootUid: uid(), serviceGid: null });
@@ -592,8 +632,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "read" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write", stager: "read" }),
+        ROLE_USER: levels(),
       },
       users: {},
     }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
@@ -655,8 +695,8 @@ describe("auth-action gateway delegated enforcement", () => {
                 writeAccessPolicy({
                   version: 1,
                   roles: {
-                    ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "off" },
-                    ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+                    ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write" }),
+                    ROLE_USER: levels(),
                   },
                   users: {},
                 }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
@@ -687,8 +727,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeAccessPolicy({
       version: 1,
       roles: {
-        ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "write" },
-        ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+        ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write", stager: "write" }),
+        ROLE_USER: levels(),
       },
       users: {},
     }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
@@ -750,8 +790,8 @@ describe("auth-action gateway delegated enforcement", () => {
                 writeAccessPolicy({
                   version: 1,
                   roles: {
-                    ROLE_SITE_MANAGER: { dns: "off", git: "write", maintenance: "off", instatic: "write", stager: "read" },
-                    ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
+                    ROLE_SITE_MANAGER: levels({ git: "write", instatic: "write", stager: "read" }),
+                    ROLE_USER: levels(),
                   },
                   users: {},
                 }, { file: accessFile, lockFile, rootUid: uid(), serviceGid: null });
@@ -782,13 +822,9 @@ describe("admin read-only site preview (/addons/access/preview)", () => {
         active: true,
         sites: ["alpha.example.com"],
         overrides: { dns: "read" },
-        effective: {
-          dns: { level: "read", source: "override" },
-          git: { level: "off", source: "role" },
-          maintenance: { level: "off", source: "role" },
-          instatic: { level: "off", source: "role" },
-          stager: { level: "off", source: "restricted" },
-        },
+        effective: effectiveRoleGrants(
+          { policy: { ...defaultAccessPolicy(), users: { bob: { dns: "read" } } }, damaged: false }, "ROLE_USER", "bob",
+        ),
       },
       {
         userName: "dave",
@@ -796,13 +832,7 @@ describe("admin read-only site preview (/addons/access/preview)", () => {
         active: false,
         sites: ["beta.example.com"],
         overrides: {},
-        effective: {
-          dns: { level: "off", source: "inactive" },
-          git: { level: "off", source: "inactive" },
-          maintenance: { level: "off", source: "inactive" },
-          instatic: { level: "off", source: "inactive" },
-          stager: { level: "off", source: "inactive" },
-        },
+        effective: effectiveRoleGrants({ policy: defaultAccessPolicy(), damaged: false }, null, "dave"),
       },
     ],
   };

@@ -68,6 +68,8 @@ export class FakeCloudflare {
   identityProviders = new Map<string, { id: string; account: string; name: string; type: string }>();
   accessApps = new Map<string, Record<string, unknown> & { id: string; account: string }>();
   accessPolicies = new Map<string, Record<string, unknown> & { id: string; account: string }>();
+  /** Tunnels, with the ingress each was given. `connected` is what the fixture's cloudflared sets; a connected tunnel cannot be deleted. */
+  tunnels = new Map<string, { id: string; account: string; name: string; connected: boolean; config: unknown }>();
   /** Answer this request with a 500, once, to test what a failure leaves behind. */
   failOn: ((method: string, path: string) => boolean) | null = null;
   /** Carry this request out but answer 504, once, as a reply lost on the way back. */
@@ -207,6 +209,51 @@ export class FakeCloudflare {
     return this.error(404, 7000, "No route for that URI");
   }
 
+  private tunnel(token: FakeToken, method: string, account: string, tunnelId: string | undefined, rest: string, url: URL, body: Record<string, unknown> | undefined): Response {
+    if (!token.accounts.includes(account)) return this.error(403, 9109, "Unauthorized to access requested resource");
+    if (!holds(token, "Cloudflare Tunnel Write")) return this.error(403, 10000, "Authentication error");
+    const shown = (tunnel: { id: string; name: string; connected: boolean }) => ({ id: tunnel.id, name: tunnel.name, status: tunnel.connected ? "healthy" : "inactive", config_src: "cloudflare", deleted_at: null });
+    if (!tunnelId) {
+      if (method === "GET") {
+        const name = url.searchParams.get("name");
+        return this.ok([...this.tunnels.values()].filter((tunnel) => tunnel.account === account && (!name || tunnel.name === name)).map(shown));
+      }
+      const tunnel = { id: uuidOf(), account, name: String(body!.name), connected: false, config: null };
+      this.tunnels.set(tunnel.id, tunnel);
+      return this.ok(shown(tunnel));
+    }
+    const tunnel = this.tunnels.get(tunnelId);
+    if (!tunnel || tunnel.account !== account) return this.error(404, 1003, "Tunnel not found");
+    if (rest === "/token" && method === "GET") return this.ok(Buffer.from(JSON.stringify({ t: tunnel.id })).toString("base64"));
+    if (rest === "/configurations" && method === "PUT") {
+      tunnel.config = body!.config;
+      return this.ok({ tunnel_id: tunnel.id, version: 1, config: body!.config });
+    }
+    if (!rest && method === "GET") return this.ok(shown(tunnel));
+    if (!rest && method === "DELETE") {
+      if (tunnel.connected) return this.error(400, 1022, "Cannot delete tunnel because it has active connections.");
+      this.tunnels.delete(tunnel.id);
+      return this.ok(shown(tunnel));
+    }
+    return this.error(405, 10000, "method not allowed");
+  }
+
+  /** Cloudflare's batch: deletes, then posts, all or nothing. */
+  private batch(zone: Zone, body: { deletes?: { id: string }[]; posts?: Record<string, unknown>[] }): Response {
+    const before = this.records.get(zone.id)!;
+    const gone = new Set((body.deletes ?? []).map(({ id }) => id));
+    if ([...gone].some((id) => !before.some((record) => record.id === id))) return this.error(404, 81044, "Record does not exist.");
+    this.records.set(zone.id, before.filter((record) => !gone.has(String(record.id))));
+    for (const post of body.posts ?? []) {
+      const reply = this.writeRecord(zone, post);
+      if (reply.status >= 400) {
+        this.records.set(zone.id, before);
+        return reply;
+      }
+    }
+    return this.ok({ deletes: [...gone].map((id) => ({ id })), posts: this.records.get(zone.id)!.slice(before.length - gone.size) });
+  }
+
   private access(token: FakeToken, method: string, account: string, kind: string, id: string | undefined, url: URL, body: Record<string, unknown> | undefined): Response {
     if (!token.accounts.includes(account)) return this.error(403, 9109, "Unauthorized to access requested resource");
     const group = kind === "identity_providers" ? "Access: Organizations, Identity Providers, and Groups Write" : "Access: Apps and Policies Write";
@@ -301,12 +348,16 @@ export class FakeCloudflare {
     const access = /^\/accounts\/([^/]+)\/access\/(identity_providers|apps|policies)(?:\/([^/]+))?$/.exec(path);
     if (access) return this.access(token, method, access[1]!, access[2]!, access[3], url, body);
 
+    const tunnel = /^\/accounts\/([^/]+)\/cfd_tunnel(?:\/([^/]+))?(\/.*)?$/.exec(path);
+    if (tunnel) return this.tunnel(token, method, tunnel[1]!, tunnel[2], tunnel[3] ?? "", url, body);
+
     const zoneMatch = /^\/zones\/([^/]+)(\/.*)$/.exec(path);
     if (!zoneMatch) return this.error(404, 7000, "No route for that URI");
     const zone = this.zoneFor(zoneMatch[1]!, token);
     if (zone instanceof Response) return zone;
     const rest = zoneMatch[2]!;
 
+    if (rest === "/dns_records/batch" && method === "POST") return this.batch(zone, body!);
     const record = /^\/dns_records(?:\/([^/]+))?$/.exec(rest);
     if (record) {
       if (method === "GET") return this.page(this.records.get(zone.id)!, url, 5_000_000);

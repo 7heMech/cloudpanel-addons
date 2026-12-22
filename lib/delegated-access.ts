@@ -5,33 +5,22 @@
 // lib/root-locks.ts. Only a missing file means the backwards-compatible
 // defaults; any symlink, untrusted owner/mode, or invalid schema fails closed
 // to Off for every non-administrator.
-import {
-  chmodSync, chownSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, type Stats,
-} from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { failAction } from "./action";
+import { DELEGATABLE_ADDONS, DELEGATED_ADDONS, isDelegatableAddon, SITE_TAB_ADDONS, type DelegatableAddon } from "./delegated-addons";
 import { addonStateDir, LOCK_DIR, ROOT_UID, SERVICE_GROUP } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLockSync } from "./file-lock";
-import { PANEL_USER_NAME_RE } from "./panel-users";
-import { isTrustedDirectory, isTrustedFile } from "./trusted-file";
-
-/**
- * The only addons that may ever be delegated to non-administrators.
- * Server-wide addons (System Tweaks, Firewall, Resource Limits, SMTP Relay,
- * Terminal, Manager), Redirects, Panel Tweaks, Security Keys and WP Tools
- * are never accepted here.
- */
-export const DELEGATABLE_ADDONS = ["dns", "git", "maintenance", "instatic", "stager"] as const;
-export type DelegatableAddon = (typeof DELEGATABLE_ADDONS)[number];
+import { withPanelDb } from "./panel-db";
+import { PANEL_USER_NAME_RE, panelUserRole, panelUserSites } from "./panel-users";
+import { isTrustedDirectory, readTrustedJsonFile } from "./trusted-file";
 
 export const ACCESS_LEVELS = ["off", "read", "write"] as const;
 export type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
 export const DELEGATED_ROLES = ["ROLE_SITE_MANAGER", "ROLE_USER"] as const;
 export type DelegatedRole = (typeof DELEGATED_ROLES)[number];
-
-/** Addons that only Site Managers (never CloudPanel Users) may be granted. */
-export const SITE_MANAGER_ONLY_ADDONS: readonly DelegatableAddon[] = ["stager"];
 
 export const ACCESS_FILE = `${addonStateDir("manager")}/access.json`;
 export const ACCESS_LOCK = `${LOCK_DIR}/access.lock`;
@@ -55,67 +44,6 @@ export interface EffectiveAccess {
   source: AccessSource;
 }
 
-export interface DelegatedAddonMeta {
-  addon: DelegatableAddon;
-  title: string;
-  readSummary: string;
-  writeSummary: string;
-  siteManagerOnly?: true;
-  userNote?: string;
-  /** Site tab slug in lib/site-context.ts when this addon mounts inside /site/<domain>/. */
-  tabSlug?: string;
-  /** Whether /addons/access/preview can render a read-only site view for this addon. */
-  previewable?: true;
-}
-
-export const DELEGATED_ADDON_META: Record<DelegatableAddon, DelegatedAddonMeta> = {
-  dns: {
-    addon: "dns",
-    title: "DNS",
-    readSummary: "View a site's HTTP and Mail role names, zone status, nameservers, site records, SSL status, and site diagnostics.",
-    writeSummary: "Sync a site's assigned DNS roles, retry Let's Encrypt on a self-signed site, and add or remove safe verification TXT records.",
-    tabSlug: "dns",
-    previewable: true,
-  },
-  git: {
-    addon: "git",
-    title: "Git Deploy",
-    readSummary: "View a site's repository, branch, public deploy key, and deployment output.",
-    writeSummary: "Configure the repository, deploy, rotate deploy keys or push webhooks, and disconnect Git Deploy.",
-    tabSlug: "git",
-    previewable: true,
-  },
-  maintenance: {
-    addon: "maintenance",
-    title: "Maintenance Mode",
-    readSummary: "View a site's maintenance state, per-site bypass IPs, and maintenance page preview.",
-    writeSummary: "Toggle maintenance mode, edit per-site bypass IPs, and edit or reset a site's custom page. Global maintenance stays admin-only.",
-    tabSlug: "maintenance",
-    previewable: true,
-  },
-  instatic: {
-    addon: "instatic",
-    title: "Instatic CMS",
-    readSummary: "View owned Instatic instances, container status, logs, and jobs.",
-    writeSummary: "Start, stop, restart, update, recreate, and snapshot owned instances; creating and deleting Instatic sites (deleting also removes the CloudPanel site) requires Site Manager or Administrator.",
-    userNote: "Users manage assigned Instatic sites only; creating and deleting Instatic sites requires Site Manager.",
-  },
-  stager: {
-    addon: "stager",
-    title: "Stager",
-    readSummary: "View staging copies and promotion history on sites.",
-    writeSummary: "Clone sites to staging and promote staging copies back to live.",
-    siteManagerOnly: true,
-    userNote: "Site Manager only. Stager creates new CloudPanel sites, which Users cannot open.",
-    tabSlug: "stager",
-    previewable: true,
-  },
-};
-
-export function isDelegatableAddon(addon: string): addon is DelegatableAddon {
-  return (DELEGATABLE_ADDONS as readonly string[]).includes(addon);
-}
-
 export function isAccessLevel(value: unknown): value is AccessLevel {
   return typeof value === "string" && (ACCESS_LEVELS as readonly string[]).includes(value);
 }
@@ -133,7 +61,7 @@ export function primaryDelegatedRole(roles: readonly string[] | null | undefined
 }
 
 export function roleMayDelegateAddon(role: DelegatedRole, addon: DelegatableAddon): boolean {
-  return !(role === "ROLE_USER" && SITE_MANAGER_ONLY_ADDONS.includes(addon));
+  return !(role === "ROLE_USER" && DELEGATED_ADDONS[addon].siteManagerOnly);
 }
 
 export function levelSatisfies(actual: AccessLevel, required: "read" | "write"): boolean {
@@ -153,29 +81,22 @@ export function roleLabel(role: string): string {
   return role;
 }
 
+function perAddon<T>(value: (addon: DelegatableAddon) => T): Record<DelegatableAddon, T> {
+  return Object.fromEntries(DELEGATABLE_ADDONS.map((addon) => [addon, value(addon)])) as Record<DelegatableAddon, T>;
+}
+
 /**
- * Backwards-compatible defaults when access.json does not exist yet:
- * Git Deploy and Instatic keep Site Write for Site Managers so upgrades break
- * nothing; newly delegated addons and CloudPanel Users start at Off.
+ * The policy while access.json does not exist, and what a saved policy that
+ * does not name an addon reads as: each addon's `siteManagerDefault`, and Off
+ * for CloudPanel Users. Git Deploy and Instatic keep the access Site Managers
+ * had before grants existed.
  */
 export function defaultAccessPolicy(): AccessPolicy {
   return {
     version: 1,
     roles: {
-      ROLE_SITE_MANAGER: {
-        dns: "off",
-        git: "write",
-        maintenance: "off",
-        instatic: "write",
-        stager: "off",
-      },
-      ROLE_USER: {
-        dns: "off",
-        git: "off",
-        maintenance: "off",
-        instatic: "off",
-        stager: "off",
-      },
+      ROLE_SITE_MANAGER: perAddon((addon) => DELEGATED_ADDONS[addon].siteManagerDefault ?? "off"),
+      ROLE_USER: perAddon(() => "off"),
     },
     users: Object.create(null),
   };
@@ -185,10 +106,7 @@ export function defaultAccessPolicy(): AccessPolicy {
 export function allOffAccessPolicy(): AccessPolicy {
   return {
     version: 1,
-    roles: {
-      ROLE_SITE_MANAGER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
-      ROLE_USER: { dns: "off", git: "off", maintenance: "off", instatic: "off", stager: "off" },
-    },
+    roles: { ROLE_SITE_MANAGER: perAddon(() => "off"), ROLE_USER: perAddon(() => "off") },
     users: Object.create(null),
   };
 }
@@ -217,11 +135,7 @@ export function parseAccessPolicy(
   }
   if (!isPlainObject(raw.roles)) throw new InvalidAccessPolicyError("access policy must include roles");
 
-  const defaults = defaultAccessPolicy();
-  const roles = {
-    ROLE_SITE_MANAGER: { ...defaults.roles.ROLE_SITE_MANAGER },
-    ROLE_USER: { ...defaults.roles.ROLE_USER },
-  };
+  const roles = defaultAccessPolicy().roles;
 
   for (const roleKey of Object.keys(raw.roles)) {
     if (!isDelegatedRole(roleKey)) throw new InvalidAccessPolicyError(`unsupported role '${roleKey}'`);
@@ -242,7 +156,7 @@ export function parseAccessPolicy(
         throw new InvalidAccessPolicyError(`invalid access level for ${role}.${addon}`);
       }
       if (!roleMayDelegateAddon(role, addon) && level !== "off") {
-        throw new InvalidAccessPolicyError(`${DELEGATED_ADDON_META[addon].title} cannot be granted to CloudPanel Users`);
+        throw new InvalidAccessPolicyError(`${DELEGATED_ADDONS[addon].title} cannot be granted to CloudPanel Users`);
       }
       roles[role][addon] = level;
     }
@@ -281,7 +195,7 @@ export function parseAccessPolicy(
           throw new InvalidAccessPolicyError(`invalid access level for ${userName}.${addon}`);
         }
         if (userRole && isDelegatedRole(userRole) && !roleMayDelegateAddon(userRole, addon) && level !== "off") {
-          throw new InvalidAccessPolicyError(`${DELEGATED_ADDON_META[addon].title} cannot be granted to CloudPanel User '${userName}'`);
+          throw new InvalidAccessPolicyError(`${DELEGATED_ADDONS[addon].title} cannot be granted to CloudPanel User '${userName}'`);
         }
         overrides[addon] = level;
       }
@@ -300,49 +214,21 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
  * owner/mode, read error, or invalid schema fails closed to all Off.
  */
 export function readAccessPolicy(file = ACCESS_FILE, rootUid = ROOT_UID): AccessPolicyState {
-  const dir = dirname(file);
-  let dirInfo: Stats;
+  const result = readTrustedJsonFile(file, rootUid);
+  if (result.kind === "missing") return { policy: defaultAccessPolicy(), damaged: false };
+  if (result.kind === "untrusted") return { policy: allOffAccessPolicy(), damaged: true, error: result.message };
+  if (result.kind === "error") {
+    const error = result.stage === "dir" ? `${dirname(file)} could not be checked` : `${file} could not be read`;
+    return { policy: allOffAccessPolicy(), damaged: true, error };
+  }
   try {
-    dirInfo = lstatSync(dir);
+    return { policy: parseAccessPolicy(result.value), damaged: false };
   } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} could not be checked` };
-  }
-  if (!isTrustedDirectory(dirInfo, rootUid)) {
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${dir} is not a directory only root can write` };
-  }
-  let fd: number;
-  try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return { policy: defaultAccessPolicy(), damaged: false };
-    if (errno(error) === "ELOOP") {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    return { policy: allOffAccessPolicy(), damaged: true, error: `${file} could not be read` };
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!isTrustedFile(info, rootUid)) {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not a trusted regular file` };
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(fd, "utf8"));
-    } catch {
-      return { policy: allOffAccessPolicy(), damaged: true, error: `${file} is not valid JSON` };
-    }
-    try {
-      return { policy: parseAccessPolicy(parsed), damaged: false };
-    } catch (error) {
-      return {
-        policy: allOffAccessPolicy(),
-        damaged: true,
-        error: error instanceof Error ? error.message : `${file} is invalid`,
-      };
-    }
-  } finally {
-    closeSync(fd);
+    return {
+      policy: allOffAccessPolicy(),
+      damaged: true,
+      error: error instanceof Error ? error.message : `${file} is invalid`,
+    };
   }
 }
 
@@ -366,13 +252,7 @@ export function effectiveRoleGrants(
   role: string | null,
   user: string,
 ): Record<DelegatableAddon, EffectiveAccess> {
-  return {
-    dns: effectiveAddonAccess(state, role, user, "dns"),
-    git: effectiveAddonAccess(state, role, user, "git"),
-    maintenance: effectiveAddonAccess(state, role, user, "maintenance"),
-    instatic: effectiveAddonAccess(state, role, user, "instatic"),
-    stager: effectiveAddonAccess(state, role, user, "stager"),
-  };
+  return perAddon((addon) => effectiveAddonAccess(state, role, user, addon));
 }
 
 export function effectiveLevelMap(
@@ -381,13 +261,7 @@ export function effectiveLevelMap(
   user: string,
 ): Record<DelegatableAddon, AccessLevel> {
   const grants = effectiveRoleGrants(state, role, user);
-  return {
-    dns: grants.dns.level,
-    git: grants.git.level,
-    maintenance: grants.maintenance.level,
-    instatic: grants.instatic.level,
-    stager: grants.stager.level,
-  };
+  return perAddon((addon) => grants[addon].level);
 }
 
 /**
@@ -403,9 +277,7 @@ export function visibleAddonTabSlugs(
   if (!user) return [];
   const role = primaryDelegatedRole(roles);
   const grants = effectiveLevelMap(state, role, user);
-  return DELEGATABLE_ADDONS
-    .filter((addon) => DELEGATED_ADDON_META[addon].tabSlug && grants[addon] !== "off")
-    .map((addon) => DELEGATED_ADDON_META[addon].tabSlug!);
+  return SITE_TAB_ADDONS.filter((addon) => grants[addon] !== "off");
 }
 
 function groupGid(name: string): number | null {
@@ -511,4 +383,120 @@ export function writeAccessPolicy(
     const owner = rootUid === 0 ? { uid: rootUid, gid: gid ?? 0 } : undefined;
     writeFileAtomic(file, `${JSON.stringify(policy, null, 2)}\n`, { mode, owner });
   });
+}
+
+export type DelegatedAuthResult =
+  | {
+      delegated: false;
+      preview: false;
+      targetUser: "";
+      role: null;
+      level: "write";
+      readOnly: false;
+      owned: "all";
+      policyState: null;
+    }
+  | {
+      delegated: true;
+      preview: boolean;
+      targetUser: string;
+      role: string;
+      level: AccessLevel;
+      readOnly: boolean;
+      owned: "all" | Set<string>;
+      policyState: AccessPolicyState;
+    };
+
+export interface AuthorizeDelegatedOptions {
+  /** Delegatable addon whose `access.json` grant is checked. */
+  addon: DelegatableAddon;
+  /** Authenticated non-admin panel user injected by the root gateway (`--as-user`). */
+  asUser: string;
+  /** Admin-requested preview target (`--preview-user`), always evaluated read-only. */
+  previewUser?: string;
+  /** Effective access level passed by the gateway (`--access-level`); narrows to read-only if `"read"`. */
+  accessLevel?: "" | "read" | "write";
+  /** True for mutating verbs that require Site Write rather than Read. */
+  writeRequired: boolean;
+  /** Path to CloudPanel's SQLite database for active-status, role, and site-ownership checks. */
+  panelDb: string;
+  /** Override path to root-owned `access.json` (defaults to `ACCESS_FILE`). */
+  accessFile?: string;
+  /** Test-only owner UID override for `access.json` verification (defaults to `ROOT_UID`). */
+  accessRootUid?: number;
+  /** Site domain to check against the user's owned sites, when the verb targets one site. */
+  domain?: string;
+  /** Lazy lookup returning the site domain owned by a referenced job (runs only for delegated callers). */
+  jobDomain?: () => string;
+  /** Preview-specific error message when `jobDomain()` is outside the previewed user's owned sites. */
+  previewJobDenied?: string;
+  /** Extra minimum role gate beyond `access.json` (e.g. Site Manager for addons that create CloudPanel sites). */
+  requireRole?: { role: "ROLE_SITE_MANAGER"; message: string };
+}
+
+/**
+ * Root-side fail-closed authorization for delegated addon actions.
+ * Re-reads CloudPanel's SQLite database for active status, role, and site
+ * ownership, and verifies root-owned `manager/access.json` for the addon grant.
+ * Calls `failAction()` on any denied or untrusted check.
+ *
+ * @example
+ * ```ts
+ * authorizeDelegatedAction({
+ *   addon: "maintenance",
+ *   asUser: delegated.asUser,
+ *   previewUser: delegated.previewUser,
+ *   accessLevel: delegated.accessLevel,
+ *   writeRequired: verb !== "status",
+ *   panelDb: paths.panelDb,
+ *   domain,
+ * });
+ * ```
+ */
+export function authorizeDelegatedAction(options: AuthorizeDelegatedOptions): DelegatedAuthResult {
+  const targetUser = options.asUser || options.previewUser || "";
+  if (!targetUser) {
+    return {
+      delegated: false, preview: false, targetUser: "", role: null,
+      level: "write", readOnly: false, owned: "all", policyState: null,
+    };
+  }
+  const preview = !options.asUser && Boolean(options.previewUser);
+  let account: { role: string | null; owned: "all" | Set<string> | null };
+  try {
+    account = withPanelDb(options.panelDb, (db) => ({
+      role: panelUserRole(db, targetUser),
+      owned: panelUserSites(db, targetUser),
+    }));
+  } catch {
+    failAction("CloudPanel's site database could not be read");
+  }
+  if (!account.role || account.owned === null) {
+    failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
+  }
+  if (options.requireRole && account.role !== "ROLE_ADMIN" && account.role !== options.requireRole.role) {
+    failAction(options.requireRole.message);
+  }
+  const state = readAccessPolicy(options.accessFile ?? ACCESS_FILE, options.accessRootUid ?? ROOT_UID);
+  const eff = effectiveAddonAccess(state, account.role, targetUser, options.addon);
+  const required = preview ? "read" : (options.writeRequired ? "write" : "read");
+  if (!levelSatisfies(eff.level, required)) {
+    failAction(preview ? `${targetUser} does not have ${DELEGATED_ADDONS[options.addon].title} access` : "access denied");
+  }
+  const owns = (domain: string): boolean =>
+    account.owned === "all" || account.owned!.has(domain) || account.owned!.has(domain.toLowerCase());
+  if (options.domain && !owns(options.domain)) {
+    failAction(preview ? `${targetUser} does not have access to ${options.domain}` : "That site is not one of yours");
+  }
+  if (options.jobDomain) {
+    const jobDomain = options.jobDomain();
+    if (!jobDomain || !owns(jobDomain)) {
+      failAction(preview && options.previewJobDenied ? options.previewJobDenied : "That site is not one of yours");
+    }
+  }
+  const readOnly = preview || eff.level === "read" || options.accessLevel === "read";
+  return {
+    delegated: true, preview, targetUser, role: account.role,
+    level: eff.level, readOnly, owned: account.owned, policyState: state,
+  };
 }

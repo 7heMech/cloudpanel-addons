@@ -1,3 +1,4 @@
+import { sha256 } from "../lib/baseline";
 import { errorMessage } from "../lib/errors";
 import { existsSync, readFileSync } from "node:fs";
 import { bundleFromJSON } from "@sigstore/bundle";
@@ -20,7 +21,22 @@ interface ResolvedRelease {
 
 const PROGRESS_EVERY_MS = 1000;
 
-const megabytes = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+const byteUnit = (bytes: number): { scale: number; unit: string; digits: number } =>
+  bytes < 1_000 ? { scale: 1, unit: "B", digits: 0 }
+  : bytes < 1_000_000 ? { scale: 1_000, unit: "KB", digits: 1 }
+  : { scale: 1_000_000, unit: "MB", digits: 1 };
+
+export function formatBytes(bytes: number): string {
+  const safe = Math.max(0, bytes);
+  const { scale, unit, digits } = byteUnit(safe);
+  return `${(safe / scale).toFixed(digits)} ${unit}`;
+}
+
+function formatByteProgress(received: number, total: number): string {
+  if (!total) return formatBytes(received);
+  const { scale, unit, digits } = byteUnit(total);
+  return `${Math.floor((received / total) * 100)}% (${(received / scale).toFixed(digits)} of ${(total / scale).toFixed(digits)} ${unit})`;
+}
 
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
 
@@ -48,11 +64,15 @@ async function transfer(url: string, onProgress?: OnProgress): Promise<Transfer>
   if (!response) return null;
   if (!response.ok) return { status: response.status, statusText: response.statusText };
   try {
-    if (!onProgress || !response.body) return { bytes: Buffer.from(await response.arrayBuffer()) };
-    const total = Number(response.headers.get("content-length")) || 0;
-    const progress = (received: number) => total
-      ? `${Math.floor((received / total) * 100)}% (${megabytes(received)} of ${megabytes(total)} MB)`
-      : `${megabytes(received)} MB`;
+    if (!onProgress) return { bytes: Buffer.from(await response.arrayBuffer()) };
+    if (!response.body) {
+      const bytes = Buffer.from(await response.arrayBuffer());
+      onProgress(formatByteProgress(bytes.length, bytes.length), true);
+      return { bytes };
+    }
+    const parsedLength = Number(response.headers.get("content-length"));
+    const total = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : 0;
+    const progress = (received: number) => formatByteProgress(received, total);
     const chunks: Uint8Array[] = [];
     let received = 0;
     let shownAt = Date.now();
@@ -168,10 +188,6 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   return { tag: release.tag_name, assets };
 }
 
-function sha256(bytes: Buffer): string {
-  return Bun.CryptoHasher.hash("sha256", bytes, "hex");
-}
-
 function parseSums(text: string): Map<string, string> {
   const sums = new Map<string, string>();
   for (const line of text.split("\n")) {
@@ -186,28 +202,49 @@ export interface FetchedArtifact {
   bytes: Buffer;
 }
 
-/** `onProgress` reports each download about once a second, and once more as it ends. */
+export interface FetchVerifiedOptions {
+  /** Skip download progress and checksum-verified output for small metadata files. */
+  quiet?: boolean;
+  /** Parsed SHA256SUMS cache reused across calls for the same release. */
+  sums?: Map<string, string>;
+}
+
+/** `onProgress` reports each download as it starts, about once a second, and once more as it ends. */
 export async function fetchVerified(
   rel: ResolvedRelease,
   names: string[],
   onStep = log.step,
   onProgress: OnProgress = log.progress,
+  options: FetchVerifiedOptions = {},
 ): Promise<FetchedArtifact[]> {
-  onStep(`fetching checksums for ${rel.tag}`);
-  const sums = parseSums((await download(rel.assets.get("SHA256SUMS")!)).toString("utf-8"));
+  let sums = options.sums;
+  if (!sums || sums.size === 0) {
+    onStep(`fetching checksums for ${rel.tag}`);
+    const fetched = parseSums((await download(rel.assets.get("SHA256SUMS")!)).toString("utf-8"));
+    if (sums) {
+      for (const [name, digest] of fetched) sums.set(name, digest);
+    } else {
+      sums = fetched;
+    }
+  }
   const artifacts: FetchedArtifact[] = [];
   for (const name of names) {
     const url = rel.assets.get(name);
     if (!url) fatal(`release ${rel.tag} has no asset named ${name}`);
     const expected = sums.get(name);
     if (!expected) fatal(`SHA256SUMS for ${rel.tag} does not list ${name}`);
-    onStep(`downloading ${name}`);
-    const bytes = await download(url, (progress, done) => onProgress(`downloading ${name}: ${progress}`, done));
+    let bytes: Buffer;
+    if (options.quiet) {
+      bytes = await download(url);
+    } else {
+      onProgress(`downloading ${name}`, false);
+      bytes = await download(url, (progress, done) => onProgress(`downloading ${name}: ${progress}`, done));
+    }
     const actual = sha256(bytes);
     if (actual !== expected) {
       fatal(`checksum mismatch for ${name}\n  expected ${expected}\n  actual   ${actual}`);
     }
-    log.ok(`${name} checksum verified`);
+    if (!options.quiet) log.ok(`${name} checksum verified`);
     artifacts.push({ name, bytes });
   }
   return artifacts;

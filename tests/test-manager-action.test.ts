@@ -160,6 +160,42 @@ describe("the manager's job record", () => {
     }
   });
 
+  test("records live update download progress in step while logging only the final download line", async () => {
+    const jobsDir = makeJobsDir();
+    const originalLog = console.log;
+    const logged: string[] = [];
+    console.log = (...args: unknown[]) => logged.push(args.join(" "));
+    try {
+      const id = "20260908T120000Z-ffffff";
+      writeJob(jobsDir, id, { kind: "update", state: "queued" });
+      const stepsSeen: string[] = [];
+      const code = await runManagerJob(id, {
+        ...NOOP_OPS,
+        update: async (_beforeManagerRestart, onStep, onProgress) => {
+          onStep?.("installing clp-addons v2.2.0");
+          onStep?.("fetching checksums for v2.2.0");
+          onProgress?.("downloading clp-addons-linux-arm64", false);
+          stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
+          onProgress?.("downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)", false);
+          stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
+          onProgress?.("downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)", true);
+          stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
+        },
+      }, jobsDir);
+      expect(code).toBe(0);
+      expect(stepsSeen).toEqual([
+        "downloading clp-addons-linux-arm64",
+        "downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)",
+        "downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)",
+      ]);
+      expect(logged.filter((line) => line.includes("downloading clp-addons-linux-arm64"))).toHaveLength(1);
+      expect(logged.some((line) => line.includes("downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)"))).toBe(true);
+    } finally {
+      console.log = originalLog;
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses a record whose kind this binary cannot run", async () => {
     const jobsDir = makeJobsDir();
     try {
@@ -789,31 +825,6 @@ test.skipIf(existsSync(ADDONS["system-tweaks"]!.configFile))("the manager enable
     expect(replies[0].error).toBeUndefined();
     expect(result).toBe(0);
     expect(started).toBe(true);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test.skipIf(existsSync(ADDONS.instatic!.configFile))("the manager refuses to enable an addon this server's architecture cannot run", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "manager-arch-"));
-  try {
-    for (const arch of ["arm64", "x64"]) {
-      const replies: any[] = [];
-      let started = false;
-      const result = await createJob("enable", "instatic", {
-        jobsDir: join(dir, arch, "jobs"), lockDir: join(dir, arch, "lock"), emitReply: false, arch,
-        startUnit: () => { started = true; return { ok: true, stdout: "", stderr: "" }; },
-        onReply: (data) => replies.push(data),
-      });
-      if (arch === "arm64") {
-        expect(result).not.toBe(0);
-        expect(started).toBe(false);
-        expect(replies[0].error).toBe("instatic is not available on arm64 servers; it runs on x64 only");
-      } else {
-        expect(replies[0].error).toBeUndefined();
-        expect(started).toBe(true);
-      }
-    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

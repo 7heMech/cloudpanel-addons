@@ -13,6 +13,18 @@ export function dnsName(value: string): boolean {
   return value.length <= 253 && HOSTNAME_RE.test(name);
 }
 
+export function hostname(value: unknown, what: string): string {
+  if (typeof value !== "string") failAction(`${what} must be a hostname`);
+  const name = value.trim().toLowerCase().replace(/\.$/, "");
+  if (!dnsName(name) || name.startsWith("*.")) failAction(`${what} must be a hostname`);
+  return name;
+}
+
+export function booleanFlag(value: unknown, what: string): boolean {
+  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
+  return value;
+}
+
 export function connectionId(value: unknown): string {
   if (typeof value !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(value)) failAction("that is not a connection identifier");
   return value;
@@ -59,6 +71,239 @@ function strictAncestors(name: string, zone: string): string[] {
 }
 
 /**
+ * Name- and subtree-indexed view of records in one DNS zone, turning repeated
+ * RFC 4592 wildcard and delegation checks from O(records) scans into O(labels)
+ * Map lookups while preserving record order for blocker reporting.
+ */
+export class ZoneRecordIndex<T extends { type: string; name: string }> {
+  readonly byName = new Map<string, T[]>();
+  readonly subtree = new Map<string, T[]>();
+  readonly nsAt = new Map<string, T[]>();
+  readonly delegations = new Set<string>();
+  hasWildcards = false;
+
+  constructor(readonly zone: string, records: readonly T[] = []) {
+    for (let i = 0; i < records.length; i++) this.add(records[i]!);
+  }
+
+  add(record: T): void {
+    const name = record.name;
+    if (name.startsWith("*.")) this.hasWildcards = true;
+    let exact = this.byName.get(name);
+    if (!exact) {
+      exact = [];
+      this.byName.set(name, exact);
+    }
+    exact.push(record);
+    if (record.type === "NS" && name !== this.zone) {
+      let ns = this.nsAt.get(name);
+      if (!ns) {
+        ns = [];
+        this.nsAt.set(name, ns);
+      }
+      ns.push(record);
+      this.delegations.add(name);
+    }
+    let current = name;
+    while (current !== this.zone) {
+      let sub = this.subtree.get(current);
+      if (!sub) {
+        sub = [];
+        this.subtree.set(current, sub);
+      }
+      sub.push(record);
+      const dot = current.indexOf(".");
+      if (dot < 0) break;
+      current = current.slice(dot + 1);
+    }
+  }
+}
+
+export type RecordLayer<T extends { type: string; name: string }> =
+  | { kind: "index"; index: ZoneRecordIndex<T>; exclude?: (record: T) => boolean }
+  | { kind: "list"; records: readonly T[]; exclude?: (record: T) => boolean };
+
+function findInLayersSubtree<T extends { type: string; name: string }>(
+  target: string,
+  layers: readonly RecordLayer<T>[],
+  ignore?: (record: T) => boolean,
+): T | undefined {
+  const suffix = `.${target}`;
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    const exclude = layer.exclude;
+    if (layer.kind === "index") {
+      const list = layer.index.subtree.get(target);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if ((!exclude || !exclude(record)) && (!ignore || !ignore(record))) return record;
+      }
+    } else {
+      const list = layer.records;
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if (record.name !== target && !record.name.endsWith(suffix)) continue;
+        if ((!exclude || !exclude(record)) && (!ignore || !ignore(record))) return record;
+      }
+    }
+  }
+  return undefined;
+}
+
+function hasNsInLayers<T extends { type: string; name: string }>(
+  base: string,
+  layers: readonly RecordLayer<T>[],
+  ignore?: (record: T) => boolean,
+): boolean {
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    const exclude = layer.exclude;
+    if (layer.kind === "index") {
+      const list = layer.index.nsAt.get(base);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if ((!exclude || !exclude(record)) && (!ignore || !ignore(record))) return true;
+      }
+    } else {
+      const list = layer.records;
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if (record.type !== "NS" || record.name !== base) continue;
+        if ((!exclude || !exclude(record)) && (!ignore || !ignore(record))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function recordsAtInLayers<T extends { type: string; name: string }>(
+  exactName: string,
+  layers: readonly RecordLayer<T>[],
+): T[] {
+  const found: T[] = [];
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    const exclude = layer.exclude;
+    const list = layer.kind === "index" ? layer.index.byName.get(exactName) : layer.records;
+    if (!list) continue;
+    if (layer.kind === "index") {
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if (!exclude || !exclude(record)) found.push(record);
+      }
+    } else {
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if (record.name === exactName && (!exclude || !exclude(record))) found.push(record);
+      }
+    }
+  }
+  return found;
+}
+
+function hasAnyAtInLayers<T extends { type: string; name: string }>(
+  exactName: string,
+  layers: readonly RecordLayer<T>[],
+): boolean {
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    const exclude = layer.exclude;
+    const list = layer.kind === "index" ? layer.index.byName.get(exactName) : layer.records;
+    if (!list) continue;
+    if (layer.kind === "index") {
+      for (let i = 0; i < list.length; i++) {
+        if (!exclude || !exclude(list[i]!)) return true;
+      }
+    } else {
+      for (let i = 0; i < list.length; i++) {
+        const record = list[i]!;
+        if (record.name === exactName && (!exclude || !exclude(record))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function layersHaveWildcards<T extends { type: string; name: string }>(
+  layers: readonly RecordLayer<T>[],
+): boolean {
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l]!;
+    if (layer.kind === "index") {
+      if (layer.index.hasWildcards) return true;
+    } else {
+      const list = layer.records;
+      if (list.length > 16) return true;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]!.name.startsWith("*.")) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Indexed equivalent of `wildcardSource` over one or more ordered record layers. */
+export function wildcardSourceLayered<T extends { type: string; name: string }>(
+  name: string,
+  zone: string,
+  layers: readonly RecordLayer<T>[],
+  ignore?: (record: T) => boolean,
+): { wildcard: string; records: T[] } | null {
+  if (name === zone || !name.endsWith(`.${zone}`) || name.startsWith("*.")) return null;
+  if (!layersHaveWildcards(layers)) return null;
+  if (findInLayersSubtree(name, layers, ignore)) return null;
+  const ancestors = strictAncestors(name, zone);
+  for (let i = 0; i < ancestors.length; i++) {
+    const base = ancestors[i]!;
+    if (base !== zone && hasNsInLayers(base, layers, ignore)) return null;
+  }
+  for (let i = 0; i < ancestors.length; i++) {
+    const base = ancestors[i]!;
+    const exists = base === zone || findInLayersSubtree(base, layers, ignore) !== undefined;
+    if (!exists) continue;
+    const wildcard = `*.${base}`;
+    const found = recordsAtInLayers(wildcard, layers);
+    return found.length ? { wildcard, records: found } : null;
+  }
+  return null;
+}
+
+/** Indexed equivalent of `wildcardBlocker` over one or more ordered record layers. */
+export function wildcardBlockerLayered<T extends { type: string; name: string }>(
+  name: string,
+  zone: string,
+  layers: readonly RecordLayer<T>[],
+  ignore?: (record: T) => boolean,
+): { wildcard: string; records: T[]; by: T } | null {
+  if (name === zone || !name.endsWith(`.${zone}`) || name.startsWith("*.")) return null;
+  if (!layersHaveWildcards(layers)) return null;
+  const ancestors = strictAncestors(name, zone);
+  for (let i = 0; i < ancestors.length; i++) {
+    const base = ancestors[i]!;
+    if (base !== zone && hasNsInLayers(base, layers, ignore)) return null;
+  }
+  let blocker = findInLayersSubtree(name, layers, ignore);
+  for (let i = 0; i < ancestors.length; i++) {
+    const base = ancestors[i]!;
+    if (!blocker && base !== zone) {
+      const ancestor = findInLayersSubtree(base, layers, ignore);
+      if (ancestor) {
+        const wildcard = `*.${base}`;
+        if (!hasAnyAtInLayers(wildcard, layers)) blocker = ancestor;
+        else return null;
+      }
+    }
+    if (!blocker) continue;
+    const wildcard = `*.${base}`;
+    const found = recordsAtInLayers(wildcard, layers);
+    if (found.length) return { wildcard, records: found, by: blocker };
+  }
+  return null;
+}
+
+/**
  * The RFC 4592 wildcard that synthesises answers for `name` inside `zone`,
  * given every record in the zone. Any record at or below `name`, or at or below
  * an intermediate ancestor that has no wildcard of its own, stops a broader
@@ -70,20 +315,7 @@ export function wildcardSource<T extends { type: string; name: string }>(
   records: readonly T[],
   ignore?: (record: T) => boolean,
 ): { wildcard: string; records: T[] } | null {
-  if (name === zone || !name.endsWith(`.${zone}`) || name.startsWith("*.")) return null;
-  const others = ignore ? records.filter((record) => !ignore(record)) : records;
-  if (others.some((record) => record.name === name || record.name.endsWith(`.${name}`))) return null;
-  const ancestors = strictAncestors(name, zone);
-  // A delegation zone cut above `name` occludes any wildcard in this zone at or below the cut.
-  if (ancestors.some((base) => base !== zone && others.some((record) => record.type === "NS" && record.name === base))) return null;
-  for (const base of ancestors) {
-    const exists = base === zone || others.some((record) => record.name === base || record.name.endsWith(`.${base}`));
-    if (!exists) continue;
-    const wildcard = `*.${base}`;
-    const found = records.filter((record) => record.name === wildcard);
-    return found.length ? { wildcard, records: found } : null;
-  }
-  return null;
+  return wildcardSourceLayered(name, zone, [{ kind: "list", records }], ignore);
 }
 
 /**
@@ -96,24 +328,5 @@ export function wildcardBlocker<T extends { type: string; name: string }>(
   records: readonly T[],
   ignore?: (record: T) => boolean,
 ): { wildcard: string; records: T[]; by: T } | null {
-  if (name === zone || !name.endsWith(`.${zone}`) || name.startsWith("*.")) return null;
-  const others = ignore ? records.filter((record) => !ignore(record)) : records;
-  const ancestors = strictAncestors(name, zone);
-  if (ancestors.some((base) => base !== zone && others.some((record) => record.type === "NS" && record.name === base))) return null;
-  let blocker = others.find((record) => record.name === name || record.name.endsWith(`.${name}`));
-  for (const base of ancestors) {
-    if (!blocker && base !== zone) {
-      const ancestor = others.find((record) => record.name === base || record.name.endsWith(`.${base}`));
-      if (ancestor) {
-        const wildcard = `*.${base}`;
-        if (!records.some((record) => record.name === wildcard)) blocker = ancestor;
-        else return null;
-      }
-    }
-    if (!blocker) continue;
-    const wildcard = `*.${base}`;
-    const found = records.filter((record) => record.name === wildcard);
-    if (found.length) return { wildcard, records: found, by: blocker };
-  }
-  return null;
+  return wildcardBlockerLayered(name, zone, [{ kind: "list", records }], ignore);
 }

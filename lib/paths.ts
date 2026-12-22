@@ -40,8 +40,9 @@ export const PANEL_PHP_INI = "/home/clp/services/php-fpm/fpm/php.ini";
 export const PHP_ROOT = "/etc/php";
 /** Where the `php-fpm<X.Y>` binaries live, used to test a config before reload. */
 export const PHP_FPM_BIN_DIR = "/usr/sbin";
-/** The panel's own PHP-FPM service. It scans the installed 8.1 `conf.d`, so a
- *  drop-in written there reaches the panel and the root File Manager pool. */
+/** The panel's own PHP-FPM service. It scans its configured PHP version's
+ *  `conf.d` (8.1 by default), so a drop-in written into every version reaches
+ *  the panel and the root File Manager pool. */
 export const PANEL_FPM_UNIT = "clp-php-fpm.service";
 /** The platform's upload-progress guard, written into every `<X.Y>/fpm/conf.d`. */
 export const PHP_GUARD_INI_NAME = "99-clp-addons-upload-progress.ini";
@@ -105,7 +106,7 @@ export const PANEL_CACHE_POOL_DIR = `${PANEL_APP}/var/cache/prod/pools/app`;
 export const ROOT_UID = 0;
 export const CONFIG_DIR = "/etc/clp-addons";
 export const STATE_DIR = "/var/lib/clp-addons";
-/** Shared Cloudflare API connections, read by DNS, Firewall and Setup. */
+/** Shared Cloudflare API connections, read by DNS, Redirects, Firewall and Setup. */
 export const CLOUDFLARE_STATE_DIR = `${STATE_DIR}/cloudflare`;
 /** An addon is enabled while this file exists. */
 export const addonConfigFile = (addon: string) => `${CONFIG_DIR}/${addon}.conf`;
@@ -134,6 +135,8 @@ export const NEW_SITES_PATH = "clp-addons-new-sites.path";
 export const CERTIFICATES_SERVICE = "clp-addons-certificates.service";
 export const CERTIFICATES_PATH = "clp-addons-certificates.path";
 export const FIREWALL_SERVICE = "clp-addons-firewall.service";
+/** The Cloudflare Tunnel Firewall sets up for the panel's domain. It runs without clp-addons, so nothing else manages it. */
+export const PANEL_TUNNEL_UNIT = "clp-addons-tunnel.service";
 export const FIREWALL_PATH = "clp-addons-firewall.path";
 /** ufw's own rule files, which CloudPanel's Firewall page rebuilds. */
 export const UFW_DIR = "/etc/ufw";

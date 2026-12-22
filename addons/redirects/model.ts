@@ -5,9 +5,10 @@
  * from the saved policy.
  */
 import { ActionFailure, failAction } from "../../lib/action";
-import { cloudflareId, connectionId, dnsName } from "../../lib/dns-name";
+import { compareAscii } from "../../lib/compare";
+import { booleanFlag as flag, cloudflareId, connectionId, dnsName, hostname } from "../../lib/dns-name";
 
-export { cloudflareId, connectionId, dnsName };
+export { cloudflareId, connectionId, dnsName, hostname };
 
 export const REDIRECT_STATUSES = [301, 302, 307, 308] as const;
 export type RedirectStatus = (typeof REDIRECT_STATUSES)[number];
@@ -51,33 +52,33 @@ export function emptyPolicy(): Policy {
   return { version: 1, automatic: false, redirects: [], held: [], zoneChoices: {} };
 }
 
-export function hostname(value: unknown, what: string): string {
-  if (typeof value !== "string") failAction(`${what} must be a hostname`);
-  const name = value.trim().toLowerCase().replace(/\.$/, "");
-  if (!dnsName(name) || name.startsWith("*.")) failAction(`${what} must be a hostname`);
-  return name;
-}
+/** A domain name ending in a letter label, an optional port, then a path, query or nothing: what may stand without https://. */
+const BARE_TARGET = /^(?:[\p{L}\p{M}\p{N}-]+\.)+\p{L}[\p{L}\p{M}\p{N}-]*(?::\d{1,5})?(?:[/?#]|$)/u;
 
-function flag(value: unknown, what: string): boolean {
-  if (typeof value !== "boolean") failAction(`${what} must be on or off`);
-  return value;
-}
-
-/** An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash. */
+/**
+ * An absolute http(s) URL with no credentials or fragment; with the path kept, no query either, and no trailing slash.
+ * A domain without a scheme, such as example.com/page, is taken as https.
+ */
 function redirectTarget(value: unknown, keepPath: boolean): string {
   if (typeof value !== "string") failAction("The target must be a URL, such as https://example.com");
+  const raw = value.trim();
+  if (/[\u0000-\u001f\u007f\\\s]/.test(raw)) failAction("The target has characters a redirect cannot carry");
+  const explicit = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw);
+  if (!explicit && !BARE_TARGET.test(raw)) failAction("The target must be a domain or a URL, such as example.com or https://example.com/page");
   let url: URL;
   try {
-    url = new URL(value.trim());
+    url = new URL(explicit ? raw : `https://${raw}`);
   } catch {
     failAction("The target must be a URL, such as https://example.com");
   }
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password || url.hash || !dnsName(url.hostname)) {
     failAction("The target must be an http or https URL, such as https://example.com");
   }
+  // Ignorable characters can pass BARE_TARGET and vanish in parsing, leaving an IP address.
+  if (!explicit && /(?:^|\.)\d+$/.test(url.hostname)) failAction("The target must be a domain or a URL, such as example.com or https://example.com/page");
   if (keepPath && url.search) failAction("A target that keeps the path cannot have a query string");
   const text = url.href;
-  if (/["'$;{}\\\s]/.test(text) || text.length > 1024) failAction("The target has characters a redirect cannot carry");
+  if (/["'$;{}]/.test(text) || text.length > 1024) failAction("The target has characters a redirect cannot carry");
   return keepPath ? text.replace(/\/+$/, "") : text;
 }
 
@@ -128,7 +129,7 @@ export function parseRedirects(value: unknown): Redirect[] {
     if (seen.has(redirect.source)) failAction(`${redirect.source} is listed as a redirect twice`);
     seen.add(redirect.source);
   }
-  return redirects.sort((a, b) => a.source.localeCompare(b.source));
+  return redirects.sort((a, b) => compareAscii(a.source, b.source));
 }
 
 export function parsePolicy(value: unknown): Policy {

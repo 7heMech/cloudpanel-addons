@@ -18,6 +18,7 @@ import {
 import { join } from "node:path";
 import { at } from "../../lib/no-follow";
 import { failAction } from "../../lib/action";
+import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
@@ -732,45 +733,77 @@ function renderedHomeLogs(site: Site, paths: VarnishBackendPaths): boolean {
 
 /** Sites whose logrotate file is neither CloudPanel's nor the addon's, so the sync leaves it as it is. */
 export function sitesWithOwnLogrotate(options: VarnishBackendOptions = {}): string[] {
-  const { paths } = contextOf(options);
-  try {
-    return withPanelDb(paths.panelDb, sites).filter((site) => {
-      const current = logrotateText(site, paths) ?? (present(join(paths.logrotateDir, site.user)) ? "" : null);
-      return current !== null && current !== addonLogrotate(site.user, paths.logDir);
-    }).map((site) => site.domain);
-  } catch {
-    return [];
-  }
+  return varnishBackendSummary(options, true).ownLogrotate;
 }
 
 /**
- * Sites whose rendered vhost still names a log in the user's home. The sync
- * leaves a vhost alone when root is not the only one who can write it.
+ * Reads `active`, `homeLogs`, and `ownLogrotate` in one SQLite pass and one
+ * file read per site vhost/logrotate, rather than opening the panel DB three
+ * times when building System Tweaks state.
  */
-export function sitesWithHomeLogs(options: VarnishBackendOptions = {}): string[] {
-  const { paths } = contextOf(options);
+export function varnishBackendSummary(
+  options: VarnishBackendOptions = {},
+  collectDetails = true,
+): { active: boolean; homeLogs: string[]; ownLogrotate: string[] } {
+  const ctx = contextOf(options);
+  const homeLogs: string[] = [];
+  const ownLogrotate: string[] = [];
+  let dropInMatches = false;
   try {
-    return withPanelDb(paths.panelDb, sites).filter((site) => renderedHomeLogs(site, paths)).map((site) => site.domain);
+    dropInMatches = regularText(ctx.paths.dropIn) === expectedDropIn(ctx);
   } catch {
-    return [];
+    dropInMatches = false;
   }
+  if (!dropInMatches && !collectDetails) {
+    return { active: false, homeLogs, ownLogrotate };
+  }
+  let all: Site[];
+  try {
+    all = withPanelDb(ctx.paths.panelDb, sites);
+  } catch {
+    return { active: false, homeLogs, ownLogrotate };
+  }
+  let active = dropInMatches;
+  for (let i = 0; i < all.length; i++) {
+    const site = all[i]!;
+    const homeLogsPath = `/home/${site.user}/logs/nginx/`;
+    const hasRenderedHomeLogs = (active || collectDetails)
+      ? (regularText(join(ctx.paths.vhostDir, `${site.domain}.conf`))?.includes(homeLogsPath) ?? false)
+      : false;
+    if (collectDetails && hasRenderedHomeLogs) homeLogs.push(site.domain);
+
+    let lrText: string | null | undefined;
+    const readLogrotate = () => {
+      if (lrText === undefined) lrText = logrotateText(site, ctx.paths);
+      return lrText;
+    };
+    if (collectDetails) {
+      const current = readLogrotate() ?? (present(join(ctx.paths.logrotateDir, site.user)) ? "" : null);
+      if (current !== null && current !== addonLogrotate(site.user, ctx.paths.logDir)) {
+        ownLogrotate.push(site.domain);
+      }
+    }
+    if (active) {
+      active = !site.template.includes(VARNISH_PLACEHOLDER)
+        && !site.template.includes(ACCESS_LOG_PLACEHOLDER)
+        && !site.template.includes(ERROR_LOG_PLACEHOLDER)
+        && !site.template.includes(homeLogsPath)
+        && !hasRenderedHomeLogs
+        && (!site.template.includes(varnishIncludeLine(ctx.paths.includeDir, site.domain)) || existsSync(join(ctx.paths.includeDir, `${site.domain}.conf`)))
+        && (!site.template.includes(`${ctx.paths.logDir}/${site.user}/`) || isRootDir(join(ctx.paths.logDir, site.user), ctx.paths.vhostUid))
+        && readLogrotate()?.replace(/\n$/, "") !== cloudpanelLogrotate(site.user);
+    }
+  }
+  return { active, homeLogs, ownLogrotate };
 }
 
 /** In force when the sync runs before nginx loads, and no site's vhost is left for CloudPanel to fill from a user-owned path. */
 export function varnishBackendsActive(options: VarnishBackendOptions = {}): boolean {
-  const ctx = contextOf(options);
-  try {
-    if (regularText(ctx.paths.dropIn) !== expectedDropIn(ctx)) return false;
-    return withPanelDb(ctx.paths.panelDb, sites).every((site) =>
-      !site.template.includes(VARNISH_PLACEHOLDER)
-      && !site.template.includes(ACCESS_LOG_PLACEHOLDER)
-      && !site.template.includes(ERROR_LOG_PLACEHOLDER)
-      && !site.template.includes(`/home/${site.user}/logs/nginx/`)
-      && !renderedHomeLogs(site, ctx.paths)
-      && (!site.template.includes(varnishIncludeLine(ctx.paths.includeDir, site.domain)) || existsSync(join(ctx.paths.includeDir, `${site.domain}.conf`)))
-      && (!site.template.includes(`${ctx.paths.logDir}/${site.user}/`) || isRootDir(join(ctx.paths.logDir, site.user), ctx.paths.vhostUid))
-      && logrotateText(site, ctx.paths)?.replace(/\n$/, "") !== cloudpanelLogrotate(site.user));
-  } catch {
-    return false;
-  }
+  return varnishBackendSummary(options, false).active;
+}
+
+export function runSyncVarnishCommand(argv: string[]): void {
+  if (argv.length) fatal("sync-varnish takes no arguments");
+  const refused = syncVarnishBackends();
+  if (refused.length) log.warn(`Varnish server refused, so these sites skip Varnish: ${refused.join(", ")}`);
 }

@@ -2,9 +2,9 @@ import { handle } from "./app/index";
 import { GIT_HOOK_PREFIX, handleGitHook } from "./app/hook";
 import { runGitAction } from "./action";
 import { GIT_TARGETS } from "./inject/targets";
-import type { AddonDefinition } from "../../lib/addon-definition";
+import { defineAddon } from "../../lib/addon-definition";
 
-export const GIT_ADDON: AddonDefinition = {
+export const GIT_ADDON = defineAddon({
   name: "git",
   title: "Git Deploy",
   description: "Deploy a site from a Git remote and run a command afterwards.",
@@ -15,10 +15,6 @@ export const GIT_ADDON: AddonDefinition = {
   targets: GIT_TARGETS,
   handler: handle,
   action: runGitAction,
-  // Site-scoped deployment work is delegatable per role and per user under
-  // /addons/access (defaulting to Site Write for Site Managers and Off for Users).
-  // Everything this addon runs touches only the site's own user via runuser.
-  delegatable: true,
   // Push-to-deploy: the token in the URL is the credential, and only root can read it.
   preGate: { prefix: GIT_HOOK_PREFIX, handle: handleGitHook },
   // Job-record expiry and stale-job recovery. A deployment killed by a reboot
@@ -32,4 +28,4 @@ export const GIT_ADDON: AddonDefinition = {
       return null;
     },
   },
-};
+});

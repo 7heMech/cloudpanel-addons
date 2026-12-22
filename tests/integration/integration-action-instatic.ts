@@ -98,7 +98,7 @@ console.log("== rejects hostile input ==");
 expect(
   "shell metacharacters in --domain",
   /"ok":false.*invalid domain/,
-  ["create", "--domain", "foo.com; touch /tmp/clp-test-pwned", "--port", "39000", "--tag", "0.0.18"],
+  ["create", "--domain", "foo.com; touch /tmp/clp-test-pwned", "--port", "39000", "--tag", "1.0.0"],
 );
 expect(
   "path traversal in --domain",
@@ -110,17 +110,17 @@ expect("single-label domain", /"ok":false.*invalid domain/, ["stop", "--domain",
 expect(
   "port below the reserved range",
   /"ok":false.*outside reserved range/,
-  ["create", "--domain", "a.example.com", "--port", "8080", "--tag", "0.0.18"],
+  ["create", "--domain", "a.example.com", "--port", "8080", "--tag", "1.0.0"],
 );
 expect(
   "port above the reserved range",
   /"ok":false.*outside reserved range/,
-  ["create", "--domain", "a.example.com", "--port", "40000", "--tag", "0.0.18"],
+  ["create", "--domain", "a.example.com", "--port", "40000", "--tag", "1.0.0"],
 );
 expect(
   "non-numeric port",
   /"ok":false.*(must be an integer|outside reserved)/,
-  ["create", "--domain", "a.example.com", "--port", "39000x", "--tag", "0.0.18"],
+  ["create", "--domain", "a.example.com", "--port", "39000x", "--tag", "1.0.0"],
 );
 expect(
   "tag 'latest'",
@@ -135,7 +135,7 @@ expect(
 expect(
   "unknown flag",
   /"ok":false.*unknown argument/,
-  ["create", "--domain", "a.example.com", "--port", "39000", "--tag", "0.0.18", "--registry", "evil.io"],
+  ["create", "--domain", "a.example.com", "--port", "39000", "--tag", "1.0.0", "--registry", "evil.io"],
 );
 expect("unknown verb", /"ok":false.*unknown verb/, ["exec", "--domain", "a.example.com"]);
 expect("flag without a value", /"ok":false.*needs a value/, ["stop", "--domain"]);
@@ -147,12 +147,12 @@ expect(
 expect(
   "update rejects --port",
   /"ok":false.*does not take --port/,
-  ["update", "--domain", "a.example.com", "--port", "39000", "--tag", "0.0.18"],
+  ["update", "--domain", "a.example.com", "--port", "39000", "--tag", "1.0.0"],
 );
 expect(
   "stop rejects --tag",
   /"ok":false.*takes only --domain/,
-  ["stop", "--domain", "a.example.com", "--tag", "0.0.18"],
+  ["stop", "--domain", "a.example.com", "--tag", "1.0.0"],
 );
 
 console.log("== rejection leaves nothing behind ==");
@@ -169,13 +169,13 @@ expect("restart reaches the body", /"ok":(true|false)/, ["restart", "--domain", 
 expect("status reaches the body", /"ok":true.*absent/, ["status", "--domain", NOPE]);
 expect("logs reaches the body", /"ok":(true|false)/, ["logs", "--domain", NOPE]);
 expect("snapshot reaches the body", /"ok":(true|false)/, ["snapshot", "--domain", NOPE]);
-expect("update reaches the body", /"ok":false.*no such instance/, ["update", "--domain", NOPE, "--tag", "0.0.18"]);
+expect("update reaches the body", /"ok":false.*no such instance/, ["update", "--domain", NOPE, "--tag", "1.0.0"]);
 expect("delete reaches the body", /"ok":(true|false)/, ["delete", "--domain", NOPE, "--confirm", NOPE]);
 expect("recreate reaches the body", /"ok":false.*no such instance/, ["recreate", "--domain", NOPE]);
 expect(
   "recreate rejects --tag",
   /"ok":false.*takes only --domain/,
-  ["recreate", "--domain", NOPE, "--tag", "0.0.18"],
+  ["recreate", "--domain", NOPE, "--tag", "1.0.0"],
 );
 
 // create is the one verb whose body has side effects, so stop it at its
@@ -189,7 +189,7 @@ if (existingInstatic) {
   expect(
     "create reaches the body",
     /"ok":false.*already exists/,
-    ["create", "--domain", existing, "--port", "39999", "--tag", "0.0.18"],
+    ["create", "--domain", existing, "--port", "39999", "--tag", "1.0.0"],
   );
 } else {
   console.log("  skip  create reaches the body (no existing instance to collide with)");

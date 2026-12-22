@@ -1,6 +1,6 @@
 import { errorMessage } from "../../lib/errors";
 import { LOCK_DIR, PANEL_DB, addonConfigFile, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
-import { hasSite, withPanelDb, withoutStandIns } from "../../lib/panel-db";
+import { hasSite, readPanelSiteDomains, withPanelDb, withoutStandIns } from "../../lib/panel-db";
 import { STAGER_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -18,20 +18,22 @@ import {
   queueJob, readJobResult, recordJobFailure, requireJobDir, runStdoutAsDiagnostic, setJobStep,
   startJobTranscript, jobViews, watchJob, writeJobResult,
 } from "../../lib/job-store";
-import { ActionFailure, actionErrorJson, emitActionOk, failAction, reportActionFailure } from "../../lib/action";
+import {
+  ActionFailure, actionErrorJson, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
+  parseDelegatedFlags, reportActionFailure, requireRoot,
+} from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
 import { dbNameFor, dbUserFor, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
-import { readable } from "../../lib/files";
+import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
-import { PANEL_USER_NAME_RE, panelUserRole } from "../../lib/panel-users";
-import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } from "../../lib/delegated-access";
+import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
+import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
 
 const JOB_RETENTION_DAYS = 14;
-const CLONABLE_TYPES = ["php", "static", "reverse-proxy"] as const;
 
 type StagerVerb = keyof typeof STAGER_VERBS;
 
@@ -164,65 +166,27 @@ function emitStagerOk(paths: StagerActionPaths, data: unknown): void {
   if (paths.emitReply !== false) emitActionOk(data);
 }
 
-function requireRoot(options?: StagerActionOptions): void {
-  if ((options?.rootUid ?? process.getuid?.()) !== 0) failAction("stager actions must run as root");
-}
-
 function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerAction {
-  argv = argv.flatMap((arg) => {
-    const eq = arg.indexOf("=");
-    return arg.startsWith("--") && eq !== -1 ? [arg.slice(0, eq), arg.slice(eq + 1)] : [arg];
-  });
   if (argv.length === 0) {
     failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|prune} [options]");
   }
-
   const verb = argv[0] as string;
-  let source = "";
-  let target = "";
-  let domain = "";
-  let job = "";
-  let tls = "no";
-  let port = "";
-  let email = "";
-  let targetEmail = "";
-  let asUser = "";
-  let accessLevel: "" | "read" | "write" = "";
-  let previewUser = "";
-
-  for (let i = 1; i < argv.length; i++) {
-    const flag = argv[i]!;
-    if (flag !== "--source" && flag !== "--target" && flag !== "--domain" && flag !== "--job" &&
-        flag !== "--tls" && flag !== "--port" && flag !== "--email" && flag !== "--target-email" &&
-        flag !== "--as-user" && flag !== "--access-level" && flag !== "--preview-user") {
-      failAction(`unknown argument: '${flag}'`);
-    }
-    const value = argv[i + 1];
-    if (value === undefined) failAction(`${flag} needs a value`);
-    i++;
-    if (flag === "--source") source = value;
-    else if (flag === "--target") target = value;
-    else if (flag === "--domain") domain = value;
-    else if (flag === "--job") job = value;
-    else if (flag === "--tls") tls = value;
-    else if (flag === "--port") port = value;
-    else if (flag === "--email") email = value;
-    else if (flag === "--as-user") asUser = value;
-    else if (flag === "--preview-user") previewUser = value;
-    else if (flag === "--access-level") {
-      if (value !== "read" && value !== "write") failAction("invalid access level");
-      accessLevel = value;
-    } else targetEmail = value;
-  }
-  if (asUser && !PANEL_USER_NAME_RE.test(asUser)) failAction("that is not a valid panel user name");
-  if (previewUser && !PANEL_USER_NAME_RE.test(previewUser)) failAction("that is not a valid panel user name");
-  if (asUser && previewUser) failAction("--as-user and --preview-user cannot be combined");
-  if (accessLevel && !asUser) failAction("--access-level requires --as-user");
+  const { values } = parseActionFlags(argv.slice(1), {
+    values: ["--source", "--target", "--domain", "--job", "--tls", "--port", "--email", "--target-email", ...DELEGATED_FLAG_NAMES],
+  });
+  let source = values["--source"] ?? "";
+  let target = values["--target"] ?? "";
+  let domain = values["--domain"] ?? "";
+  let job = values["--job"] ?? "";
+  const tls = values["--tls"] ?? "no";
+  const port = values["--port"] ?? "";
+  const email = values["--email"] ?? "";
+  const targetEmail = values["--target-email"] ?? "";
+  const delegated = parseDelegatedFlags(values);
 
   switch (verb) {
     case "sites":
     case "jobs":
-      break;
     case "prune":
       break;
     case "describe":
@@ -278,28 +242,12 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
   }
 
-  if (asUser && (verb === "prune" || verb === "run")) failAction(`${verb} does not accept --as-user`);
-  if (previewUser && verb !== "sites" && verb !== "jobs" && verb !== "job") {
+  if (delegated.asUser && (verb === "prune" || verb === "run")) failAction(`${verb} does not accept --as-user`);
+  if (delegated.previewUser && verb !== "sites" && verb !== "jobs" && verb !== "job") {
     failAction(`${verb} does not accept --preview-user`);
   }
 
-  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, asUser, accessLevel, previewUser };
-}
-
-function isRegularFile(path: string): boolean {
-  try {
-    return lstatSync(path).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
+  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, ...delegated };
 }
 
 /**
@@ -325,26 +273,6 @@ function writeAsSiteUser(user: string, path: string, content: string): boolean {
   } catch {
     return false;
   }
-}
-
-function readFlatField(file: string, field: string): string {
-  let content: string;
-  try {
-    content = readFileSync(file, "utf8");
-  } catch {
-    return "";
-  }
-  const escaped = field.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`.*"${escaped}"\\s*:\\s*"?([^",}\\n]*)"?[^\\n]*$`);
-  for (const line of content.split("\n")) {
-    const match = line.match(pattern);
-    if (match) return match[1] ?? "";
-  }
-  return "";
-}
-
-function generatedPassword(): string {
-  return `Aa1${randomBytes(24).toString("base64").replace(/[^a-zA-Z0-9]/g, "").slice(0, 16)}!`;
 }
 
 function generatedDbPassword(): string {
@@ -378,53 +306,27 @@ function siteRow(paths: StagerActionPaths, domain: string): SiteRow | null {
   });
 }
 
-function phpVersionOf(paths: StagerActionPaths, domain: string): string {
+function siteColumn(paths: StagerActionPaths, domain: string, sql: string, col: string): string {
   return queryPanel(paths, (db) => {
-    const row = db.query(
-      "SELECT p.php_version FROM php_settings p JOIN site s ON s.id = p.site_id WHERE s.domain_name = ?;",
-    ).get(domain) as { php_version?: unknown } | null;
-    return typeof row?.php_version === "string" ? row.php_version : String(row?.php_version ?? "");
+    const row = db.query(sql).get(domain) as Record<string, unknown> | null;
+    const value = row?.[col];
+    return typeof value === "string" ? value : String(value ?? "");
   });
 }
 
-function databaseOf(paths: StagerActionPaths, domain: string): string {
-  return queryPanel(paths, (db) => {
-    const row = db.query(
-      "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id LIMIT 1;",
-    ).get(domain) as { name?: unknown } | null;
-    return typeof row?.name === "string" ? row.name : String(row?.name ?? "");
-  });
-}
-
-function vhostOf(paths: StagerActionPaths, domain: string): string {
-  return queryPanel(paths, (db) => {
-    const row = db.query("SELECT vhost_template FROM site WHERE domain_name = ?;").get(domain) as { vhost_template?: unknown } | null;
-    return typeof row?.vhost_template === "string" ? row.vhost_template : String(row?.vhost_template ?? "");
-  });
-}
-
-function applicationOf(paths: StagerActionPaths, domain: string): string {
-  return queryPanel(paths, (db) => {
-    const row = db.query("SELECT COALESCE(application, '') AS application FROM site WHERE domain_name = ?;").get(domain) as { application?: unknown } | null;
-    return typeof row?.application === "string" ? row.application : String(row?.application ?? "");
-  });
-}
-
-function reverseProxyUrlOf(paths: StagerActionPaths, domain: string): string {
-  return queryPanel(paths, (db) => {
-    const row = db.query("SELECT COALESCE(reverse_proxy_url, '') AS url FROM site WHERE domain_name = ?;").get(domain) as { url?: unknown } | null;
-    return typeof row?.url === "string" ? row.url : String(row?.url ?? "");
-  });
-}
+const phpVersionOf = (paths: StagerActionPaths, domain: string) =>
+  siteColumn(paths, domain, "SELECT p.php_version FROM php_settings p JOIN site s ON s.id = p.site_id WHERE s.domain_name = ?;", "php_version");
+const databaseOf = (paths: StagerActionPaths, domain: string) =>
+  siteColumn(paths, domain, "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id LIMIT 1;", "name");
+const vhostOf = (paths: StagerActionPaths, domain: string) =>
+  siteColumn(paths, domain, "SELECT vhost_template FROM site WHERE domain_name = ?;", "vhost_template");
+const applicationOf = (paths: StagerActionPaths, domain: string) =>
+  siteColumn(paths, domain, "SELECT COALESCE(application, '') AS application FROM site WHERE domain_name = ?;", "application");
+const reverseProxyUrlOf = (paths: StagerActionPaths, domain: string) =>
+  siteColumn(paths, domain, "SELECT COALESCE(reverse_proxy_url, '') AS url FROM site WHERE domain_name = ?;", "url");
 
 function panelDomains(paths: StagerActionPaths): { readable: boolean; domains: Set<string> } {
-  if (!readable(paths.panelDb)) return { readable: false, domains: new Set() };
-  try {
-    const rows = queryPanel(paths, (db) => db.query("SELECT domain_name FROM site;").all() as Array<{ domain_name?: unknown }>);
-    return { readable: true, domains: new Set(rows.map((row) => typeof row.domain_name === "string" ? row.domain_name : "")) };
-  } catch {
-    return { readable: true, domains: new Set() };
-  }
+  return readPanelSiteDomains(paths.panelDb);
 }
 
 export function applicationOk(value: string): boolean {
@@ -432,11 +334,11 @@ export function applicationOk(value: string): boolean {
 }
 
 function typeIsClonable(type: string): boolean {
-  return (CLONABLE_TYPES as readonly string[]).includes(type);
+  return (STAGER_SITE_TYPES as readonly string[]).includes(type);
 }
 
 function instaticMeta(paths: StagerActionPaths, domain: string, field: string): string {
-  return readFlatField(join(paths.instaticDataDir, domain, "meta.json"), field);
+  return readFlatJsonField(join(paths.instaticDataDir, domain, "meta.json"), field);
 }
 
 function instaticBackendOf(paths: StagerActionPaths, domain: string): InstaticBackend | null {
@@ -494,7 +396,7 @@ export function writeSecretFile(path: string, value: string): void {
 }
 
 function jsonField(path: string, field: string): string {
-  return readFlatField(path, field);
+  return readFlatJsonField(path, field);
 }
 
 /** SMTP Relay's seeded profile that discards mail (DONT_SEND in addons/smtp/action.ts). */
@@ -589,18 +491,59 @@ function setStep(ctx: { dir: string; step: string }, value: string): void {
   setJobStep("stager", ctx.dir, value);
 }
 
-export function hostnameBoundary(domain: string): RegExp {
-  return new RegExp(`(^|[^A-Za-z0-9.-])${RegExp.escape(domain)}([^A-Za-z0-9-]|$)`, "g");
+function isHostChar(code: number): boolean {
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || code === 45;
+}
+
+function isHostLeadChar(code: number): boolean {
+  return isHostChar(code) || code === 46;
+}
+
+/** Replaces `domain` bounded on the left by `[^A-Za-z0-9.-]` and on the right by `[^A-Za-z0-9-]`. */
+export function replaceHostname(text: string, domain: string, replacement: string): string {
+  if (!domain) return text;
+  let out = "";
+  let cursor = 0;
+  let at = 0;
+  while ((at = text.indexOf(domain, at)) !== -1) {
+    const end = at + domain.length;
+    const beforeOk = at === 0 || !isHostLeadChar(text.charCodeAt(at - 1));
+    const afterOk = end === text.length || !isHostChar(text.charCodeAt(end));
+    if (beforeOk && afterOk) {
+      out += text.slice(cursor, at) + replacement;
+      cursor = end;
+      at = end;
+    } else {
+      at += 1;
+    }
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function hasHostnameLeak(line: string, lowerDomain: string): boolean {
+  if (!lowerDomain) return false;
+  const lowerLine = line.toLowerCase();
+  let at = 0;
+  while ((at = lowerLine.indexOf(lowerDomain, at)) !== -1) {
+    const end = at + lowerDomain.length;
+    const beforeOk = at === 0 || !isHostLeadChar(lowerLine.charCodeAt(at - 1));
+    const afterOk = end === lowerLine.length || !isHostChar(lowerLine.charCodeAt(end));
+    if (beforeOk && afterOk) return true;
+    at += 1;
+  }
+  return false;
 }
 
 function stripTrailingNewlines(value: string): string {
   return value.replace(/\n+$/g, "");
 }
 
-function stripRedirectBlock(body: string): string {
+function splitRedirectBlock(body: string): { redirect: string; rest: string; malformed: boolean } {
   const lines = body.split("\n");
-  if (lines.length === 0 || !/^server \{/.test(lines[0]!)) return body;
-
+  if (lines.length === 0 || !/^server \{/.test(lines[0]!)) return { redirect: "", rest: body, malformed: false };
   let depth = 1;
   let redirect = false;
   const block: string[] = [`${lines[0]}\n`];
@@ -616,37 +559,31 @@ function stripRedirectBlock(body: string): string {
       break;
     }
   }
-  if (depth !== 0) return "";
-  return redirect ? lines.slice(index).join("\n") : block.join("") + lines.slice(index).join("\n");
+  if (depth !== 0) return { redirect: "", rest: "", malformed: true };
+  return redirect
+    ? { redirect: block.join("").replace(/\n+$/g, ""), rest: lines.slice(index).join("\n"), malformed: false }
+    : { redirect: "", rest: block.join("") + lines.slice(index).join("\n"), malformed: false };
+}
+
+function stripRedirectBlock(body: string): string {
+  return splitRedirectBlock(body).rest;
 }
 
 function takeRedirectBlock(body: string): string {
-  const lines = body.split("\n");
-  if (lines.length === 0 || !/^server \{/.test(lines[0]!)) return "";
-
-  let depth = 1;
-  let redirect = false;
-  const block: string[] = [`${lines[0]}\n`];
-  for (let index = 1; index < lines.length; index++) {
-    const line = lines[index]!;
-    block.push(`${line}\n`);
-    depth += (line.match(/\{/g) ?? []).length;
-    depth -= (line.match(/\}/g) ?? []).length;
-    if (line.includes("return 301")) redirect = true;
-    if (depth === 0) return redirect ? block.join("").replace(/\n+$/g, "") : "";
-  }
-  return "";
+  return splitRedirectBlock(body).redirect;
 }
 
+const LEADING_WS_RE = /^(\s*)/;
+
 export function foldServerName(body: string, domain: string, replacement: string): string {
-  const escaped = RegExp.escape(domain);
-  const generatedApex = new RegExp(`^(\\s*)server_name ${escaped} www1\\.${escaped};\\s*$`);
-  const generatedSubdomain = new RegExp(`^(\\s*)server_name ${escaped};\\s*$`);
+  const apex = `server_name ${domain} www1.${domain};`;
+  const subdomain = `server_name ${domain};`;
   return body.split("\n").map((line) => {
-    const apex = line.match(generatedApex);
-    if (apex) return `${apex[1]}${replacement}`;
-    const subdomain = line.match(generatedSubdomain);
-    return subdomain ? `${subdomain[1]}${replacement}` : line;
+    const trimmed = line.trim();
+    if (trimmed === apex || trimmed === subdomain) {
+      return `${LEADING_WS_RE.exec(line)![1]}${replacement}`;
+    }
+    return line;
   }).join("\n");
 }
 
@@ -666,21 +603,21 @@ export function vhostShape(body: string, domain: string): string {
   return shaped;
 }
 
-function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
-  let sourceBody: string;
-  let targetBody: string;
+function readVhostPair(paths: StagerActionPaths, source: string, target: string): [string, string] | null {
   try {
-    sourceBody = stripTrailingNewlines(vhostOf(paths, source));
-    targetBody = stripTrailingNewlines(vhostOf(paths, target));
+    return [stripTrailingNewlines(vhostOf(paths, source)), stripTrailingNewlines(vhostOf(paths, target))];
   } catch {
-    return false;
+    return null;
   }
-  if (!sourceBody || !targetBody) return false;
-  let left = vhostShape(sourceBody, source);
-  const right = vhostShape(targetBody, target);
+}
+
+function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
+  const pair = readVhostPair(paths, source, target);
+  if (!pair || !pair[0] || !pair[1]) return false;
+  const left = vhostShape(pair[0], source);
+  const right = vhostShape(pair[1], target);
   if (!left || !right) return false;
-  left = left.split(source).join(target).split(srcUser).join(stgUser);
-  return left !== right;
+  return left.split(source).join(target).split(srcUser).join(stgUser) !== right;
 }
 
 let vhostTemplateReject = "";
@@ -716,7 +653,7 @@ function dropVhostStage(ctx: RunContext): void {
 export function vhostTemplateBodyFromContent(body: string, source: string, target: string): string | null {
   if (!body) return null;
   let candidate = foldServerName(stripRedirectBlock(body), source, "{{server_name}}");
-  candidate = candidate.replace(hostnameBoundary(source), `$1${target}$2`);
+  candidate = replaceHostname(candidate, source, target);
   return candidate || null;
 }
 
@@ -838,14 +775,9 @@ let vhostReject = "";
 
 function vhostBodyOk(body: string, source: string, target: string): boolean {
   vhostReject = "";
-  const boundary = hostnameBoundary(source);
-  const leak = new RegExp(boundary.source, "gi");
-  leak.lastIndex = 0;
+  const lowerSource = source.toLowerCase();
   const lines = body.split("\n");
-  const leakedLines = lines.filter((line) => {
-    leak.lastIndex = 0;
-    return leak.test(line);
-  }).length;
+  const leakedLines = lines.filter((line) => hasHostnameLeak(line, lowerSource)).length;
   if (leakedLines > 0) {
     vhostReject = `the source hostname still appears on ${leakedLines} line(s) after substitution`;
     return false;
@@ -898,7 +830,7 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
   if (!nameLine) return null;
 
   let candidate = foldServerName(stripRedirectBlock(sourceBody), source, nameLine);
-  candidate = candidate.replace(hostnameBoundary(source), `$1${target}$2`);
+  candidate = replaceHostname(candidate, source, target);
   const targetAccess = /^[ \t]*(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/m.exec(targetBody)?.[1]
     ?? (targetBody.includes("{{nginx_access_log}}") ? "{{nginx_access_log}}" : null);
   const targetError = /^[ \t]*(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/m.exec(targetBody)?.[1]
@@ -919,15 +851,8 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
 }
 
 function composeVhostBody(paths: StagerActionPaths, source: string, target: string): string | null {
-  let sourceBody: string;
-  let targetBody: string;
-  try {
-    sourceBody = stripTrailingNewlines(vhostOf(paths, source));
-    targetBody = stripTrailingNewlines(vhostOf(paths, target));
-  } catch {
-    return null;
-  }
-  return composeVhostBodyContent(sourceBody, targetBody, source, target);
+  const pair = readVhostPair(paths, source, target);
+  return pair ? composeVhostBodyContent(pair[0], pair[1], source, target) : null;
 }
 
 function sqlLiteral(value: string): string {
@@ -1219,6 +1144,34 @@ function instaticGet(ctx: { dir: string }, port: string, domain: string, jar: st
   return result.stdout.trim() || "000";
 }
 
+function instaticJsonCall(
+  ctx: { dir: string },
+  port: string,
+  domain: string,
+  jar: string,
+  path: string,
+  payload: unknown,
+  expectedCode: string,
+  failureLabel: string,
+  options: { freshJar?: boolean } = {},
+): { ok: boolean; reason: string; response: string } {
+  const request = join(ctx.dir, ".api-req");
+  const output = join(ctx.dir, ".api-out");
+  if (options.freshJar) tempSecretFile(jar);
+  instaticBody(request, payload);
+  const code = instaticPost(ctx, port, domain, jar, path, "application/json", request, output);
+  rmSync(request, { force: true });
+  if (code !== expectedCode) {
+    const reason = `${failureLabel} (HTTP ${code}): ${instaticError(output)}`;
+    rmSync(output, { force: true });
+    return { ok: false, reason, response: "" };
+  }
+  let response = "";
+  try { response = readFileSync(output, "utf8"); } catch { response = ""; }
+  rmSync(output, { force: true });
+  return { ok: true, reason: "", response };
+}
+
 function instaticLogin(
   ctx: { dir: string },
   port: string,
@@ -1229,96 +1182,84 @@ function instaticLogin(
   mfa: string,
   what: string,
 ): { ok: boolean; reason: string } {
-  const request = join(ctx.dir, ".api-req");
-  const output = join(ctx.dir, ".api-out");
-  tempSecretFile(jar);
-  instaticBody(request, { email, password });
-  let code = instaticPost(ctx, port, domain, jar, "/admin/api/cms/login", "application/json", request, output);
-  rmSync(request, { force: true });
-  if (code !== "200") {
-    const reason = `${what} refused the login (HTTP ${code}): ${instaticError(output)}`;
-    rmSync(output, { force: true });
-    return { ok: false, reason };
+  const login = instaticJsonCall(
+    ctx, port, domain, jar, "/admin/api/cms/login", { email, password }, "200", `${what} refused the login`, { freshJar: true },
+  );
+  if (!login.ok) return { ok: false, reason: login.reason };
+  if (login.response.includes('"mfaRequired":true')) {
+    if (!mfa) return { ok: false, reason: `${what} has multi-factor authentication enabled and no authentication code was supplied` };
+    const verify = instaticJsonCall(
+      ctx, port, domain, jar, "/admin/api/cms/auth/mfa/verify", { code: mfa }, "200", `${what} rejected the authentication code`,
+    );
+    if (!verify.ok) return { ok: false, reason: verify.reason };
   }
-
-  let response = "";
-  try {
-    response = readFileSync(output, "utf8");
-  } catch {
-    response = "";
-  }
-  if (response.includes('"mfaRequired":true')) {
-    if (!mfa) {
-      rmSync(output, { force: true });
-      return { ok: false, reason: `${what} has multi-factor authentication enabled and no authentication code was supplied` };
-    }
-    instaticBody(request, { code: mfa });
-    code = instaticPost(ctx, port, domain, jar, "/admin/api/cms/auth/mfa/verify", "application/json", request, output);
-    rmSync(request, { force: true });
-    if (code !== "200") {
-      const reason = `${what} rejected the authentication code (HTTP ${code}): ${instaticError(output)}`;
-      rmSync(output, { force: true });
-      return { ok: false, reason };
-    }
-  }
-  rmSync(output, { force: true });
   return { ok: true, reason: "" };
 }
 
 function instaticLogout(ctx: { dir: string }, port: string, domain: string, jar: string): void {
   if (!isRegularFile(jar)) return;
-  const request = join(ctx.dir, ".api-req");
-  const output = join(ctx.dir, ".api-out");
-  instaticBody(request, {});
-  instaticPost(ctx, port, domain, jar, "/admin/api/cms/logout", "application/json", request, output);
-  rmSync(request, { force: true });
-  rmSync(output, { force: true });
+  instaticJsonCall(ctx, port, domain, jar, "/admin/api/cms/logout", {}, "200", "logout");
   rmSync(jar, { force: true });
 }
 
 function instaticStepUp(
-  ctx: { dir: string },
-  port: string,
-  domain: string,
-  jar: string,
-  password: string,
-  mfa: string,
+  ctx: { dir: string }, port: string, domain: string, jar: string, password: string, mfa: string,
 ): { ok: boolean; reason: string } {
-  const request = join(ctx.dir, ".api-req");
-  const output = join(ctx.dir, ".api-out");
-  instaticBody(request, mfa ? { password, mfaCode: mfa } : { password });
-  const code = instaticPost(ctx, port, domain, jar, "/admin/api/cms/auth/step-up", "application/json", request, output);
-  rmSync(request, { force: true });
-  if (code !== "200") {
-    const reason = `the clone refused to open a step-up window (HTTP ${code}): ${instaticError(output)}`;
-    rmSync(output, { force: true });
-    return { ok: false, reason };
-  }
-  rmSync(output, { force: true });
-  return { ok: true, reason: "" };
+  const { ok, reason } = instaticJsonCall(
+    ctx, port, domain, jar, "/admin/api/cms/auth/step-up", mfa ? { password, mfaCode: mfa } : { password }, "200",
+    "the clone refused to open a step-up window",
+  );
+  return { ok, reason };
 }
 
 function instaticSetup(
-  ctx: { dir: string },
+  ctx: { dir: string }, port: string, domain: string, jar: string, email: string, password: string,
+): { ok: boolean; reason: string } {
+  const { ok, reason } = instaticJsonCall(
+    ctx, port, domain, jar, "/admin/api/cms/setup", { siteName: domain, email, password }, "201",
+    "the clone would not bootstrap its owner", { freshJar: true },
+  );
+  return { ok, reason };
+}
+
+function exportInstaticSource(
+  ctx: { dir: string; step: string; failed: boolean; exportZip: string },
   port: string,
   domain: string,
-  jar: string,
-  email: string,
-  password: string,
-): { ok: boolean; reason: string } {
-  const request = join(ctx.dir, ".api-req");
+  zipPath: string,
+): void {
+  setStep(ctx, `exporting ${domain}'s content`);
+  ctx.exportZip = zipPath;
+  const exportCode = instaticGet(ctx, port, domain, join(ctx.dir, "cookies-src"), "/admin/api/cms/export?includeSite=1&includeMedia=1", zipPath);
+  if (!/^2/.test(exportCode)) failJob(ctx, `${domain} refused the export (HTTP ${exportCode}): ${instaticError(zipPath)}`);
+  instaticLogout(ctx, port, domain, join(ctx.dir, "cookies-src"));
+  let bytes = 0;
+  try { bytes = statSync(zipPath).size; } catch { bytes = 0; }
+  logLine(`exported ${bytes} bytes of site bundle`);
+}
+
+function importInstaticBundle(
+  ctx: { dir: string; step: string; failed: boolean; exportZip: string },
+  port: string,
+  domain: string,
+  targetLabel: string,
+  stepLabel: string,
+): { tables: string; rows: string; media: string } {
+  setStep(ctx, stepLabel);
   const output = join(ctx.dir, ".api-out");
-  tempSecretFile(jar);
-  instaticBody(request, { siteName: domain, email, password });
-  const code = instaticPost(ctx, port, domain, jar, "/admin/api/cms/setup", "application/json", request, output);
-  rmSync(request, { force: true });
-  if (code !== "201") {
-    const reason = `the clone would not bootstrap its owner (HTTP ${code}): ${instaticError(output)}`;
-    rmSync(output, { force: true });
-    return { ok: false, reason };
-  }
+  const importCode = instaticPost(ctx, port, domain, join(ctx.dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
+  if (!/^2/.test(importCode)) failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}`);
+  const counts = {
+    tables: jsonField(output, "tablesAffected") || "?",
+    rows: jsonField(output, "rowsInserted") || "?",
+    media: jsonField(output, "mediaImported") || "?",
+  };
+  logLine(`import: ${instaticError(output)}`);
   rmSync(output, { force: true });
-  return { ok: true, reason: "" };
+  instaticLogout(ctx, port, domain, join(ctx.dir, "cookies-dst"));
+  rmSync(ctx.exportZip, { force: true });
+  ctx.exportZip = "";
+  return counts;
 }
 
 function runWpSearchReplace(user: string, path: string, from: string, to: string, network: boolean): boolean {
@@ -1375,10 +1316,17 @@ export function rewriteWpConfig(content: string, target: string, db: { name: str
 }
 
 const DOTENV_KEYS = ["DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"] as const;
+const DOTENV_LINE_RES: Record<(typeof DOTENV_KEYS)[number], RegExp> = {
+  DB_DATABASE: /^([ \t]*(?:export[ \t]+)?)DB_DATABASE[ \t]*=.*$/gm,
+  DB_USERNAME: /^([ \t]*(?:export[ \t]+)?)DB_USERNAME[ \t]*=.*$/gm,
+  DB_PASSWORD: /^([ \t]*(?:export[ \t]+)?)DB_PASSWORD[ \t]*=.*$/gm,
+};
 
 /** A `.env` line setting `key`, with or without `export` in front. */
-function dotenvLine(key: string): RegExp {
-  return new RegExp(`^([ \\t]*(?:export[ \\t]+)?)${key}[ \\t]*=.*$`, "gm");
+function dotenvLine(key: (typeof DOTENV_KEYS)[number]): RegExp {
+  const re = DOTENV_LINE_RES[key];
+  re.lastIndex = 0;
+  return re;
 }
 
 /** Why a `.env` cannot be pointed at the clone's database by its three DB_ keys, if it cannot. */
@@ -1581,7 +1529,7 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
   if (!row) failAction(`no CloudPanel site for ${domain}`);
   const type = row.type;
   if (!typeIsClonable(type)) {
-    failAction(`${domain} is a '${type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+    failAction(`${domain} is a '${type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
   }
 
   let instatic = false;
@@ -1633,7 +1581,7 @@ function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseL
   if (!row) failAction(`no CloudPanel site for ${source}`);
   const type = row.type;
   if (!typeIsClonable(type)) {
-    failAction(`${source} is a '${type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+    failAction(`${source} is a '${type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
   }
 
   let password = "";
@@ -1701,7 +1649,7 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   if (!staging) failAction(`no CloudPanel site for ${source}`);
   if (!live) failAction(`no CloudPanel site for ${target}`);
   if (!typeIsClonable(staging.type)) {
-    failAction(`${source} is a '${staging.type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be promoted`);
+    failAction(`${source} is a '${staging.type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be promoted`);
   }
   if (staging.type !== live.type) {
     failAction(`${source} is a '${staging.type}' site and ${target} is a '${live.type}' site; a promote does not change a site's type`);
@@ -1867,7 +1815,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     ctx.srcRoot = row.root;
     ctx.srcApp = row.application;
     if (!typeIsClonable(ctx.srcType)) {
-      failJob(ctx, `${ctx.source} is a '${ctx.srcType}' site; only ${CLONABLE_TYPES.join(" ")} sites can be cloned`);
+      failJob(ctx, `${ctx.source} is a '${ctx.srcType}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be cloned`);
     }
     if (!ctx.srcUser) failJob(ctx, `${ctx.source} has no site user recorded`);
     if (ctx.srcType === "php") {
@@ -1901,15 +1849,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       rmSync(join(dir, "srcPassword"), { force: true });
       rmSync(join(dir, "mfa"), { force: true });
       ctx.mfa = "";
-
-      setStep(ctx, `exporting ${ctx.source}'s content`);
-      ctx.exportZip = join(dir, "site-bundle.zip");
-      const exportCode = instaticGet(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), "/admin/api/cms/export?includeSite=1&includeMedia=1", ctx.exportZip);
-      if (!/^2/.test(exportCode)) failJob(ctx, `${ctx.source} refused the export (HTTP ${exportCode}): ${instaticError(ctx.exportZip)}`);
-      instaticLogout(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"));
-      let bytes = 0;
-      try { bytes = statSync(ctx.exportZip).size; } catch { bytes = 0; }
-      logLine(`exported ${bytes} bytes of site bundle`);
+      exportInstaticSource(ctx, ctx.srcPort, ctx.source, join(dir, "site-bundle.zip"));
     } else {
       const sourceDir = `/home/${ctx.srcUser}/htdocs/${ctx.source}`;
       if (!isDirectory(sourceDir)) failJob(ctx, `source directory not found: ${sourceDir}`);
@@ -1946,7 +1886,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
 
     ctx.stgUser = siteUserFor(ctx.target);
     if (siteUserTaken(ctx.stgUser, ctx.paths.panelDb)) failJob(ctx, `the site user ${ctx.stgUser} already exists; ${ctx.target} may be half-created`);
-    const stagingPassword = generatedPassword();
+    const stagingPassword = randomSitePassword();
     if (ctx.srcType === "php") {
       setStep(ctx, `creating the staging site ${ctx.target} on PHP ${ctx.phpVersion}`);
       const created = runCommand(paths.clpctl, [
@@ -2068,7 +2008,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     let instaticPassword = "";
     if (ctx.srcType === "reverse-proxy") {
       instaticEmail = `admin@${ctx.target}`;
-      instaticPassword = generatedPassword();
+      instaticPassword = randomSitePassword();
       setStep(ctx, "bootstrapping the clone's Instatic owner");
       const setup = instaticSetup(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"), instaticEmail, instaticPassword);
       if (!setup.ok) failJob(ctx, setup.reason);
@@ -2077,24 +2017,15 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (!login.ok) failJob(ctx, login.reason);
       const stepUp = instaticStepUp(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"), instaticPassword, "");
       if (!stepUp.ok) failJob(ctx, stepUp.reason);
-      setStep(ctx, `importing ${ctx.source}'s content into the clone`);
-      const output = join(dir, ".api-out");
-      const importCode = instaticPost(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
-      if (!/^2/.test(importCode)) failJob(ctx, `the clone refused the import (HTTP ${importCode}): ${instaticError(output)}`);
-      const tables = jsonField(output, "tablesAffected") || "?";
-      const rows = jsonField(output, "rowsInserted") || "?";
-      const media = jsonField(output, "mediaImported") || "?";
-      logLine(`import: ${instaticError(output)}`);
-      rmSync(output, { force: true });
-      ctx.notes.push(`the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s); that is everything the export contained, so check it against ${ctx.source} rather than against what you expect`);
-      instaticLogout(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"));
-      rmSync(ctx.exportZip, { force: true });
-      ctx.exportZip = "";
-      ctx.notes.push(`the clone's PUBLIC_ORIGIN is https://${ctx.target}, but absolute links typed into a page still name ${ctx.source}; the bundle carries content, not a URL rewrite`);
-      ctx.notes.push(`integration secrets such as API keys and TOTP seeds are encrypted under ${ctx.source}'s own key and are deliberately absent from the bundle; re-enter them on the clone`);
-      ctx.notes.push(`publish the clone in its own admin before using it: the site bundle carries content, not the runtime assets a publish produces, so /_instatic/assets/* on ${ctx.target} will 404 until it has been published once`);
-      ctx.notes.push(`plugins are not part of the site bundle, so any plugin installed on ${ctx.source} has to be installed again on the clone`);
-      ctx.notes.push(`the export contains only the rows the account you signed in as may see: without the content.manage capability Instatic exports that account's own rows and still answers 200, so compare the clone's pages against ${ctx.source}'s before trusting it`);
+      const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`);
+      ctx.notes.push(
+        `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s); that is everything the export contained, so check it against ${ctx.source} rather than against what you expect`,
+        `the clone's PUBLIC_ORIGIN is https://${ctx.target}, but absolute links typed into a page still name ${ctx.source}; the bundle carries content, not a URL rewrite`,
+        `integration secrets such as API keys and TOTP seeds are encrypted under ${ctx.source}'s own key and are deliberately absent from the bundle; re-enter them on the clone`,
+        `publish the clone in its own admin before using it: the site bundle carries content, not the runtime assets a publish produces, so /_instatic/assets/* on ${ctx.target} will 404 until it has been published once`,
+        `plugins are not part of the site bundle, so any plugin installed on ${ctx.source} has to be installed again on the clone`,
+        `the export contains only the rows the account you signed in as may see: without the content.manage capability Instatic exports that account's own rows and still answers 200, so compare the clone's pages against ${ctx.source}'s before trusting it`,
+      );
     }
 
     if (ctx.srcDb) {
@@ -2438,15 +2369,7 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);
   if (!sourceLogin.ok) failJob(ctx, sourceLogin.reason);
   rmSync(sourcePasswordPath, { force: true });
-
-  setStep(ctx, `exporting ${ctx.source}'s content`);
-  ctx.exportZip = join(dir, "site-bundle.zip");
-  const exportCode = instaticGet(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), "/admin/api/cms/export?includeSite=1&includeMedia=1", ctx.exportZip);
-  if (!/^2/.test(exportCode)) failJob(ctx, `${ctx.source} refused the export (HTTP ${exportCode}): ${instaticError(ctx.exportZip)}`);
-  instaticLogout(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"));
-  let bytes = 0;
-  try { bytes = statSync(ctx.exportZip).size; } catch { bytes = 0; }
-  logLine(`exported ${bytes} bytes of site bundle`);
+  exportInstaticSource(ctx, ctx.srcPort, ctx.source, join(dir, "site-bundle.zip"));
 
   setStep(ctx, `signing in to ${ctx.target}`);
   const targetLogin = instaticLogin(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), targetEmail, targetPassword, targetMfa, ctx.target);
@@ -2465,24 +2388,14 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   if (!/^2/.test(backupCode)) failJob(ctx, `${ctx.target} refused to export its current content (HTTP ${backupCode}): ${instaticError(backup)}; nothing was changed`);
   ctx.contentBackup = backup;
 
-  setStep(ctx, `importing ${ctx.source}'s content into ${ctx.target}`);
-  const output = join(dir, ".api-out");
-  const importCode = instaticPost(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
-  if (!/^2/.test(importCode)) failJob(ctx, `${ctx.target} refused the import (HTTP ${importCode}): ${instaticError(output)}`);
-  const tables = jsonField(output, "tablesAffected") || "?";
-  const rows = jsonField(output, "rowsInserted") || "?";
-  const media = jsonField(output, "mediaImported") || "?";
-  logLine(`import: ${instaticError(output)}`);
-  rmSync(output, { force: true });
-  instaticLogout(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"));
-  rmSync(ctx.exportZip, { force: true });
-  ctx.exportZip = "";
-
-  ctx.notes.push(`the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s)`);
-  ctx.notes.push(`the import replaced ${ctx.target}'s content: anything written on the live instance since the staging copy was taken is gone, and ${backup} is the copy taken just before it`);
-  ctx.notes.push(`publish ${ctx.target} in its own admin before trusting it: the site bundle carries content, not the runtime assets a publish produces`);
-  ctx.notes.push(`integration secrets such as API keys and TOTP seeds are encrypted under each instance's own key and are not part of a bundle, so ${ctx.target} keeps the ones it already had`);
-  ctx.notes.push(`plugins are not part of the site bundle, so a plugin installed on ${ctx.source} has to be installed again on ${ctx.target}`);
+  const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);
+  ctx.notes.push(
+    `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s)`,
+    `the import replaced ${ctx.target}'s content: anything written on the live instance since the staging copy was taken is gone, and ${backup} is the copy taken just before it`,
+    `publish ${ctx.target} in its own admin before trusting it: the site bundle carries content, not the runtime assets a publish produces`,
+    `integration secrets such as API keys and TOTP seeds are encrypted under each instance's own key and are not part of a bundle, so ${ctx.target} keeps the ones it already had`,
+    `plugins are not part of the site bundle, so a plugin installed on ${ctx.source} has to be installed again on ${ctx.target}`,
+  );
 }
 
 async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths): Promise<void> {
@@ -2525,7 +2438,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     if (!staging) failJob(ctx, `no CloudPanel site for ${ctx.source}`);
     if (!live) failJob(ctx, `no CloudPanel site for ${ctx.target}`);
     if (!typeIsClonable(staging.type)) {
-      failJob(ctx, `${ctx.source} is a '${staging.type}' site; only ${CLONABLE_TYPES.join(" ")} sites can be promoted`);
+      failJob(ctx, `${ctx.source} is a '${staging.type}' site; only ${STAGER_SITE_TYPES.join(" ")} sites can be promoted`);
     }
     if (staging.type !== live.type) {
       failJob(ctx, `${ctx.source} is a '${staging.type}' site and ${ctx.target} is a '${live.type}' site; a promote does not change a site's type`);
@@ -2715,36 +2628,28 @@ function authorizeStagerAction(
   paths: StagerActionPaths,
   options?: StagerActionOptions,
 ): { redactSecrets: () => Redaction; instaticWrite: boolean } {
-  const targetUser = action.asUser || action.previewUser;
-  if (!targetUser) return { redactSecrets: () => NO_REDACTION, instaticWrite: true };
-  const preview = !action.asUser && Boolean(action.previewUser);
-  let role: string | null;
-  try {
-    role = withPanelDb(paths.panelDb, (db) => panelUserRole(db, targetUser));
-  } catch {
-    failAction("CloudPanel's site database could not be read");
-  }
-  if (!role) failAction(preview ? `${targetUser} is not an active panel user` : "access denied");
-  if (role !== "ROLE_ADMIN" && role !== "ROLE_SITE_MANAGER") {
-    failAction("Stager is only available to Site Managers and Administrators");
-  }
-  const state = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
-  const eff = effectiveAddonAccess(state, role, targetUser, "stager");
-  const required = preview ? "read" : (STAGER_WRITE_VERBS.has(action.verb) ? "write" : "read");
-  if (!levelSatisfies(eff.level, required)) {
-    failAction(preview ? `${targetUser} does not have Stager access` : "access denied");
-  }
-  const fixed = preview || eff.level === "read" || action.accessLevel === "read";
+  const auth = authorizeDelegatedAction({
+    addon: "stager",
+    asUser: action.asUser,
+    previewUser: action.previewUser,
+    accessLevel: action.accessLevel,
+    writeRequired: STAGER_WRITE_VERBS.has(action.verb),
+    panelDb: paths.panelDb,
+    accessFile: paths.accessFile,
+    accessRootUid: options?.accessRootUid,
+    requireRole: { role: "ROLE_SITE_MANAGER", message: "Stager is only available to Site Managers and Administrators" },
+  });
+  if (!auth.delegated) return { redactSecrets: () => NO_REDACTION, instaticWrite: true };
   return {
     // Read again for every snapshot of a watched job, so a grant lowered to Read
     // redacts the next one before the gateway's own recheck ends the stream.
     redactSecrets: () => {
-      if (fixed) return { database: true, instatic: true };
+      if (auth.readOnly) return { database: true, instatic: true };
       const latest = readAccessPolicy(paths.accessFile ?? ACCESS_FILE, options?.accessRootUid ?? 0);
-      const database = effectiveAddonAccess(latest, role, targetUser, "stager").level !== "write";
-      return { database, instatic: database || effectiveAddonAccess(latest, role, targetUser, "instatic").level !== "write" };
+      const database = effectiveAddonAccess(latest, auth.role, auth.targetUser, "stager").level !== "write";
+      return { database, instatic: database || effectiveAddonAccess(latest, auth.role, auth.targetUser, "instatic").level !== "write" };
     },
-    instaticWrite: effectiveAddonAccess(state, role, targetUser, "instatic").level === "write",
+    instaticWrite: effectiveAddonAccess(auth.policyState, auth.role, auth.targetUser, "instatic").level === "write",
   };
 }
 
@@ -2771,7 +2676,7 @@ async function dispatch(
 export async function runStagerAction(argv: string[], options?: StagerActionOptions): Promise<number> {
   const emitReply = options?.emitReply !== false;
   try {
-    requireRoot(options);
+    requireRoot("stager", options?.rootUid);
     const paths = pathsFor(options);
     const action = parseAction(argv, paths);
     if (action.verb === "prune" && !readPanelIdentity(paths.panelIdentityFile)) {

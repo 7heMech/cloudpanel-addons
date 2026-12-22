@@ -370,13 +370,14 @@ fail2ban-client status clp-addons-panel   # or clp-addons-domain, sshd
 fail2ban-client unban 203.0.113.7
 ```
 
-The setting never changes sshd. The page warns when sshd accepts passwords or
-root can log in with one. To stop that, first check that your key logs in, then
-put these lines in a file such as `/etc/ssh/sshd_config.d/10-keys-only.conf` and
-run `systemctl reload ssh`:
+The setting never changes sshd. The page warns when sshd accepts passwords,
+including through keyboard-interactive login, or root can log in. To stop that,
+first check that your key logs in, then put the lines the page lists in
+`/etc/ssh/sshd_config.d/10-keys-only.conf` and run `systemctl reload ssh`:
 
 ```
 PasswordAuthentication no
+KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 ```
 

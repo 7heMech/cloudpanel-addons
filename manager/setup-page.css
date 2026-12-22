@@ -41,6 +41,7 @@ html.dark #setup-page-root {
 .setup-action-owner { font-size: 12.5px; color: var(--muted); }
 .setup-action-reason { margin: 3px 0 0; font-size: 14px; color: var(--warn); }
 .setup-action-cta { align-self: center; }
+.setup-action-reason code { font-size: 13px; white-space: nowrap; }
 
 /* CloudPanel-native underline path tabs with per-step state segments. */
 .setup-tabs { display: grid; grid-template-columns: repeat(var(--setup-cols, 3), minmax(0, 1fr)); border-bottom: 1px solid var(--border); }
@@ -83,6 +84,9 @@ html.dark #setup-page-root {
 .setup-step.is-blocked:not(.is-branch)::before, .setup-step.is-blocked:not(.is-branch)::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
 .setup-step.is-open { background: var(--setup-band); box-shadow: inset 0 1px 0 var(--row-border), inset 0 -1px 0 var(--row-border); }
 .setup-step:last-child.is-open { box-shadow: inset 0 1px 0 var(--row-border); }
+/* The section's description is above, so no line squeezes it against the tabs. */
+.setup-step:first-child.is-open { box-shadow: inset 0 -1px 0 var(--row-border); }
+.setup-step:only-child.is-open { box-shadow: none; }
 
 .setup-step.has-branch::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
 .setup-step.is-branch { padding-left: calc(var(--pad) + var(--indent)); }
@@ -196,13 +200,16 @@ html.dark #setup-page-root {
 .setup-passkey-origin[hidden] { display: none; }
 
 /* Usage sharing: asked once above the Setup card, then a quiet switch at the foot. */
-.setup-share { margin-bottom: 16px; padding: 18px 22px; }
-.setup-share h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
-.setup-share p { margin: 0 0 10px; color: var(--muted); font-size: 13.5px; }
+.setup-share { display: flex; align-items: flex-start; gap: 16px 32px; margin-bottom: 16px; padding: 18px 22px; }
+.setup-share-text { flex: 1 1 auto; min-width: 0; max-width: 78ch; }
+.setup-share h2 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
+.setup-share p { margin: 0 0 6px; color: var(--muted); font-size: 13.5px; }
+.setup-share-details > summary { display: inline-block; margin-top: 2px; color: var(--link); font-size: 13.5px; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px; }
+.setup-share-details > summary:hover { color: var(--accent); }
+.setup-share-details[open] > summary { margin-bottom: 8px; }
 .setup-share-payload { margin: 0; padding: 10px 12px; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
-.setup-share-form { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 12px; }
-.setup-share-check { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; cursor: pointer; }
-.setup-share-check input { margin: 0; }
+.setup-share-actions { display: flex; flex: 0 0 auto; gap: 10px; margin-left: auto; }
 .setup-share-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 28px; color: var(--muted); font-size: 13px; }
 .setup-share-line .switch { width: 36px; height: 20px; }
 .setup-share-line .switch span::after { width: 14px; height: 14px; }
@@ -212,6 +219,11 @@ html.dark #setup-page-root {
 .setup-share-line summary:hover { color: var(--accent); }
 .setup-share-line details[open] .setup-share-payload { margin-top: 6px; }
 .setup-share-line details p { margin: 6px 0 0; }
+.setup-again-line { margin: 28px 0 0; font-size: 13px; }
+.setup-share-line + .setup-again-line { margin-top: 10px; }
+.setup-linkbtn { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.setup-linkbtn:hover { color: var(--accent); }
+.setup-linkbtn[aria-disabled="true"] { cursor: default; opacity: .6; }
 
 /* Cross-addon Guides directory below the Setup card. */
 .setup-guides { margin-top: 32px; }
@@ -240,6 +252,10 @@ html.dark #setup-page-root {
 .setup-guide-steps p.hint { margin: 2px 0 0; font-size: 13px; }
 
 @media (max-width: 760px) {
+  .setup-share { flex-direction: column; padding: 16px; }
+  .setup-share-actions { align-self: stretch; margin-left: 0; }
+  .setup-action-reason code { white-space: normal; }
+  .setup-share-actions > .btn { flex: 1 1 0; }
   .setup-actions-band { padding: 14px 16px; }
   .setup-action-row { grid-template-columns: 24px minmax(0, 1fr); row-gap: 10px; }
   .setup-action-cta { grid-column: 2; }

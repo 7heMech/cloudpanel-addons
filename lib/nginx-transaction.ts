@@ -1,3 +1,4 @@
+// Root-side Nginx config and DB edits as one transaction: nginx -t, reload, roll back on failure.
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
@@ -58,7 +59,7 @@ export function trustedVhost(path: string, expectedUid: NginxFileOwner, groupWri
   }
   return {
     path,
-    content: readFileSync(path, "utf8"),
+    content: String(readFileSync(path, "utf8")),
     mode: stat.mode & 0o777,
     uid: stat.uid,
     gid: stat.gid,

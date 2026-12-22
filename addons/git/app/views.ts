@@ -5,11 +5,9 @@
 
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass,
-  renderFragment, renderLayout, sinceText, whenText, type AddonChrome,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass,
+  sinceText, whenText,
 } from "../../../lib/app-ui";
-import type { EmbedFragment } from "../../../lib/shadow-embed";
-import type { SiteContext } from "../../../lib/site-context";
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
 import {
@@ -32,27 +30,10 @@ import STYLE from "./views.css" with { type: "text" };
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
-const CHROME: AddonChrome = { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_JS}` };
-
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-  site?: SiteContext,
-  admin = true,
-): string {
-  return renderLayout(title, content, {
-    ...CHROME,
-    updateNotice,
-    admin,
-    ...(site ? { site: { ...site, activeSlug: "git" } } : {}),
-  });
-}
-
-/** The same page as `layout`, as a fragment mounted in CloudPanel's site page. */
-export function fragment(title: string, content: string): EmbedFragment {
-  return renderFragment(title, content, CHROME);
-}
+export const { layout, fragment } = createAddonChrome(
+  { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_JS}` },
+  "git",
+);
 
 /**
  * What the last delivery did.
@@ -71,7 +52,7 @@ function deliveryLine(site: GitSiteStatus): string {
     : job.state === "done" ? `deployed ${job.result?.commit?.shortHash ?? site.config?.branch ?? "the branch"}`
     : job.state === "failed" ? "the deployment failed"
     : "deploying now";
-  return `Last delivery: ${sinceText(webhook.lastDeliveryAt)} — ${what}`;
+  return `Last delivery ${sinceText(webhook.lastDeliveryAt)}: ${what}`;
 }
 
 /** A delivery the token let in that deployed nothing, other than a push to another branch. */
@@ -304,8 +285,8 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
   const githubSteps = `
     <ol class="git-hook-steps">
       <li>In your GitHub repository, open <strong>Settings → Webhooks → Add webhook</strong>.</li>
-      <li>Paste the URL above and set the content type to <span class="mono">application/json</span>.</li>
-      <li>Send push events to deploy <strong>${esc(branch)}</strong>.</li>
+      <li>Paste the URL above as the <strong>Payload URL</strong> and set <strong>Content type</strong> to <span class="mono">application/json</span>.</li>
+      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>. Pushes to <strong>${esc(branch)}</strong> deploy.</li>
     </ol>`;
   return `
     <details class="disclosure git-push" id="git-webhook-setup">
@@ -385,14 +366,14 @@ export function fleetView(sites: GitSiteStatus[]): string {
       </div>
       <div class="actions">
         <a class="btn" href="/addons/access">Access</a>
-        <a class="btn" href="/">Connect a site</a>
+        <a class="btn" href="/sites">Connect a site</a>
       </div>
     </div>
     ${needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
     <div class="card card-table git-fleet">
       ${
         sites.length === 0
-          ? `<div class="git-empty"><h2>Deploy your first site</h2><p>Open a site in CloudPanel, choose the Git tab, and connect your repository.</p><a class="btn btn-primary" href="/">Open sites</a></div>`
+          ? `<div class="git-empty"><h2>Deploy your first site</h2><p>Open a site in CloudPanel, choose the Git tab, and connect your repository.</p><a class="btn btn-primary" href="/sites">Open sites</a></div>`
           : `<div class="card-header toolbar">
         <h2>Configured sites</h2>
         ${FLEET_SELECTION_HTML}

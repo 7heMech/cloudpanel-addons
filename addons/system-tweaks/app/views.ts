@@ -1,5 +1,5 @@
 import { esc } from "../../../lib/app-http";
-import { TWEAK_ROW_JS, renderLayout, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, TWEAK_ROW_JS, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
@@ -12,18 +12,7 @@ import { badge, lockableRow, settingRow, stateRow, warning } from "./rows";
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 
-export function layout(
-  title: string,
-  content: string,
-  updateNotice?: { current: string; latest: string } | null,
-): string {
-  return renderLayout(title, content, {
-    base: mountPath("system-tweaks"),
-    css: STYLE,
-    script: TWEAK_ROW_JS + SCRIPT,
-    updateNotice,
-  });
-}
+export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: TWEAK_ROW_JS + SCRIPT });
 
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;
@@ -39,7 +28,7 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
       key: "backup-compression", title: "Compress remote backups with Zstandard",
       description: [
         "Creates backup.tar.zst for CloudPanel's Remote Backups. Higher levels can make smaller files but use more CPU time and memory. One worker thread is the default.",
-        "Existing backups, database dumps, schedules, exclusions and retention stay as configured. To restore, download the archive and extract it over SSH with tar --zstd -xf backup.tar.zst in an empty directory.",
+        "Old backups, database dumps, schedules and retention are unchanged. To restore, download it and run tar --zstd -xf ../backup.tar.zst in an empty subdirectory.",
       ],
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       extra: `<p class="st-status">${status} <span>${esc(state.problem || (state.active ? "The next remote backup uses backup.tar.zst." : "CloudPanel's backup format is unchanged."))}</span></p>
@@ -238,8 +227,9 @@ function hardeningCard(state: SystemTweaksState, lock: LockState): string {
   const locked = lock !== "unlocked";
   return `
     <div class="card">
-      <div class="card-header"><h2>Hardening</h2>${lockControl(lock)}</div>${locked ? `
-      <p class="notice st-lock-notice">${LOCK_NOTICE[lock as keyof typeof LOCK_NOTICE]}</p>` : ""}
+      <div class="card-header"><h2>Hardening</h2>${lockControl(lock)}</div>${lock === "locked" ? `
+      <p class="hint st-lock-note">${LOCK_NOTICE.locked}</p>` : lock === "damaged" ? `
+      <p class="notice st-lock-notice">${LOCK_NOTICE.damaged}</p>` : ""}
       <div class="tweak-list">${HARDENING.map((tweak) => tweak.row(state, locked)).join("")}
       </div>
     </div>`;
@@ -267,11 +257,17 @@ function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
 /** The setting never changes sshd. */
 function sshdWarning(sshd: SshLogin | null): string {
   if (!sshd) return "";
-  const open: string[] = [];
-  if (sshd.password) open.push("SSH accepts passwords");
-  if (sshd.rootLogin === "yes") open.push(`root can log in with ${sshd.password ? "a password" : "a key or password"}`);
-  if (!open.length) return "";
-  return warning(`${esc(open.join(", and "))}. Once your key logs in, set <code>PasswordAuthentication no</code> and <code>PermitRootLogin prohibit-password</code> in a file in /etc/ssh/sshd_config.d/, then run <code>systemctl reload ssh</code>.`);
+  const passwords = sshd.password || sshd.keyboard;
+  const root = sshd.rootLogin === "yes";
+  const lines = [
+    ...(sshd.password ? ["PasswordAuthentication no"] : []),
+    ...(sshd.keyboard ? ["KbdInteractiveAuthentication no"] : []),
+    ...(root ? ["PermitRootLogin prohibit-password"] : []),
+  ].map((line) => `<code>${line}</code>`);
+  if (!lines.length) return "";
+  const problem = passwords ? (root ? "SSH accepts passwords, root's too" : "SSH accepts passwords") : "Root can log in over SSH";
+  const settings = lines.length > 1 ? `${lines.slice(0, -1).join(", ")} and ${lines.at(-1)}` : lines[0];
+  return warning(`${problem}. Once your key logs in, put ${settings} in <code>/etc/ssh/sshd_config.d/10-keys-only.conf</code>, then run <code>systemctl reload ssh</code>.`);
 }
 
 function bansTable(bans: Ban[]): string {
@@ -319,7 +315,7 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
         key: "panel",
         title: "Block panel login guessing",
         description: [
-          `After ${LIMIT_TEXT}, fail2ban blocks the address from the panel's port 8443 for an hour. This server's own addresses, private networks and Cloudflare are never blocked.`,
+          `After ${LIMIT_TEXT}, fail2ban blocks the address from port 8443 for an hour. This server, private networks and Cloudflare are never blocked.`,
           "Behind Cloudflare the server sees only Cloudflare's addresses, so nothing is blocked; use Cloudflare's rate limiting there.",
         ],
         checked: jails.panel,
@@ -334,24 +330,21 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
         ],
         checked: jails.ssh,
         onchange: "setLoginJails(this)",
-        extra: `<p class="st-status">${jailLine(jails, "sshd", jails.ssh)}</p>${jails.ssh ? '<p class="hint st-suggest">SSH already records failed logins. The last hour counts when you switch this on, so addresses can be blocked immediately, even after a fresh fail2ban install.</p>' : ""}${sshdWarning(jails.sshd)}`,
+        extra: `<p class="st-status">${jailLine(jails, "sshd", jails.ssh)}</p>${jails.ssh ? '<p class="hint st-suggest">Failed SSH logins from the last hour count as soon as this is on, even right after fail2ban is installed.</p>' : ""}${sshdWarning(jails.sshd)}`,
       }, locked)}
       </div>${install}${jails.running.length ? bansTable(jails.bans) : ""}
     </div>`;
 }
 
 const LOCK_NOTICE: Record<Exclude<LockState, "unlocked">, string> = {
-  locked: "Root has locked Hardening and Failed logins: they can be switched on here but not off, and the panel's PHP only moves to a newer version. To change that, run <code>clp-addons unlock system-tweaks</code> in a root terminal.",
-  damaged: "Root's lock file cannot be trusted, so Hardening and Failed logins can be switched on here but not off. Run <code>clp-addons lock</code> in a root terminal to see how to fix it.",
+  locked: "Switches here and under Failed logins can go on but not off, and Panel PHP only moves to a newer version. To unlock, run <code>clp-addons unlock system-tweaks</code> as root.",
+  damaged: "Root's lock file cannot be trusted, so switches here and under Failed logins can go on but not off. Run <code>clp-addons lock</code> as root to see how to fix it.",
 };
 
 /** In Hardening's header: the button that switches everything on and locks, or the lock once there is one. */
 function lockControl(lock: LockState): string {
   if (lock === "unlocked") return `<button class="btn" type="button" onclick="lockSettings(this)">Lock settings</button>`;
-  const title = lock === "damaged"
-    ? "The lock file cannot be read or trusted; run clp-addons lock on the server"
-    : "Run clp-addons unlock system-tweaks on the server to switch these off again";
-  return `<span class="badge st-locked" title="${esc(title)}">Locked by root</span>`;
+  return `<span class="badge st-locked">Locked by root</span>`;
 }
 
 function updatesAttention(status: UpdatesStatus, now: number): "bad" | "warn" | undefined {

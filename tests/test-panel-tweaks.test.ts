@@ -342,7 +342,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
     tweaks: { ...DEFAULT_TWEAKS, sitesTable: false }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [],
   });
   expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
-  const html = panelTweaksLayout("Panel Tweaks", page);
+  const html = panelTweaksLayout("Panel Tweaks", page, { admin: true });
   expect(html).toContain("key === 'diskUsage' && wanted");
   expect(page).toContain("Enabling starts a low-priority scan now");
   expect(page).toContain('</div>\n          <div class="tweak-scan"><span class="tweak-scan-summary">Nothing measured yet.</span>');
@@ -1020,7 +1020,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
   expect(measuring).toContain('disabled>Measuring…</button>');
   const idle = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [], measuring: null, redirectsUrl: null });
   expect(idle).toContain('<div class="job-progress" data-job="" role="status" hidden>');
-  expect(panelTweaksLayout("Panel Tweaks", idle)).toContain("followJobProgress(measurementFinished);");
+  expect(panelTweaksLayout("Panel Tweaks", idle, { admin: true })).toContain("followJobProgress(measurementFinished);");
 });
 
 test("a site whose account has gone is skipped rather than guessed at", async () => {
