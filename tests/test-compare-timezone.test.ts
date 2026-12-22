@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runCommand } from "../lib/command";
 import { compareAscii, compareNatural } from "../lib/compare";
 import { systemTimezone } from "../lib/timezone";
 
@@ -40,24 +41,63 @@ describe("compareNatural", () => {
 });
 
 describe("systemTimezone", () => {
-  test("prefers TZ, normalizes colon and zoneinfo prefixes, and collapses UTC aliases", () => {
+  test("prefers TZ, normalizes colon, zoneinfo, posix/right prefixes, and collapses UTC aliases", () => {
     expect(systemTimezone({ tz: "Europe/Berlin" })).toBe("Europe/Berlin");
     expect(systemTimezone({ tz: ":America/New_York" })).toBe("America/New_York");
     expect(systemTimezone({ tz: ":/usr/share/zoneinfo/Asia/Tokyo" })).toBe("Asia/Tokyo");
+    expect(systemTimezone({ tz: "/usr/share/zoneinfo/posix/Europe/Berlin" })).toBe("Europe/Berlin");
+    expect(systemTimezone({ tz: "/usr/share/zoneinfo/right/America/Chicago" })).toBe("America/Chicago");
+    expect(systemTimezone({ tz: "/usr/share/zoneinfo//Europe/Paris" })).toBe("Europe/Paris");
     expect(systemTimezone({ tz: "Etc/UTC" })).toBe("UTC");
     expect(systemTimezone({ tz: "Etc/GMT" })).toBe("UTC");
+    expect(systemTimezone({ tz: "Etc/GMT+0" })).toBe("UTC");
+    expect(systemTimezone({ tz: "Etc/GMT-0" })).toBe("UTC");
+    expect(systemTimezone({ tz: "Etc/Zulu" })).toBe("UTC");
+    expect(systemTimezone({ tz: "Etc/GMT+5" })).toBe("Etc/GMT+5");
   });
 
-  test("reads /etc/localtime symlink before /etc/timezone and rejects traversal", () => {
+  test("rejects degenerate segments and POSIX TZ offset specs and falls back cleanly", () => {
     const dir = mkdtempSync(join(tmpdir(), "tz-test-"));
     dirs.push(dir);
+    const missing = join(dir, "missing");
+    for (const bad of [".", "./Europe/Berlin", "Europe/./Berlin", "../etc/passwd", "-", "CET-1CEST", "UTC0"]) {
+      expect(systemTimezone({ tz: bad, localtimePath: missing, timezoneFile: missing })).toBe("UTC");
+    }
+  });
+
+  test("follows chained /etc/localtime symlinks, requires zoneinfo/, and ignores comments in /etc/timezone", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tz-test-"));
+    dirs.push(dir);
+    const zoneDir = join(dir, "zoneinfo", "posix", "Europe");
+    mkdirSync(zoneDir, { recursive: true });
+    const zoneFile = join(zoneDir, "Vienna");
+    writeFileSync(zoneFile, "");
+    const hop = join(dir, "hop");
     const localtime = join(dir, "localtime");
+    symlinkSync(zoneFile, hop);
+    symlinkSync(hop, localtime);
     const tzFile = join(dir, "timezone");
-    symlinkSync("../usr/share/zoneinfo/Europe/Vienna", localtime);
-    writeFileSync(tzFile, "America/Chicago\n");
+    writeFileSync(tzFile, "# comment\n\nAmerica/Chicago # inline\n");
     expect(systemTimezone({ tz: "", localtimePath: localtime, timezoneFile: tzFile })).toBe("Europe/Vienna");
-    expect(systemTimezone({ tz: "../etc/passwd", localtimePath: localtime, timezoneFile: tzFile })).toBe("Europe/Vienna");
-    expect(systemTimezone({ tz: "", localtimePath: join(dir, "missing"), timezoneFile: tzFile })).toBe("America/Chicago");
+
+    // A symlink outside zoneinfo/ falls back to /etc/timezone rather than returning an arbitrary path.
+    const nonZone = join(dir, "custom-link");
+    symlinkSync("custom/tz", nonZone);
+    expect(systemTimezone({ tz: "", localtimePath: nonZone, timezoneFile: tzFile })).toBe("America/Chicago");
+
+    // A dangling zoneinfo/ symlink still resolves through readlinkSync.
+    const dangling = join(dir, "dangling");
+    symlinkSync("../usr/share/zoneinfo/Europe/Zurich", dangling);
+    expect(systemTimezone({ tz: "", localtimePath: dangling, timezoneFile: tzFile })).toBe("Europe/Zurich");
+
     expect(systemTimezone({ tz: "", localtimePath: join(dir, "missing"), timezoneFile: join(dir, "missing-tz") })).toBe("UTC");
+  });
+});
+
+describe("runCommand UTF-8 BOM preservation", () => {
+  test("preserves a leading UTF-8 BOM in stdout", () => {
+    const result = runCommand("printf", ["\\357\\273\\277hello"]);
+    expect(result.ok).toBe(true);
+    expect(result.stdout).toBe("\uFEFFhello");
   });
 });

@@ -9,7 +9,7 @@ export interface CommandResult {
   exitCode?: number | null;
 }
 
-const UTF8_DECODER = new TextDecoder();
+const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function outputText(value: unknown): string {
   if (typeof value === "string") return value;

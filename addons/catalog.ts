@@ -24,23 +24,6 @@ import { SECURITY_KEYS_ADDON } from "./security-keys/addon";
  * before DNS, so a site that replaces a redirect gets its DNS at once, and DNS
  * before SMTP Relay. Keep it deliberate.
  */
-const DEFINITIONS: AddonDefinition[] = [
-  SYSTEM_TWEAKS_ADDON,
-  FIREWALL_ADDON,
-  REDIRECTS_ADDON,
-  DNS_ADDON,
-  SECURITY_KEYS_ADDON,
-  PANEL_TWEAKS_ADDON,
-  RESOURCE_LIMITS_ADDON,
-  SMTP_ADDON,
-  WP_TOOLS_ADDON,
-  STAGER_ADDON,
-  MAINTENANCE_ADDON,
-  GIT_ADDON,
-  INSTATIC_ADDON,
-  TERMINAL_ADDON,
-];
-
 function specOf(definition: AddonDefinition): AddonSpec {
   return {
     ...definition,
@@ -66,9 +49,9 @@ export const ADDONS: Record<string, AddonSpec> = {
   terminal: specOf(TERMINAL_ADDON),
 };
 
-const ADDON_SPECS: AddonSpec[] = DEFINITIONS.map((definition) => ADDONS[definition.name]!);
+const ADDON_SPECS: AddonSpec[] = Object.values(ADDONS);
 
-export const ADDON_NAMES: string[] = DEFINITIONS.map((definition) => definition.name);
+export const ADDON_NAMES: string[] = Object.keys(ADDONS);
 
 export function addonEnabled(spec: AddonSpec): boolean {
   return existsSync(spec.configFile);
