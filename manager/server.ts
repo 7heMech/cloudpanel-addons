@@ -173,7 +173,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
     setupOpened(user, view, req);
-    return setupPage(view, notice, { job, csrf });
+    return setupPage(view, notice, { job, csrf, user });
   }
   if (path === "/") {
     const enabled = ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));

@@ -91,7 +91,7 @@ import { setupPanelHtml, setupShows } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
-import { applyRequestOrigin, headerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
 import { esc, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
@@ -1777,7 +1777,7 @@ function twigForSite(block: string, domain: string): string {
 const STAGER_SITES_STYLE = STAGER_TARGETS.find((target) => target.slug === "site-list-style")!;
 
 function unwrapTwig(block: string): string {
-  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "");
+  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
 }
 
 /**
@@ -2653,6 +2653,7 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
 }
 
 const SETUP_PREVIEW_RELEASE = "2.2.0";
+const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
   skipped: Set<string>;
   hidden: boolean | null;
@@ -2794,7 +2795,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
     const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
-    const badge = headerBadge(view, SETUP_PREVIEW_RELEASE);
+    const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
     if (!popup && !bar) return Response.json({ ok: true, badge });
     return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
   }
@@ -2817,8 +2818,8 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     data: {
       show: setupShows(view),
       attention: view.actions.length > 0,
-      badge: headerBadge(view, SETUP_PREVIEW_RELEASE),
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE) }),
+      badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
+      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
     },
   });
 }
@@ -3114,7 +3115,7 @@ const server = Bun.serve({
         } : null,
       }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE }), url);
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
     if (path === "/addons/access" || path === "/addons/access/") return themedPage(accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access/preview") {
       const data = accessPreviewData(url);

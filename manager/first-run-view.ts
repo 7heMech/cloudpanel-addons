@@ -73,7 +73,8 @@ function updatePage(view: SetupView, entries: UpdateEntry[], version: string, no
       <span class="guide-row-text"><strong>${esc(item.title)}</strong><small>${esc(item.reason)}</small></span>${GO_ICON}
     </a></li>`).join("");
   const moreActions = view.actions.length - MAX_ACTIONS;
-  const enabled = entries.filter((entry) => entry.enabled);
+  const on = entries.filter((entry) => entry.enabled);
+  const enabled = [...on.filter((entry) => entry.kind === "changed"), ...on.filter((entry) => entry.kind === "new")];
   const off = entries.filter((entry) => !entry.enabled);
   const enabledShown = enabled.slice(0, MAX_ENTRIES - Math.min(off.length, MAX_ADDED));
   const shown = [...enabledShown, ...off.slice(0, MAX_ENTRIES - enabledShown.length)];

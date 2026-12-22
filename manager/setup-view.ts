@@ -1,6 +1,6 @@
 import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { actionKey, firstRunHasItems, headerBadge, orderPathSteps, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, firstRunHasItems, orderPathSteps, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
 import { CLI_VERSION } from "../lib/version";
 
@@ -443,12 +443,12 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
  * /addons/api/setup. Keeps the same exported name (`setupPanelHtml`) for tests
  * and callers.
  */
-export function setupPanelHtml(view: SetupView, release = CLI_VERSION): string {
+export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""): string {
   const payload = JSON.stringify({
     context: view.context ?? null,
     show: setupShows(view),
     attention: view.actions.length > 0,
-    badge: headerBadge(view, release),
+    badge: viewerBadge(view, release, user),
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;
 

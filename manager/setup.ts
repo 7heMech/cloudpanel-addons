@@ -469,9 +469,9 @@ export function firstRunPending(view: SetupView, release: string, now = Date.now
   return updateEntries(view, release).length > 0;
 }
 
-/** Whether the pop-up would show anything if it opened now, whatever this administrator answered before. */
+/** Whether there is an update summary to show again, dealt with or not. Usage sharing alone is not one: Setup asks about it itself. */
 export function firstRunHasItems(view: SetupView, release: string): boolean {
-  return !view.off && !view.hidden && (view.usageSharing?.answered === false || updateEntries(view, release, true).length > 0);
+  return !view.off && !view.hidden && updateEntries(view, release, true).length > 0;
 }
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
@@ -490,6 +490,7 @@ export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRun
 
 /** What the badge on CloudPanel's own Addons link stands for: Action needed items, else open Setup steps or unread release notices. */
 export interface HeaderBadge { actions: number; setup: boolean; news: boolean }
+export interface ViewerBadge extends HeaderBadge { user: string }
 
 export function headerBadge(view: SetupView, release: string): HeaderBadge {
   const news = view.news;
@@ -498,6 +499,11 @@ export function headerBadge(view: SetupView, release: string): HeaderBadge {
     setup: !view.off && !view.hidden && view.steps.some((step) => step.state === "todo"),
     news: news !== undefined && ADDON_NAMES.some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
   };
+}
+
+/** The badge as a page gets it: named for its administrator, so the tab never draws it for another one. */
+export function viewerBadge(view: SetupView, release: string, user: string): ViewerBadge {
+  return { ...headerBadge(view, release), user };
 }
 
 /** A notice about the viewer's own account in their words; anyone else's without them. */

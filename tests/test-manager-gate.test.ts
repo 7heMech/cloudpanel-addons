@@ -579,7 +579,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide?bar=%3Cb%3E" },
   ], false, { "manager:setup": quiet, "manager:setup-pref": quiet });
-  const none = { ok: true, badge: { actions: 0, setup: false, news: false } };
+  const none = { ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } };
   expect(first!.body).toEqual(none);
   expect(first!.reached).toContain("gateway manager setup --user=ops");
   expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=close");
@@ -623,14 +623,49 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
     "manager:setup-pref": { ok: true, data: { ...open, actions: [], steps: [{ ...step, state: "skipped" }] } },
     "manager:mark-news-seen": { ok: true, data: [] },
   });
-  expect(first!.body).toEqual({ ok: true, badge: { actions: 1, setup: true, news: false } });
+  expect(first!.body).toEqual({ ok: true, badge: { actions: 1, setup: true, news: false, user: "ops" } });
   expect(kept!.body).toEqual(first!.body);
   expect(kept!.reached).not.toContain("gateway");
-  expect((skip!.body as { data: { badge: unknown } }).data.badge).toEqual({ actions: 0, setup: false, news: false });
-  expect(after!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false } });
+  expect((skip!.body as { data: { badge: unknown } }).data.badge).toEqual({ actions: 0, setup: false, news: false, user: "ops" });
+  expect(after!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
   expect(after!.reached).not.toContain("gateway");
   expect(read!.status).toBe(200);
   expect(asked!.reached).toContain("gateway manager setup --user=ops");
+});
+
+test("a quiet administrator's header check needs no root call until something changes it", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const view = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
+  const job = "20261222T090000Z-abcdef";
+  const header = { path: "/addons/api/setup?header=1" };
+  const post = (path: string, body = "{}") => ({ path, method: "POST", headers: csrf, body });
+  const results = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    header, header, { path: "/addons/api/setup?header=1&fresh=1" }, { path: "/addons/api/setup" }, header,
+    post("/addons/api/addons/dns/enable"), header, { path: `/addons/api/jobs/${job}` }, header,
+    post("/addons/api/addons/dns/disable"), header, post("/addons/api/usage-sharing", JSON.stringify({ enabled: true })), header,
+  ], false, {
+    "manager:setup": { ok: true, data: view }, "manager:setup-pref": { ok: true, data: view }, "manager:usage-sharing": { ok: true, data: {} },
+    "manager:enable": { ok: true, data: { jobId: job } }, "manager:disable": { ok: true, data: { jobId: job } },
+    "manager:job": { ok: true, data: { job: { id: job, state: "done" }, log: "" } },
+  });
+  const asked = results.filter((result) => String(result.path).startsWith("/addons/api/setup"))
+    .map((result) => (result.reached as string[]).some((call) => call.startsWith("gateway manager setup --user=ops")));
+  expect(asked).toEqual([true, false, true, true, false, true, true, true, true]);
+  const data = { show: true, attention: true, badge: { actions: 1, setup: false, news: false, user: "ops" }, firstRun: false };
+  expect(results[0]!.body).toEqual({ ok: true, data });
+  expect(results[1]!.body).toEqual({ ok: true, data });
+  expect((results[3]!.body as { data: { html: string } }).data.html).toInclude("clp-setup-state");
+});
+
+test("a Setup change is read only up to its size limit", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const [large, junk] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ skip: "x".repeat(4096) }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: "not json" },
+  ]);
+  expect(large!.status).toBe(413);
+  expect(junk!.status).toBe(400);
+  for (const refused of [large, junk]) expect(refused!.reached).not.toContain("gateway");
 });
 
 test("opening Setup leaves an update summary due, which it does not show", () => {
@@ -639,10 +674,10 @@ test("opening Setup leaves an update summary due, which it does not show", () =>
   const requests = [{ path: "/addons/setup" }, { path: "/addons/api/setup/guide" }];
   const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.2.0");
   expect(page!.reached).not.toContain("gateway manager setup-pref --user=ops --first-run=seen");
-  expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, setup: false, news: true } });
+  expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, setup: false, news: true, user: "ops" } });
   expect((guide!.body as { popup: string }).popup).toInclude("What&#x27;s new in v2.2.0");
   const [, fresh] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: { ...view, news: { since: "2.2.0", seen: [] } } } }, "2.2.0");
-  expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false } });
+  expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
 });
 
 test("the pop-up's answer reaches root with the tunnel or proxy the administrator came through", () => {

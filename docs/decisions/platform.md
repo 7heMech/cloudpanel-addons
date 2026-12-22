@@ -491,10 +491,10 @@ pages lacks.
   answered, there or in Setup, that release never pops up again.
 - **After an update** it shows **What's new in vX.Y.Z** from the unread
   [release notices](#release-notices): any Action needed first, then the
-  enabled addons, then addons added since, each opening its row on the Addons
-  page. An addon that is off and only changed stays on the Addons page. A
+  enabled addons that changed, then enabled new ones, then new ones that are
+  off. A new addon opens its row on the Addons page. An addon that is off and only changed stays on the Addons page. A
   changed addon shows its newest note in one line and all of them when opened;
-  six addons fit, two rows of them kept for new ones. A fresh install's notices
+  six addons fit, two rows of them kept for new ones that are off. A fresh install's notices
   start after its own release line, so it has no summary, and neither has an
   update without notices, whose Action needed shows in the badge. Got it, the
   close button and Esc deal with the release for this administrator but leave
@@ -523,8 +523,9 @@ keeping it, so a reset made meanwhile stays. It never shows while Setup is
 hidden or off. The record is `firstRun` in `setup.json`, updated under its lock
 so a second tab cannot reopen or snooze it again, and keeps the notices' keys so
 a later release shows only newer ones. "Show the update pop-up again" at the
-bottom of Setup, there while the pop-up would show anything, clears the record
-and opens it. If usage sharing was answered in it, Setup refreshes before a link
+bottom of Setup, there only while an update summary has notices left unread on
+the Addons page, clears the record and opens it. A fresh install has none, and
+Setup asks about usage sharing itself. If usage sharing was answered in it, Setup refreshes before a link
 in it jumps to its step.
 
 **The Addons badge.** The loader also draws a badge on the Addons link in
@@ -535,10 +536,16 @@ and accessible name say which. It is absolutely placed in the link's own side
 padding, so the header keeps its width and never wraps for it. The Admin Area's
 header has no Addons link, so it shows none. Each guide reply carries the badge
 state, as do Setup's own replies, and the tab keeps the last one in
-`sessionStorage`, drawn as the header is parsed. The web server remembers who
-has no pop-up due, with their badge, for as long as root keeps its checks, one
-minute, so most page loads need no root call. Every Setup answer for that
-administrator renews it, and marking notices read drops it for everyone.
+`sessionStorage`, drawn as the header is parsed. The state names its
+administrator and the link carries CloudPanel's own `app.user.userName` in
+`data-user`, so a second administrator signing in on the same tab never sees
+the first one's badge, nor their cached Setup link; a refused reply clears both.
+The web server remembers who has no pop-up due, with their badge and Setup
+link, for as long as root keeps its checks, one minute, so most page loads,
+`?header=1` included, need no root call; `?fresh=1` and replies with the
+checklist always ask root. Every Setup answer for that administrator renews it.
+Marking notices read, a usage-sharing answer, switching an addon on or off and
+that job's end drop it for everyone.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server

@@ -73,6 +73,9 @@ function updateSnippet(url: string): string {
 /** Asks on each of CloudPanel's pages for the Addons link's badge and whether the Setup guide has a pop-up or a way back to show; the guide itself loads only then. */
 const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>`;
 
+/** Who CloudPanel drew the page for, so the loader draws no other administrator's badge. */
+const VIEWER = "{{ app.user.userName|e('html_attr') }}";
+
 export function headerTarget(): AddonTarget {
   return {
     slug: "header-nav",
@@ -81,7 +84,7 @@ export function headerTarget(): AddonTarget {
     required: true,
     snippet: (url) => `
       {% if is_granted('ROLE_ADMIN') %}
-      <a href="${esc(url)}" class="clp-addon-nav" title="Addons">Addons</a>
+      <a href="${esc(url)}" class="clp-addon-nav" data-user="${VIEWER}" title="Addons">Addons</a>
       <style>${ADDONS_BADGE_STYLE}</style>
       ${updateSnippet(url)}
       ${GUIDE_SNIPPET}

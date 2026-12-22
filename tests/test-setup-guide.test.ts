@@ -87,6 +87,7 @@ describe("when the pop-up is due", () => {
     const read = updated({}, "2.1.3", firstRunIds(updated(), "2.2.0"));
     expect(firstRunPending(read, "2.2.0", NOW)).toBe(false);
     expect(firstRunHasItems(read, "2.2.0")).toBe(false);
+    expect(firstRunHasItems(updated({ ...read, usageSharing: sharing(false) }, "2.1.3", read.news!.seen), "2.2.0")).toBe(false);
   });
 
   test("Ask later waits a day, and a second time stops it for the release", () => {
@@ -212,6 +213,17 @@ describe("what the pop-up shows", () => {
     expect(html).not.toInclude("later");
   });
 
+  test("enabled addons that changed come before enabled new ones, then new ones that are off", () => {
+    const titles = (enabledAddons: string[]) => [...firstRunHtml(updated({ enabledAddons }), "2.2.0").matchAll(/guide-row-head"><strong>([^<]+)</g)].map((match) => match[1]);
+    // The catalog lists Redirects before DNS, so only the kind can put DNS first.
+    expect(updateEntries(updated({ enabledAddons: ["dns", "redirects"] }), "2.2.0").map((entry) => entry.name)).toEqual(["redirects", "dns"]);
+    expect(titles(["dns", "redirects"])).toEqual(["DNS", "Redirects"]);
+    expect(titles(["dns"])).toEqual(["DNS", "Redirects"]);
+    const all = titles(Object.keys(ADDONS));
+    expect(all).toHaveLength(6);
+    expect(all).not.toContain("Redirects");
+  });
+
   test("Open Setup only while Setup has something open", () => {
     expect(firstRunHtml(updated({ steps: [stepItem("a", "done"), stepItem("b", "skipped")] }), "2.2.0")).not.toInclude("Open Setup");
     expect(footOf(firstRunHtml(updated({ steps: [stepItem("a")] }), "2.2.0"), "update")).toInclude('href="/addons/setup">Open Setup</a>');
@@ -292,10 +304,11 @@ describe("a link out of Setup", () => {
   });
 });
 
-test("Setup offers the pop-up again only while it would show something", () => {
+test("Setup offers the pop-up again only while there is an update summary to show", () => {
   const again = "data-setup-guide-again";
   expect(setupPanelHtml(updated(), "2.2.0")).toInclude(again);
-  expect(setupPanelHtml(fresh(), "2.2.0")).toInclude(again);
+  expect(setupPanelHtml(updated({ usageSharing: sharing(false) }), "2.2.0")).toInclude(again);
+  expect(setupPanelHtml(fresh(), "2.2.0")).not.toInclude(again);
   expect(setupPanelHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("a")], actions: [actionItem("x")] }), "2.2.0")).not.toInclude(again);
   expect(setupPanelHtml(updated({ hidden: true }), "2.2.0")).not.toInclude(again);
 });
@@ -316,11 +329,11 @@ describe("the badge on CloudPanel's Addons link", () => {
   });
 
   /** The loader on a CloudPanel page: a stand-in link, the tab's storage, and the server's answer. */
-  async function load(answer: unknown, storage: Record<string, string> = {}, link = true) {
+  async function load(answer: unknown, storage: Record<string, string> = {}, link = true, status = 200, viewer = "ops") {
     let mark: { className: string; textContent: string; setAttribute(): void; remove(): void } | null = null;
     const anchor = {
       title: "Addons", label: null as string | null,
-      querySelector: () => mark, appendChild: (child: typeof mark) => { mark = child; },
+      getAttribute: (name: string) => name === "data-user" ? viewer : null, querySelector: () => mark, appendChild: (child: typeof mark) => { mark = child; },
       setAttribute: (_name: string, value: string) => { anchor.label = value; }, removeAttribute: () => { anchor.label = null; },
     };
     const state = () => ({ badge: mark && `${mark.className}${mark.textContent}`, title: anchor.title, label: anchor.label });
@@ -334,7 +347,7 @@ describe("the badge on CloudPanel's Addons link", () => {
     const Element = { prototype: { attachShadow() {} } };
     const location = { href: "https://panel.example/sites", pathname: "/sites" };
     let nextAnswer = answer;
-    const fetch = async () => ({ ok: true, json: async () => nextAnswer });
+    const fetch = async () => ({ ok: status === 200, json: async () => nextAnswer });
     const guide = new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
       window, document, sessionStorage, location, {}, Element, fetch) as { start(ask: boolean): Promise<unknown> };
     const before = state();
@@ -349,33 +362,54 @@ describe("the badge on CloudPanel's Addons link", () => {
   }
 
   test("is amber for Action needed, a dot for the rest, and gone once clear", async () => {
-    const amber = await load({ ok: true, badge: { actions: 2, setup: true, news: true } });
+    const amber = await load({ ok: true, badge: { actions: 2, setup: true, news: true, user: "ops" } });
     expect(amber.before.badge).toBeNull();
     expect(amber.after).toEqual({ badge: "clp-addons-badge is-action is-entering!", title: "Addons: 2 items need action", label: "Addons: 2 items need action" });
-    expect((await load({ ok: true, badge: { actions: 1, setup: false, news: false } })).after.title).toBe("Addons: 1 item needs action");
-    const dot = await load({ ok: true, badge: { actions: 0, setup: true, news: true } });
+    expect((await load({ ok: true, badge: { actions: 1, setup: false, news: false, user: "ops" } })).after.title).toBe("Addons: 1 item needs action");
+    const dot = await load({ ok: true, badge: { actions: 0, setup: true, news: true, user: "ops" } });
     expect(dot.after).toMatchObject({ badge: "clp-addons-badge is-dot is-entering", title: "Addons: unread changes and open Setup steps" });
 
     // The next page draws the tab's last answer at once, without the fade, then follows the server.
-    const cleared = await load({ ok: true, badge: { actions: 0, setup: false, news: false } }, amber.storage);
+    const cleared = await load({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } }, amber.storage);
     expect(cleared.before).toMatchObject({ badge: "clp-addons-badge is-action!", title: "Addons: 2 items need action" });
     expect(cleared.after).toEqual({ badge: null, title: "Addons", label: null });
-    // A failed answer leaves what the tab knew.
-    expect((await load({ ok: false }, { ...dot.storage })).after.badge).toBe("clp-addons-badge is-dot");
+  });
+
+  test("a refused answer clears the badge and the addon pages' Setup link", async () => {
+    const kept = { "clp-addons-badge": JSON.stringify({ actions: 2, setup: true, news: false, user: "ops" }), "clp-setup-shown": "attention" };
+    for (const [reply, status] of [[{ ok: false }, 200], [{ ok: false }, 502]] as const) {
+      const page = await load(reply, { ...kept }, true, status);
+      expect(page.before.badge).toBe("clp-addons-badge is-action!");
+      expect(page.after).toEqual({ badge: null, title: "Addons", label: null });
+      expect(page.storage).toEqual({});
+    }
+  });
+
+  test("another administrator's badge is never drawn, from the tab or from a late answer", async () => {
+    const kept = { "clp-addons-badge": JSON.stringify({ actions: 2, setup: true, news: false, user: "ops" }), "clp-setup-shown": "attention" };
+    const mine = { ok: true, badge: { actions: 0, setup: true, news: false, user: "second" } };
+    const page = await load(mine, { ...kept }, true, 200, "second");
+    expect(page.before).toEqual({ badge: null, title: "Addons", label: null });
+    expect(page.after.badge).toBe("clp-addons-badge is-dot is-entering");
+    expect(page.storage).toEqual({ "clp-addons-badge": JSON.stringify(mine.badge) });
+    // This page was drawn for ops, and the session has since become second's.
+    const late = await load(mine, { ...kept });
+    expect(late.after.badge).toBeNull();
+    expect(late.storage).toEqual({});
   });
 
   test("a page without the link only keeps the state", async () => {
-    const page = await load({ ok: true, badge: { actions: 1, setup: false, news: false } }, {}, false);
+    const page = await load({ ok: true, badge: { actions: 1, setup: false, news: false, user: "ops" } }, {}, false);
     expect(page.after.badge).toBeNull();
-    expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 1, setup: false, news: false });
+    expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 1, setup: false, news: false, user: "ops" });
   });
 
   test("bfcache pageshow refreshes the badge from the server", async () => {
-    const page = await load({ ok: true, badge: { actions: 0, setup: false, news: true } });
+    const page = await load({ ok: true, badge: { actions: 0, setup: false, news: true, user: "ops" } });
     expect(page.after.badge).toBe("clp-addons-badge is-dot is-entering");
-    const afterBack = await page.pageshow(true, { ok: true, badge: { actions: 0, setup: false, news: false } });
+    const afterBack = await page.pageshow(true, { ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
     expect(afterBack).toEqual({ badge: null, title: "Addons", label: null });
-    expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 0, setup: false, news: false });
+    expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 0, setup: false, news: false, user: "ops" });
   });
 });
 
