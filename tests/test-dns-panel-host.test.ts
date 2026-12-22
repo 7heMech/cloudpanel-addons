@@ -39,7 +39,7 @@ function setup() {
     processUid: 0,
     fetch: routed(cf, mailcow),
     sites: () => sites,
-    addresses: () => ({ ipv4: "203.0.113.10", ipv6: "2001:db8::10" }),
+    addresses: (): { ipv4: string | null; ipv6: string | null } => ({ ipv4: "203.0.113.10", ipv6: "2001:db8::10" }),
     customDomain: () => custom.current,
     now: () => START,
   };
@@ -136,7 +136,7 @@ describe("the panel hostname", () => {
 
   test("behind a Cloudflare Tunnel keeps an uppercase tunnel target and needs no server IP", async () => {
     const env = setup();
-    env.options.addresses = () => ({ ipv4: "", ipv6: "" });
+    env.options.addresses = () => ({ ipv4: null, ipv6: null });
     env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.CFARGOTUNNEL.COM", proxied: true });
     await env.automatic();
     const saved = await env.apply("set-panel-host", { name: "panel.example.com" });

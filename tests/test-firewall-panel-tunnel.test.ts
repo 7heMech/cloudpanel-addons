@@ -418,6 +418,30 @@ describe("the card", () => {
     expect(b.at()[0]!.type).toBe("CNAME");
   });
 
+  test("removing prefers a fallback whose permission check errored over one proven to lack Tunnel: Edit", async () => {
+    const b = box();
+    await change(b, true);
+    const dnsOnly = "cf-dns-only-token-0123456789abcdef";
+    const full = "cf-full-token-0123456789abcdefghij";
+    b.cf.token(dnsOnly, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)] });
+    b.cf.token(full, { owner: "user", accounts: [b.account], policies: [policy(["DNS Write", "API Tokens Read", "Cloudflare Tunnel Write"], ALL_ZONES)] });
+    writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { b: dnsOnly, c: full } }), { mode: 0o600 });
+    writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "b", label: "DNS only" }, { id: "c", label: "Full" }] }), { mode: 0o600 });
+    const baseFetch = b.options.fetch!;
+    const flaky: TunnelOptions = {
+      ...b.options,
+      fetch: async (url, init) => {
+        const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
+        if (auth === `Bearer ${full}` && url.includes("/tokens/") && !url.endsWith("/verify")) return new Response("err", { status: 503 });
+        return baseFetch(url, init);
+      },
+    };
+    const first = await setPanelTunnel(false, undefined, flaky);
+    if (!("review" in first)) throw new Error("expected a review");
+    await setPanelTunnel(false, first.review.digest, flaky);
+    untouched(b);
+  });
+
   test("Server access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
     const base = { level: "open" as const, on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
     expect(panelGateAttention({ ...base, tunnel: { state: "off", hostname: HOST, problems: ["lacks permission"] } })).toBeUndefined();

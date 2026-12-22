@@ -6,7 +6,7 @@
  * See "Cloudflare Tunnel" in docs/decisions/firewall.md.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { failAction } from "../../lib/action";
 import { aptInstall, systemRun, withDeadline, type Run } from "../../lib/apt";
@@ -117,8 +117,11 @@ function trustedBinary(path: string, rootUid: number): boolean {
   for (let hops = 0; hops < 16; hops++) {
     const stat = lstatSync(current);
     if (stat.uid !== rootUid) return false;
-    if (!stat.isSymbolicLink()) return stat.isFile() && (stat.mode & 0o022) === 0;
-    current = resolve(dirname(current), readlinkSync(current));
+    if (!stat.isSymbolicLink()) {
+      const kernel = statSync(path);
+      return stat.isFile() && (stat.mode & 0o022) === 0 && stat.dev === kernel.dev && stat.ino === kernel.ino;
+    }
+    current = resolve(realpathSync(dirname(current)), readlinkSync(current));
   }
   return false;
 }
@@ -299,11 +302,12 @@ async function apiOf(state: TunnelState, options: TunnelOptions): Promise<Cloudf
   const held = await Promise.allSettled(matching.map(({ api, zone }) => missingPermissions(api, zone, TUNNEL_PERMISSIONS)));
   const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
   if (ready !== -1) return matching[ready]!.api;
-  if (held.every((entry) => entry.status === "fulfilled")) {
-    const missing = (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing;
-    failAction(`No Cloudflare connection for ${state.hostname} holds ${missing.join(" and ")}. Update a token in Cloudflare first.`);
-  }
-  return matching[0]!.api;
+  const unknown = held.findIndex((entry) => entry.status === "rejected");
+  if (unknown !== -1) return matching[unknown]!.api;
+  const missing = matching.length === 1
+    ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing.join(" and ")
+    : "both Cloudflare Tunnel: Edit and DNS: Edit";
+  failAction(`No Cloudflare connection for ${state.hostname} holds ${missing}. Update a token in Cloudflare first.`);
 }
 
 interface TunnelCheck { problems: string[]; warnings: string[]; found: Found | null; records: CfRecord[]; editUrl: string | null; connect?: boolean }
