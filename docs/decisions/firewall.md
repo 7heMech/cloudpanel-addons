@@ -716,7 +716,9 @@ Each server also receives `clp-addons-rules-<netcup server id>` mirroring
 [this server's rules](#this-servers-rules) when `rulesWanted` holds and no
 operator policy carries inbound rules, ignoring netcup's copied defaults.
 Changes update stale policies, then replace the interface's whole policy list
-atomically in one call, waiting up to one minute per task and three minutes per
+atomically in one call, after reading it again and refusing when it no longer
+matches what the change was planned on: netcup has no compare-and-set, so a
+policy put on in SCP meanwhile would come off. They wait up to one minute per task and three minutes per
 switch under a one-minute lock inside the 240-second gateway limit. HTTP 202
 without a usable task ID or timed-out tasks report unknown completion rather
 than failure; policies are never deleted because SCP's behavior for in-use

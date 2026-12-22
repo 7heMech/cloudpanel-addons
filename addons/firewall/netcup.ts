@@ -877,6 +877,16 @@ function writeFailure(clean: (text: string) => string, error: unknown, doing: st
 
 type Attached = NetcupPolicy & { copied?: boolean };
 
+const copiedIds = (firewall: NetcupFirewall) => (firewall.copiedPolicies ?? []).map((policy) => policy.id);
+const assigned = (firewall: NetcupFirewall) => JSON.stringify([firewall.active, (firewall.userPolicies ?? []).map((policy) => policy.id), copiedIds(firewall)]);
+
+/** Asked right before each `setFirewall`, which would drop a policy put on in SCP since `read`, or turn a firewall switched off since back on. */
+async function requireUnchanged(api: NetcupApi, target: Target, read: NetcupFirewall): Promise<void> {
+  if (assigned(await api.firewall(target.serverId, target.mac)) !== assigned(read)) {
+    failAction("This server's policies changed in netcup meanwhile; try again");
+  }
+}
+
 /** The policies on the interface that are not the addon's. */
 const othersOf = (attached: Attached[], serverId: number) => attached.filter((policy) => policy.copied || (!ownerOf(policy) && !isRulesPolicy(policy, serverId)));
 
@@ -1120,10 +1130,15 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   const operators = user.filter((policy) => !ownerOf(policy) && !isRulesPolicy(policy, ctx.target.serverId)).map((policy) => policy.id);
   const addons = [...user.filter((policy) => keep.has(policy.id)).map((policy) => policy.id),
     ...[...keep].filter((id) => !user.some((policy) => policy.id === id))];
+  try {
+    await requireUnchanged(ctx.api, ctx.target, ctx.firewall);
+  } catch (error) {
+    failAction(`${failureText(ctx.clean, error, "read this server's policies again")}. Nothing on this server was changed.`);
+  }
   // Recorded first: netcup may close 8443 even when the write fails to say it did.
   if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });
   try {
-    await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], (ctx.firewall.copiedPolicies ?? []).map((policy) => policy.id));
+    await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], copiedIds(ctx.firewall));
   } catch (error) {
     if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
     else if (!refusedByNetcup(error) && !(error instanceof NetcupError && TASK_FAILED.has(error.code))) writeSync(ctx.paths, { pendingAt: ctx.now });
@@ -1238,10 +1253,11 @@ export async function followGateNetcup(options: NetcupOptions = {}, deadline = n
 async function keepRules(api: NetcupApi, userId: number, target: Target, firewall: NetcupFirewall, policies: NetcupPolicy[], panel: PanelRules | null, drops: boolean): Promise<string | null> {
   if (!firewall.active) return null;
   const user = firewall.userPolicies ?? [];
-  const copied = (firewall.copiedPolicies ?? []).map((policy) => policy.id);
+  const copied = copiedIds(firewall);
   const mirror = user.find((policy) => isRulesPolicy(policy, target.serverId));
   const roleOn = user.some((policy) => ownerOf(policy));
   if (mirror && !roleOn) {
+    await requireUnchanged(api, target, firewall);
     await api.setFirewall(target.serverId, target.mac, user.filter((policy) => policy !== mirror).map((policy) => policy.id), copied);
     return `netcup policy ${mirror.name} taken off with the last of the addon's policies`;
   }
@@ -1255,6 +1271,7 @@ async function keepRules(api: NetcupApi, userId: number, target: Target, firewal
   }
   if (!rulesWanted(false, fallsOpenWith(drops, othersOf(attachedOf(firewall), target.serverId)))) return null;
   const id = await ensureRulesPolicy(api, userId, target.serverId, policies, rules);
+  await requireUnchanged(api, target, firewall);
   await api.setFirewall(target.serverId, target.mac, [...user.map((policy) => policy.id), id], copied);
   return `netcup policy ${rulesName(target.serverId)} put on this server for CloudPanel's Firewall rules`;
 }
@@ -1348,7 +1365,8 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
           const extra = owned(user, "web").length ? owned(user, "web", "open") : [];
           if (extra.length && firewall.active) {
             const keep = user.filter((policy) => !extra.includes(policy)).map((policy) => policy.id);
-            await api.setFirewall(target.serverId, target.mac, keep, (firewall.copiedPolicies ?? []).map((policy) => policy.id));
+            await requireUnchanged(api, target, firewall);
+            await api.setFirewall(target.serverId, target.mac, keep, copiedIds(firewall));
             stale = extra.length;
           }
           writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
