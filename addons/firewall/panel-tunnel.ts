@@ -165,6 +165,7 @@ function trustedBinary(path: string, rootUid: number, trustedRoot = "/"): string
     const dir = trustedDirectory(dirname(current), rootUid, root, hops);
     if (!dir) return null;
     const candidate = join(dir, basename(current));
+    if (/[\x00-\x1f\x7f]/.test(candidate)) return null;
     const stat = lstatSync(candidate);
     if (stat.uid !== rootUid) return null;
     if (!stat.isSymbolicLink()) {
@@ -231,6 +232,13 @@ async function installCloudflared(paths: TunnelPaths, run: Run, options: TunnelO
   }
 }
 
+/** Formats an executable path for systemd `ExecStart=` per `systemd.syntax` (escaping `%`, and quoting if needed). */
+function systemdExecArg(value: string): string {
+  const escaped = value.replace(/%/g, "%%");
+  if (!/[\s"'\\;]/.test(escaped)) return escaped;
+  return `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
 /**
  * Runs as a user made for it with no privileges; systemd hands it the token.
  * `auto` lets it use IPv6 where there is no IPv4. The empty config keeps an
@@ -249,7 +257,7 @@ TimeoutStopSec=${STOP_S}
 DynamicUser=yes
 LoadCredential=token:${paths.tokenFile}
 Environment=TUNNEL_EDGE_IP_VERSION=auto TUNNEL_GRACE_PERIOD=${GRACE_S}s
-ExecStart=${binary} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token
+ExecStart=${systemdExecArg(binary)} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes

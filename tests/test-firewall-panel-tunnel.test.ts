@@ -396,6 +396,18 @@ describe("the card", () => {
     expect(seen).toEqual([alt]);
   });
 
+  test("a trusted symlink whose target path has spaces is quoted in the systemd unit", async () => {
+    const b = box();
+    const spacedDir = join(b.dir, "Cloudflare Tunnel");
+    mkdirSync(spacedDir, { mode: 0o755 });
+    const target = join(spacedDir, "cloudflared");
+    writeFileSync(target, "", { mode: 0o755 });
+    symlinkSync(target, b.paths.binaries[0]!);
+    await change(b, true);
+    const unit = readFileSync(b.paths.unitFile, "utf8");
+    expect(unit).toContain(`ExecStart="${target}" --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+  });
+
   test("startConnector computes the restart timeout after daemon-reload and enable run", async () => {
     const b = box();
     writeFileSync(b.paths.binaries[0]!, "", { mode: 0o755 });
