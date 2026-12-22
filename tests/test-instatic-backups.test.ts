@@ -164,12 +164,16 @@ if (command === 'docker') {
     state[args[1]] = 'exited';
   }
   if (args[0] === 'rename') { state[args[2]] = state[args[1]]; delete state[args[1]]; }
-  if (args[0] === 'rm') delete state[args.at(-1)];
+  if (args[0] === 'rm') {
+    if (!(args.at(-1) in state)) { console.error('Error response from daemon: No such container'); process.exit(1); }
+    delete state[args.at(-1)];
+  }
   if (args[0] === 'start') state[args[1]] = 'running';
   if (args[0] === 'run') {
     const name = args[args.indexOf('--name') + 1];
     const data = args.find(x => x.endsWith(':/app/data')).slice(0, -10);
     const uploads = args.find(x => x.endsWith(':/app/uploads')).slice(0, -13);
+    if (process.env.FAIL_CREATE) { console.error('port is already allocated'); process.exit(125); }
     state[name] = 'running';
     const db = new Database(join(data, 'instatic.db'));
     if (!db.query("SELECT name FROM sqlite_master WHERE name='content'").get()) {
@@ -269,6 +273,18 @@ test("failed update rolls back the database, uploads and metadata in the site ho
     const start = result.calls.findIndex((call) => call[0] === "docker" && call[1] === "start");
     expect(lastChown).toBeGreaterThan(0);
     expect(lastChown).toBeLessThan(start);
+  } finally { f.cleanup(); }
+});
+
+test("an update whose new container was never made brings the previous one back", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { FAIL_CREATE: "1" });
+    expect(result.reply.ok).toBe(false);
+    expect(result.reply.error).toContain("previous instance preserved");
+    expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
+    expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
   } finally { f.cleanup(); }
 });
 

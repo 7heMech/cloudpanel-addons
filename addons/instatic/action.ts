@@ -430,6 +430,13 @@ function containerExists(name: string): boolean {
   return result.ok && result.stdout.split(/\r?\n/).some((line) => line === name);
 }
 
+/** Whether container `name` is gone: removed here, or never made. A Docker that does not answer counts as still there. */
+function removeContainer(name: string): boolean {
+  if (runDiagnostic("docker", ["rm", "-f", name])) return true;
+  const listed = runCommand("docker", ["ps", "-a", "--format", "{{.Names}}"]);
+  return listed.ok && !listed.stdout.split(/\r?\n/).includes(name);
+}
+
 function runDiagnostic(command: string, args: string[]): boolean {
   const result = runCommand(command, args);
   forwardCommandOutput(result);
@@ -1116,7 +1123,7 @@ async function replaceInstance(
     connectMail(name, domain, meta);
   } catch (error) {
     const logs = candidate ? commandCombinedOutput("docker", ["logs", "--tail", "200", name]) : "";
-    if (candidate && !runDiagnostic("docker", ["rm", "-f", name])) {
+    if (candidate && !removeContainer(name)) {
       failAction(`replacement failed and the new container could not be removed; data and ${snapshot || "the previous container"} preserved`, { logs });
     }
     try {
@@ -1426,7 +1433,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
         createdAt: typeof recorded.createdAt === "string" ? recorded.createdAt : dateStamp(true),
       }, null, 2) + "\n");
     } catch (error) {
-      if (candidate && !runDiagnostic("docker", ["rm", "-f", name])) {
+      if (candidate && !removeContainer(name)) {
         recovery = stage;
         failAction(`restore failed; could not remove candidate container. Previous data retained at ${stage}/previous`);
       }
