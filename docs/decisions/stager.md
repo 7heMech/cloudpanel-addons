@@ -45,8 +45,8 @@ other `wp-config.php` or `.env` that names the live database is rewritten too.
 When it cannot be rewritten, a note says so and the clone goes on, because the
 application does not read it on its own.
 
-The job shows one line of a failed check without its quoted text, which can be a
-credential. Laravel's `bootstrap/cache/config.php` is removed from the copy,
+Of a failed check the job tells only the kind of error and its place, because
+what PHP says can hold a credential. Laravel's `bootstrap/cache/config.php` is removed from the copy,
 because Laravel reads that instead of the `.env` and it holds the live
 credentials. A promote leaves it out of the new release for the same reason.
 

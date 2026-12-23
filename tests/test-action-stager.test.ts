@@ -696,7 +696,7 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
 
   test("a configuration PHP cannot run fails the clone", () => {
     const done = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": "echo 'Parse error' >&2; exit 255", wp: wp("stg_db") });
-    expect(done.error).toContain("could not tell which database the clone's wp-config.php uses (Parse error)");
+    expect(done.error).toContain("could not tell which database the clone's wp-config.php uses (it stopped with exit code 255)");
     expect(done.replaced).toBe(false);
   });
 
@@ -706,7 +706,7 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(elsewhere.replaced).toBe(false);
     const broken = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db"), wp: "echo 'Error: critical' >&2; exit 1" });
     expect(broken.error).toBe("");
-    expect(broken.notes.join()).toContain("wp-cli could not load the clone (Error: critical)");
+    expect(broken.notes.join()).toContain("wp-cli could not load the clone (it stopped with exit code 1)");
   });
 
   test("every configuration file that names the live database is rewritten, and others are left alone", () => {
@@ -749,12 +749,12 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     }, { "php8.3": `echo "$6" >> "$(dirname "$0")/asked"; ${php("stg_db")}`, wp: wp("stg_db") });
   });
 
-  test("a check that fails is not believed, and what it says keeps quoted text to itself", () => {
+  test("a check that fails is not believed, and the job does not repeat what it says", () => {
     const files = { "wp-config.php": LIVE + SETTINGS };
     const late = repoint(files, { "php8.3": `${php("stg_db")}; exit 255`, wp: wp("stg_db") });
     expect(late.error).toContain("could not tell which database");
-    const said = repoint(files, { "php8.3": `echo "PHP Parse error: unexpected identifier \\"hunter2\\" in x on line 4" >&2; echo "#0 connect('hunter2')" >&2; exit 255`, wp: wp("stg_db") });
-    expect(said.error).toContain("unexpected identifier … in x on line 4");
+    const said = repoint(files, { "php8.3": `echo "PHP Parse error: unexpected identifier \\"hunter2\\" in /home/stg/wp-config.php on line 4" >&2; echo "#0 connect('hunter2')" >&2; exit 255`, wp: wp("stg_db") });
+    expect(said.error).toContain("(PHP stopped with a parse error in wp-config.php on line 4)");
     expect(said.error).not.toContain("hunter2");
   });
 
@@ -837,8 +837,8 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
       const full = `<?php\n${own}define('DB_PASSWORD', 'secret');\n${settings}`;
       expect(ask(full)).toMatchObject({ ok: true, ownPassword: true });
       expect(ask(full, file, "other")).toMatchObject({ ok: true, ownPassword: false });
-      const said = ask(`<?php\nthrow new Exception("Can't connect with 'hunter2'");\n`);
-      expect(said.ok ? "" : said.reason).toContain("Can…");
+      const said = ask(`<?php\nthrow new Exception("Can't connect to mysql://shop:hunter2@db/shop");\n`);
+      expect(said.ok ? "" : said.reason).toBe("PHP stopped with a fatal error in wp-config.php on line 2");
       expect(JSON.stringify(said)).not.toContain("hunter2");
       // A linked wp-load.php runs the WordPress it leads to, so that one gets the stand-in.
       const shared = join(root, "shared");
@@ -874,9 +874,13 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(both.left["wp-config.php"]).toContain("'stg_db'");
     expect(both.left["wp-config.php"]).not.toContain("WP_HOME");
     // Nor is a whole WordPress left above it, or one only a comment names.
-    const moved = repoint({ ...CORE, ...below, "index.php": index.replace("require", "// require '/old/wp-blog-header.php';\nrequire"), "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": LIVE + SETTINGS }, commands);
+    const moved = repoint({ ...CORE, ...below, "index.php": index.replace("require", "$x = '//'; // It's no longer require '/old/wp-blog-header.php';\nrequire"), "old/wp-load.php": LOAD, "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": LIVE + SETTINGS }, commands);
     expect(moved.left["wp/wp-config.php"]).toContain("WP_HOME");
     expect(moved.left["wp-config.php"]).not.toContain("WP_HOME");
+    // The addresses another one sets already are the clone's too.
+    const addresses = repoint({ ...below, "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": `${LIVE}define('WP_SITEURL', 'https://shop.test/wp');\n` }, commands);
+    expect(addresses.left["wp-config.php"]).toEndWith("define( 'WP_SITEURL', 'https://stg.shop.test/wp' );\n");
+    expect(addresses.left["wp-config.php"]).not.toContain("WP_HOME");
   });
 
   test("a configuration between the root directory and the site's is found, and Laravel's goes before one in public", () => {
@@ -894,6 +898,10 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     const alone = { "wp-load.php": "", "wp-config.php": LIVE + SETTINGS };
     withStubs((root) => {
       expect(evaluatedDatabase("stg", "php", root, root, "stg.shop.test", "secret")).toEqual({ ok: false, reason: "there is no WordPress in its root directory" });
+    });
+    withStubs((root) => {
+      writeFileSync(join(root, "wp-load.php"), LOAD);
+      expect(evaluatedDatabase("stg", "php", root, root, "stg.shop.test", "secret")).toEqual({ ok: false, reason: "its wp-settings.php could not be moved aside" });
     });
     expect(repoint({ ...alone, "public/index.php": "", ".env": "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n" }, {}, "shop.test/public")).toMatchObject({ error: "", replaced: false });
   });

@@ -1,7 +1,7 @@
 // Which database a staging copy really uses, asked of PHP and WP-CLI rather
 // than read from the text of its configuration.
 import { randomBytes } from "node:crypto";
-import { commandOutput, runCommand } from "../../lib/command";
+import { runCommand } from "../../lib/command";
 
 const CHECK_TIMEOUT_MS = 60_000;
 
@@ -44,7 +44,8 @@ exit(1);
  * Puts the stand-in at `wp-settings.php` while the rest of the arguments run,
  * then puts WordPress's own back. The limit is inside, so that running into it
  * does not leave the stand-in there. A linked `wp-load.php` looks for the
- * others where it really is, as PHP does.
+ * others where it really is, as PHP does, and only the copy's own user's
+ * WordPress is touched: a shared one may be serving other sites.
  */
 const WITH_STAND_IN = `
 cd -- "$1" || exit 1
@@ -52,8 +53,9 @@ aside=$2 stand_in=$3 locked=
 shift 3
 [ -f wp-load.php ] || { echo "there is no WordPress in its root directory" >&2; exit 1; }
 cd -- "$(dirname -- "$(readlink -f wp-load.php)")" || exit 1
+[ -O . ] || { echo "its WordPress lies outside the copy" >&2; exit 1; }
 [ -w . ] || { chmod u+w . && locked=1; }
-mv -- wp-settings.php "$aside" || exit 1
+mv -- wp-settings.php "$aside" || { echo "its wp-settings.php could not be moved aside" >&2; exit 1; }
 printf %s "$stand_in" > wp-settings.php
 timeout -k 5 ${CHECK_TIMEOUT_MS / 1000 - 10} "$@"
 code=$?
@@ -67,16 +69,24 @@ const connectionCheckPhp = (mark: string) => `global $wpdb; echo "\\n${mark}", j
 
 export type DatabaseCheck = { ok: true; name: string | null; user: string | null; ownPassword: boolean } | { ok: false; reason: string };
 
+/** What a failed check may say in its own words, which hold nothing of the configuration's. */
+const KNOWN_REASONS = [
+  "there is no WordPress in its root directory", "its WordPress lies outside the copy", "its wp-settings.php could not be moved aside",
+  "it does not load wp-settings.php", "Error establishing a database connection", "This does not seem to be a WordPress installation",
+];
+
 /**
- * One line of what a failed command said, for a job that people who may only
- * read the site can open too. What lies between its first and last quote is
- * left out: PHP quotes the piece of the configuration it stumbled on, which can
- * be a password with quotes of its own.
+ * Why a command failed, for a job that people who may only read the site can
+ * open too. What PHP or a plugin says can quote a password, so of anything
+ * else only the kind of error and its place are told.
  */
 function failureReason(result: ReturnType<typeof runCommand>): string {
-  const lines = commandOutput(result).split("\n").map((line) => line.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim()).filter(Boolean);
-  const said = lines.find((line) => /error/i.test(line)) ?? lines.at(-1) ?? "";
-  return said.replace(/["'](?:.*["']|.*$)/, "…").slice(0, 300) || `exit ${result.exitCode ?? "unknown"}`;
+  const said = `${result.stderr}\n${result.stdout}`;
+  const known = KNOWN_REASONS.find((reason) => said.includes(reason));
+  if (known) return known;
+  if (result.exitCode === 124) return "it took too long";
+  const [, kind, file, line] = /\b(parse|fatal) error\b[^\n]*? in (?:[^\n]*\/)?([\w.-]+\.php)(?: on line |:)(\d+)/i.exec(said) ?? [];
+  return kind ? `PHP stopped with a ${kind.toLowerCase()} error in ${file} on line ${line}` : `it stopped with exit code ${result.exitCode ?? "unknown"}`;
 }
 
 function reply(result: ReturnType<typeof runCommand>, mark: string): DatabaseCheck {

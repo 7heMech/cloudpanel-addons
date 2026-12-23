@@ -1335,8 +1335,9 @@ function wpDefine(name: string, flags = "g"): RegExp {
   return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
 }
 
+/** A comment's text can look like code, and a quoted one like a comment. */
 function withoutPhpComments(content: string): string {
-  return content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+  return content.replace(/('(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*")|\/\*[\s\S]*?\*\/|(?:\/\/|#).*/g, (_, quoted?: string) => quoted ?? "");
 }
 
 /** The database an application's configuration names, or null when it names none this can read as one literal value. */
@@ -1400,7 +1401,7 @@ function rootLevels(root: string, domain: string): string[] {
  */
 function wordpressCore(user: string, webRoot: string): string | null {
   const index = withoutPhpComments(readAsSiteUser(user, join(webRoot, "index.php")) ?? "");
-  const named = [...index.matchAll(/['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/g)].map((match) => match[1]!);
+  const named = [...index.matchAll(/\b(?:require|include)(?:_once)?\b[^;]*?['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/g)].map((match) => match[1]!);
   return [...named.filter((below) => !below.split("/").includes("..")), ""].map((below) => join(webRoot, below))
     .find((folder) => existsForSite(user, join(folder, "wp-load.php"))) ?? null;
 }
@@ -1435,10 +1436,11 @@ function wpDefineMentions(content: string, name: string): number {
  * clone keeps the live site's credentials until this succeeds, and the next
  * step runs `wp search-replace` against whatever database the file names, so a
  * credential this cannot rewrite fails the clone rather than leave the copy
- * writing to the live database. Without a `target` only the credentials change.
- * `corePath` is where WordPress lies under the site's address, such as `/wp`.
+ * writing to the live database. `corePath` is where WordPress lies under the
+ * site's address, such as `/wp`. A file that is not the `main` one only has the
+ * addresses changed that it already sets.
  */
-export function rewriteWpConfig(content: string, target: string | null, db: { name: string; user: string; pass: string }, corePath = ""): string {
+export function rewriteWpConfig(content: string, target: string, db: { name: string; user: string; pass: string }, { corePath = "", main = true } = {}): string {
   const values: Record<string, string> = { DB_NAME: db.name, DB_USER: db.user, DB_PASSWORD: db.pass };
   for (const [name, value] of Object.entries(values)) {
     const mentions = wpDefineMentions(content, name);
@@ -1448,15 +1450,14 @@ export function rewriteWpConfig(content: string, target: string | null, db: { na
     }
     content = content.replace(wpDefine(name), () => `define( '${name}', '${value}' );`);
   }
-  if (target === null) return content;
   const url = `https://${target}`;
-  if (wpDefineMentions(content, "WP_HOME") > 0) {
-    content = content
-      .replace(wpDefine("WP_HOME"), () => `define( 'WP_HOME', '${url}' );`)
-      .replace(wpDefine("WP_SITEURL"), () => `define( 'WP_SITEURL', '${url}${corePath}' );`);
-  } else {
-    content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}${corePath}' );`);
+  const missing: string[] = [];
+  for (const [name, value] of [["WP_HOME", url], ["WP_SITEURL", `${url}${corePath}`]] as const) {
+    const line = `define( '${name}', '${value}' );`;
+    if (wpDefineMentions(content, name) > 0) content = content.replace(wpDefine(name), () => line);
+    else missing.push(line);
   }
+  if (main && missing.length) content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => [match, ...missing].join("\n"));
   if (content.includes("DOMAIN_CURRENT_SITE")) {
     content = content.replace(wpDefine("DOMAIN_CURRENT_SITE"), () => `define( 'DOMAIN_CURRENT_SITE', '${target}' );`);
   }
@@ -1514,7 +1515,7 @@ function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string, c
   try {
     const original = readAsSiteUser(ctx.stgUser, file);
     if (original === null) failAction("could not read the clone's wp-config.php");
-    rewritten = rewriteWpConfig(original, ctx.target, own, core.slice(webRoot.length));
+    rewritten = rewriteWpConfig(original, ctx.target, own, { corePath: core.slice(webRoot.length) });
   } catch (error) {
     failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
   }
@@ -1530,7 +1531,7 @@ function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string, c
  * belong to something else or to nothing, so one that names the live database
  * in a way this cannot rewrite is told and does not fail the clone.
  */
-function rewriteOtherConfig(name: "wp-config.php" | ".env", file: string, folder: string, ctx: RunContext): void {
+function rewriteOtherConfig(name: "wp-config.php" | ".env", file: string, folder: string, ctx: RunContext, corePath: string): void {
   const content = readAsSiteUser(ctx.stgUser, file) ?? "";
   const live = RegExp.escape(ctx.srcDb);
   const names = name === ".env"
@@ -1542,7 +1543,7 @@ function rewriteOtherConfig(name: "wp-config.php" | ".env", file: string, folder
       if (!dotenvProblem(content)) return rewriteDotenv(file, ctx);
     } else {
       let rewritten: string | null = null;
-      try { rewritten = rewriteWpConfig(content, null, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass }); } catch {}
+      try { rewritten = rewriteWpConfig(content, ctx.target, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass }, { corePath, main: false }); } catch {}
       if (rewritten !== null) {
         if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's second wp-config.php, so the clone was removed");
         return;
@@ -1568,7 +1569,7 @@ export function repointClone(ctx: RunContext, destination: string): void {
   const main = found[0];
   if (!main) failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
   // The application reads the first.
-  for (const { name, file, dir } of found.slice(1)) rewriteOtherConfig(name, file, dir, ctx);
+  for (const { name, file, dir } of found.slice(1)) rewriteOtherConfig(name, file, dir, ctx, core.slice(webRoot.length));
   if (main.name === ".env") return rewriteDotenv(main.file, ctx);
 
   const rewritten = rewriteClonedWpConfig(main.file, ctx, webRoot, core);
