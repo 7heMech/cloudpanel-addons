@@ -191,6 +191,20 @@ test("an update copies the uploads while the site serves, and goes back to them 
   } finally { f.cleanup(); }
 });
 
+test("an update whose uploads became a link before the site stopped ends there, without a snapshot of nothing", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    const victim = join(f.root, "victim");
+    mkdirSync(victim);
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { SWAP_UPLOADS: "stop:link", VICTIM_DIR: victim });
+    expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("refusing symlinked storage path") });
+    expect(result.calls.some((call) => call[0] === "docker" && call[1] === "rename")).toBe(false);
+    expect(readdirSync(join(f.state, "snapshots"))).toEqual([]);
+    expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
+  } finally { f.cleanup(); }
+});
+
 test("an update leaves a stopped instance stopped, and starts any other", () => {
   // One its unit is starting again after every crash looks stopped to Docker in between.
   for (const [before, after, crashing] of [["exited", "exited"], ["running", "running"], ["restarting", "running"], ["exited", "running", true]] as const) {

@@ -9,9 +9,10 @@ import {
   statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { emitActionOk, failAction } from "./action";
 import { runCommand } from "./command";
+import { ensureLockDir } from "./file-lock";
 import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
 
@@ -435,6 +436,7 @@ export function queueJob(options: QueueJobOptions): string {
   }
   const { id, dir } = recordQueuedJob(options.jobsDir, options.fields, options.step ?? "Waiting to start");
   options.beforeStart?.();
+  if (options.turnLock) ensureLockDir(dirname(options.turnLock));
   const started = (options.start ?? startJobUnit)({
     addon: options.addon,
     id,

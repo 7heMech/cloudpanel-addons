@@ -167,11 +167,16 @@ export function copyTreeNoFollow(from: number, into: number, name: string, copie
       const kept = new Set(entries);
       for (const entry of readdirSync(at(to))) if (!kept.has(entry)) rmSync(at(to, entry), { recursive: true, force: true });
     }
+    // Gone since the directory was read, so an earlier copy of it goes too.
+    const gone = (error: unknown, entry: string) => {
+      if (code(error) !== "ENOENT") throw error;
+      if (existing) rmSync(at(to, entry), { recursive: true, force: true });
+    };
     for (const entry of entries) {
       const source = at(from, entry);
       const place = `${path}/${entry}`;
       let stat: BigIntStats;
-      try { stat = lstatSync(source, { bigint: true }); } catch (error) { if (code(error) === "ENOENT") continue; throw error; }
+      try { stat = lstatSync(source, { bigint: true }); } catch (error) { gone(error, entry); continue; }
       if (existing && !stat.isDirectory()) {
         if (stat.isFile() && copied!.get(place) === versionOf(stat) && lstatSync(at(to, entry), { throwIfNoEntry: false })?.isFile()) continue;
         rmSync(at(to, entry), { recursive: true, force: true });
@@ -180,15 +185,16 @@ export function copyTreeNoFollow(from: number, into: number, name: string, copie
         symlinkSync(readlinkSync(source), at(to, entry));
       } else if (stat.isDirectory() || stat.isFile()) {
         let fd: number;
-        try { fd = openSync(source, stat.isDirectory() ? DIRECTORY : FILE); } catch (error) { if (code(error) === "ENOENT") continue; throw error; }
+        try { fd = openSync(source, stat.isDirectory() ? DIRECTORY : FILE); } catch (error) { gone(error, entry); continue; }
         try {
           const opened = fstatSync(fd);
           if (opened.isDirectory()) copyTreeNoFollow(fd, to, entry, copied, place);
           else if (opened.isFile()) {
+            // One written moments before the copy could be written again during it without its change time moving on.
+            const settled = Date.now() - 1000;
             const before = fstatSync(fd, { bigint: true });
             copyOpenFile(fd, opened, to, entry);
-            // One written moments ago could be written again without its change time moving on.
-            if (copied && Number(before.ctimeMs) < Date.now() - 1000) copied.set(place, versionOf(before));
+            if (copied && Number(before.ctimeMs) < settled) copied.set(place, versionOf(before));
           }
         } finally {
           closeSync(fd);

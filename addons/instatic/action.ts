@@ -1089,8 +1089,13 @@ function startRollbackCopy(dir: string, storage: SnapshotSources): { finish(out:
   const stage = mkdtempSync(join(dir, ".snapshot-"));
   const payload = join(stage, "payload");
   const copied: CopiedFiles = new Map();
-  const discard = () => rmSync(stage, { recursive: true, force: true });
+  const discard = () => {
+    try { rmSync(stage, { recursive: true, force: true }); }
+    catch (error) { diagnostic(`[instatic] WARN: could not remove ${stage}, which repair tries again: ${errorMessage(error)}\n`); }
+  };
   const copyUploads = () => {
+    // The site's user may have put a link in the way since the last check.
+    checkStorage(storage);
     if (isDirectory(storage.uploadsDir)) {
       withDirNoFollow(storage.uploadsDir, (from) => withDirNoFollow(payload, (into) => copyTreeNoFollow(from, into, "uploads", copied)));
     } else rmSync(join(payload, "uploads"), { recursive: true, force: true });
@@ -1106,8 +1111,8 @@ function startRollbackCopy(dir: string, storage: SnapshotSources): { finish(out:
     finish(out) {
       copyUploads();
       mkdirSync(join(payload, "data"));
-      if (isDirectory(storage.dataDir) && !snapshotData(storage.dataDir, join(payload, "data"))) throw new Error("its database could not be copied");
-      if (isRegularFile(storage.envFile)) copyFileNoFollow(storage.envFile, join(payload, "instatic.env"));
+      if (!snapshotData(storage.dataDir, join(payload, "data"))) throw new Error("its database could not be copied");
+      if (!copyFileNoFollow(storage.envFile, join(payload, "instatic.env"))) throw new Error("its key file is gone");
       renameSync(payload, out);
     },
     discard,
@@ -2342,7 +2347,7 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
           `another operation is already running for ${domain}`, () => dispatch(action, paths, owned));
       });
     } else {
-      if (action.isAsync || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
+      if (action.isAsync || action.verb === "update" || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
       const lock = join(paths.lockDir, `${action.domain}.lock`);
       await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths, owned));
     }

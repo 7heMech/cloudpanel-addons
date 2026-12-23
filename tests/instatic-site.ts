@@ -179,6 +179,7 @@ if (command === 'docker') {
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }
   if (args[0] === 'stop' || args[0] === 'kill') {
     if (process.env.FAIL_STOP) process.exit(1);
+    if (process.env.SWAP_UPLOADS?.startsWith('stop:')) swapUploads(process.env.SWAP_UPLOADS.slice(5));
     // What the site's visitors do until it is down, and what was already copied by then.
     if (process.env.WRITE_AT_STOP) {
       const site = join(process.env.TEST_HOME, '..', 'state', 'example.com');

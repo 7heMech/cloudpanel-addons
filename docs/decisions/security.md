@@ -606,7 +606,8 @@ Resources and the operator; the project does not set the advisory's incomplete
 
 Addon metadata and job records are root-owned. Local snapshots, deletion
 archives, recovery archives, and job results containing generated credentials
-are mode `0600` below non-public directories. Instatic credentials used by a
+are mode `0600` below non-public directories; the snapshot of an Instatic
+update is a directory, mode `0700`. Instatic credentials used by a
 Stager clone travel to the action over stdin and are removed from the job after
 source authentication.
 

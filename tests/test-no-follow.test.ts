@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
@@ -91,4 +91,37 @@ test("a second copy with the same record reads only what changed, and drops what
   expect(readFileSync(at("2027/moved"), "utf8")).toBe("before");
   expect(readlinkSync(at("becomes-link"))).toBe(join(root, "secret"));
   expect(readFileSync(join(root, "secret", "key"), "utf8")).toBe("root only");
+});
+
+test("a file written just before a slow copy of it is copied again", () => {
+  const uploads = join(root, "site", "uploads");
+  mkdirSync(uploads);
+  mkdirSync(join(root, "stage"));
+  writeFileSync(join(uploads, "video"), "before");
+  const copied: CopiedFiles = new Map();
+  const start = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => start + (existsSync(join(root, "stage", "uploads", "video")) ? 5000 : 0));
+  try {
+    withDirNoFollow(uploads, (from) => withDirNoFollow(join(root, "stage"), (into) => copyTreeNoFollow(from, into, "uploads", copied)));
+  } finally { clock.mockRestore(); }
+  expect([...copied.keys()]).toEqual([]);
+});
+
+test("what disappears while a second copy runs leaves that copy too", async () => {
+  const uploads = join(root, "site", "uploads");
+  mkdirSync(uploads);
+  mkdirSync(join(root, "stage"));
+  for (const name of ["a", "b"]) writeFileSync(join(uploads, name), name);
+  await Bun.sleep(1100);
+  const copied: CopiedFiles = new Map();
+  const copy = () => withDirNoFollow(uploads, (from) => withDirNoFollow(join(root, "stage"), (into) => copyTreeNoFollow(from, into, "uploads", copied)));
+  copy();
+  // The first file looked up takes the other one with it.
+  copied.get = (place) => {
+    rmSync(join(uploads, place === "/a" ? "b" : "a"), { force: true });
+    return Map.prototype.get.call(copied, place);
+  };
+  copy();
+  expect(readdirSync(uploads)).toHaveLength(1);
+  expect(readdirSync(join(root, "stage", "uploads"))).toEqual(readdirSync(uploads));
 });

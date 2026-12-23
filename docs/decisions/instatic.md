@@ -35,8 +35,9 @@ the first load, and the page repaints in place and reports the outcome. A
 snapshot and a deletion are jobs, as copying and compressing a site's uploads
 can outlast a web request; their row shows the step, and a failure until the
 site's next job. While a site's job runs, any other change to that site is
-refused at once, and its row leaves those buttons out. The commands without
-`--async` still wait. A job runs once, and a
+refused at once, and its row leaves those buttons out. The snapshot
+and delete commands without `--async` still wait; an update is refused, or one
+queued earlier would undo it. A job runs once, and a
 snapshot or deletion only on the instance it was queued for, by its creation
 time, as another can be made at the same domain first. An
 update is a job, like a creation: one update opens its job page, which streams
@@ -261,7 +262,8 @@ serves; once it is stopped, only those whose change time or inode moved on since
 are copied again, then the database and the key. The snapshot stays the directory
 this made, as compressing media takes minutes, saves nothing, and would have the
 site wait. Updates run one at a time, each unit waiting in `flock` for its turn,
-so a bulk update does not take every site down together.
+so a bulk update does not take every site down together. An update run without
+`--async` takes no turn.
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. A rollback gives the previous container its name
 back first, and what cannot be removed or restored, such as a directory the site
