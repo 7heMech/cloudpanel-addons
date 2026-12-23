@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -636,8 +637,9 @@ describe("the clone's wp-config.php", () => {
 describe("a clone is pointed at its own database before anything writes to one", () => {
   const LIVE = "<?php\ndefine( 'DB_NAME', 'live' );\ndefine( 'DB_USER', 'live' );\ndefine( 'DB_PASSWORD', 'x' );\n";
   const SETTINGS = "require_once __DIR__ . '/wp-settings.php';\n";
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   // Stand-ins answer as the real ones do: the mark they were given, then JSON.
-  const php = (name: string, user = "stg_u") => `for last; do :; done; echo "$last[\\"${name}\\",\\"${user}\\"]"`;
+  const php = (name: string, user = "stg_u", pass = "secret") => `for last; do :; done; echo "$last[\\"${name}\\",\\"${user}\\",\\"${sha(pass)}\\"]"`;
   const wp = (name: string) => `echo "$*" >> "$(dirname "$0")/calls"
 case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a-f]\\{24\\}')";; *) echo "Success: Made 1 replacement.";; esac`;
 
@@ -679,6 +681,7 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(done.error).toContain("still uses the database live and the database user live after it was rewritten");
     expect(done.replaced).toBe(false);
     expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "live"), wp: wp("stg_db") }).error).toContain("still uses the database user live");
+    expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "stg_u", "old"), wp: wp("stg_db") }).error).toContain("still uses another database password");
   });
 
   test("a configuration PHP cannot run fails the clone", () => {
@@ -702,6 +705,16 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(both.left[".env"]).toBe("DB_DATABASE=stg_db\nDB_USERNAME=stg_u\nDB_PASSWORD=secret\n");
     const other = repoint({ "wp-config.php": LIVE + SETTINGS, ".env": "API_KEY=1\n" }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
     expect(other).toMatchObject({ error: "", replaced: true, left: { ".env": "API_KEY=1\n" } });
+  });
+
+  test("a second configuration file that cannot be rewritten is told and does not fail the clone", () => {
+    const beside = (env: string) => repoint({ "wp-config.php": LIVE + SETTINGS, ".env": env }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
+    for (const env of ["DB_NAME=live\n", "DB_DATABASE=live\n", "DATABASE_URL=mysql://live:x@localhost/live?charset=utf8\n"]) {
+      const done = beside(env);
+      expect(done).toMatchObject({ error: "", replaced: true, left: { ".env": env } });
+      expect(done.notes.join()).toContain(".env on the clone also names shop.test's database");
+    }
+    expect(beside("APP_NAME=live\nMAIL_FROM=info@live\n").notes).toEqual([]);
   });
 
   test("a wp-config.php the first one includes is rewritten and not judged on its own", () => {
@@ -743,14 +756,17 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
 
   test.skipIf(!Bun.which("php"))("PHP itself says which database a wp-config.php uses", () => {
     withStubs((root) => {
-      const file = join(root, "wp-config.php");
-      const uses = (config: string) => {
-        writeFileSync(file, config);
-        const check = evaluatedDatabase("stg", "php", file, "stg.shop.test");
+      const web = join(root, "public");
+      mkdirSync(web);
+      const file = join(web, "wp-config.php");
+      const uses = (config: string, path = file) => {
+        writeFileSync(path, config);
+        const check = evaluatedDatabase("stg", "php", path, web, "stg.shop.test");
         return check.ok ? `${check.name}/${check.user}` : `? ${check.reason}`;
       };
-      writeFileSync(join(root, "wp-settings.php"), "<?php echo 'WordPress must not load'; exit;");
-      writeFileSync(join(root, "local.php"), "<?php define('DB_NAME', 'live'); define('DB_USER', 'live');");
+      writeFileSync(join(web, "wp-load.php"), "<?php");
+      writeFileSync(join(web, "wp-settings.php"), "<?php echo 'WordPress must not load'; exit;");
+      writeFileSync(join(web, "local.php"), "<?php define('DB_NAME', 'live'); define('DB_USER', 'live');");
       const own = "define('DB_NAME', 'stg_db'); define('DB_USER', 'stg_u');\n";
       const settings = "if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');\nrequire_once ABSPATH . 'wp-settings.php';\n";
       expect(uses(`<?php\n${own}${settings}`)).toBe("stg_db/stg_u");
@@ -759,6 +775,18 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
       expect(uses(`<?php\nrequire_once __DIR__ . '/local.php';\nif (!defined('DB_NAME')) { ${own} }\n${settings}`)).toBe("live/live");
       expect(uses(`<?php\nif ($_SERVER['HTTP_HOST'] === 'stg.shop.test') { ${own} } else { require 'local.php'; }\n${settings}`)).toBe("stg_db/stg_u");
       expect(uses(`<?php\n${own}`)).toStartWith("? it does not load wp-settings.php itself");
+      // Its globals are WordPress's own, and so is ABSPATH when it lies above the web root.
+      expect(uses(`<?php\n$env = 'live';\nfunction pick() { global $env; return $env ?: 'stg_db'; }\ndefine('DB_NAME', pick());\ndefine('DB_USER', $GLOBALS['env']);\n${settings}`)).toBe("live/live");
+      const above = join(root, "wp-config.php");
+      expect(uses(`<?php\nif (is_file(ABSPATH . 'local.php') && is_file($_SERVER['DOCUMENT_ROOT'] . '/local.php')) require ABSPATH . 'local.php';\nelse { ${own} }\n${settings}`, above)).toBe("live/live");
+      // However it loads WordPress, and whatever else is called include.
+      for (const load of ["@require_once ABSPATH . 'wp-settings.php';", "defined('DB_NAME') && require_once(ABSPATH . 'wp-settings.php');", "$loaded = require_once/* core */ABSPATH . 'wp-settings.php';", "if (true) { include ABSPATH . \"wp-settings.php\"; }", "require_once ABSPATH . 'wp-settings.php' ?>"]) {
+        expect(uses(`<?php\n${own}${load}\n`)).toBe("stg_db/stg_u");
+      }
+      expect(uses(`<?php\nclass Parts { function include($x) { return $x; } static function require($x) { return $x; } }\n(new Parts)->include('wp-settings.php'); Parts::require('wp-settings.php');\n${own}${settings}`)).toBe("stg_db/stg_u");
+      expect(uses(`<?php\nob_start(function ($out) { return strtoupper(strrev($out)); });\n${own}${settings}`)).toBe("stg_db/stg_u");
+      writeFileSync(file, `<?php\n${own}define('DB_PASSWORD', 'secret');\n${settings}`);
+      expect(evaluatedDatabase("stg", "php", file, web, "stg.shop.test")).toMatchObject({ ok: true, password: sha("secret") });
     });
   });
 });
