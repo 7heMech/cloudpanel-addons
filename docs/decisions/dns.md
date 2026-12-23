@@ -250,14 +250,18 @@ DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
 Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
 URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, and Panel access.
+Cloudflare edge defaults, Panel access, and the tunnel to the panel. Every scope
+starts checked on every page, and a scope asks for all it can use whatever the
+settings use today, so enabling a feature later does not mean editing the token.
+The cost is a wider token for operators who use one addon; they can uncheck
+scopes, and the dialog asks to limit the token to the server's addresses.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
-`redirects`, `edge`, `panelGate`, and `shared`, and purpose. The template URL
-uses Cloudflare's documented keys plus undocumented dashboard keys
-`config_settings`, `zone_waf`, and `dynamic_redirect`; because Cloudflare drops
-unknown keys silently, the dialog also lists every permission by name and shows
+`redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
+template URL uses Cloudflare's documented keys plus undocumented dashboard keys
+`config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
+Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows
 detected server IPs for Client IP Address Filtering. Refusals returning bare
 "Authentication error" are reported with the required permission label.
 

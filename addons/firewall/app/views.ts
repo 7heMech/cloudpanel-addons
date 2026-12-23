@@ -144,7 +144,7 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
     const text = view.proxied
       ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
       : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
-    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', { dns: false, edge: false, panelGate: false, panelTunnel: true })"));
+    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('')"));
     const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
       view.problems.length ? paNeeds(view.problems, edit) : "");
@@ -716,9 +716,6 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     prefix: "fw-cf",
     onSubmit: "fwSaveCloudflare(event)",
     copyFn: "copyText",
-    defaultDns: state.cloudflare.dnsEnabled,
-    defaultEdge: true,
-    defaultPanelGate: true,
     templates: state.cloudflare.templates,
     clipboardIcon: CLIPBOARD,
   }).replace('<dialog id="fw-cf-connection-dialog"', `<dialog id="fw-cf-connection-dialog" data-fw-cf="${cfData}"`);

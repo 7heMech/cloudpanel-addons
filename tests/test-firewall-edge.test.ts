@@ -814,7 +814,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(view.defaults), serverIps: [], dnsEnabled: false },
+      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(), serverIps: [] },
       cloudflareEdge: view,
     });
     expect(html).not.toContain("fwReviewEdgeZone");
@@ -957,7 +957,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [], templates: tokenTemplates(DEFAULT_EDGE_DEFAULTS), serverIps: [], dnsEnabled: false },
+      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [] },
     };
     const unconfigured = dashboardView({
       ...base,

@@ -213,10 +213,10 @@ function fwCloudflareData() {
 }
 
 // `scopes`, for a new token, ticks what the control that asked for one needs.
-function fwEditCloudflare(id, scopes) {
+function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps, scopes: scopes });
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
   if (filled) filled.dialog.showModal();
 }
 

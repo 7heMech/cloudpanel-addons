@@ -136,8 +136,6 @@ export interface RedirectsState {
   waitUntil: number;
   tokens: TokenTemplates;
   serverIps: string[];
-  dnsEnabled: boolean;
-  firewallEnabled: boolean;
   log: LogLine[];
 }
 
@@ -350,10 +348,8 @@ class Action {
       zones: cf.zones,
       checkedAt: status.checkedAt,
       waitUntil: cf.backoffUntil,
-      tokens: tokenTemplates(edge),
+      tokens: tokenTemplates(),
       serverIps,
-      dnsEnabled: existsSync(addonConfigFile("dns")),
-      firewallEnabled: existsSync(addonConfigFile("firewall")),
       log: this.files.log().slice(0, PAGE_LOG),
     };
   }

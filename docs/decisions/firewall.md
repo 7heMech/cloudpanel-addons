@@ -199,9 +199,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 `lib/cloudflare/tokens.ts` are required on Firewall when active or while
 `trackedManagedRules` awaits cleanup as `pendingRuleCleanup`, and optional on
 DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
-to DNS, Redirects, and Manager. The shared Connect Cloudflare dialog lets
-operators combine checkboxes for DNS records, redirect domains, Cloudflare edge
-defaults, Panel access, and the tunnel to the panel.
+to DNS, Redirects, and Manager. New tokens ask for all three whatever the
+defaults use; see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then

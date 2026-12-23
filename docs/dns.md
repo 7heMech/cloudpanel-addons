@@ -13,14 +13,14 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
-   - **Cloudflare.** Choose whether the token is for DNS records, redirect
-     domains, Firewall's Cloudflare edge defaults, Panel access, or any
-     combination. **Create token in Cloudflare** opens Cloudflare's token form
-     with those permissions selected. Check the permissions listed beside the
-     link, pick the accounts and zones, limit the token to the server addresses
-     shown under Client IP Address Filtering using the clipboard icon, create
-     the token, and paste it back. DNS, Redirects and Firewall share saved
-     Cloudflare connections.
+   - **Cloudflare.** The token asks for everything DNS, Redirects and Firewall
+     can use, so you never have to come back and edit it; uncheck what you do
+     not want it to reach. **Create token in Cloudflare** opens Cloudflare's
+     token form with those permissions selected. Check the permissions listed
+     above the link, pick the accounts and zones, limit the token to the server
+     addresses shown under Client IP Address Filtering using the clipboard
+     icon, create the token, and paste it back. DNS, Redirects and Firewall
+     share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -73,9 +73,8 @@ zones. With more than one, choose it under **Settings**, **New zones**.
 
 Under **Settings**, each Cloudflare connection says which required DNS
 permissions its token is missing; **Permissions** lists required and optional
-permissions with what uses each. If you later need another permission, such as
-**Single Redirect: Edit** or **Zone Settings: Edit**, **Edit in Cloudflare**
-opens your API tokens there; add it to this token. A token created without
+permissions with what uses each. To add a permission an older or narrower token
+lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
 **API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
 token, cannot inspect its own permissions; until you add it, the row lists only
 what Cloudflare has refused it. While a token lacks a permission DNS needs,

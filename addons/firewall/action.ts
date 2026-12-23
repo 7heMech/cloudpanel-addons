@@ -1,4 +1,4 @@
-import { LOCK_DIR, addonConfigFile, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
+import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { detectAddresses } from "../../lib/addresses";
 import { cloudflareConnectionViews, readFirewallEdgeNeeds, type CloudflareConnectionView, type CloudflareStoreOptions } from "../../lib/cloudflare/store";
@@ -70,7 +70,6 @@ export interface FirewallCloudflareView {
   connections: CloudflareConnectionView[];
   templates: TokenTemplates;
   serverIps: string[];
-  dnsEnabled: boolean;
 }
 
 export interface CloudflareSiteView {
@@ -352,9 +351,8 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   } catch { /* best effort */ }
   return {
     connections,
-    templates: tokenTemplates(edgeNeeds),
+    templates: tokenTemplates(),
     serverIps,
-    dnsEnabled: existsSync(addonConfigFile("dns")),
   };
 }
 

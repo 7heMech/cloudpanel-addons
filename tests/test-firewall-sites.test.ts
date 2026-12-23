@@ -101,7 +101,6 @@ const cloudflare = {
   connections: [],
   templates: tokenTemplates(),
   serverIps: [],
-  dnsEnabled: false,
 };
 
 test("dashboard puts the sites first, with the summary in their header and the new-site switch below", () => {

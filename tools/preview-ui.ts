@@ -51,7 +51,7 @@ import { dashboardView as redirectsDashboardView, layout as redirectsLayout } fr
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
-import { tokenTemplate as dnsTokenTemplate, tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
+import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
@@ -322,9 +322,8 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    token: dnsTokenTemplate(PREVIEW_EDGE_DEFAULTS, { dns: true }),
-    tokens: cloudflareTokenTemplates(PREVIEW_EDGE_DEFAULTS),
-    firewallEnabled: true, redirectsEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
+    tokens: cloudflareTokenTemplates(),
+    firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
   };
 }
 
@@ -486,7 +485,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(DEFAULT_EDGE_DEFAULTS), serverIps: PREVIEW_SERVER_IPS, dnsEnabled: true, firewallEnabled: true, log,
+    tokens: cloudflareTokenTemplates(), serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -1028,14 +1027,13 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
   };
 }
 
-/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|error, ?nodns, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
+/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
 function firewallPreviewState(url: URL) {
   const all = url.searchParams.get("sites");
   const sites = [...cloudflareSites, ...(url.searchParams.has("many") ? cloudflareMoreSites : [])].map((site) => all === "all"
     ? { ...site, enabled: true }
     : all === "none" ? { ...site, enabled: false } : site);
   const noCf = url.searchParams.get("cf") === "none";
-  const dnsEnabled = !url.searchParams.has("nodns");
   const previewEdge = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
   const gateOn = ["on", "drift", "domain", "domain-drift"].includes(url.searchParams.get("gate") ?? "");
   return {
@@ -1066,9 +1064,8 @@ function firewallPreviewState(url: URL) {
           access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
         },
       ],
-      templates: cloudflareTokenTemplates(previewEdge),
+      templates: cloudflareTokenTemplates(),
       serverIps: ["203.0.113.10", "2001:db8::10"],
-      dnsEnabled,
     },
   };
 }
