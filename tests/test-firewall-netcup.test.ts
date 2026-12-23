@@ -1044,6 +1044,74 @@ describe("review fixes", () => {
     expect(partial.review.text).toContain("missing.example.com did not resolve");
   });
 
+  test("the web review warns of hostnames whose DNS could not be asked, and vouches for none", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    const add = (domain: string) => {
+      const db = new Database(join(server.dir, "panel.db"));
+      db.query("INSERT INTO site (domain_name) VALUES (?)").run(domain);
+      db.close();
+    };
+    const reviewed = async () => {
+      const first = await setNetcupSites(true, undefined, server.options);
+      if (!("review" in first)) throw new Error("expected a review");
+      return first.review;
+    };
+    add("silent.example.com");
+    server.options.resolve = async (host) => {
+      if (host !== "shop.example.com") throw new Error("the nameserver did not answer in time");
+      return ["104.16.1.1"];
+    };
+    const one = await reviewed();
+    expect(one.details).toEqual([]);
+    expect(one.text).not.toContain("Every site");
+    expect(one.warnings).toContain("The DNS of silent.example.com could not be checked. If it does not resolve to Cloudflare, it stops answering.");
+    for (const name of ["f", "e", "d", "c", "b", "a"]) add(`${name}.example.com`);
+    const several = await reviewed();
+    expect(several.warnings).toContain("The DNS of a.example.com, b.example.com, c.example.com, d.example.com, e.example.com and 2 more could not be checked. Those that do not resolve to Cloudflare stop answering.");
+    // Failing in another order leaves the review the one that is confirmed.
+    const resolve = server.options.resolve;
+    server.options.resolve = async (host) => { await Bun.sleep(host.charCodeAt(0) % 7); return resolve(host); };
+    expect((await reviewed()).digest).toBe(several.digest);
+  });
+
+  test("the web review looks up six hostnames at a time, and stops in time to make the change", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("ssh", [ssh()], [SERVER]);
+    const server = await connected(fake);
+    const db = new Database(join(server.dir, "panel.db"));
+    for (let index = 1; index < 40; index++) db.query("INSERT INTO site (domain_name) VALUES (?)").run(`site${index}.example.com`);
+    db.close();
+    const asked = new Set<string>();
+    let running = 0;
+    let most = 0;
+    server.options.resolve = async (host) => {
+      asked.add(host);
+      most = Math.max(most, ++running);
+      await Bun.sleep(1);
+      running--;
+      return ["104.16.1.1"];
+    };
+    const whole = await setNetcupSites(true, undefined, server.options);
+    expect(most).toBe(6);
+    expect(asked.size).toBe(40);
+    expect("review" in whole && whole.review.text).toContain("Every site resolves to Cloudflare.");
+
+    let clock = 0;
+    const now = spyOn(performance, "now").mockImplementation(() => clock);
+    try {
+      asked.clear();
+      server.options.resolve = async (host) => { asked.add(host); clock += 10_000; return ["104.16.1.1"]; };
+      const cut = await setNetcupSites(true, undefined, server.options);
+      expect(asked.size).toBe(5);
+      expect("review" in cut && cut.review.warnings.join(" ")).toContain("and 30 more could not be checked");
+      expect("review" in cut && cut.review.text).not.toContain("Every site");
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   test("HTTP 202 without a usable task id is reported as unknown completion for firewall PUTs, and for policy PUTs netcup did not take", async () => {
     const fake = new FakeNetcup();
     fake.policy("ssh", [ssh()], [SERVER]);

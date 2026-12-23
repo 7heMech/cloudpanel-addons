@@ -82,7 +82,7 @@ export const TRIM_OPTIONS: Bun.TrimOptions = {
     "redis", "s3", "http3", "macros", "fs-router", "bun-info",
     "brotli", "web-crypto", "url-pattern", "hash", "profiler",
     "semver", "glob", "cookie", "crypto-hasher", "native-addons",
-    "shadow-realm", "execve", "process-report", "ipc", "serialize", "udp",
+    "shadow-realm", "execve", "process-report", "ipc", "serialize",
     "source-maps", "dns",
   ],
 };

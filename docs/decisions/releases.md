@@ -106,8 +106,8 @@ only trim blocker, checks that no repo file uses a removed feature (including
 to refuse a binary that has Node's tty, readline, streams, `fs/promises` or
 `glob`, or `minimatch`. Trimmed probes under `de_DE.UTF-8` and `tr_TR.UTF-8`
 exercise `bun:ffi`, intl-free timezone and sorting helpers, `Bun.serve` without
-`bun-info`, fetching by hostname without c-ares, DNS over TCP, writes larger
-than a pipe, pre-gzipped `$bunfs` assets, every embedded text and the changed
+`bun-info`, fetching by hostname without c-ares, DNS over UDP and TCP, writes
+larger than a pipe, pre-gzipped `$bunfs` assets, every embedded text and the changed
 packages. The binary itself runs from a directory with hostile `.env` and
 `bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
 install a build whose architecture is not the box's. Script a page runs is

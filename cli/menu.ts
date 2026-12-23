@@ -88,10 +88,13 @@ function screen() {
     },
     /** Leaves the block where it is, so the next draw starts a new one below. */
     release() {
-      restore?.();
-      restore = null;
-      stdio.out("\x1b[?25h");
-      drawn = 0;
+      try {
+        restore?.();
+      } finally {
+        restore = null;
+        drawn = 0;
+        stdio.out("\x1b[?25h");
+      }
     },
   };
 }

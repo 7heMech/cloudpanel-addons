@@ -4,15 +4,14 @@ import { afterEach, expect, test } from "bun:test";
 import { decodeAnswer, nameservers, resolveAddresses } from "../addons/firewall/resolve";
 
 type Reply = (query: Buffer) => { answer: Buffer; pieces?: number } | "silence" | "hang up";
-const running: { stop(force?: boolean): void }[] = [];
-afterEach(() => { for (const server of running.splice(0)) server.stop(true); });
+type Closing = { stop(force?: boolean): void } | { close(): void };
+const running: Closing[] = [];
+afterEach(() => { for (const server of running.splice(0)) "stop" in server ? server.stop(true) : server.close(); });
 
 const LOOPBACK = "127.0.0.1";
 
-/** A nameserver over TCP; its queries, as `name type`, are listed in the order they came. */
-function nameserver(reply: Reply): { port: number; asked: string[] } {
-  const asked: string[] = [];
-  const server = Bun.listen<{ received: Buffer }>({
+function listenTcp(reply: Reply, heard: (query: Buffer) => void) {
+  return Bun.listen<{ received: Buffer }>({
     hostname: LOOPBACK,
     port: 0,
     socket: {
@@ -22,7 +21,7 @@ function nameserver(reply: Reply): { port: number; asked: string[] } {
         const { received } = socket.data;
         if (received.length < 2 || received.length < received.readUInt16BE(0) + 2) return;
         const query = received.subarray(2);
-        asked.push(`${nameOf(query)} ${typeOf(query)}`);
+        heard(query);
         const response = reply(query);
         if (response === "silence") return;
         if (response === "hang up") { socket.end(); return; }
@@ -37,8 +36,35 @@ function nameserver(reply: Reply): { port: number; asked: string[] } {
       },
     },
   });
-  running.push(server);
-  return { port: server.port, asked };
+}
+
+/** A nameserver on one port, closed for the transport it has no reply for. `asked` lists its queries, as `udp name type`, in order. */
+async function nameserver(replies: { udp?: Reply; tcp?: Reply }, hostname = LOOPBACK): Promise<{ port: number; asked: string[] }> {
+  const asked: string[] = [];
+  const heard = (transport: string) => (query: Buffer) => { asked.push(`${transport} ${nameOf(query)} ${typeOf(query)}`); };
+  for (let tries = 0; ; tries++) {
+    const tcp = replies.tcp && listenTcp(replies.tcp, heard("tcp"));
+    if (tcp) running.push(tcp);
+    if (!replies.udp) return { port: tcp!.port, asked };
+    try {
+      const udp = await Bun.udpSocket({
+        hostname,
+        port: tcp?.port ?? 0,
+        socket: {
+          data(socket, query, port, address) {
+            heard("udp")(query);
+            const response = replies.udp!(query);
+            if (typeof response === "object") socket.send(response.answer, port, address);
+          },
+        },
+      });
+      running.push(udp);
+      return { port: udp.port, asked };
+    } catch (error) {
+      // Another process may hold that port for UDP.
+      if (!tcp || tries === 5) throw error;
+    }
+  }
 }
 
 function nameOf(query: Buffer): string {
@@ -69,100 +95,188 @@ function answer(query: Buffer, records: Buffer[], code = 0): Buffer {
 }
 
 const by = (records: { A?: Buffer[]; AAAA?: Buffer[] }): Reply => (query) => ({ answer: answer(query, records[typeOf(query)] ?? []) });
+const truncated: Reply = (query) => { const reply = answer(query, []); reply[2]! |= 0x02; return { answer: reply }; };
 const ask = (host: string, port: number, more: Parameters<typeof resolveAddresses>[1] = {}) =>
   resolveAddresses(host, { servers: [LOOPBACK], port, timeoutMs: 1_000, tries: 1, ...more });
+const failure = (addresses: Promise<string[]>) => addresses.then((found) => `resolved to ${found}`, (error: Error) => error.message);
 
-test("A and AAAA are asked for, and every address comes back, IPv4 first", async () => {
-  const { port, asked } = nameserver(by({
+test("A and AAAA are asked for over UDP alone, and every address comes back, IPv4 first", async () => {
+  const records = by({
     A: [A(104, 16, 0, 1), A(203, 0, 113, 9)],
     AAAA: [AAAA("26064700000000000000000000000001"), AAAA("20010db8")],
-  }));
+  });
+  const { port, asked } = await nameserver({ udp: records, tcp: records });
   expect(await ask("www.example.com", port)).toEqual(["104.16.0.1", "203.0.113.9", "2606:4700::1", "2001:db8::"]);
-  expect(asked.sort()).toEqual(["www.example.com A", "www.example.com AAAA"]);
+  expect(asked.sort()).toEqual(["udp www.example.com A", "udp www.example.com AAAA"]);
+});
+
+test("a nameserver is asked over IPv6", async () => {
+  const loopback = await nameserver({ udp: by({ A: [A(192, 0, 2, 6)] }) }, "::1").catch(() => null);
+  // Not every build machine has IPv6.
+  if (!loopback) return;
+  expect(await ask("example.com", loopback.port, { servers: ["::1"] })).toEqual(["192.0.2.6"]);
+  expect(loopback.asked).toHaveLength(2);
+});
+
+test("an answer too long for a datagram is asked for again over TCP", async () => {
+  const many = Array.from({ length: 60 }, (_, index) => A(10, 0, 0, index));
+  const { port, asked } = await nameserver({
+    udp: (query) => (typeOf(query) === "A" ? truncated(query) : by({ AAAA: [AAAA("20010db8")] })(query)),
+    // Sent in pieces, which are put together.
+    tcp: (query) => ({ answer: answer(query, many), pieces: 9 }),
+  });
+  const addresses = await ask("many.example.com", port);
+  expect(addresses).toHaveLength(61);
+  expect(addresses.at(-1)).toBe("2001:db8::");
+  expect(asked.sort()).toEqual(["tcp many.example.com A", "udp many.example.com A", "udp many.example.com AAAA"]);
+});
+
+test("a nameserver that answers only over TCP is asked there, whether UDP is refused or dropped", async () => {
+  const records = by({ A: [A(192, 0, 2, 7)] });
+  const refused = await nameserver({ tcp: records });
+  const started = performance.now();
+  expect(await ask("example.com", refused.port)).toEqual(["192.0.2.7"]);
+  expect(performance.now() - started).toBeLessThan(900);
+  const dropped = await nameserver({ udp: () => "silence", tcp: records });
+  expect(await ask("example.com", dropped.port, { timeoutMs: 200 })).toEqual(["192.0.2.7"]);
 });
 
 test("the CNAMEs an address stands behind are passed over", async () => {
   const cname = record(5, Buffer.concat([Buffer.from("\x03cdn"), POINTER]));
   const behind = record(1, Buffer.from([198, 51, 100, 7]), Buffer.concat([Buffer.from("\x03cdn"), POINTER]));
-  const { port } = nameserver(by({ A: [cname, record(1, Buffer.from([9, 9, 9, 9]), POINTER, 3), behind], AAAA: [cname] }));
+  const { port } = await nameserver({ udp: by({ A: [cname, record(1, Buffer.from([9, 9, 9, 9]), POINTER, 3), behind], AAAA: [cname] }) });
   expect(await ask("shop.example.com", port)).toEqual(["198.51.100.7"]);
 });
 
-test("an answer that comes in pieces is put together", async () => {
-  const many = Array.from({ length: 60 }, (_, index) => A(10, 0, 0, index));
-  const { port } = nameserver((query) => ({ answer: answer(query, typeOf(query) === "A" ? many : []), pieces: 9 }));
-  expect(await ask("many.example.com", port)).toHaveLength(60);
-});
-
 test("a name that does not exist, or has no addresses, resolves to nothing at the first answer", async () => {
-  const absent = nameserver((query) => ({ answer: answer(query, [], 3) }));
-  expect(await ask("absent.example.com", absent.port, { tries: 3 })).toEqual([]);
-  expect(absent.asked).toHaveLength(2);
-  const empty = nameserver(by({}));
-  expect(await ask("empty.example.com", empty.port, { tries: 3 })).toEqual([]);
-  expect(empty.asked).toHaveLength(2);
+  for (const reply of [(query) => ({ answer: answer(query, [], 3) }), by({})] satisfies Reply[]) {
+    const { port, asked } = await nameserver({ udp: reply, tcp: reply });
+    expect(await ask("absent.example.com", port, { tries: 3 })).toEqual([]);
+    expect(asked).toHaveLength(2);
+  }
 });
 
-test("one type failing leaves the other's addresses", async () => {
-  const { port } = nameserver((query) => (typeOf(query) === "A" ? { answer: answer(query, [A(192, 0, 2, 1)]) } : { answer: answer(query, [], 2) }));
-  expect(await ask("example.com", port)).toEqual(["192.0.2.1"]);
+test("addresses of one type do not hide that the other could not be looked up", async () => {
+  for (const working of ["A", "AAAA"]) {
+    for (const broken of [(query) => ({ answer: answer(query, [], 2) }), () => "silence"] satisfies Reply[]) {
+      const reply: Reply = (query) => (typeOf(query) === working ? by({ A: [A(104, 16, 0, 1)], AAAA: [AAAA("26064700")] })(query) : broken(query));
+      const { port } = await nameserver({ udp: reply, tcp: reply });
+      expect(await failure(ask("example.com", port, { timeoutMs: 100 }))).toMatch(/answered with error 2|did not answer in time/);
+    }
+  }
 });
 
 test("the next nameserver is asked when one refuses, hangs up, stays silent or cannot be reached", async () => {
   for (const failing of ["hang up", "silence", "refuse"] as const) {
     let calls = 0;
-    const { port, asked } = nameserver((query) => {
+    const reply: Reply = (query) => (failing === "refuse" ? { answer: answer(query, [], 5) } : failing);
+    // Over both transports, except that a refusal needs no second opinion.
+    const failures = failing === "refuse" ? 1 : 2;
+    const both: Reply = (query) => {
       if (typeOf(query) === "AAAA") return { answer: answer(query, []) };
-      if (calls++ === 0) return failing === "refuse" ? { answer: answer(query, [], 5) } : failing;
-      return { answer: answer(query, [A(192, 0, 2, 2)]) };
-    });
+      return calls++ < failures ? reply(query) : { answer: answer(query, [A(192, 0, 2, 2)]) };
+    };
+    const { port, asked } = await nameserver({ udp: both, tcp: both });
     expect(await ask("example.com", port, { servers: [LOOPBACK, LOOPBACK], timeoutMs: 200 })).toEqual(["192.0.2.2"]);
-    expect(asked.filter((name) => name.endsWith(" A"))).toHaveLength(2);
+    expect(asked.filter((query) => query.endsWith(" A"))).toHaveLength(failures + 1);
   }
   // Nothing listens on ::1 at that port.
-  const only = nameserver(by({ A: [A(192, 0, 2, 3)] }));
+  const only = await nameserver({ udp: by({ A: [A(192, 0, 2, 3)] }) });
   expect(await ask("example.com", only.port, { servers: ["::1", LOOPBACK] })).toEqual(["192.0.2.3"]);
 });
 
-test("silence is given up on after every try, and no answer is no address", async () => {
-  const { port, asked } = nameserver(() => "silence");
+test("a lookup fails after every try when no nameserver answers", async () => {
+  const { port, asked } = await nameserver({ udp: () => "silence", tcp: () => "silence" });
   const started = performance.now();
-  expect(await ask("example.com", port, { timeoutMs: 100, tries: 2 })).toEqual([]);
-  expect(performance.now() - started).toBeWithin(190, 1_500);
-  expect(asked).toHaveLength(4);
+  expect(await failure(ask("example.com", port, { timeoutMs: 100, tries: 2 }))).toBe("the nameserver did not answer in time");
+  expect(performance.now() - started).toBeWithin(380, 2_000);
+  expect(asked).toHaveLength(8);
+  const closed = await nameserver({ udp: () => "silence" });
+  for (const server of running.splice(0)) "stop" in server ? server.stop(true) : server.close();
+  expect(await failure(ask("example.com", closed.port))).not.toContain("resolved to");
 });
 
-test("an answer to another query is not believed", async () => {
+test("an answer to another query is waited past on UDP and refused on TCP", async () => {
+  const forged = (query: Buffer) => answer(query, [A(6, 6, 6, 6)]);
   const wrong: Record<string, (query: Buffer) => Buffer> = {
-    id: (query) => { const reply = answer(query, [A(6, 6, 6, 6)]); reply[0]! ^= 1; return reply; },
-    "a query, not an answer": (query) => { const reply = answer(query, [A(6, 6, 6, 6)]); reply[2]! &= 0x7f; return reply; },
-    name: (query) => { const reply = answer(query, [A(6, 6, 6, 6)]); reply[13]! = 0x7a; return reply; },
-    type: (query) => { const reply = answer(query, [A(6, 6, 6, 6)]); reply[query.length - 3]! = 15; return reply; },
+    id: (query) => { const reply = forged(query); reply[0]! ^= 1; return reply; },
+    "a query, not an answer": (query) => { const reply = forged(query); reply[2]! &= 0x7f; return reply; },
+    name: (query) => { const reply = forged(query); reply[13]! = 0x7a; return reply; },
+    type: (query) => { const reply = forged(query); reply[query.length - 3]! = 15; return reply; },
+    "two questions": (query) => { const reply = forged(query); reply[5]! = 2; return reply; },
   };
   for (const [what, reply] of Object.entries(wrong)) {
-    const { port } = nameserver((query) => ({ answer: reply(query) }));
-    expect({ what, addresses: await ask("example.com", port) }).toEqual({ what, addresses: [] });
+    const { port } = await nameserver({ tcp: (query) => ({ answer: reply(query) }) });
+    expect({ what, outcome: await failure(ask("example.com", port)) }).toEqual({ what, outcome: "not the answer to this query" });
   }
+  // The kernel refuses what it sends: the socket that asked is connected to the nameserver.
+  let refused = 0;
+  const stranger = await Bun.udpSocket({ hostname: LOOPBACK, socket: { error() { refused++; } } });
+  const honest = by({ A: [A(192, 0, 2, 8)] });
+  const nosy = await Bun.udpSocket({
+    hostname: LOOPBACK,
+    socket: {
+      async data(socket, query, port, address) {
+        try { stranger.send(forged(query), port, address); } catch { refused++; }
+        for (const reply of Object.values(wrong)) socket.send(reply(query), port, address);
+        await Bun.sleep(20);
+        const response = honest(query);
+        if (typeof response === "object") socket.send(response.answer, port, address);
+      },
+    },
+  });
+  running.push(stranger, nosy);
+  expect(await ask("example.com", nosy.port)).toEqual(["192.0.2.8"]);
+  expect(refused).toBeGreaterThan(0);
   // Nameservers may answer in another case.
-  const { port } = nameserver((query) => {
-    const reply = answer(query, typeOf(query) === "A" ? [A(192, 0, 2, 4)] : []);
-    reply.write("EXAMPLE", 13, "latin1");
-    return { answer: reply };
+  const { port } = await nameserver({
+    udp: (query) => {
+      const reply = answer(query, typeOf(query) === "A" ? [A(192, 0, 2, 4)] : []);
+      reply.write("EXAMPLE", 13, "latin1");
+      return { answer: reply };
+    },
   });
   expect(await ask("example.com", port)).toEqual(["192.0.2.4"]);
 });
 
+const QUERY = Buffer.concat([Buffer.from("123401000001000000000000", "hex"), Buffer.from("\x07example\x03com\x00\x00\x01\x00\x01", "latin1")]);
+
 test("a malformed answer throws instead of being half read", () => {
-  const query = Buffer.concat([Buffer.from("123401000001000000000000", "hex"), Buffer.from("\x07example\x03com\x00\x00\x01\x00\x01", "latin1")]);
-  const whole = answer(query, [A(192, 0, 2, 1), A(192, 0, 2, 2)]);
-  expect(decodeAnswer(query, whole, 1)).toEqual(["192.0.2.1", "192.0.2.2"]);
-  for (let length = 0; length < whole.length; length++) expect(() => decodeAnswer(query, whole.subarray(0, length), 1)).toThrow();
-  expect(() => decodeAnswer(query, answer(query, [record(1, Buffer.from([1, 2, 3]))]), 1)).toThrow("malformed address");
-  expect(() => decodeAnswer(query, answer(query, [record(1, Buffer.alloc(4), Buffer.from([0x80, 0]))]), 1)).toThrow("malformed name");
+  const whole = answer(QUERY, [A(192, 0, 2, 1), A(192, 0, 2, 2)]);
+  expect(decodeAnswer(QUERY, whole, 1)).toEqual(["192.0.2.1", "192.0.2.2"]);
+  for (let length = 0; length < whole.length; length++) expect(() => decodeAnswer(QUERY, whole.subarray(0, length), 1)).toThrow();
+  expect(() => decodeAnswer(QUERY, answer(QUERY, [record(1, Buffer.from([1, 2, 3]))]), 1)).toThrow("malformed address");
+  expect(() => decodeAnswer(QUERY, answer(QUERY, [record(1, Buffer.alloc(4), Buffer.from([0x80, 0]))]), 1)).toThrow("malformed name");
+});
+
+test("a name is absent only by a whole answer to the question that was asked", () => {
+  const absent = answer(QUERY, [], 3);
+  expect(decodeAnswer(QUERY, absent, 1)).toEqual([]);
+  // Four bytes are enough to hold the id, the answer flag and the code.
+  for (const length of [0, 4, 11, 12, absent.length - 1]) {
+    expect(() => decodeAnswer(QUERY, absent.subarray(0, length), 1)).toThrow("not the answer to this query");
+  }
+  const other = Buffer.from(absent);
+  other.write("another", 13, "latin1");
+  expect(() => decodeAnswer(QUERY, other, 1)).toThrow("not the answer to this query");
+  const none = Buffer.from(absent);
+  none.writeUInt16BE(0, 4);
+  expect(() => decodeAnswer(QUERY, none, 1)).toThrow("not the answer to this query");
+  for (const code of [1, 2, 4, 5, 9, 15]) expect(() => decodeAnswer(QUERY, answer(QUERY, [], code), 1)).toThrow(`error ${code}`);
+});
+
+test("a truncated answer is not taken for the whole of it", async () => {
+  for (const [records, code] of [[[], 0], [[A(104, 16, 0, 1)], 0], [[], 3]] as const) {
+    const cut = answer(QUERY, [...records], code);
+    cut[2]! |= 0x02;
+    expect(() => decodeAnswer(QUERY, cut, 1)).toThrow("truncated");
+  }
+  const { port } = await nameserver({ udp: truncated, tcp: truncated });
+  expect(await failure(ask("example.com", port))).toBe("the answer is truncated");
 });
 
 test("only a name DNS can carry is asked for", async () => {
-  const { port, asked } = nameserver(by({ A: [A(192, 0, 2, 5)] }));
+  const { port, asked } = await nameserver({ udp: by({ A: [A(192, 0, 2, 5)] }) });
   for (const host of ["", ".", "a..b", ".example.com", `${"a".repeat(64)}.com`, `${"abcdefg.".repeat(32)}com`, "bücher.example", "a b.com", "a\0.com"]) {
     expect({ host, addresses: await ask(host, port) }).toEqual({ host, addresses: [] });
   }

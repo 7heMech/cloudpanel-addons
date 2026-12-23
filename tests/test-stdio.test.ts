@@ -2,7 +2,7 @@
 // on a real pseudo-terminal.
 import { afterAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, mkdtempSync, openSync, rmSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stdio, writeAll } from "../lib/stdio";
@@ -86,6 +86,7 @@ function onTerminal(script: string) {
   return {
     screen: () => screen,
     type: async (keys: string) => { (await child).terminal!.write(keys); },
+    hangUp: async () => { (await child).terminal!.close(); },
     exited: async () => (await child).exited,
     until: async (text: string) => {
       const deadline = Date.now() + 10_000;
@@ -120,6 +121,39 @@ test("captured keys arrive one by one, unechoed, and the terminal is put back", 
   expect(await run.exited()).toBe(0);
   expect(run.screen()).toContain("restored\r\n");
   expect(Bun.stripANSI(run.screen()).split("ready\r\n")[1]).toBe('<"\\u0003">\r\n<"\\r">\r\n<"\\u001b[A">\r\n<" ">\r\n<"x">\r\nrestored\r\n');
+});
+
+test("a terminal that has gone cannot be put back, and leaving it is no failure", async () => {
+  const outcome = join(dir, "hang-up");
+  // Each script outlives the hangup, as under nohup, and reports where the terminal cannot.
+  const outlive = (body: string) => onTerminal(`
+    import { writeFileSync } from "node:fs";
+    import { captureKeys, readKeys, stdio } from ${JSON.stringify(join(repo, "lib/stdio"))};
+    import { cmdMenu } from ${JSON.stringify(join(repo, "cli/menu"))};
+    process.on("SIGHUP", () => {});
+    let outcome = "";
+    try { ${body} } catch (error) { outcome = String(error); }
+    writeFileSync(${JSON.stringify(outcome)}, outcome);
+    process.exit(0);
+  `);
+  const keys = outlive(`
+    const restore = captureKeys();
+    stdio.out("ready\\n");
+    const key = readKeys();
+    outcome = "key " + key + ", stty " + Bun.spawnSync(["stty", "-g"], { stdin: "inherit" }).exitCode;
+    restore();
+    stdio.out("nobody sees this\\n");
+    outcome += ", left";`);
+  await keys.until("ready\r\n");
+  await keys.hangUp();
+  expect(await keys.exited()).toBe(0);
+  expect(readFileSync(outcome, "utf8")).toBe("key null, stty 1, left");
+
+  const menu = outlive(`await cmdMenu(); outcome = "left the menu";`);
+  await menu.until("Space toggle");
+  await menu.hangUp();
+  expect(await menu.exited()).toBe(0);
+  expect(readFileSync(outcome, "utf8")).toBe("left the menu");
 });
 
 test("the menu moves, toggles without applying, fits the terminal and leaves on q", async () => {

@@ -347,23 +347,40 @@ try {
   server.stop(true);
 }
 
-// One A record for whatever name is asked, and nothing for AAAA.
-const dns = Bun.listen({
+// AAAA is answered over UDP. A is too long for it, so it is asked for again over TCP on the same port.
+const asked: string[] = [];
+const answer = (query: Buffer, flags: number, record = "") => {
+  const reply = Buffer.concat([query, Buffer.from(record, "hex")]);
+  reply.writeUInt16BE(flags, 2);
+  reply.writeUInt16BE(record ? 1 : 0, 6);
+  return reply;
+};
+const dns = await Bun.udpSocket({
   hostname: "127.0.0.1",
-  port: 0,
   socket: {
-    data(socket, query) {
+    data(socket, query, port, address) {
       const isA = query[query.length - 3] === 1;
-      const answer = Buffer.concat([query, isA ? Buffer.from("c00c00010001000000050004cb007107", "hex") : Buffer.alloc(0)]);
-      answer.writeUInt16BE(answer.length - 2, 0);
-      answer[4] = 0x81; answer[5] = 0x80; answer[9] = isA ? 1 : 0;
-      socket.write(answer);
+      asked.push(isA ? "udp A" : "udp AAAA");
+      socket.send(isA ? answer(query, 0x8380) : answer(query, 0x8180, "c00c001c00010000000500102001" + "0db8".padEnd(28, "0")), port, address);
     },
   },
 });
-const addresses = await resolveAddresses("www.example.test", { servers: ["127.0.0.1"], port: dns.port, timeoutMs: 2000 });
-dns.stop(true);
-if (addresses.join() !== "203.0.113.7") throw new Error("unexpected DNS answer: " + addresses);
+const dnsTcp = Bun.listen({
+  hostname: "127.0.0.1",
+  port: dns.port,
+  socket: {
+    data(socket, framed) {
+      asked.push("tcp");
+      const reply = answer(Buffer.from(framed.subarray(2)), 0x8180, "c00c00010001000000050004cb007107");
+      socket.write(Buffer.concat([Buffer.from([reply.length >> 8, reply.length & 0xff]), reply]));
+    },
+  },
+});
+const addresses = await resolveAddresses("www.example.test", { servers: ["127.0.0.1"], port: dns.port });
+dns.close();
+dnsTcp.stop(true);
+if (addresses.join() !== "203.0.113.7,2001:db8::") throw new Error("unexpected DNS answer: " + addresses);
+if (asked.sort().join() !== "tcp,udp A,udp AAAA") throw new Error("unexpected DNS queries: " + asked);
 
 const original = { list: [{ deep: "é" }], at: new Date(0), map: new Map([["a", new Uint8Array([1, 2])]]) };
 const copy = structuredClone(original);
@@ -382,7 +399,7 @@ process.exit(0);
       return stdout === `PROBE_OK ${"x".repeat(200_000)}\n` ? null : `expected PROBE_OK and 200 kB, got ${stdout.length} characters: '${stdout.slice(0, 200)}'`;
     });
   }
-  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi, intl-free timezone/sort, dotenv isolated, Bun.serve without bun-info, pre-gzipped asset, fetch by name, DNS over TCP, structuredClone, whole writes)");
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi, intl-free timezone/sort, dotenv isolated, Bun.serve without bun-info, pre-gzipped asset, fetch by name, DNS over UDP and TCP, structuredClone, whole writes)");
 }
 
 async function main(): Promise<void> {

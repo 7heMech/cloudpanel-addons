@@ -132,7 +132,8 @@ dispatch tables against `ADDONS`.
 
 Replies and diagnostics are written by `lib/stdio.ts`, straight to the file
 descriptor and in full: it goes on after a short write, waits for a full
-non-blocking pipe, and ignores a reader that has gone, as `console.*` does.
+non-blocking pipe, and ignores a reader or terminal that has gone, as
+`console.*` does.
 `process.stdout.write` would lose what a slow reader had not taken when the
 process exits, and naming a standard stream at all costs the binary
 [Node's tty modules](releases.md#toolchain). Whether a descriptor is a terminal
@@ -634,6 +635,15 @@ Root code reads CloudPanel's SQLite database through `lib/panel-db.ts`:
 `withPanelDb` opens it read-only with a busy timeout and closes it, while
 `openPanelDatabase` holds it open for multi-step reads or writes. Each caller
 defines what an unreadable database means.
+
+## Public DNS lookups
+
+The binary has no c-ares, so `resolveAddresses` in `addons/firewall/resolve.ts`
+asks the server's nameservers itself: over UDP, then over TCP when the answer is
+truncated (`TC=1`) or none comes. It returns nothing only for a name DNS says
+has no addresses and throws when a lookup fails, so a caller cannot take a dead
+resolver for a hostname that answers no one. [Firewall](firewall.md) is its only
+caller.
 
 ## Live panel data
 

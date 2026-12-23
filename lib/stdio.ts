@@ -40,7 +40,8 @@ function errorCode(error: unknown): string | undefined {
 /**
  * Returns once every byte is written: a pipe takes 64 KiB at a time, and one
  * that another process made non-blocking refuses more until it is read. A
- * reader that has gone is not this process's failure, as with `console.log`.
+ * reader or terminal that has gone is not this process's failure, as with
+ * `console.log`.
  */
 export function writeAll(fd: number, text: string): void {
   const bytes = Buffer.from(text);
@@ -48,7 +49,7 @@ export function writeAll(fd: number, text: string): void {
     try {
       at += writeSync(fd, bytes, at);
     } catch (error) {
-      if (errorCode(error) === "EPIPE") return;
+      if (errorCode(error) === "EPIPE" || (errorCode(error) === "EIO" && fstatSync(fd).isCharacterDevice())) return;
       if (errorCode(error) !== "EAGAIN") throw error;
       Bun.sleepSync(FULL_PIPE_RETRY_MS);
     }
@@ -110,10 +111,17 @@ function stty(args: string[]): string {
 
 /**
  * Hands every key to `readKeys` as it is typed, Ctrl-C included, unechoed.
- * Output keeps turning "\n" into a new line. Returns what puts the terminal back.
+ * Output keeps turning "\n" into a new line. Returns what puts the terminal back,
+ * which does nothing once the terminal has gone.
  */
 export function captureKeys(): () => void {
   const saved = stty(["-g"]);
   stty(["-brkint", "-icrnl", "-inpck", "-istrip", "-ixon", "-echo", "-icanon", "-iexten", "-isig", "min", "1", "time", "0"]);
-  return () => { stty([saved]); };
+  return () => {
+    try {
+      stty([saved]);
+    } catch {
+      // There is no terminal left to put back.
+    }
+  };
 }

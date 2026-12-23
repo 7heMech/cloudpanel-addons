@@ -1,8 +1,8 @@
 // What a hostname resolves to in public DNS: A and AAAA records from the
-// nameservers in /etc/resolv.conf, asked over TCP (RFC 1035). /etc/hosts is
-// deliberately not read, since a panel or site name pointed at loopback there
-// says nothing about where visitors arrive. Bun's own resolver is c-ares, which
-// `TRIM_OPTIONS` leaves out of the binary.
+// nameservers in /etc/resolv.conf, asked over UDP and then TCP (RFC 1035).
+// /etc/hosts is deliberately not read, since a panel or site name pointed at
+// loopback there says nothing about where visitors arrive. Bun's own resolver
+// is c-ares, which `TRIM_OPTIONS` leaves out of the binary.
 import { randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
@@ -11,6 +11,8 @@ const TYPE_A = 1;
 const TYPE_AAAA = 28;
 const CLASS_IN = 1;
 const HEADER_BYTES = 12;
+const IS_ANSWER = 0x8000;
+const TRUNCATED = 0x0200;
 const NO_ERROR = 0;
 const NO_SUCH_NAME = 3;
 /** As the C library: further nameservers in the file are ignored. */
@@ -76,21 +78,30 @@ function addressText(data: Buffer): string {
   return new URL(`http://[${groups.join(":")}]/`).hostname.slice(1, -1);
 }
 
-/** The addresses in an answer to `query`. Throws for one that is malformed, not its answer, or a server failure. */
+/** Whether a message answers this very query. Nameservers may write the name in another case. */
+function answers(query: Buffer, message: Buffer): boolean {
+  if (message.byteLength < HEADER_BYTES) return false;
+  if (message.readUInt16BE(0) !== query.readUInt16BE(0) || !(message.readUInt16BE(2) & IS_ANSWER)) return false;
+  const question = query.subarray(HEADER_BYTES);
+  const asked = message.subarray(HEADER_BYTES, HEADER_BYTES + question.byteLength);
+  return message.readUInt16BE(4) === 1 && asked.toString("latin1").toLowerCase() === question.toString("latin1").toLowerCase();
+}
+
+/**
+ * The addresses in an answer to `query`; none when the name does not exist or
+ * has none of this type. Throws for anything that does not settle the question:
+ * a message that is malformed, truncated or not its answer, or a server failure.
+ */
 export function decodeAnswer(query: Buffer, answer: Buffer, type: RecordType): string[] {
+  if (!answers(query, answer)) throw new Error("not the answer to this query");
   const flags = answer.readUInt16BE(2);
-  if (answer.readUInt16BE(0) !== query.readUInt16BE(0) || !(flags & 0x8000)) throw new Error("not the answer to this query");
+  if (flags & TRUNCATED) throw new Error("the answer is truncated");
   const code = flags & 0x0f;
   if (code === NO_SUCH_NAME) return [];
   if (code !== NO_ERROR) throw new Error(`the nameserver answered with error ${code}`);
-  const question = query.subarray(HEADER_BYTES);
-  const asked = answer.subarray(HEADER_BYTES, HEADER_BYTES + question.byteLength);
-  if (answer.readUInt16BE(4) !== 1 || asked.toString("latin1").toLowerCase() !== question.toString("latin1").toLowerCase()) {
-    throw new Error("the answer is to another question");
-  }
   const size = type === TYPE_A ? 4 : 16;
   const addresses: string[] = [];
-  let at = HEADER_BYTES + question.byteLength;
+  let at = query.byteLength;
   for (let left = answer.readUInt16BE(6); left > 0; left--) {
     at = skipName(answer, at);
     const length = answer.readUInt16BE(at + 8);
@@ -106,8 +117,33 @@ export function decodeAnswer(query: Buffer, answer: Buffer, type: RecordType): s
   return addresses;
 }
 
+/** Sends one datagram and returns the first that answers it. A connected socket takes none from anyone else. */
+async function overUdp(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
+  const socket = await Bun.udpSocket({
+    hostname: hostname.includes(":") ? "::" : "0.0.0.0",
+    connect: { hostname, port },
+    socket: {
+      data(from: Bun.udp.ConnectedSocket<"buffer">, message, port, address) {
+        const peer = from.remoteAddress;
+        // A link-local sender comes with its interface, which `peer` leaves out.
+        if (port === peer.port && address.replace(/%.*/, "") === peer.address && answers(query, message)) resolve(message);
+      },
+      error() { reject(new Error("the nameserver cannot be reached over UDP")); },
+    },
+  });
+  const timer = setTimeout(() => reject(new Error("the nameserver did not answer in time")), timeoutMs);
+  try {
+    socket.send(query);
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    socket.close();
+  }
+}
+
 /** Sends one length-prefixed message and returns the one that comes back. */
-function exchange(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
+function overTcp(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
   let settled = false;
   let connection: { terminate(): void } | null = null;
@@ -144,29 +180,40 @@ function exchange(hostname: string, port: number, query: Buffer, timeoutMs: numb
   return promise;
 }
 
+/** Asks one nameserver: over TCP too when UDP brings no answer, or one too long for a datagram. */
+async function ask(server: string, query: Buffer, type: RecordType, { port, timeoutMs }: Required<ResolveOptions>): Promise<string[]> {
+  const reply = await overUdp(server, port, query, timeoutMs).catch(() => null);
+  if (reply && !(reply.readUInt16BE(2) & TRUNCATED)) return decodeAnswer(query, reply, type);
+  return decodeAnswer(query, await overTcp(server, port, query, timeoutMs), type);
+}
+
 async function lookup(name: Buffer, type: RecordType, options: Required<ResolveOptions>): Promise<string[]> {
   const suffix = Buffer.alloc(4);
   suffix.writeUInt16BE(type, 0);
   suffix.writeUInt16BE(CLASS_IN, 2);
   const question = Buffer.concat([name, suffix]);
+  let failure: unknown;
   for (let round = 0; round < options.tries; round++) {
     for (const server of options.servers) {
-      const query = encodeQuery(randomInt(0x10000), question);
       try {
-        return decodeAnswer(query, await exchange(server, options.port, query, options.timeoutMs), type);
-      } catch {
-        // The next nameserver may answer.
+        return await ask(server, encodeQuery(randomInt(0x10000), question), type, options);
+      } catch (error) {
+        failure = error;
       }
     }
   }
-  return [];
+  throw failure ?? new Error("there is no nameserver to ask");
 }
 
-/** Every address of a hostname, IPv4 first; none when it does not resolve or no nameserver answers. */
+/**
+ * Every address of a hostname, IPv4 first; none when it does not resolve.
+ * Throws when no nameserver settles both types, since the addresses of one
+ * alone would pass for all of them.
+ */
 export async function resolveAddresses(host: string, options: ResolveOptions = {}): Promise<string[]> {
   const name = encodeName(host);
   if (!name) return [];
-  const settings = { servers: options.servers ?? systemNameservers(), port: 53, timeoutMs: 3_000, tries: 2, ...options };
+  const settings = { servers: options.servers ?? systemNameservers(), port: 53, timeoutMs: 2_000, tries: 2, ...options };
   const [v4, v6] = await Promise.all([lookup(name, TYPE_A, settings), lookup(name, TYPE_AAAA, settings)]);
   return [...v4, ...v6];
 }
