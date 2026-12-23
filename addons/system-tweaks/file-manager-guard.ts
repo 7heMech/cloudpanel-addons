@@ -7,6 +7,7 @@
  */
 import { chmodSync, chownSync, lstatSync } from "node:fs";
 import { failAction } from "../../lib/action";
+import { RUN_REPAIR } from "../../lib/notices";
 import { PANEL_USER } from "../../lib/paths";
 import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
 import {
@@ -112,7 +113,7 @@ interface FileManagerGuardState { enabled: boolean; active: boolean }
 
 function fileManagerGuardLine(state: FileManagerGuardState): string {
   if (state.active) return `${badge("On", "ok")} <span>File Manager access is limited to each site's files.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   return `${badge("Off", "plain")} <span>File Manager restrictions are off.</span>`;
 }
 

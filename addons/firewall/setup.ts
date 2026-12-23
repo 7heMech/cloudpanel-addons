@@ -1,8 +1,11 @@
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
+import { listCloudflareSecrets } from "../../lib/cloudflare/store";
+import { tableColumns, withPanelDb } from "../../lib/panel-db";
+import { PANEL_DB } from "../../lib/paths";
 import type { CloudSetupState } from "./cloud-firewall";
 import { hetznerSetupState } from "./hetzner";
 import { netcupSetupState } from "./netcup";
-import { edgeActionNeeded, edgeSetupCheck, type EdgeOptions } from "./edge";
+import { edgeActionNeeded, edgeSetupCheck, NOT_BEHIND_CLOUDFLARE, type EdgeOptions } from "./edge";
 import { panelTunnelActionNeeded, type TunnelOptions } from "./panel-tunnel";
 import { panelGateActionNeeded, panelGateSummary, type GateOptions, type PanelGateView } from "./panel-gate";
 
@@ -15,12 +18,24 @@ export const HETZNER_QUIET_MS = 60 * 60_000;
 
 interface ProviderText { absent: string; noCredential: string; provider: string }
 
-function providerCheck(state: CloudSetupState, text: ProviderText): SetupCheck {
+/**
+ * Whether this server uses Cloudflare as far as the addons know: a saved
+ * connection, or a site already held to it. Steps only Cloudflare users need
+ * stay listed as not applying until then, and open once it is true.
+ */
+export function usesCloudflare(panelDb = PANEL_DB): boolean {
+  if (listCloudflareSecrets().length) return true;
+  return withPanelDb(panelDb, (db) => tableColumns(db, "site").has("allow_traffic_from_cloudflare_only")
+    && db.query("SELECT 1 FROM site WHERE allow_traffic_from_cloudflare_only = 1 LIMIT 1").get() !== null);
+}
+
+function providerCheck(state: CloudSetupState, text: ProviderText, cloudflare: () => boolean): SetupCheck {
   if (!state.cloud) return { state: "na", reason: text.absent };
+  if (!state.seen.web && !cloudflare()) return { state: "na", listed: true, reason: NOT_BEHIND_CLOUDFLARE };
   if (!state.token) return { state: "todo", reason: text.noCredential };
   if (state.seen.web === undefined) return { state: "todo", reason: `Open Firewall to read ${text.provider}'s switch` };
   if (state.seen.web) return { state: "done", reason: "Only Cloudflare reaches the sites" };
-  return { state: "todo", reason: "Anyone can reach the sites without Cloudflare" };
+  return { state: "todo", reason: "Sites also answer visitors who go around Cloudflare" };
 }
 
 /** Hours since the provider was last read, once that is an hour or more while a credential is saved. */
@@ -31,8 +46,8 @@ function quietHours(state: CloudSetupState, now: number): number | null {
 
 const hours = (n: number) => `${n} hour${n === 1 ? "" : "s"}`;
 
-export function hetznerCheck(state: CloudSetupState): SetupCheck {
-  return providerCheck(state, { absent: "This server is not on Hetzner Cloud", noCredential: "No Hetzner token is saved", provider: "Hetzner" });
+export function hetznerCheck(state: CloudSetupState, cloudflare = usesCloudflare): SetupCheck {
+  return providerCheck(state, { absent: "This server is not on Hetzner Cloud", noCredential: "No Hetzner token is saved", provider: "Hetzner" }, cloudflare);
 }
 
 export function hetznerActions(state: CloudSetupState, now = Date.now()): ActionNeeded[] {
@@ -45,8 +60,8 @@ export function hetznerActions(state: CloudSetupState, now = Date.now()): Action
   }];
 }
 
-export function netcupCheck(state: CloudSetupState): SetupCheck {
-  return providerCheck(state, { absent: "This server is not at netcup", noCredential: "netcup is not connected", provider: "netcup" });
+export function netcupCheck(state: CloudSetupState, cloudflare = usesCloudflare): SetupCheck {
+  return providerCheck(state, { absent: "This server is not at netcup", noCredential: "netcup is not connected", provider: "netcup" }, cloudflare);
 }
 
 export function netcupActions(state: CloudSetupState, now = Date.now()): ActionNeeded[] {
@@ -68,16 +83,16 @@ export function panelGateCheck(summary: Pick<PanelGateView, "level" | "hostname"
 export const FIREWALL_SETUP: SetupStep[] = [
   {
     id: "hetzner-firewall", level: "secure", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80 and 443 at Hetzner before packets reach this server, and to 8443 while Panel access is not Open.",
+    why: "If every site is proxied through Cloudflare, has Hetzner drop traffic that goes around it. Skip it if any site is not.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
     id: "netcup-firewall", level: "secure", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
-    why: "Drops direct traffic to ports 80 and 443 at netcup before packets reach this server, and to 8443 while Panel access is not Open.",
+    why: "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.",
     check: () => netcupCheck(netcupSetupState()),
   },
   {
-    id: "cloudflare-edge", level: "sites", title: "Cloudflare edge defaults", href: EDGE_CARD,
+    id: "cloudflare-edge", level: "sites", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
     why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once so new Cloudflare zones inherit them automatically.",
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },

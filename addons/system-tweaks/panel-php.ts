@@ -22,8 +22,9 @@ import { present, trustedText } from "../../lib/trusted-file";
 import { waitHealthy } from "./wait-healthy";
 import { newerPhp } from "./php-version";
 import { tweak } from "./tweak";
-import { frozen, settingRow, warning } from "./app/rows";
+import { frozen, settingRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
+import { commandsHtml, taskNotice } from "../../lib/notices";
 import { sinceText } from "../../lib/app-ui";
 
 const STATE_VERSION = 1;
@@ -617,13 +618,14 @@ export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked =
       ? `<option value="${esc(status.wanted)}" selected disabled>PHP ${esc(status.wanted)} (unavailable)</option>` : ""}</select>`;
   const newer = status.choices.some((choice) => choice.version !== status.stock);
   const eol = onEolPhp(status)
-    ? warning(newer
-      ? "PHP 8.1 no longer gets security fixes. Choose a newer version above."
-      : "PHP 8.1 no longer gets security fixes. Install a newer PHP-FPM to choose it here.")
+    ? taskNotice({
+      title: "PHP 8.1 no longer gets security fixes",
+      text: newer ? "Choose a newer version above." : "Install a newer PHP-FPM to choose it here.",
+    })
     : "";
   return settingRow({
     key: "panelPhp", title: "Panel PHP", description, control: select,
-    extra: `<p class="st-status hint" id="panel-php-status">${esc(panelPhpLine(status))}</p>${eol}`,
+    extra: `<p class="st-status hint" id="panel-php-status">${commandsHtml(panelPhpLine(status))}</p>${eol}`,
   });
 }
 

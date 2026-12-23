@@ -209,7 +209,9 @@ describe("what the pop-up shows", () => {
     const order = ["<strong>DNS</strong>", "<strong>Git Deploy</strong>", "<strong>Redirects</strong>"].map((title) => html.indexOf(title));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    expect(html).toInclude('href="/addons/#addon-redirects"');
+    // New or changed, a row leads to its notes on the Addons page.
+    for (const name of ["dns", "git", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
+    expect(html).toInclude('href="/addons/update#release-changes"');
     expect(footOf(html, "update")).toInclude('data-guide-finish="seen">Got it</button>');
     // Closing it is reading it; only the usage question is put off.
     expect(html).toInclude('data-guide-finish="seen" aria-label="Close"');

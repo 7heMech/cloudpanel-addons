@@ -122,7 +122,12 @@ async function loadPanelGate() {
   if (!card || !card.hasAttribute('data-pending')) return;
   const swap = function (html) {
     const current = CLP_ROOT.getElementById('panel-gate-card');
-    if (current && current.hasAttribute('data-pending') && html) current.outerHTML = html;
+    if (!current || !current.hasAttribute('data-pending') || !html) return;
+    const more = current.querySelector('.pa-more');
+    const open = more && more.open;
+    current.outerHTML = html;
+    const swapped = CLP_ROOT.getElementById('panel-access-more');
+    if (open && swapped) swapped.open = true;
   };
   if (panelGateRead && Date.now() - panelGateRead.at < 60000) {
     swap(panelGateRead.html);
@@ -136,8 +141,12 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
-    const status = card.querySelector('.pa-pending');
-    if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
+    const problem = 'How the panel can be reached could not be read: ' + error.message;
+    const lines = card.querySelectorAll('.pa-pending');
+    if (!lines.length) return notify(problem, 'error');
+    lines.forEach(function (line) { line.textContent = problem; });
+    const more = lines[0].closest('details');
+    if (more) more.open = true;
   }
 }
 
@@ -493,14 +502,21 @@ function setCloud(input, provider) {
   });
 }
 
-// Root reads how this request came in, which Only through its domain locks to.
-function choosePanelAccess(level) {
-  return oneReview(function () {
+/** A change to Panel access; one that was refused or called off dropped the card's read, so it starts again. */
+function changePanelGate(path, body) {
+  return oneReview(async function () {
     forgetPanelGate();
-    return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+    const seq = repaintSeq;
+    await reviewedSwitch(path, body, async function (review) {
       return await showReview(review) ? {} : null;
     });
+    if (seq === repaintSeq) loadPanelGate();
   });
+}
+
+// Root reads how this request came in, which Only through its domain locks to.
+function choosePanelAccess(level) {
+  return changePanelGate('/api/panel-gate', { level: level });
 }
 
 function setPanelAccess(input) {
@@ -516,12 +532,7 @@ function applyPanelDetection() {
 }
 
 function setPanelTunnel(enabled) {
-  return oneReview(function () {
-    forgetPanelGate();
-    return reviewedSwitch('/api/panel-tunnel', { enabled: enabled }, async function (review) {
-      return await showReview(review) ? {} : null;
-    });
-  });
+  return changePanelGate('/api/panel-tunnel', { enabled: enabled });
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------

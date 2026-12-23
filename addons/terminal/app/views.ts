@@ -1,4 +1,3 @@
-import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
 import {
   createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
@@ -7,6 +6,7 @@ import {
 import { mountPath } from "../../../lib/mount";
 import type { SanitizedSite } from "../../../lib/gateway-protocol";
 
+import { commandBlock } from "../../../lib/notices";
 import { OPEN_JS } from "../../../lib/root-shell";
 import FLEET_JS from "./fleet.client.js" with { type: "text" };
 import FLEET_STYLE from "./fleet.css" with { type: "text" };
@@ -62,10 +62,7 @@ function rootButton(root: RootAccess, user: string): string {
       <dialog id="root-allow-dialog" aria-labelledby="root-allow-title">
         <div class="dialog-header"><h2 id="root-allow-title">Ask root for access</h2></div>
         <p>Root runs this on the server:</p>
-        <div class="copy-block">
-          <pre id="root-allow-command">clp-addons terminal root allow ${esc(user)}</pre>
-          <button class="btn copy-button" type="button" onclick="copyText('root-allow-command', 'Command')" title="Copy command" aria-label="Copy command">${CLIPBOARD}</button>
-        </div>
+        ${commandBlock(`clp-addons terminal root allow ${user}`)}
         <p class="hint">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
         <form method="dialog" class="actions dialog-actions">
           <button class="btn" type="submit">Close</button>

@@ -23,10 +23,6 @@ export function frozen(verb: SystemTweaksVerb, locked: boolean): boolean {
   return locked && declaresLock("system-tweaks", verb);
 }
 
-export function warning(text: string): string {
-  return `<p class="notice st-inline-notice">${text}</p>`;
-}
-
 /** The status line under a row's description. */
 export function statusLine(html: string): string {
   return `<p class="st-status">${html}</p>`;

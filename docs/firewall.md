@@ -17,7 +17,7 @@ without it.
 
 ## Cloudflare visitor IPs
 
-**Cloudflare visitor IPs** sits on the **Cloudflare only** tab and is on by
+**Cloudflare visitor IPs** sits on the **Sites** tab and is on by
 default. Sites behind Cloudflare's proxy or a Cloudflare Tunnel on this server
 read the visitor's IP in access logs and PHP from Cloudflare, and ignore
 untrusted headers from other clients. Point a Cloudflare Tunnel at port 80 or
@@ -88,7 +88,7 @@ keeps the choices for when it is on again.
 
 ## Panel access
 
-**Panel access** on the **Server access** tab chooses who reaches CloudPanel's
+The **Panel access** tab chooses who reaches CloudPanel's
 sign-in:
 
 - **Open**, CloudPanel's default: anyone, at `https://<server IP>:8443`.
@@ -102,6 +102,10 @@ sign-in:
 - **Cloudflare Access**: only at CloudPanel's custom domain, through
   Cloudflare, after an Access sign-in that emails a one-time code to a panel
   user.
+
+The card shows the one in use and, at Open, one marked **Recommended**:
+Cloudflare Access when this server is ready for it, otherwise **Only through its
+domain**, with whatever it still needs. The rest are under **Other choices**.
 
 To choose **Only through its domain**, open this page at that domain, not at
 the server's IP: the request shows that the domain reaches this panel, and how.
@@ -155,8 +159,12 @@ clp-addons firewall panel-gate off
 ### Cloudflare Tunnel
 
 A tunnel brings the panel's domain to this server without an open port. One you
-already run is detected when you open the page at its domain. Without one,
-**Cloudflare Tunnel** below the levels sets it up. It needs:
+already run is detected when you open the page at its domain. A domain proxied
+through Cloudflare needs none: both locked levels work with it, and a tunnel is
+mainly for a server that cannot take incoming connections. Cloudflare Access
+works through a tunnel that ends at port 8443, as the one set up here does.
+
+**Cloudflare Tunnel** under **Other choices** sets one up. It needs:
 
 - a custom domain for CloudPanel, in a Cloudflare zone;
 - a Cloudflare connection whose token holds **Cloudflare Tunnel: Edit** and

@@ -29,11 +29,14 @@ back the database.
 
 ## Dashboard
 
-The page uses `.section-shell` to split Cloudflare only, Cloudflare edge,
-Server access, and Protocols. Server access holds Panel access and the
-Hetzner or netcup card, omitting a provider card when the provider is absent
-and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
-`#netcup-card` links open it. Unconnected Cloudflare edge shows
+The page uses `.section-shell` to split Sites, Cloudflare edge, Panel access,
+and Protocols. Sites holds everything that decides who reaches the sites: the
+per-site switches, the new-site policy, visitor IPs, and the Hetzner or netcup
+card, omitted when the provider is absent and unconfigured. Port 8443 follows
+Panel access, so that card links to the other tab. Links to
+`#panel-gate-card`, `#hetzner-card` and `#netcup-card` open the tab that holds
+them. What an unavailable Panel access level needs is plain text with its
+button; amber is for something wrong with the level in force. Unconnected Cloudflare edge shows
 a focused first-run connect card. Bulk selection confirms changed-site counts
 and warns when enabling on unproxied sites, while per-site switches apply
 immediately. A site change repaints only the Cloudflare-only card, without
@@ -237,6 +240,12 @@ means either locked level, `level: "domain"` marks Only through its domain,
 and `on` without a level is Cloudflare Access, as earlier state has it. Any
 level moves to any other after a review. Each level's Nginx write strips the
 other's lines, so the two never coexist.
+
+The card shows the level in force. At Open it adds one more, marked
+Recommended: Cloudflare Access when nothing it needs is missing, else Only
+through its domain, with what choosing it takes. The rest wait in a closed Other
+choices, so ways a server does not use do not read as steps left to do. Until
+the page's request is read, nothing is recommended.
 
 Both locked levels prepend a marked block in `cloudpanel.conf` returning 444
 if `$realip_remote_addr` is not `127.0.0.1`, `::ffff:127.0.0.1` or `::1`, using
@@ -488,7 +497,9 @@ deleting a row would change what Open restores.
 `panel-tunnel.ts` sets up a tunnel for CloudPanel's custom domain on a server
 without one. It is a way in, not a level: Only through its domain then detects it
 as it does any tunnel. The card offers nothing when the page came through a tunnel
-or the domain's record already points at one.
+or the domain's record already points at one. The offer sits in Other choices and
+is optional; it says so when the page or the domain's record shows it already
+comes through Cloudflare's proxy. A tunnel that exists stays in view.
 
 - **Straight to 8443.** The remote-managed route goes to `https://localhost:8443`
   with `noTLSVerify`, as that certificate is self-signed and the connection stays on
@@ -636,7 +647,9 @@ attached is unknown.
 
 `hetzner.json` caches switch state and `seenAt` under the Hetzner lock for
 offline `hetznerSetupState`. Setup marks `hetzner-firewall` and
-`netcup-firewall` `hostSpecific` and raises Action needed when `seenAt` is over
+`netcup-firewall` `hostSpecific`, lists them as not applying until
+`usesCloudflare` finds a saved Cloudflare connection or a Cloudflare-only site,
+and raises Action needed when `seenAt` is over
 one hour old, representing four missed 15-minute repairs.
 
 ## Provider firewalls

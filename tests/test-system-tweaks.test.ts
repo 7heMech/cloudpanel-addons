@@ -30,6 +30,7 @@ import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
 import { VHOST_GUARD_SCRIPT } from "../addons/system-tweaks/vhost-guard";
 import { FILE_MANAGER_GUARD_SCRIPT } from "../addons/system-tweaks/file-manager-guard";
 import { TWEAK_ROW_JS } from "../lib/app-ui";
+import { RUN_REPAIR } from "../lib/notices";
 import { lockedAddons } from "../lib/root-locks";
 
 // CloudPanel's original /usr/bin/clpctlWrapper (cloudpanel 2.5.4-3), whose SHA-256
@@ -704,7 +705,7 @@ test("root's lock keeps the protections that are on, on, and leaves the rest of 
   expect(switchOf(damaged, "ssh")).not.toContain("disabled");
   expect(switchOf(locked, "enabled")).not.toContain("disabled");
   expect(damaged).toContain("Root's lock file cannot be trusted");
-  expect(damaged).toContain("<code>clp-addons lock</code>");
+  expect(damaged).toContain("<pre>clp-addons lock</pre>");
 });
 
 test("Hardening's header offers Lock settings until root's lock is there, then shows it", async () => {
@@ -719,7 +720,7 @@ test("Hardening's header offers Lock settings until root's lock is there, then s
     expect(html).not.toContain("lockSettings(this)");
     expect(header(html)).toContain(">Locked by root</span>");
     expect(pageHeading(html)).not.toContain("notice");
-    expect(html.indexOf(lock === "locked" ? 'class="hint st-lock-note"' : 'class="notice st-lock-notice"')).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
+    expect(html.indexOf(lock === "locked" ? 'class="hint st-lock-note"' : "Root's lock file cannot be trusted")).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
   }
 });
 
@@ -1503,9 +1504,9 @@ test("the page shows the vhost guard as on, waiting for repair, or off", () => {
   expect(html({ enabled: true, active: false, stored: [] })).toContain("Not applied");
   expect(html({ enabled: false, active: false, stored: [] })).toContain("Site configuration and log protections are off.");
   const flagged = html({ enabled: true, active: true, stored: [{ domain: "shop.example.com", field: "Root Directory" }] });
-  expect(flagged).toContain("These saved site settings would be refused now, so they may hold nginx directives: shop.example.com: Root Directory.");
+  expect(flagged).toContain("<li>shop.example.com: Root Directory</li>");
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
-    .toContain("These sites' vhosts still write nginx logs in the site user's home: shop.example.com.");
+    .toContain("<pre>chown root:root /etc/nginx/sites-enabled/shop.example.com.conf\nchmod 644 /etc/nginx/sites-enabled/shop.example.com.conf\nclp-addons repair</pre>");
   expect(html({ enabled: true, active: true, stored: { error: "panel database is not readable" } })).toContain("Stored site settings could not be checked: panel database is not readable");
 });
 
@@ -1541,7 +1542,7 @@ test("the page shows PHP pool isolation as on, waiting for repair, or off", () =
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
   expect(html({ enabled: true, active: true, problem: "" })).toContain("Each PHP-FPM pool accepts connections only from Nginx and its own site user.");
-  expect(html({ enabled: true, active: false, problem: "" })).toContain("Run clp-addons repair.");
+  expect(html({ enabled: true, active: false, problem: "" })).toContain(RUN_REPAIR);
   expect(html({ enabled: true, active: false, problem: "nft is not installed." })).toContain("nft is not installed.");
   expect(html({ enabled: false, active: false, problem: "" })).toContain("PHP-FPM pool isolation is off.");
 });
@@ -1680,7 +1681,7 @@ test("the page shows the login message as server info, waiting for repair, or Cl
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
   expect(html({ enabled: true, script: true, banner: false })).toContain("SSH logins show this server's state.");
-  expect(html({ enabled: true, script: true, banner: true })).toContain("Run clp-addons repair.");
+  expect(html({ enabled: true, script: true, banner: true })).toContain(RUN_REPAIR);
   expect(html({ enabled: false, script: false, banner: true })).toContain("SSH logins show CloudPanel's banner.");
   expect(html({ enabled: false, script: false, banner: false })).toContain("chmod 775 /etc/update-motd.d/10-cloudpanel");
 });
@@ -1688,7 +1689,7 @@ test("the page shows the login message as server info, waiting for repair, or Cl
 test("the page shows forged IPs as blocked, or as trusted and needing repair", async () => {
   const b = box();
   const state = await act(b, ["state"]);
-  expect(dashboardView(state)).toContain("Forwarded visitor IP protection is off. Run clp-addons repair.");
+  expect(dashboardView(state)).toContain(`Forwarded visitor IP protection is off. ${RUN_REPAIR}`);
   restoreSystemTweaks(b.options);
   expect(dashboardView(await act(b, ["state"]))).toContain("Forwarded visitor IPs are trusted only from local and private proxies.");
 });
@@ -2427,7 +2428,7 @@ test("the page shows update options only once updates are on, and says what sile
   expect(outside).toContain("Repositories: 1 of 3 covered, 1 partly");
   expect(outside).toContain('<span class="badge tone-warn">Partly</span>');
   expect(outside).toContain("Off on its one PHP-FPM, on again in 1 pool");
-  expect(outside).toContain("A reboot has been needed since 2026-10-01 and automatic reboot is off, so the server still runs the old kernel.");
+  expect(outside).toContain("The server still runs the old kernel, and automatic reboot is off.");
   expect(dashboardView(state, Date.parse("2026-10-03T00:00:00Z"))).not.toContain("A reboot has been needed");
 
   const managed = dashboardView({
@@ -2489,9 +2490,11 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   expect(html).toContain(`data-jail="clp-addons-panel" data-ip="203.0.113.7" onclick="unban(this)">Unblock</button>`);
   expect(html).toContain("Panel, until 2026-11-04 12:18:24");
   expect(html).toContain(`<details class="st-fold" id="st-bans">`);
-  expect(html).toContain("SSH accepts passwords, root's too. Once your key logs in, put <code>PasswordAuthentication no</code> and <code>PermitRootLogin prohibit-password</code> in");
+  expect(html).toContain("<strong>SSH accepts passwords, root's too</strong>");
+  expect(html).toContain(`<pre>${Bun.escapeHTML("printf '%s\\n' 'PasswordAuthentication no' 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config.d/10-keys-only.conf\nsystemctl reload ssh")}</pre>`);
   const keyboard = dashboardView({ ...base, loginJails: { ...jails, sshd: { password: false, keyboard: true, rootLogin: "prohibit-password" } } });
-  expect(keyboard).toContain("SSH accepts passwords. Once your key logs in, put <code>KbdInteractiveAuthentication no</code> in");
+  expect(keyboard).toContain("<strong>SSH accepts passwords</strong>");
+  expect(keyboard).toContain(Bun.escapeHTML("'KbdInteractiveAuthentication no' >>"));
   expect(html).toContain("fail2ban is watching.");
   const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
   expect(quiet).toContain("Blocked addresses: none");
@@ -2499,9 +2502,9 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("no separate panel nginx");
   const domain = (customDomain: typeof jails.customDomain) => dashboardView({ ...base, loginJails: { ...jails, customDomain } });
   expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("Logins through cp.example.com count too. A block for those covers HTTPS on port 443 for every site");
-  expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("Logins through cp.example.com are not counted yet. Run clp-addons repair.");
+  expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("<strong>Logins through cp.example.com are not counted yet</strong>");
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
-  expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain("Not running</span> <span>Run clp-addons repair.");
+  expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain(`Not running</span> <span>${RUN_REPAIR}`);
   expect(dashboardView({ ...base, loginJails: { ...jails, problem: "refusing /x: it is a symlink" } })).toContain("refusing /x: it is a symlink");
 });
 

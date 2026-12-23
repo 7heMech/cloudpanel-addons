@@ -19,7 +19,8 @@ import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { waitHealthy } from "./wait-healthy";
 import { COMMAND_MS, DATABASE_GATEWAY_TIMEOUT_MS, DATABASE_SERVICE_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, listing, lockableRow, settingRow, statusLine, warning } from "./app/rows";
+import { badge, listing, lockableRow, settingRow, statusLine } from "./app/rows";
+import { commandHtml, taskNotice } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 import {
   DATABASE_SOCKET_FILE, DATABASE_SOCKET_UNIT, parseSocketBindings, putSocketFile, readSocketFile, renderSocketFile,
@@ -644,7 +645,7 @@ function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
   const where = `Listens on ${listing(state.exposed)}.`;
   if (state.loopback && state.fileInPlace) {
     if (state.socketUnit) return `${badge("Not applied", "warn")} <span>${where} The saved restriction applies when MySQL and ${esc(state.socketUnit)} are stopped and started together.</span>`;
-    return `${badge("Not applied", "warn")} <span>${where} It moves to 127.0.0.1 at MySQL's next restart: systemctl restart mysql.</span>`;
+    return `${badge("Not applied", "warn")} <span>${where} It moves to 127.0.0.1 at MySQL's next restart: ${commandHtml("systemctl restart mysql")}.</span>`;
   }
   if (state.firewall.state === "off") {
     return `${badge("Open", "bad")} <span>${where} The firewall rules loaded now let anyone reach it, unless a firewall outside this server blocks it.</span>`;
@@ -664,9 +665,11 @@ function defaultPasswordNote(state: DatabaseStatus): string {
   if (!state.running) return "";
   if (!found.length) return `<p class="st-status hint">Root does not log in with a default password.</p>`;
   const what = found.map((hit) => `${hit.password === "root" ? "a default password" : "no password"} from ${hit.from === "loopback" ? "this server" : "other hosts"}`);
-  return warning(`MySQL's root account logs in with ${listing(what)}. Change it in MySQL first, then enter the new password under
-    Admin → Settings → <a href="/admin/database-servers">Database Servers</a> on the 127.0.0.1 server. CloudPanel logs in with the password stored there,
-    so changing it only in MySQL breaks its Databases page.`);
+  return taskNotice({
+    title: `MySQL's root account logs in with ${listing(what)}`,
+    text: `Change it in MySQL first, then enter the new password under Admin → Settings → <a href="/admin/database-servers">Database Servers</a> on the
+      127.0.0.1 server. CloudPanel logs in with the password stored there, so changing it only in MySQL breaks its Databases page.`,
+  });
 }
 
 function databaseRow(state: DatabaseState, locked: boolean): string {
@@ -679,7 +682,10 @@ function databaseRow(state: DatabaseState, locked: boolean): string {
       extra: `<div class="alert st-alert" role="alert">${esc(state.error)}</div>` });
   }
   const remote = state.remoteClients.length
-    ? warning(`Connected now from ${listing(state.remoteClients)}. ${state.loopback ? "" : "These lose access once MySQL accepts connections from this server only."}`)
+    ? taskNotice({
+      title: `Connected now from ${listing(state.remoteClients)}`,
+      ...(state.loopback ? {} : { text: "These lose access once MySQL accepts connections from this server only." }),
+    })
     : "";
   return lockableRow("set-database-loopback", {
     key: "databaseLoopback",

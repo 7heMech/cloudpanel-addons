@@ -1,6 +1,6 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage } from "../manager/views";
+import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
 import { STAGER_SITE_TYPES } from "../lib/delegated-addons";
@@ -149,7 +149,7 @@ const htmlReply = (body: string, csrf = false): Response => {
   return new Response(body, { headers: csrf ? withCsrfCookie(headers, "preview-token") : headers });
 };
 const themedPage = async (page: Response, url: URL): Promise<Response> =>
-  new Response(previewTheme(await page.text(), url), { headers: page.headers });
+  new Response(previewTheme(await page.text(), url), { status: page.status, headers: page.headers });
 const previewSiteContext = (
   domain: string, user: string, type: string, url: URL, isAdmin: boolean, addonSlugs: string[],
 ): SiteContext => ({
@@ -894,7 +894,7 @@ function tunnelPreview(url: URL, locked = false): PanelTunnelView | undefined {
   if ("plan" in here && here.plan.route === "tunnel") return undefined;
   if (url.searchParams.get("cf") === "none") return { state: "off", hostname, problems: ["Needs a Cloudflare connection."], connect: true };
   return {
-    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens", proxied: "plan" in here && here.plan.route === "proxied",
     problems: mode === "needs" ? ["The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare."] : [],
   };
 }
@@ -2594,7 +2594,7 @@ const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((leve
     ["real-ip", "Forged visitor IPs", "system-tweaks", "done", "X-Real-IP is trusted only from the proxies that set it", "Prevents visitors from spoofing X-Real-IP headers in Nginx logs and rate limits.", undefined],
     ["phpmyadmin", "Lock down phpMyAdmin", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
     ["updates", "Automatic updates", "system-tweaks", "todo", "Updates are installed by hand", "Installs OS security patches automatically on a schedule.", undefined],
-    ["hetzner-firewall", "Hetzner Cloud Firewall", "firewall", "todo", "No Hetzner token is saved", "Drops unwanted traffic at Hetzner's network edge before it reaches this server.", undefined],
+    ["netcup-firewall", "netcup firewall", "firewall", "todo", "Sites also answer visitors who go around Cloudflare", "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.", undefined],
   ],
   [
     ["remote-backups", "Remote backups", null, "todo", "Sites are backed up on this server only", "Stores scheduled site backups off this server so a disk or host failure does not lose data.", undefined],
@@ -2641,7 +2641,7 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
-  "hetzner-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
+  "netcup-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
   "smtp-new-sites": "New sites join Example Mail",
@@ -2743,6 +2743,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     } else if (scenario === "done" || scenario === "fallback") {
       mapped = { ...mapped, state: "done", blockedBy: undefined, reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
+    if (fresh && step.id === "netcup-firewall") mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
     if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
     if ((mapped.state === "todo" || mapped.state === "blocked") && setupPreviewPrefs.skipped.has(mapped.id)) {
       mapped = { ...mapped, state: "skipped" };
@@ -3103,10 +3104,12 @@ const server = Bun.serve({
     let html: string;
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
+      // ?changes: a release whose addons have notes, so the page lists what changed.
+      const [current, latest] = url.searchParams.has("changes") ? ["2.2.0", "2.2.1"] : ["0.9.3", "0.9.4"];
       return themedPage(updatePage(url.searchParams.has("offline") ? null : {
-        current: "0.9.3", latest: url.searchParams.has("current") ? "0.9.3" : "0.9.4", hasUpdate: !url.searchParams.has("current"),
+        current, latest: url.searchParams.has("current") ? current : latest, hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
-      }, "0.9.3", {
+      }, current, {
         csrf: "preview-csrf-token",
         job: previewManagerJob?.kind === "update" ? previewManagerJob : jobState ? {
           id: "20260910T093000Z-abc123", kind: "update", addon: "", state: jobState,
@@ -3116,6 +3119,10 @@ const server = Bun.serve({
       }), url);
     }
     if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
+    // ?disabled on an addon's page goes where it does while it is off; any other unknown address is not found.
+    const addonName = path.split("/")[2] ?? "";
+    if (url.searchParams.has("disabled") && Object.hasOwn(ADDONS, addonName)) return new Response(null, { status: 303, headers: { Location: `/addons/#addon-${addonName}` } });
+    if (path === "/addons/missing") return themedPage(notFoundPage(notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access" || path === "/addons/access/") return themedPage(accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access/preview") {
       const data = accessPreviewData(url);

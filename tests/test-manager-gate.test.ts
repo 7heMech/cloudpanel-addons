@@ -287,6 +287,22 @@ test("an addon that is not installed answers 404 to an administrator and 403 to 
   expect(probe({ user: "manager", roles: ["ROLE_SITE_MANAGER"] }, session)[0]!.status).toBe(403);
 });
 
+test("a browser asking for an addon that is off lands on its row, an unknown address is a page, administrators only", () => {
+  const headers = { accept: "text/html,application/xhtml+xml" };
+  const pages = [{ path: "/addons/dns/", headers }, { path: "/addons/no-such-addon/", headers }];
+  const answers = probe({ user: "admin", roles: ["ROLE_ADMIN"] }, pages);
+  expect(answers.map((answer) => [answer.status, answer.location, answer.html])).toEqual([[303, "/addons/#addon-dns", false], [404, null, true]]);
+  for (const answer of probe({ user: "someone", roles: ["ROLE_USER"] }, pages)) {
+    expect(answer.status).toBe(403);
+    expect(answer.html).toBe(false);
+  }
+  // An addon that is on answers for its own addresses; a miss there is the same page.
+  const under = [{ path: "/addons/git/no-such-page/x", headers }, { path: "/addons/git/no-such-page/x" }];
+  expect(probe({ user: "admin", roles: ["ROLE_ADMIN"] }, under, true).map((answer) => [answer.status, answer.html])).toEqual([[404, true], [404, false]]);
+  // A script's request, and a changing one, still read JSON.
+  expect(probe({ user: "admin", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/dns/" }])[0]!.body).toEqual({ ok: false, error: "not found" });
+});
+
 test("an administrator reaches the probe and the routes behind it", () => {
   const results = probe({ user: "admin", roles: ["ROLE_ADMIN"] });
   const health = results.find((result) => result.path === "/addons/health")!;

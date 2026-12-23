@@ -12,7 +12,7 @@ import { defaultServerCheck, defaultServerProblems } from "../addons/system-twea
 import { mailcowSeededProfile, seededPolicy } from "../addons/dns/presets";
 import { autoSslCheck } from "../addons/panel-tweaks/setup";
 import { hetznerSetupState } from "../addons/firewall/hetzner";
-import { HETZNER_QUIET_MS, hetznerActions, hetznerCheck, panelGateCheck } from "../addons/firewall/setup";
+import { HETZNER_QUIET_MS, hetznerActions, hetznerCheck, panelGateCheck, usesCloudflare } from "../addons/firewall/setup";
 import { newSiteCategoryCheck } from "../addons/resource-limits/setup";
 import { administratorKeys } from "../addons/security-keys/action";
 import { passkeysCheck } from "../addons/security-keys/setup";
@@ -209,6 +209,8 @@ describe("collecting the checklist", () => {
           step("never-run", "secure", () => { throw new Error("must not run"); }),
           step("hand-made", "domain", () => ({ state: "done", reason: "by hand" }), { whileOff: true }),
           step("hand-missing", "domain", () => ({ state: "todo", reason: "no" }), { whileOff: true }),
+          step("no-use", "sites", () => ({ state: "na", reason: "not used here" }), { whileOff: "na" }),
+          step("left-done", "sites", () => ({ state: "done", reason: "before" }), { whileOff: "na" }),
         ] },
       ],
     });
@@ -221,6 +223,8 @@ describe("collecting the checklist", () => {
       ["hand-missing", "todo", "Addon B is off"],
       ["core", "todo", "core"],
       ["late", "done", "ok"],
+      ["no-use", "na", "not used here"],
+      ["left-done", "todo", "Addon B is off"],
     ]);
     expect(items.find((item) => item.id === "never-run")!.addon).toEqual({ name: "b", title: "Addon B", enabled: false });
     expect(items.find((item) => item.id === "core")!.addon).toBeNull();
@@ -320,6 +324,7 @@ describe("collecting the checklist", () => {
           step("connect", "domain", () => connected ? { state: "done", reason: "connected" } : { state: "todo", reason: "not connected" }),
           step("gate", "secure", () => ({ state: "todo", reason: "off" }), { requires: ["connect"] }),
           step("cloud-only", "secure", () => ({ state: "na", reason: "not on cloud" }), { hostSpecific: true }),
+          step("cloud-unused", "secure", () => ({ state: "na", listed: true, reason: "no Cloudflare" }), { hostSpecific: true }),
           step("normal-na", "sites", () => ({ state: "na", reason: "n/a" })),
         ],
       }],
@@ -328,6 +333,7 @@ describe("collecting the checklist", () => {
     // Same-path dependent is placed right below its prerequisite regardless of catalog order.
     expect(blocked.map((entry) => [entry.id, entry.state])).toEqual([
       ["gate", "blocked"],
+      ["cloud-unused", "na"],
       ["connect", "todo"],
       ["same-branch", "blocked"],
       ["normal-na", "na"],
@@ -347,6 +353,7 @@ describe("collecting the checklist", () => {
     const ready = await setupSteps({}, source);
     expect(ready.map((entry) => [entry.id, entry.state])).toEqual([
       ["gate", "todo"],
+      ["cloud-unused", "na"],
       ["connect", "done"],
       ["same-branch", "todo"],
       ["normal-na", "na"],
@@ -635,11 +642,35 @@ server {
 
 describe("Hetzner", () => {
   test("the step, from the switch Firewall last saw", () => {
-    expect(hetznerCheck({ cloud: false, token: false, seen: {}, seenAt: null }).state).toBe("na");
-    expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }).reason).toBe("No Hetzner token is saved");
-    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }).reason).toBe("Open Firewall to read Hetzner's switch");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }).reason).toBe("Anyone can reach the sites without Cloudflare");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 })).toEqual({ state: "done", reason: "Only Cloudflare reaches the sites" });
+    const used = () => true;
+    expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }, used).reason).toBe("No Hetzner token is saved");
+    expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }, used).reason).toBe("Open Firewall to read Hetzner's switch");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }, used).reason).toBe("Sites also answer visitors who go around Cloudflare");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 }, used)).toEqual({ state: "done", reason: "Only Cloudflare reaches the sites" });
+  });
+
+  test("without Cloudflare the step stays listed as not applying, and asks for no token", () => {
+    const unused = () => false;
+    const listed = { state: "na" as const, listed: true as const, reason: "Only for sites behind Cloudflare, which is not connected" };
+    expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }, unused)).toEqual(listed);
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }, unused)).toEqual(listed);
+    // A switch already on is reported as it is.
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 }, unused).state).toBe("done");
+    // Off the provider the step is omitted, and Cloudflare is never looked up.
+    expect(hetznerCheck({ cloud: false, token: false, seen: {}, seenAt: null }, () => { throw new Error("looked up"); })).toEqual({ state: "na", reason: "This server is not on Hetzner Cloud" });
+  });
+
+  test("a site held to Cloudflare counts as using it", () => {
+    const file = join(dir, "panel.sq3");
+    const db = new Database(file, { create: true });
+    db.run("CREATE TABLE site (domain_name TEXT, allow_traffic_from_cloudflare_only INTEGER)");
+    db.run("INSERT INTO site VALUES ('a.example.com', 0)");
+    expect(usesCloudflare(file)).toBe(false);
+    db.run("INSERT INTO site VALUES ('b.example.com', 1)");
+    expect(usesCloudflare(file)).toBe(true);
+    db.run("ALTER TABLE site DROP COLUMN allow_traffic_from_cloudflare_only");
+    expect(usesCloudflare(file)).toBe(false);
+    db.close();
   });
 
   test("Action needed once repair has not read Hetzner with the saved token for an hour", () => {

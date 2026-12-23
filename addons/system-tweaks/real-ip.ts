@@ -18,6 +18,7 @@ import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { COMMAND_MS, REAL_IP_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, statusLine, switchRow } from "./app/rows";
+import { RUN_REPAIR } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 export const REAL_IP_MARKER = "#clp-addons:untrusted ";
@@ -155,7 +156,7 @@ function realIpLine(state: RealIpState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
   if (!state.trustsAnyAddress) return `${badge("Blocked", "ok")} <span>Forwarded visitor IPs are trusted only from local and private proxies.</span>`;
   return `${badge("Trusted", state.blockForged ? "warn" : "plain")} <span>Forwarded visitor IP protection is off.${
-    state.blockForged ? " Run clp-addons repair." : ""}</span>`;
+    state.blockForged ? ` ${RUN_REPAIR}` : ""}</span>`;
 }
 
 /** Stop nginx.conf trusting X-Real-IP from every address. */

@@ -372,14 +372,20 @@ fail2ban-client unban 203.0.113.7
 
 The setting never changes sshd. The page warns when sshd accepts passwords,
 including through keyboard-interactive login, or root can log in. To stop that,
-first check that your key logs in, then put the lines the page lists in
-`/etc/ssh/sshd_config.d/10-keys-only.conf` and run `systemctl reload ssh`:
+first check that your key logs in, then run the command the page shows. It adds
+the lines that apply to `/etc/ssh/sshd_config.d/10-keys-only.conf` and reloads
+sshd:
 
 ```
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 ```
+
+sshd keeps the first value it reads, so a line in an earlier file, or higher up
+in that one, still wins. Before you close the session, reload the page: the
+warning is gone once the new values win. If it stays, find the other line
+with `grep -rniE 'PasswordAuth|KbdInteractive|PermitRootLogin' /etc/ssh/sshd_config*`.
 
 ## clpctl restrictions
 

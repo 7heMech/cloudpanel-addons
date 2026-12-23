@@ -54,7 +54,21 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. Opening an addon row marks its notices read; **Mark all read**
-marks every addon without enabling any.
+marks every addon without enabling any. A New row shows its unread `changed`
+notes too.
+
+The Updates page lists every notice of the newest release that has any, up to
+the installed one, whether or not it was read, from `releaseChanges` in
+`addons/catalog.ts`. Each addon is one closed row, so a note opened once can be
+found again.
+
+### Addresses with no page
+
+For an administrator's browser, one that accepts `text/html`, the address of an
+addon that is off redirects to its highlighted row on the Addons page, where
+Enable is, and any other is a Page not found, under an addon that is on too.
+Scripts still read `{"ok":false,"error":"not found"}`, and the gate answers
+everyone else first.
 
 ## One catalog, compiled in
 
@@ -390,12 +404,20 @@ row-sized switches.
 
 Key layout patterns:
 
+- **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
+  problem in a bold amber line, then what to do as plain text, then the root
+  command as a block with Copy or the button that does it. `commandHtml` sets a
+  command inside a sentence as a chip a click copies, and `commandsHtml` does so
+  for those named in root's own plain-text messages. What an unchosen option
+  still needs is plain text, since nothing is wrong.
 - **Multi-concern sections.** Pages use `sectionShellHtml` with `.section-shell`
   instead of stacking unrelated tools in one scroll. At 1400px and wider,
   `main:has(.section-shell)` widens to 1424px so a sticky 200px left rail sits
   beside the 1200px content column; below 1400px it becomes a horizontal
   underline tab strip. Active section persists in the URL hash, and deep links
-  to inner IDs open their owning section first.
+  to inner IDs open their owning section first. `flashTarget` then rings the
+  card a link points at, on every click, so a link to something already on
+  screen still shows what it meant.
 - **Focused first-run and host scope.** Pages missing a required connection
   render one setup card rather than empty config walls. Host-specific provider
   cards render nothing when the server is not on that host and has no saved
@@ -459,8 +481,14 @@ returning `done`, `todo`, or `na` with a reason and optional dynamic `href`.
 Remote backups lives in `manager/setup.ts`. Within each path, `orderPathSteps`
 places dependent steps directly under their last same-path prerequisite.
 Blocked steps stay visible inline with a lock marker and jump to their
-prerequisite on click instead of opening empty panels. `hostSpecific` steps
-returning `na` are omitted.
+prerequisite on click instead of opening empty panels. An open step has Skip
+as a button beside its main one. `hostSpecific` steps returning `na` are
+omitted, unless the check says `listed`: the host is right, but the server does
+not use what the step is for. The Cloudflare edge step needs a saved Cloudflare
+connection, and the Hetzner and netcup ones that or a site that is Cloudflare
+only. Until then they stay listed, greyed, with that reason. Setup never asks
+whether the server uses Cloudflare, and a step that opens later was already in
+sight.
 
 An **Action needed** band above the path tabs surfaces urgent problems declared
 on `AddonDefinition.actionNeeded`, such as missing Cloudflare permissions or
@@ -475,7 +503,7 @@ notice about the viewer's own account is shown in their own words.
 Every check re-runs from local state, so completed steps can regress to `todo`
 and restore the header link without undoing skips or Hide. Skips and Hide are
 stored per administrator. Disabled addons offer inline Enable buttons unless
-marked `whileOff`. `/addons/setup` also provides inline flows for one-click
+marked `whileOff`; with `whileOff: "na"`, only not applying counts while off. `/addons/setup` also provides inline flows for one-click
 hardening toggles, panel hostname setup, and origin-aware passkey checks. When
 accessed through an external HTTPS reverse proxy or tunnel without a CloudPanel
 custom domain, `applyRequestOrigin` in `manager/setup.ts` detects the forwarded
@@ -510,9 +538,12 @@ pages lacks.
 - **After an update** it shows **What's new in vX.Y.Z** from the unread
   [release notices](#release-notices): any Action needed first, then the
   enabled addons that changed, then enabled new ones, then new ones that are
-  off. A new addon opens its row on the Addons page. An addon that is off and only changed stays on the Addons page. A
-  changed addon shows its newest note in one line and all of them when opened;
-  six addons fit, two rows of them kept for new ones that are off. A fresh install's notices
+  off. Every row, new or changed, leads to the addon's row on the Addons page
+  and highlights it there, never to the addon itself: the notes stay unread
+  until the addon is opened from that row. A changed addon shows its newest note in one line. An
+  addon that is off and only changed is left to the Addons page. Six addons fit,
+  two rows of them kept for new ones that are off, and a line links to the
+  Updates page, which keeps every note. A fresh install's notices
   start after its own release line, so it has no summary, and neither has an
   update without notices, whose Action needed shows in the badge. Got it, the
   close button and Esc deal with the release for this administrator but leave

@@ -12,8 +12,9 @@ import {
 import { storedVhostValues, type StoredVhostValue, type VhostValuesOptions } from "./vhost-values";
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { badge, statusLine, switchRow, warning } from "./app/rows";
+import { badge, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
+import { commandHtml, RUN_REPAIR, taskNotice } from "../../lib/notices";
 import { errorMessage } from "../../lib/errors";
 
 const DEFAULT_VHOST_GUARD_PATHS: PoolGuardPaths = {
@@ -78,33 +79,53 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 
 function vhostGuardLine(state: VhostGuardState): string {
   if (state.active) return `${badge("On", "ok")} <span>Site configuration and log protections are active.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   return `${badge("Off", "plain")} <span>Site configuration and log protections are off.</span>`;
 }
+
+const SHOWN = 10;
+
+/** The first few, then how many more. */
+function shownItems(items: string[]): string[] {
+  return [...items.slice(0, SHOWN).map(esc), ...(items.length > SHOWN ? [`and ${items.length - SHOWN} more`] : [])];
+}
+
+const sitesKeep = (count: number) => count === 1 ? "1 site still keeps" : `${count} sites still keep`;
 
 /** Site settings saved before the guard, or by a site's own user, that it would refuse now. */
 function storedValuesWarning(stored: VhostGuardState["stored"]): string {
   if ("error" in stored) return `<p class="st-status hint">Stored site settings could not be checked: ${esc(stored.error)}</p>`;
   if (!stored.length) return "";
-  const listed = stored.slice(0, 10).map((value) => `${esc(value.domain)}: ${esc(value.field)}`).join("; ");
-  return warning(`These saved site settings would be refused now, so they may hold nginx directives: ${listed}${
-    stored.length > 10 ? `; and ${stored.length - 10} more` : ""}. Check each one and the site's vhost.`);
+  return taskNotice({
+    title: "Some saved site settings would be refused now",
+    items: shownItems(stored.map((value) => `${value.domain}: ${value.field}`)),
+    text: "They may hold nginx directives. Check each one and the site's vhost.",
+  });
 }
 
 /** Sites whose vhost the sync leaves alone, so nginx still opens their logs in the user's home. */
 function homeLogsWarning(domains: string[]): string {
   if (!domains.length) return "";
-  const listed = domains.slice(0, 10).map(esc).join(", ");
-  return warning(`These sites' vhosts still write nginx logs in the site user's home: ${listed}${
-    domains.length > 10 ? ` and ${domains.length - 10} more` : ""}. clp-addons rewrites a vhost only when root alone can write it: make each one in /etc/nginx/sites-enabled owned by root with mode 644, then run clp-addons repair.`);
+  const files = domains.map((domain) => `/etc/nginx/sites-enabled/${domain}.conf`).join(" ");
+  // Pasted into a root shell, so only names that need no quoting go in.
+  const plain = domains.every((domain) => /^[a-z0-9][a-z0-9.-]*$/i.test(domain));
+  return taskNotice({
+    title: `${sitesKeep(domains.length)} nginx logs in the site user's home`,
+    items: shownItems(domains),
+    text: `clp-addons rewrites a vhost only when root alone can write it. Read ${domains.length === 1 ? "its file" : "their files"} in /etc/nginx/sites-enabled first, then ${
+      plain ? "run this as root:" : `make each one owned by root with mode 644 and run ${commandHtml("clp-addons repair")} as root.`}`,
+    ...(plain ? { command: `chown root:root ${files}\nchmod 644 ${files}\nclp-addons repair` } : {}),
+  });
 }
 
 /** Sites whose logrotate file was edited by hand, so the sync left it as it is. */
 function ownLogrotateWarning(domains: string[]): string {
   if (!domains.length) return "";
-  const listed = domains.slice(0, 10).map(esc).join(", ");
-  return warning(`These sites' files in /etc/logrotate.d were edited by hand, so clp-addons left them as they are: ${listed}${
-    domains.length > 10 ? ` and ${domains.length - 10} more` : ""}. Set su to the site's user for logs inside the site home.`);
+  return taskNotice({
+    title: `${sitesKeep(domains.length)} a logrotate file edited by hand`,
+    items: shownItems(domains),
+    text: "clp-addons left it in /etc/logrotate.d as it is. For logs inside the site home, set <code>su</code> in it to the site's user.",
+  });
 }
 
 /** Refuse panel input CloudPanel would write into a vhost unchecked, and render Varnish backends from a checked include. */

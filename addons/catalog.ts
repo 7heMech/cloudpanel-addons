@@ -95,11 +95,30 @@ export function addonNews(name: string, version: string, since: string, seen: re
   const spec = ADDONS[name];
   const keys = addonNoticeKeys(name, version, since);
   if (!spec || !keys.some((key) => !seen.includes(key))) return null;
-  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: [] };
   const unread = pendingChanges(spec, version, since)
     .filter((change) => !seen.includes(change.key))
     .sort((a, b) => compareSemver(b.in, a.in));
+  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: unread.map((change) => change.note) };
   return { kind: "changed", keys: unread.map((change) => change.key), notes: unread.map((change) => change.note) };
+}
+
+export interface ReleaseChanges { release: string; addons: { name: string; isNew: boolean; notes: string[] }[] }
+
+/** Every notice of the newest release up to `version` that has one, whoever has read it; null when none has. */
+export function releaseChanges(version: string): ReleaseChanges | null {
+  const line = releaseLine(version);
+  const release = ADDON_SPECS
+    .flatMap((spec) => [...(spec.added ? [spec.added] : []), ...(spec.changed ?? []).map((change) => change.in)])
+    .filter((found) => compareSemver(found, line) <= 0)
+    .sort(compareSemver)
+    .at(-1);
+  if (!release) return null;
+  const addons = ADDON_SPECS.flatMap((spec) => {
+    const isNew = spec.added === release;
+    const notes = (spec.changed ?? []).filter((change) => change.in === release).map((change) => change.note);
+    return isNew || notes.length ? [{ name: spec.name, isNew, notes }] : [];
+  });
+  return { release, addons };
 }
 
 export function phpGuardOptedOut(): boolean {

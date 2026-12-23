@@ -8,8 +8,8 @@ import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/pat
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { run } from "../lib/command";
-import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
-import { mountPath, splitMount } from "../lib/mount";
+import { jsonResponse, newCsrfToken, redirectResponse, validateDomain } from "../lib/app-http";
+import { ADDONS_BASE_PATH, mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
 import { isDelegatableAddon } from "../lib/delegated-addons";
@@ -21,7 +21,7 @@ import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
-import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
+import { accessErrorPage, accessPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
 const PRE_GATE_ADDONS = ADDON_NAMES.filter((name) => Boolean(ADDONS[name]!.preGate));
@@ -145,8 +145,13 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
   if (managerRoute) return managerRoute;
 
   const hit = splitMount(path, candidateMountedAddons(path));
-  if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   const user = gate.auth?.user;
+  const browser = page && Boolean(req.headers.get("accept")?.includes("text/html"));
+  const missing = async () => notFoundPage(notice, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+  if (hit) {
+    const answer = await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
+    return browser && answer?.status === 404 && answer.headers.get("content-type")?.startsWith("application/json") ? await missing() : answer;
+  }
   if (path === "/update" && req.method === "GET") {
     return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
@@ -199,6 +204,13 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       csrf: newCsrfToken(),
       user,
     });
+  }
+  if (browser) {
+    const name = path.split("/")[1] ?? "";
+    const spec = Object.hasOwn(ADDONS, name) ? ADDONS[name]! : null;
+    // Its row on the Addons page, highlighted, is where it is switched on.
+    if (spec?.handler && !addonEnabled(spec)) return redirectResponse(`${ADDONS_BASE_PATH}/#addon-${name}`, { status: 303 });
+    return await missing();
   }
   return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
 }

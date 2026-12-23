@@ -408,7 +408,7 @@ test("the page offers the installed versions and says what the panel runs on", (
   expect(page).toContain(`<option value="8.4" selected>PHP 8.4</option>`);
   // Only the panel left on 8.1 is warned about.
   expect(page).not.toContain("no longer gets security fixes");
-  expect(panelPhpRow({ ...status, wanted: "", running: "8.1" })).toContain("PHP 8.1 no longer gets security fixes. Choose a newer version above.");
+  expect(panelPhpRow({ ...status, wanted: "", running: "8.1" })).toContain("<strong>PHP 8.1 no longer gets security fixes</strong>");
   expect(panelPhpRow({ ...status, wanted: "", running: "8.1", choices: [status.choices[0]!] })).toContain("Install a newer PHP-FPM to choose it here.");
   expect(panelPhpLine(status)).toBe("PHP 8.4 has an update waiting; run apt upgrade.");
   expect(panelPhpLine({ ...status, running: "8.1", choices: [status.choices[0]!] })).toBe("Running on PHP 8.1.");
