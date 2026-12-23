@@ -11,10 +11,11 @@
 import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { errorMessage } from "../../lib/errors";
-import { followGateHetzner, hetznerGateClosed, hetznerSetupState, type HetznerOptions } from "./hetzner";
-import { followGateNetcup, netcupGateClosed, netcupSetupState, type NetcupOptions } from "./netcup";
+import { cloudflareEdgeActive, reconcileCloudflareEdge, type EdgeOptions } from "./edge";
+import { followGateHetzner, hetznerGateClosed, hetznerSetupState, syncHetzner, type HetznerOptions } from "./hetzner";
+import { followGateNetcup, netcupGateClosed, netcupSetupState, syncNetcup, type NetcupOptions } from "./netcup";
 import {
-  cleanUpPanelGate, panelGateOffLocally, setPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
+  cleanUpPanelGate, panelGateOffLocally, panelGateUsesCloudflare, setPanelGate, syncPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
 } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 import type { PanelLevel, PanelSeen } from "./panel-access";
@@ -25,6 +26,7 @@ export interface ServerAccessOptions {
   hetzner?: HetznerOptions;
   netcup?: NetcupOptions;
   protocols?: FirewallOptions;
+  edge?: EdgeOptions;
   now?: () => number;
 }
 
@@ -141,6 +143,41 @@ export async function cleanUpServerAccess(options: ServerAccessOptions = {}): Pr
     if (problems.length) failAction([...problems, ...lines].join(" "));
     return { notice: [notice, ...lines].join(" ") };
   }, options.gate);
+}
+
+/** Whether `syncProviders` has anyone to ask, read from this server alone; what cannot be read counts, so the pass reports it. */
+export function providersInUse(options: ServerAccessOptions = {}): boolean {
+  return [
+    () => panelGateUsesCloudflare(options.gate),
+    () => cloudflareEdgeActive(options.edge),
+    () => hetznerSetupState(options.hetzner).token,
+    () => netcupSetupState(options.netcup).token,
+  ].some((used) => { try { return used(); } catch { return true; } });
+}
+
+/**
+ * The part of repair that waits on Cloudflare, Hetzner and netcup, each
+ * whatever the others do. Repair queues it, so it holds none of the locks
+ * repair needs while a provider is slow. Panel access comes before the providers,
+ * whose 8443 follows it.
+ */
+export async function syncProviders(options: ServerAccessOptions = {}): Promise<{ changed: string | null }> {
+  const lines: string[] = [];
+  const failures: string[] = [];
+  const steps: [string, () => Promise<string | null>][] = [
+    ["", () => syncPanelGate(options.gate)],
+    ["Cloudflare edge: ", () => reconcileCloudflareEdge(options.edge)],
+    ["", () => syncHetzner("repair", { ...options.hetzner, gate: options.gate })],
+    ["", () => syncNetcup("repair", { ...options.netcup, gate: options.gate })],
+  ];
+  for (const [label, step] of steps) {
+    try {
+      const line = await step();
+      if (line) lines.push(line);
+    } catch (error) { failures.push(`${label}${errorMessage(error)}`); }
+  }
+  if (failures.length) failAction([...failures, ...lines].join("; "));
+  return { changed: lines.join("; ") || null };
 }
 
 /** `clp-addons firewall panel-gate off`: Open, the way back in when a locked level shuts the operator out. */

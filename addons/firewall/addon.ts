@@ -4,19 +4,20 @@ import {
 } from "./action";
 import { FIREWALL_TARGETS } from "./inject/targets";
 import { syncFirewall } from "./protocols";
-import { syncHetzner } from "./hetzner";
-import { keepNetcupTimeSync, syncNetcup } from "./netcup";
+import { hetznerListChanged, syncHetzner } from "./hetzner";
+import { keepNetcupTimeSync, netcupListChanged, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 import { keepPanelTunnel, panelTunnelSummary } from "./panel-tunnel";
-import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
+import { gateClosedAtProvider, providersInUse, runFirewallCommand } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
 import { CLI_BIN, PANEL_TUNNEL_UNIT } from "../../lib/paths";
-import { runCommand } from "../../lib/command";
+import { runCommand, tryRun } from "../../lib/command";
+import { queueAddonPass } from "../../lib/job-store";
 import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
@@ -57,7 +58,12 @@ function cleanUpPanelGateNow(): void {
   }
 }
 
-/** Repair: new sites, the protocols, Panel access, the panel's tunnel, then the Hetzner firewalls and netcup policies, each whatever the others do. */
+/** Cloudflare, Hetzner and netcup can each keep a request waiting, which repair's lock must not. */
+function queueProviderSync(): void {
+  queueAddonPass({ addon: "firewall", verb: "provider-sync", description: "Keep Cloudflare, Hetzner and netcup in line with Firewall", runtime: 1800 });
+}
+
+/** Repair: this server's own rules, each whatever the others do, then the queued pass for Cloudflare, Hetzner and netcup. */
 async function repair(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
   const failures: string[] = [];
@@ -74,23 +80,15 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
     if (changed) lines.push(`protocols: ${changed}`);
   } catch (error) { failures.push(`protocols: ${errorMessage(error)}`); }
   try {
-    const changed = await repairPanelGate();
+    const changed = repairPanelGate();
     if (changed) lines.push(changed);
   } catch (error) { failures.push(errorMessage(error)); }
   try {
     const changed = keepPanelTunnel();
     if (changed) lines.push(changed);
   } catch (error) { failures.push(errorMessage(error)); }
-  try {
-    const changed = await reconcileCloudflareEdge();
-    if (changed) lines.push(changed);
-  } catch (error) { failures.push(`Cloudflare edge: ${errorMessage(error)}`); }
-  for (const sync of [syncHetzner, syncNetcup]) {
-    try {
-      const changed = await sync("repair");
-      if (changed) lines.push(changed);
-    } catch (error) { failures.push(errorMessage(error)); }
-  }
+  try { if (providersInUse()) queueProviderSync(); }
+  catch (error) { failures.push(errorMessage(error)); }
   if (failures.length) throw new Error([...failures, ...lines].join("; "));
   return lines.join("; ") || null;
 }
@@ -139,8 +137,8 @@ export const FIREWALL_ADDON = defineAddon({
   anchors: [
     { label: "Cloudflare visitor IPs", run: () => keepVisitorIp() },
     { label: "Panel access", run: () => keepPanelGateNginx() },
-    { label: "Hetzner firewalls", run: () => syncHetzner("ranges") },
-    { label: "netcup policies", run: () => syncNetcup("ranges") },
+    { label: "Hetzner firewalls", run: () => { if (hetznerListChanged()) queueProviderSync(); return null; } },
+    { label: "netcup policies", run: () => { if (netcupListChanged()) queueProviderSync(); return null; } },
   ],
   conffiles: [
     { path: DEFAULT_VISITOR_IP_PATHS.nginxConf, marker: [VISITOR_IP, UNTRUSTED_LOOPBACK], release: () => releaseVisitorIp("nginxConf") },
@@ -175,6 +173,9 @@ export const FIREWALL_ADDON = defineAddon({
       const tunnel = panelTunnelSummary();
       if (tunnel) log.warn(`The Cloudflare Tunnel for ${tunnel.hostname} keeps running as ${PANEL_TUNNEL_UNIT}; to remove it, enable Firewall and remove it under Panel access.`);
     } catch (error) { log.warn(`Whether Firewall runs a Cloudflare Tunnel could not be read: ${errorMessage(error)}`); }
+  },
+  withdrawn: () => {
+    tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]);
   },
   activate: () => {
     try { restoreVisitorIp(); }

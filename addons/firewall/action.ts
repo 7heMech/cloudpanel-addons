@@ -22,7 +22,7 @@ import {
 } from "./netcup";
 import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView } from "./panel-gate";
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
-import { cleanUpServerAccess, switchPanelGate } from "./server-access";
+import { cleanUpServerAccess, switchPanelGate, syncProviders } from "./server-access";
 import {
   checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZone,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
@@ -525,6 +525,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       }
       case "panel-tunnel": return setPanelTunnel(action.enabled!, readSwitchInput("panel-tunnel", options.input).confirm, tunnel);
       case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols });
+      case "provider-sync": return syncProviders({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, edge: options.edge });
       case "panel-gate-switch": {
         const { confirm, seen } = readSwitchInput("panel-gate-switch", options.input) as { confirm?: unknown; seen?: unknown };
         return switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols }, readSeen(seen));

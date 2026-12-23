@@ -620,6 +620,12 @@ function attachedOf(firewall: NetcupFirewall): (NetcupPolicy & { copied?: boolea
   return [...(firewall.copiedPolicies ?? []).map((policy) => ({ ...policy, copied: true })), ...(firewall.userPolicies ?? [])];
 }
 
+/** Whether the list changed since a pass last brought netcup in line with it, which the list watcher reads without asking netcup. */
+export function netcupListChanged(options: NetcupOptions = {}): boolean {
+  const paths = pathsOf(options);
+  return readToken(paths) !== null && (readSyncOrNull(paths) ?? {}).rangesHash !== readCloudflareRanges(options).hash;
+}
+
 /** What the Setup checklist reads, without asking netcup. */
 export function netcupSetupState(options: NetcupOptions = {}): CloudSetupState {
   const paths = pathsOf(options);
@@ -1304,16 +1310,15 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
 
 /**
  * Keeps the addon's policies in this netcup account in line with the list,
- * writing only what differs. `ranges` is the list watcher's pass, which asks
- * netcup nothing unless the list changed since the last pass; `rules` is the
- * ufw watcher's, which likewise waits for CloudPanel's Firewall rules or their
- * protocols to change; `repair` reads the policies and this server every
+ * writing only what differs. `rules` is the ufw watcher's pass, which asks
+ * netcup nothing until CloudPanel's Firewall rules or their protocols
+ * change; `repair` reads the policies and this server every
  * time, so a change made in SCP is put back, 8443 follows the Panel gate, and
  * the switch as last seen stays current. Policies are never deleted: netcup
  * does not say whether deleting one still in use takes it off the servers
  * that have it.
  */
-export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: NetcupOptions = {}): Promise<string | null> {
+export async function syncNetcup(mode: "repair" | "rules", options: NetcupOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
   return withNetcupLock(paths, async () => {
@@ -1324,12 +1329,9 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
     const failures: string[] = [];
     let list: CloudflareRanges | null = null;
     // Repair still keeps the rest without the list; only the Cloudflare policy's rules need it.
-    try { list = readCloudflareRanges(options, mode === "repair" ? `the rules of ${CLOUD_ROLES.web.name}` : undefined); } catch (error) {
-      if (mode !== "repair") throw error;
-      failures.push(`netcup policies: ${errorMessage(error)}`);
-    }
+    try { list = readCloudflareRanges(options, `the rules of ${CLOUD_ROLES.web.name}`); }
+    catch (error) { failures.push(`netcup policies: ${errorMessage(error)}`); }
     const stored = readSyncOrNull(paths) ?? {};
-    if (mode === "ranges" && stored.rangesHash === list!.hash) return null;
     let clean = (text: string) => text;
     let rewritten = 0, reopened = 0, newer = 0, stale = 0;
     let missing = "";
@@ -1356,37 +1358,35 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
         if (result === "newer") newer++;
       }
       current = true;
-      if (mode === "repair") {
-        const read = await readFirewall(paths, options, api, true);
-        if ("missing" in read) {
-          missing = read.missing;
-          writeSync(paths, { seen: { web: false }, held: false, seenAt: nowOf(options) });
-        } else {
-          const { target, firewall } = read;
-          const user = firewall.userPolicies ?? [];
-          // An open policy beside the Cloudflare one only lets everyone else in.
-          const extra = owned(user, "web").length ? owned(user, "web", "open") : [];
-          if (extra.length && firewall.active) {
-            const keep = user.filter((policy) => !extra.includes(policy)).map((policy) => policy.id);
-            await requireUnchanged(api, target, firewall);
-            await api.setFirewall(target.serverId, target.mac, keep, copiedIds(firewall));
-            stale = extra.length;
-          }
-          writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
-          let panel: PanelRules | null = null;
-          try { panel = readPanelRules(paths); } catch (error) { failures.push(`netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`); }
-          const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };
-          const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
-          if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
-          rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
-          if (panel && firewall.active) writeSync(paths, { rulesHash: panel.hash });
-          if (firewall.active) {
-            try {
-              const [now, all] = await Promise.all([api.firewall(target.serverId, target.mac), api.policies(userId)]);
-              if (now.active) followed = await followGate(contextOf(paths, options, { api, auth }, { ...target, userId }, now, all), options);
-            } catch (error) {
-              failures.push(`netcup policies: ${failureText(clean, error, "read this server's policies")}`);
-            }
+      const read = await readFirewall(paths, options, api, true);
+      if ("missing" in read) {
+        missing = read.missing;
+        writeSync(paths, { seen: { web: false }, held: false, seenAt: nowOf(options) });
+      } else {
+        const { target, firewall } = read;
+        const user = firewall.userPolicies ?? [];
+        // An open policy beside the Cloudflare one only lets everyone else in.
+        const extra = owned(user, "web").length ? owned(user, "web", "open") : [];
+        if (extra.length && firewall.active) {
+          const keep = user.filter((policy) => !extra.includes(policy)).map((policy) => policy.id);
+          await requireUnchanged(api, target, firewall);
+          await api.setFirewall(target.serverId, target.mac, keep, copiedIds(firewall));
+          stale = extra.length;
+        }
+        writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
+        let panel: PanelRules | null = null;
+        try { panel = readPanelRules(paths); } catch (error) { failures.push(`netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`); }
+        const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };
+        const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
+        if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
+        rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
+        if (panel && firewall.active) writeSync(paths, { rulesHash: panel.hash });
+        if (firewall.active) {
+          try {
+            const [now, all] = await Promise.all([api.firewall(target.serverId, target.mac), api.policies(userId)]);
+            if (now.active) followed = await followGate(contextOf(paths, options, { api, auth }, { ...target, userId }, now, all), options);
+          } catch (error) {
+            failures.push(`netcup policies: ${failureText(clean, error, "read this server's policies")}`);
           }
         }
       }
@@ -1395,9 +1395,7 @@ export async function syncNetcup(mode: "repair" | "ranges" | "rules", options: N
     }
     // From the policies as last seen, so a repair that cannot reach netcup still puts the drop-in back.
     let timeSync: string | null = null;
-    if (mode === "repair") {
-      try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
-    }
+    try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
     const lines = formatSyncSummary("netcup policy", "netcup policies", { rewritten, reopened, stale, newer }, [rulesLine, followed, missing, timeSync]);
     if (current && list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
     if (failures.length) throw new Error([...failures, ...lines].join("; "));

@@ -8,7 +8,7 @@ import { ANYONE, openToOthers, parseCloudflareRanges, sshMissing, type Guard } f
 import * as rootState from "../lib/root-state";
 import {
   connectNetcup, disconnectNetcup, isPublicAddress, keepNetcupTimeSync, netcupOpenRules, netcupRules, netcupSetupState, netcupSignature, netcupView,
-  netcupGateClosed, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
+  netcupGateClosed, netcupListChanged, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
 } from "../addons/firewall/netcup";
 import { NetcupApi, NetcupAuth, NetcupError, type NetcupRule } from "../addons/firewall/netcup-api";
 import { netcupActions } from "../addons/firewall/setup";
@@ -391,10 +391,12 @@ describe("rules", () => {
     expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
     expect(netcupSignature(web.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
     const calls = fake.calls.length;
-    expect(await syncNetcup("ranges", server.options)).toBeNull();
-    expect(fake.calls).toHaveLength(calls);
+    expect(netcupListChanged(server.options)).toBe(false);
     writeFileSync(join(server.dir, "ips"), CLOUDPANEL_IPS.replace("allow 131.0.72.0/22;\n", ""));
-    expect(await syncNetcup("ranges", server.options)).toBe("1 netcup policy set to Cloudflare's list");
+    expect(netcupListChanged(server.options)).toBe(true);
+    expect(fake.calls).toHaveLength(calls);
+    expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
+    expect(netcupListChanged(server.options)).toBe(false);
     expect(web.rules!.flatMap((rule) => rule.sources ?? [])).not.toContain("131.0.72.0/22");
   });
 

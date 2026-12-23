@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
-  parseCloudflareRanges, readCloudflareRanges, rulesSignature, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
+  parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
 import { followPanelGate } from "../addons/firewall/server-access";
 import { dashboardView } from "../addons/firewall/app/views";
@@ -248,10 +248,12 @@ describe("rules", () => {
     const server = await connected(fake);
     await turn(server, true);
     const calls = fake.calls.length;
-    expect(await syncHetzner("ranges", server.options)).toBeNull();
-    expect(fake.calls).toHaveLength(calls);
+    expect(hetznerListChanged(server.options)).toBe(false);
     writeFileSync(join(server.dir, "ips"), CLOUDPANEL_IPS.replace("allow 131.0.72.0/22;\n", ""));
-    expect(await syncHetzner("ranges", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list");
+    expect(hetznerListChanged(server.options)).toBe(true);
+    expect(fake.calls).toHaveLength(calls);
+    expect(await syncHetzner("repair", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list");
+    expect(hetznerListChanged(server.options)).toBe(false);
     expect(fake.firewalls.find((firewall) => firewall.name === "clp-addons-cloudflare-web")!.rules[0]!.source_ips).not.toContain("131.0.72.0/22");
   });
 
@@ -1241,7 +1243,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(failure).toContain("are missing; the rules of clp-addons-cloudflare-web were not changed");
     expect(failure).toContain("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", MIRROR]);
-    await expect(syncHetzner("ranges", server.options)).rejects.toThrow("the Hetzner firewalls were not changed");
+    expect(() => hetznerListChanged(server.options)).toThrow("the Hetzner firewalls were not changed");
   });
 });
 

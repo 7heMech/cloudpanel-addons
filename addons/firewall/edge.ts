@@ -1035,17 +1035,19 @@ export async function checkCloudflareEdge(
   });
 }
 
+/** Whether there is anything to reconcile, without asking Cloudflare. */
+export function cloudflareEdgeActive(options: EdgeOptions = {}): boolean {
+  const paths = resolvePaths(options);
+  return existsSync(filesOf(paths).config) && isApprovedActive(readEdgeConfig(options)) && listCloudflareSecrets(cfPathsOf(paths)).length > 0;
+}
+
 /**
- * Background reconciliation run by Firewall's repair and new-site hooks.
+ * Background reconciliation run by the pass repair queues and the new-site hook.
  * Returns immediately with zero API calls when unapproved or no Cloudflare
  * connection exists.
  */
 export async function reconcileCloudflareEdge(options: EdgeOptions = {}, cause = "Scheduled check"): Promise<string | null> {
-  const paths = resolvePaths(options);
-  if (!existsSync(filesOf(paths).config)) return null;
-  const config = readEdgeConfig(options);
-  if (!isApprovedActive(config)) return null;
-  if (listCloudflareSecrets(cfPathsOf(paths)).length === 0) return null;
+  if (!cloudflareEdgeActive(options)) return null;
   const result = await checkCloudflareEdge(options, cause);
   if (result.applied > 0 || result.held > 0 || result.conflicts > 0) {
     return `Cloudflare edge: ${result.notice}`;

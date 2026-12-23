@@ -218,6 +218,12 @@ function apiFor(token: string, options: HetznerOptions, deadline?: number): Hetz
   return new HetznerApi(token, options.fetch, options.sleep, deadline, options.now);
 }
 
+/** Whether the list changed since a pass last brought Hetzner in line with it, which the list watcher reads without asking Hetzner. */
+export function hetznerListChanged(options: HetznerOptions = {}): boolean {
+  const paths = pathsOf(options);
+  return readToken(paths) !== null && readSync(paths).rangesHash !== readCloudflareRanges(options).hash;
+}
+
 /** Whether only the gate keeps 8443 closed here, as last recorded. */
 export function hetznerGateClosed(options: HetznerOptions = {}): boolean {
   return readSync(pathsOf(options)).gateClosed === true;
@@ -741,14 +747,13 @@ async function keepRules(api: HetznerApi, serverId: number, firewalls: HetznerFi
 
 /**
  * Keeps the addon's firewalls in this Hetzner project in line with the list,
- * writing only what differs. `ranges` is the list watcher's pass, which asks
- * Hetzner nothing unless the list changed since the last pass; `rules` is the
- * ufw watcher's, which likewise waits for CloudPanel's Firewall rules or their
- * protocols to change; `repair` reads the firewalls and this server every
+ * writing only what differs. `rules` is the ufw watcher's pass, which asks
+ * Hetzner nothing until CloudPanel's Firewall rules or their protocols
+ * change; `repair` reads the firewalls and this server every
  * time, so a change made in Hetzner's console is put back, 8443 follows the
  * Panel gate, and the switch as last seen stays current.
  */
-export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: HetznerOptions = {}): Promise<string | null> {
+export async function syncHetzner(mode: "repair" | "rules", options: HetznerOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
   return withHetznerLock(paths, async () => {
@@ -761,11 +766,8 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
     const problems: string[] = [];
     let list: CloudflareRanges | null = null;
     // Repair still keeps the rest without the list; only the Cloudflare firewall's rules need it.
-    try { list = readCloudflareRanges(options, mode === "repair" ? `the rules of ${HETZNER_ROLES.web.name}` : undefined); } catch (error) {
-      if (mode !== "repair") throw error;
-      problems.push(errorMessage(error));
-    }
-    if (mode === "ranges" && stored.rangesHash === list!.hash) return null;
+    try { list = readCloudflareRanges(options, `the rules of ${HETZNER_ROLES.web.name}`); }
+    catch (error) { problems.push(errorMessage(error)); }
     const api = apiFor(token, options);
     let rewritten = 0, reopened = 0, newer = 0, deleted = 0, stale = 0;
     let rulesLine: string | null = null;
@@ -792,7 +794,7 @@ export async function syncHetzner(mode: "repair" | "ranges" | "rules", options: 
         if (result === "rewritten") rewritten++;
         if (result === "newer") newer++;
       }
-      const serverId = mode === "repair" ? await serverIdOf(paths, options) : null;
+      const serverId = await serverIdOf(paths, options);
       if (serverId !== null) {
         const attached = new Set((await api.server(serverId)).firewalls.map((firewall) => firewall.id));
         const web = owned(firewalls, "web").some((firewall) => attached.has(firewall.id));

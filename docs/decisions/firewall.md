@@ -469,7 +469,7 @@ clean-up, which finds an application whose id was never saved by its name. If Cl
 hostname is not locked and is refused by port 8443's Host check; Setup flags
 it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
-repair separately checks Cloudflare drift and syncs active user emails into the
+the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
 
@@ -604,8 +604,8 @@ put back and what went on stays, `clp-addons-rules-<id>` included. A failed
 undo does not stop the rest. An open firewall stranded beside its Cloudflare
 role triggers a card warning and repair removal.
 
-Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
-when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
+Repair's queued pass checks owned firewalls every 15 minutes; anchor repair
+queues it only when the parsed IP-list hash differs from `hetzner.json`. Disabling Firewall leaves
 Hetzner firewalls intact so ports are not unexpectedly closed or opened, except
 that 8443 follows Panel access going to Open.
 
@@ -654,6 +654,17 @@ one hour old, representing four missed 15-minute repairs.
 
 ## Provider firewalls
 
+Repair and the anchor watcher hold the operation lock, which addon toggles,
+template changes, and Panel access wait for, so neither asks a provider
+anything. They keep the vhosts, ufw, and the tunnel themselves, then queue
+`provider-sync` with `queueAddonPass` when Cloudflare Access, the edge
+defaults, Hetzner, or netcup is in use. `syncProviders` runs those four in that
+order outside the operation lock, each with its own. It reads Cloudflare before
+taking Panel access's lock and drops the answer if the level changed meanwhile;
+only deleting Access's leftovers holds that lock while Cloudflare answers, and
+waits while the vhost still asks for the certificate. A watcher that finds the
+pass running leaves the list to the next repair.
+
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review
 safeguards, card views, and Setup state. Each provider maps firewalls to a
@@ -691,7 +702,7 @@ provider, both ways, so a provider never closes 8443 at Open or opens it at a
 locked level; closing needs no review because the panel already drops every
 non-loopback connection to 8443. A provider failure leaves the Panel access
 change in place: its notice says so, the card lists the difference, and
-repair, which runs Panel access before the providers, retries. Repair follows
+repair's queued pass, which runs Panel access before the providers, retries. It follows
 Panel access even when Cloudflare's list cannot be read, leaving only the Cloudflare
 role's rules. Following refuses, shown on the card and in repair, when it would
 close any other watched port or HTTP/3, take `clp-addons-rules-<id>` off while

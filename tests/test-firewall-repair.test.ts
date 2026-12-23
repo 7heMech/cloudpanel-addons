@@ -1,36 +1,76 @@
-// Reading every Cloudflare zone costs three or four API calls each, so a repair reads them once.
+// Repair holds the operation lock, so what waits on Cloudflare, Hetzner or netcup runs in the pass it queues.
 import { beforeEach, expect, mock, test } from "bun:test";
 
+const done: string[] = [];
 const checks: (string | undefined)[] = [];
-let limited = 0;
+let inUse = true;
+let listChanged = false;
+let failing = "";
+const step = (name: string, line: string | null = null) => {
+  done.push(name);
+  if (failing === name) throw new Error(`${name} timed out`);
+  return line;
+};
 const replace = async (path: string, changes: Record<string, unknown>) => {
   const actual = await import(path);
   mock.module(path, () => ({ ...actual, ...changes }));
 };
+await replace("../lib/job-store", {
+  queueAddonPass: ({ addon, verb }: { addon: string; verb: string }) => { done.push(`queue ${addon} ${verb}`); return true; },
+});
 await replace("../addons/firewall/edge", {
-  reconcileCloudflareEdge: async (_options: unknown, cause?: string) => { checks.push(cause); return null; },
+  reconcileCloudflareEdge: async (_options: unknown, cause?: string) => { checks.push(cause); return step("edge"); },
+  cloudflareEdgeActive: () => inUse,
 });
+await replace("../addons/firewall/visitor-ip", { keepVisitorIp: () => step("visitor IPs") });
+await replace("../addons/firewall/protocols", { syncFirewall: () => step("protocols") });
+await replace("../addons/firewall/panel-gate", {
+  repairPanelGate: () => step("Panel access"), syncPanelGate: async () => step("Panel access at Cloudflare"),
+  keepPanelGateNginx: () => null, panelGateUsesCloudflare: () => false,
+});
+await replace("../addons/firewall/panel-tunnel", { keepPanelTunnel: () => step("tunnel") });
+const setupState = () => ({ cloud: false, token: false, seen: {}, seenAt: null });
+await replace("../addons/firewall/hetzner", { syncHetzner: async () => step("Hetzner", "Hetzner changed"), hetznerSetupState: setupState, hetznerListChanged: () => listChanged });
+await replace("../addons/firewall/netcup", { syncNetcup: async () => step("netcup"), netcupSetupState: setupState, netcupListChanged: () => false });
+const { syncProviders } = await import("../addons/firewall/server-access");
 await replace("../addons/firewall/action", {
-  reconcileNewSites: async () => { limited++; return { discovered: 1, enabled: 1, failed: [] }; },
+  reconcileNewSites: async () => { step("new sites"); return { discovered: 1, enabled: 1, failed: [] }; },
 });
-await replace("../addons/firewall/visitor-ip", { keepVisitorIp: () => null });
-await replace("../addons/firewall/protocols", { syncFirewall: () => null });
-await replace("../addons/firewall/panel-gate", { repairPanelGate: async () => null });
-await replace("../addons/firewall/panel-tunnel", { keepPanelTunnel: () => null });
-await replace("../addons/firewall/hetzner", { syncHetzner: async () => null });
-await replace("../addons/firewall/netcup", { syncNetcup: async () => null });
 const { FIREWALL_ADDON } = await import("../addons/firewall/addon");
 
-beforeEach(() => { checks.length = 0; limited = 0; });
+beforeEach(() => { done.length = 0; checks.length = 0; inUse = true; listChanged = false; failing = ""; });
 
-test("a repair looks for new sites and checks the Cloudflare zones once, as a scheduled check", async () => {
+test("a repair keeps this server's own rules, then queues the providers instead of waiting for them", async () => {
   expect(await FIREWALL_ADDON.repair!.run()).toBe("1 new site allow Cloudflare only");
-  expect(limited).toBe(1);
+  expect(done).toEqual(["new sites", "visitor IPs", "protocols", "Panel access", "tunnel", "queue firewall provider-sync"]);
+});
+
+test("a repair with no provider in use queues nothing", async () => {
+  inUse = false;
+  await FIREWALL_ADDON.repair!.run();
+  expect(done).toEqual(["new sites", "visitor IPs", "protocols", "Panel access", "tunnel"]);
+});
+
+test("the list watcher queues the pass only when the list changed", async () => {
+  const watch = async () => { for (const hook of FIREWALL_ADDON.anchors!) await hook.run(); };
+  await watch();
+  expect(done).toEqual(["visitor IPs"]);
+  listChanged = true;
+  await watch();
+  expect(done).toEqual(["visitor IPs", "visitor IPs", "queue firewall provider-sync"]);
+});
+
+test("the pass checks the zones once, Panel access before the providers, each whatever the others do", async () => {
+  expect(await syncProviders()).toEqual({ changed: "Hetzner changed" });
+  expect(done).toEqual(["Panel access at Cloudflare", "edge", "Hetzner", "netcup"]);
   expect(checks).toEqual([undefined]);
+  done.length = 0;
+  failing = "edge";
+  await expect(syncProviders()).rejects.toThrow("Cloudflare edge: edge timed out; Hetzner changed");
+  expect(done).toEqual(["Panel access at Cloudflare", "edge", "Hetzner", "netcup"]);
 });
 
 test("a new site still has its zone checked right away", async () => {
   expect(await FIREWALL_ADDON.newSites!.run()).toBe("1 new site allow Cloudflare only");
-  expect(limited).toBe(1);
   expect(checks).toEqual(["New zone"]);
 });
