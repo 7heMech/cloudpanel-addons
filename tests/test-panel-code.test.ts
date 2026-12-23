@@ -55,4 +55,14 @@ test("code PHP would run, or would not read, is never passed over as space or a 
   expect(same("<?phpa();", "<?php a();")).toBe(false);
   // Part of the name in PHP, a space to JavaScript.
   expect(same("<?php f($a\u00a0);", "<?php f($a);")).toBe(false);
+  for (const [one, two] of [
+    ["switch($x) { case 1: f(); Default: g(); }", "switch($x) { case 1: f(); g(); }"],
+    ["if ($a): f(); else: g(); endif;", "if ($a): f(); g(); endif;"],
+    ["f((string)($x));", "f((/**/string)($x));"], ["f((string)($x));", "f((string\n)($x));"],
+    ["if ($a) goto x; f(); x: g();", "if ($a) goto x; x: f(); g();"],
+    ["if ($a) { h(); } else goto x; f(); x: g();", "if ($a) { h(); } else goto x; x: f(); g();"],
+    ["switch($x) { case $a ? 1 : FOO: f(); }", "switch($x) { case $a ? 1 : BAR: f(); }"],
+    ["switch(true) { case $a: goto x; case $b: g(); break; x: case $c: h(); break; }", "switch(true) { case $a: goto x; x: case $c: h(); break; case $b: g(); break; }"],
+  ] as const) expect(same(`<?php ${one}`, `<?php ${two}`), one).toBe(false);
+  expect(same("<?php f( (string) ($x) );", "<?php f((string)($x));")).toBe(true);
 });

@@ -32,6 +32,10 @@ const SINGLE = /'((?:[^'\\]|\\[\s\S])*)'/y;
 const DOUBLE = /"((?:[^"\\$]|\\[\s\S])*)"/y;
 const TOKEN = /\$?[A-Za-z_\\][\w\\]*|\d[\w.]*|<=>|===|!==|\?\?=|\?->|\.\.\.|->|::|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|[.+*/-]=|[-+*/%=<>!.,;:?&|^~@$()[\]{}]/y;
 
+/** Words this reads by their lowercase form, though PHP takes any. */
+const KEYWORD = /^(?:goto|case|default|else)$/i;
+const CAST = /^(?:int|integer|bool|boolean|float|double|real|string|binary|array|object|unset)$/i;
+
 function tokens(source: string): string[] {
   if (!/^<\?php(?:[ \t\r\n]|$)/.test(source) || source.includes("?>") || source.includes("<<<")) throw new Error("not PHP this can read");
   // One character for one byte, so an escaped byte and the byte itself are the same.
@@ -44,14 +48,24 @@ function tokens(source: string): string[] {
     if (match) at = pattern.lastIndex;
     return match;
   };
+  // Where a comment or a line break came before a token: PHP reads no cast across one.
+  let broken = false;
+  const breaks: boolean[] = [];
   while (at < php.length) {
-    if (take(SPACE) || take(COMMENT)) continue;
+    const space = take(SPACE);
+    if (space || take(COMMENT)) { broken ||= !space || /[\r\n]/.test(space[0]); continue; }
+    breaks[found.length] = broken;
+    broken = false;
     const single = take(SINGLE);
     if (single) { found.push(JSON.stringify(single[1]!.replace(/\\([\\'])/g, "$1"))); continue; }
     const double = take(DOUBLE);
     if (double) { found.push(JSON.stringify(double[1]!.replace(/\\(x[0-9a-f]{1,2}|[0-7]{1,3}|[\s\S])/gi, (_all, sequence: string) => unescape(sequence)))); continue; }
     const token = take(TOKEN);
-    if (!token) throw new Error("not PHP this can read");
+    if (!token || (KEYWORD.test(token[0]) && token[0] !== token[0].toLowerCase())) throw new Error("not PHP this can read");
+    const last = found.length;
+    if (token[0] === ")" && found[last - 2] === "(" && CAST.test(found[last - 1]!) && (breaks[last] || breaks[last - 1])) {
+      throw new Error("not PHP this can read");
+    }
     found.push(token[0]);
   }
   return found;
@@ -91,10 +105,13 @@ function parse(all: string[]): Statement[] {
     }
     if (first === "case" || (first === "default" && all[at] === ":")) {
       let text = first;
-      for (let token = next(); token !== ":"; token = next()) text += ` ${token}`;
+      for (let token = next(); token !== ":"; token = next()) {
+        if (token === "?" || token === ";" || token === "{") throw new Error("PHP with a case this cannot read");
+        text += ` ${token}`;
+      }
       return { kind: "case", text };
     }
-    if (NAME.test(first) && all[at] === ":") { at++; return { kind: "label", name: first }; }
+    if (first !== "else" && NAME.test(first) && all[at] === ":") { at++; return { kind: "label", name: first }; }
 
     const expression = first.startsWith("$") || first === "return";
     const parts: (string | Statement[])[] = [];
@@ -108,6 +125,7 @@ function parse(all: string[]): Statement[] {
         continue;
       }
       if (token === "}") throw new Error("PHP with an unmatched brace");
+      if (token === "goto" || (token === "else" && all[at] === ":")) throw new Error("PHP with a branch this cannot read");
       if (token === "(" || token === "[") depth++;
       if (token === ")" || token === "]") depth--;
       text.push(token);
@@ -125,6 +143,7 @@ function ordered(block: Statement[]): string[] {
   const seen = new Set<number>();
   const lines: string[] = [];
   const waiting: number[] = [];
+  let lastCase = -1;
   const jump = (name: string) => `${MARK}goto ${name}`;
 
   const walk = (start: number) => {
@@ -146,7 +165,12 @@ function ordered(block: Statement[]): string[] {
       }
       seen.add(at);
       if (item.kind === "label") lines.push(`${MARK}label ${item.name}`);
-      else if (item.kind === "case") lines.push(`${item.text}:`);
+      else if (item.kind === "case") {
+        // PHP tries them in the order they are written.
+        if (at < lastCase) throw new Error("PHP with cases in an order this cannot read");
+        lastCase = at;
+        lines.push(`${item.text}:`);
+      }
       else {
         for (const part of item.parts) {
           if (typeof part === "string") { lines.push(part); continue; }
