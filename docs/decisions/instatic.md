@@ -264,6 +264,12 @@ this made, as compressing media takes minutes, saves nothing, and would have the
 site wait. Updates run one at a time, each unit waiting in `flock` for its turn,
 so a bulk update does not take every site down together. An update run without
 `--async` takes no turn.
+
+An update, that recreate and a snapshot taken by hand first measure the data and
+uploads, and stop when copying them would leave less than 5% of the disk, or less
+than 512 MiB, free. A deletion's archive and the scheduled backup, which holds no
+uploads, are made regardless: a full disk must not keep a site from being deleted.
+
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. A rollback gives the previous container its name
 back first, and what cannot be removed or restored, such as a directory the site

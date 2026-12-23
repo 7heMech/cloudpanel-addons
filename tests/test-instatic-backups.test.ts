@@ -191,6 +191,22 @@ test("an update copies the uploads while the site serves, and goes back to them 
   } finally { f.cleanup(); }
 });
 
+test("an update or snapshot the disk has no room for is refused before the site stops", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    // 5% of this disk is 5 GB.
+    for (const argv of [["update", "--domain", domain, "--tag", "1.0.0"], ["snapshot", "--domain", domain]]) {
+      const result = action(f, argv, { DISK_FREE: "5000001000" });
+      expect(result.reply.error).toContain("not enough disk space");
+      expect(result.calls.some((call) => call[0] === "docker" && call[1] === "stop")).toBe(false);
+      expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
+      expect(readdirSync(dirname(f.meta)).filter((name) => name.startsWith(".snapshot-"))).toEqual([]);
+    }
+    expect(action(f, ["snapshot", "--domain", domain]).reply.ok).toBe(true);
+  } finally { f.cleanup(); }
+});
+
 test("an update whose uploads became a link before the site stopped ends there, without a snapshot of nothing", () => {
   const f = fixture();
   try {

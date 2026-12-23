@@ -83,6 +83,7 @@ if (command === 'id') { console.log('1500'); process.exit(0); }
 if (command === 'chown') process.exit(0);
 if (command === 'curl') { console.log('200'); process.exit(0); }
 if (command === 'ss' || command === 'ufw') process.exit(0);
+if (command === 'df') { console.log('size avail target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
 const pins = existsSync(pinFile) ? JSON.parse(readFileSync(pinFile, 'utf8')) : {};
@@ -247,7 +248,7 @@ if (command === 'docker') {
   mkdirSync(app, { recursive: true });
   symlinkSync(f.storage.dataDir, join(app, "data"));
   symlinkSync(f.storage.uploadsDir, join(app, "uploads"));
-  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
+  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd", "df"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
   return { bin, calls, containers };
 }
 

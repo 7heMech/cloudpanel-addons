@@ -19,6 +19,7 @@ import {
   reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { commandFailure, runCommand } from "../../lib/command";
+import { diskShortage, diskUse } from "../../lib/disk-space";
 import { normalizeIdentityHostname, validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
 import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
@@ -1080,6 +1081,12 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
   }
 }
 
+/** Refuses to copy an instance's data and uploads `copies` times into `dir` when the disk has no room for that. */
+function requireRoomFor(copies: number, dir: string, storage: SnapshotSources): void {
+  const shortage = diskShortage([{ path: dir, bytes: copies * (diskUse(storage.dataDir) + diskUse(storage.uploadsDir)) }]);
+  if (shortage) failAction(`${shortage}; nothing was changed`);
+}
+
 /**
  * What a failed replacement goes back to: a directory of the data, the uploads
  * and the key. The uploads are copied while the site still serves, so once it
@@ -1398,6 +1405,8 @@ async function replaceInstance(
 
   let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
   if (updating || storage.legacy) {
+    // Moving older storage copies it once more, into the site's home.
+    requireRoomFor(storage.legacy ? 2 : 1, dir, storage);
     step("copying the uploads");
     try { rollbackCopy = startRollbackCopy(dir, storage); }
     catch (error) { failAction(`could not copy the uploads of ${domain}: ${errorMessage(error)}; nothing was changed`); }
@@ -1818,6 +1827,8 @@ function takeSnapshot(domain: string, paths: InstaticActionPaths, step: (text: s
   const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
   const storage = instanceStorage(domain, paths);
   checkStorage(storage);
+  // The copy, and the archive made of it.
+  requireRoomFor(2, dir, storage);
   step("copying and compressing the site's data");
   if (!makeSnapshot(dir, out, storage)) failAction(`snapshot failed for ${domain}`);
   pruneSnapshots(join(dir, "snapshots"));
