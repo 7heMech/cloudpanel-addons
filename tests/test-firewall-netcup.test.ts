@@ -1937,6 +1937,30 @@ FallbackNTP=
     expect(restarts(calls)).toBe(2);
   });
 
+  test("repair takes the drop-in off once 8443 following Panel access took the last policy off, and says so", async () => {
+    for (const restarted of [true, false]) {
+      const fake = new FakeNetcup();
+      const server = await connected(fake);
+      timesyncd(server);
+      await turn(server, true);
+      const web = fake.named("clp-addons-cloudflare-web").map((policy) => policy.id);
+      const { firewall } = fake.servers[0]!;
+      firewall.user = firewall.user.filter((id) => !web.includes(id));
+      gate(server, true);
+      const run = server.options.run!;
+      if (!restarted) server.options.run = (command, args) => args[0] === "try-restart" ? { ok: false, stdout: "", stderr: "refused" } : run(command, args);
+      const followed = "netcup: clp-addons-open-panel taken off, clp-addons-rules-512345 taken off, so port 8443 follows Panel access";
+      if (restarted) {
+        expect(await syncNetcup("repair", server.options)).toContain(`${followed}; systemd-timesyncd no longer pointed at time.cloudflare.com and ptbtime1.ptb.de`);
+      } else {
+        const failure = await refusal(syncNetcup("repair", server.options));
+        expect(failure).toStartWith("netcup time sync: restarting systemd-timesyncd failed");
+        expect(failure).toContain(followed);
+      }
+      expect(existsSync(dropIn(server))).toBe(!restarted);
+    }
+  });
+
   test("a failed restart that leaves timesyncd failed is retried by the next repair", async () => {
     const fake = new FakeNetcup();
     fake.policy("ssh", [ssh()], [SERVER]);

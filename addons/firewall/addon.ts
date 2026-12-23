@@ -11,12 +11,12 @@ import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 import { keepPanelTunnel, panelTunnelSummary } from "./panel-tunnel";
-import { gateClosedAtProvider, providersInUse, runFirewallCommand } from "./server-access";
+import { gateClosedAtProvider, providersInUse, runFirewallCommand, stopProviderSync } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
 import { CLI_BIN, PANEL_TUNNEL_UNIT } from "../../lib/paths";
-import { runCommand, tryRun } from "../../lib/command";
+import { runCommand } from "../../lib/command";
 import { queueAddonPass } from "../../lib/job-store";
 import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
@@ -154,7 +154,8 @@ export const FIREWALL_ADDON = defineAddon({
   // CloudPanel's next change on its Firewall page rebuilds ufw without these rules anyway.
   deactivate: () => {
     // First, or a pass still running could close at a provider what is opened below.
-    tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]);
+    try { stopProviderSync(); }
+    catch (error) { log.warn(`Firewall's last pass at Hetzner or netcup was left running: ${errorMessage(error)}`); }
     try { withdrawVisitorIp(); }
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
     let leftover = false;

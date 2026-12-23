@@ -14,7 +14,7 @@ import { writeOrRemove } from "../../lib/atomic-write";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { compareAscii } from "../../lib/compare";
-import { withFileLock } from "../../lib/file-lock";
+import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { addonStateDir, LOCK_DIR } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
@@ -352,6 +352,13 @@ function writeSync(paths: NetcupPaths, change: Partial<NetcupSync>): void {
 
 async function withNetcupLock<T>(paths: NetcupPaths, body: () => Promise<T>, timeoutSeconds = 120): Promise<T> {
   return withFileLock(paths.lockFile, timeoutSeconds, "another netcup firewall change is running", body);
+}
+
+/** Runs `body` while no change at netcup is under way. */
+export function holdNetcupLockSync(body: () => void, options: NetcupOptions = {}): void {
+  const paths = pathsOf(options);
+  if (existsSync(paths.tokenFile)) withFileLockSync(paths.lockFile, 120, "another netcup firewall change is running", body);
+  else body();
 }
 
 // --- Time sync --------------------------------------------------------------
@@ -1246,15 +1253,18 @@ async function followGate(ctx: Context, options: NetcupOptions): Promise<string 
   return followLine(behind.planning, behind.plan, "netcup", "put on");
 }
 
+async function followHere(paths: NetcupPaths, options: NetcupOptions, deadline = nowOf(options) + SWITCH_BUDGET_MS): Promise<string | null> {
+  if (!readToken(paths)) return null;
+  const ctx = await context(options, deadline, false);
+  return ctx.firewall.active ? followGate(ctx, options) : null;
+}
+
 /** After the Panel gate turns on or off: 8443 here follows it, while one of the addon's policies is on this server. */
-export async function followGateNetcup(options: NetcupOptions = {}, deadline = nowOf(options) + SWITCH_BUDGET_MS): Promise<string | null> {
+export async function followGateNetcup(options: NetcupOptions = {}, deadline?: number): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
   return withNetcupLock(paths, async () => {
-    if (!readToken(paths)) return null;
-    const ctx = await context(options, deadline, false);
-    if (!ctx.firewall.active) return null;
-    const line = await followGate(ctx, options);
+    const line = await followHere(paths, options, deadline);
     if (!line) return null;
     try { keepNetcupTimeSync(options); } catch (error) { return `${line}.${timeSyncFailed(error)}`; }
     return line;
@@ -1401,20 +1411,21 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
     } catch (error) {
       failures.push(signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`);
     }
-    // From the policies as last seen, so a repair that cannot reach netcup still puts the drop-in back.
-    let timeSync: string | null = null;
-    try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
     if (current && list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
-    return { failures, counts: { rewritten, reopened, stale, newer }, rulesLine, missing, timeSync, behind };
+    return { failures, counts: { rewritten, reopened, stale, newer }, rulesLine, missing, behind };
   });
   if (synced === null || typeof synced === "string") return synced;
-  const { failures, counts, rulesLine, missing, timeSync, behind } = synced;
+  const { failures, counts, rulesLine, missing, behind } = synced;
   let followed: string | null = null;
   // The gate's lock comes before netcup's, so it is taken only now, and only when 8443 has to change.
   if (behind) {
-    try { followed = await withPanelGateLock(() => followGateNetcup(options), options.gate); }
+    try { followed = await withPanelGateLock(() => withNetcupLock(paths, () => followHere(paths, options), 60), options.gate); }
     catch (error) { failures.push(`netcup policies: ${errorMessage(error)}`); }
   }
+  // Last, from the policies as last seen, so a repair that cannot reach netcup still puts the drop-in back.
+  let timeSync: string | null = null;
+  try { timeSync = await withNetcupLock(paths, async () => keepNetcupTimeSync(options), 60); }
+  catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
   const lines = formatSyncSummary("netcup policy", "netcup policies", counts, [rulesLine, followed, missing, timeSync]);
   if (failures.length) throw new Error([...failures, ...lines].join("; "));
   return lines.join("; ") || null;

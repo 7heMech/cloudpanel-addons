@@ -26,34 +26,40 @@ export const TUNNEL_DOMAIN = ".cfargotunnel.com";
 export const pointsAtTunnel = (record: { type: string; content: string }) => record.type === "CNAME" && record.content.toLowerCase().endsWith(TUNNEL_DOMAIN);
 
 /** Every connection reaching the longest active zone for the hostname, in the order they were saved. */
-export async function findZone(hostname: string, list: Connection[], options: { fetch?: ApiFetch }): Promise<{ candidates: Found[]; errors: string[] }> {
+export async function findZone(hostname: string, list: Connection[], options: { fetch?: ApiFetch }): Promise<{ candidates: Found[]; errors: string[]; unanswered: string | null }> {
   const errors: string[] = [];
+  let unanswered: string | null = null;
   const read = await Promise.all(list.map(async (connection) => {
     const api = apiFor(connection, options);
     try { return { connection, api, zones: await api.zones() }; }
-    catch (error) { errors.push(`${connection.label}: ${errorMessage(error)}`); return { connection, api, zones: [] }; }
+    catch (error) {
+      errors.push(`${connection.label}: ${errorMessage(error)}`);
+      if (error instanceof ProviderError && error.status === 0) unanswered ??= errorMessage(error);
+      return { connection, api, zones: [] };
+    }
   }));
   const matches = read.flatMap(({ connection, api, zones }) => zones
     .filter((zone) => zone.status === "active" && (hostname === zone.name || hostname.endsWith(`.${zone.name}`)))
     .map((zone) => ({ connection, api, zone })));
   const longest = Math.max(0, ...matches.map(({ zone }) => zone.name.length));
-  return { candidates: matches.filter(({ zone }) => zone.name.length === longest), errors };
+  return { candidates: matches.filter(({ zone }) => zone.name.length === longest), errors, unanswered };
 }
 
 /**
  * The connection something at Cloudflare was made with or, once that is gone,
  * another whose token reaches the same zone and account, one holding `names`
- * first. `lacks` says what the only ones left miss, or null when none reaches it.
+ * first. `lacks` says what the only ones left miss, or null when none reaches
+ * it; `unanswered` that Cloudflare did not say whether one does.
  */
 export async function connectionFor(
   made: { connectionId?: string; hostname?: string; zoneId?: string; accountId?: string }, names: readonly PermissionName[], list: Connection[], options: { fetch?: ApiFetch },
-): Promise<{ connection: Connection; api: CloudflareApi } | { lacks: string[] | null }> {
+): Promise<{ connection: Connection; api: CloudflareApi } | { lacks: string[] | null; unanswered?: string | null }> {
   const connection = list.find((entry) => entry.id === made.connectionId);
   if (connection) return { connection, api: apiFor(connection, options) };
   if (!made.hostname) return { lacks: null };
-  const { candidates } = await findZone(made.hostname, list, options);
+  const { candidates, unanswered } = await findZone(made.hostname, list, options);
   const matching = candidates.filter(({ zone }) => zone.id === made.zoneId && zone.account.id === made.accountId);
-  if (!matching.length) return { lacks: null };
+  if (!matching.length) return { lacks: null, unanswered };
   const held = await Promise.allSettled(matching.map(({ api, zone }) => missingPermissions(api, zone, names)));
   const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
   const chosen = ready !== -1 ? ready : held.findIndex((entry) => entry.status === "rejected");

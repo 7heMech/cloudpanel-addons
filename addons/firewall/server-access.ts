@@ -11,9 +11,10 @@
 import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { errorMessage } from "../../lib/errors";
+import { tryRun } from "../../lib/command";
 import { cloudflareEdgeActive, reconcileCloudflareEdge, type EdgeOptions } from "./edge";
-import { followGateHetzner, hetznerGateClosed, hetznerSetupState, syncHetzner, type HetznerOptions } from "./hetzner";
-import { followGateNetcup, netcupGateClosed, netcupSetupState, syncNetcup, type NetcupOptions } from "./netcup";
+import { followGateHetzner, hetznerGateClosed, holdHetznerLockSync, hetznerSetupState, syncHetzner, type HetznerOptions } from "./hetzner";
+import { followGateNetcup, holdNetcupLockSync, netcupGateClosed, netcupSetupState, syncNetcup, type NetcupOptions } from "./netcup";
 import {
   cleanUpPanelGate, panelGateOffLocally, panelGateUsesCloudflare, setPanelGate, syncPanelGate, withPanelGateLocks, type GateOptions, type GateReply, type PanelFollowers,
 } from "./panel-gate";
@@ -178,6 +179,17 @@ export async function syncProviders(options: ServerAccessOptions = {}): Promise<
   }
   if (failures.length) failAction([...failures, ...lines].join("; "));
   return { changed: lines.join("; ") || null };
+}
+
+/**
+ * Ends a pass repair queued, between two changes at Hetzner or netcup: one cut
+ * off part way could still close 8443 there after it was opened again here, and
+ * a refreshed netcup sign-in could be lost. A pass that keeps its lock is left
+ * running, as it reads Panel access again before it touches 8443.
+ */
+export function stopProviderSync(options: ServerAccessOptions = {}): void {
+  const stop = () => { tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]); };
+  holdHetznerLockSync(() => holdNetcupLockSync(stop, options.netcup), options.hetzner);
 }
 
 /** `clp-addons firewall panel-gate off`: Open, the way back in when a locked level shuts the operator out. */

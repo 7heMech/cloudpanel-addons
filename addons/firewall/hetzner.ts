@@ -11,7 +11,7 @@ import { existsSync, rmSync } from "node:fs";
 import { ActionFailure, failAction } from "../../lib/action";
 import type { CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
-import { withFileLock } from "../../lib/file-lock";
+import { withFileLock, withFileLockSync } from "../../lib/file-lock";
 import { addonStateDir, LOCK_DIR } from "../../lib/paths";
 import type { ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
@@ -212,6 +212,13 @@ async function serverIdOf(paths: HetznerPaths, options: HetznerOptions): Promise
 
 async function withHetznerLock<T>(paths: HetznerPaths, body: () => Promise<T>, timeoutSeconds = 120): Promise<T> {
   return withFileLock(paths.lockFile, timeoutSeconds, "another Hetzner firewall change is running", body);
+}
+
+/** Runs `body` while no change at Hetzner is under way. */
+export function holdHetznerLockSync(body: () => void, options: HetznerOptions = {}): void {
+  const paths = pathsOf(options);
+  if (existsSync(paths.tokenFile)) withFileLockSync(paths.lockFile, 120, "another Hetzner firewall change is running", body);
+  else body();
 }
 
 function apiFor(token: string, options: HetznerOptions, deadline?: number): HetznerApi {

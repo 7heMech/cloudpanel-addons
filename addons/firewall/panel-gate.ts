@@ -795,14 +795,20 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
   }
 }
 
+const gateConnection = (paths: GatePaths, state: GateState, options: GateOptions) =>
+  connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+
 /** Deletes what Cloudflare still has of the gate; what fails stays recorded for the next repair. */
-async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: GateOptions): Promise<string[]> {
+async function cleanUpCloudflare(
+  paths: GatePaths, state: GateState, options: GateOptions, found?: Awaited<ReturnType<typeof gateConnection>>,
+): Promise<string[]> {
   if (!leftIn(state)) {
     if (state.leftover) writeGate(paths, { ...state, leftover: undefined });
     return [];
   }
-  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+  const reached = found ?? await gateConnection(paths, state, options);
   if (!("api" in reached) || !state.zoneId || !state.accountId) {
+    if ("unanswered" in reached && reached.unanswered) return [reached.unanswered];
     return ["lacks" in reached && reached.lacks ? `no Cloudflare connection for that zone holds ${reached.lacks.join(" and ")}` : "no Cloudflare connection reaches the zone they are in"];
   }
   const { api } = reached;
@@ -1319,18 +1325,22 @@ export async function syncPanelGate(options: GateOptions = {}): Promise<string |
     });
   }
   // Before the lock, so Cloudflare not answering keeps nothing else waiting.
-  const reached = leftIn(state) ? await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options) : null;
+  const reached = leftIn(state) ? await gateConnection(paths, state, options) : undefined;
+  let unanswered = reached && "unanswered" in reached ? reached.unanswered : null;
   if (reached && "api" in reached) {
     try { await reached.api.accounts(); }
-    catch (error) { if (error instanceof ProviderError && error.status === 0) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${errorMessage(error)}`); }
+    catch (error) { if (error instanceof ProviderError && error.status === 0) unanswered = errorMessage(error); }
   }
+  if (unanswered) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${unanswered}`);
   return withGateLock(paths, async () => {
     const current = readGate(paths);
     if (levelOf(current) === "access" || !current.leftover) return null;
+    // Another Access was turned on and off meanwhile: the next repair deletes what is left of that one.
+    if ((["connectionId", "hostname", "zoneId", "accountId"] as const).some((key) => current[key] !== state[key])) return null;
     if (asksForCertificate(paths)) {
       throw new Error("Panel access: the custom domain's vhost may still ask for Cloudflare's certificate, so Cloudflare Access's objects are kept until repair takes that out");
     }
-    const failures = await cleanUpCloudflare(paths, current, options);
+    const failures = await cleanUpCloudflare(paths, current, options, reached);
     if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
     return "Panel access: Cloudflare Access's objects are deleted";
   });

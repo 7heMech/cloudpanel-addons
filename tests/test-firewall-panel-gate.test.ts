@@ -1481,6 +1481,11 @@ describe("review fixes", () => {
       expect(unanswered).toBe(1);
       expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     }
+    // Nor when the connection it was made with is gone, so another has to be found first.
+    writeFileSync(b.options.paths!.stateFile!, JSON.stringify({ ...readGateState(b.options), connectionId: "gone" }), { mode: 0o600 });
+    slow(0);
+    await expect(syncPanelGate(b.options)).rejects.toThrow("the request failed; check the address and the network");
+    expect(unanswered).toBe(1);
     b.options.fetch = api;
     expect(await syncPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
   });
