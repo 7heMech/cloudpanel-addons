@@ -366,6 +366,35 @@ test("a log that is not copied whole stays with the site", () => {
   expect(readFileSync(join(logs, aside!, "error.log-2026-11-02"), "utf8")).toBe("linked\n");
 });
 
+test("two runs at once leave the logs as one would", async () => {
+  const f = fixture();
+  const own = join(f.dir, "home", "shop", "logs", "nginx");
+  const managed = join(f.dir, "nginx-logs", "shop");
+  mkdirSync(own, { recursive: true });
+  for (const [name, size] of [["access.log", 16], ["error.log", 4], ["access.log-2026-11-02", 1]] as const) {
+    writeFileSync(join(own, name), "");
+    truncateSync(join(own, name), size * 1024 * 1024);
+  }
+  const { run: _run, ...options } = f.options;
+  options.paths = { ...options.paths, syncLock: join(f.dir, "locks", "sync.lock") };
+  const script = `import { syncVarnishBackends } from ${JSON.stringify(join(import.meta.dir, "../addons/system-tweaks/varnish-backend"))}; syncVarnishBackends(${JSON.stringify(options)});`;
+  const codes = await Promise.all([1, 2, 3].map(() => Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "inherit" }).exited));
+  expect(codes).toEqual([0, 0, 0]);
+  expect(Object.fromEntries(readdirSync(managed).map((name) => [name, statSync(join(managed, name)).size / 1024 / 1024])))
+    .toEqual({ "access.log": 16, "error.log": 4, "access.log-2026-11-02": 1 });
+  expect(readdirSync(join(own, "..")).sort()).toEqual(["nginx"]);
+});
+
+test("the newest logs of both kinds are the ones copied", () => {
+  const f = fixture();
+  const own = join(f.dir, "home", "shop", "logs", "nginx");
+  mkdirSync(own, { recursive: true });
+  for (let i = 1; i <= 30; i++) for (const kind of ["access", "error"]) writeFileSync(join(own, `${kind}.log.${i}`), "x");
+  syncVarnishBackends(f.options);
+  const wanted = Array.from({ length: 16 }, (_, i) => [`access.log.${i + 1}`, `error.log.${i + 1}`]).flat();
+  expect(readdirSync(join(f.dir, "nginx-logs", "shop")).sort()).toEqual(["access.log", "error.log", ...wanted].sort());
+});
+
 test("only the run that made root's directory copies logs into it", () => {
   const f = fixture();
   const own = join(f.dir, "home", "shop", "logs", "nginx");

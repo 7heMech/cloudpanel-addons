@@ -13,7 +13,7 @@ import type { Database } from "bun:sqlite";
 import {
   chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, lchownSync,
   lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync,
-  rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { join } from "node:path";
 import { at } from "../../lib/no-follow";
@@ -21,7 +21,7 @@ import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
-import { isFileLockHeldSync } from "../../lib/file-lock";
+import { acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "../../lib/file-lock";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { CLI_BIN, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
@@ -52,6 +52,8 @@ const DEFAULT_VARNISH_BACKEND_PATHS = {
   logrotateDir: "/etc/logrotate.d",
   dropIn: `${SYSTEMD_DIR}/nginx.service.d/zz-clp-addons-varnish.conf`,
   reloadLock: join(LOCK_DIR, "nginx-reload.lock"),
+  /** Null outside root, as in tests, where no reload runs the sync. */
+  syncLock: (process.geteuid?.() ?? 0) === 0 ? join(LOCK_DIR, "varnish-sync.lock") : null as string | null,
   unit: "nginx.service",
   bin: CLI_BIN,
   vhostUid: ROOT_UID,
@@ -192,9 +194,9 @@ function openDirNoFollow(path: string): number | null {
 /**
  * The last `limit` bytes of a regular file with one link, opened without
  * following a link or blocking on a FIFO, and whether that is all of it, with
- * nothing written to it meanwhile.
+ * nothing written to it meanwhile. With `onlyWhole`, a longer one is not read.
  */
-function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES): { data: Buffer; whole: boolean } | null {
+function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES, onlyWhole = false): { data: Buffer; whole: boolean; info: Stats } | null {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -203,7 +205,7 @@ function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES): { data: Buffe
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1) return null;
+    if (!info.isFile() || info.nlink !== 1 || (onlyWhole && info.size > limit)) return null;
     const length = Math.min(info.size, limit);
     const data = Buffer.alloc(length);
     let read = 0;
@@ -212,7 +214,7 @@ function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES): { data: Buffe
       if (n === 0) break;
       read += n;
     }
-    return { data: data.subarray(0, read), whole: read === info.size && fstatSync(fd).size === read };
+    return { data: data.subarray(0, read), whole: read === info.size && fstatSync(fd).size === read, info };
   } catch {
     return null;
   } finally {
@@ -280,25 +282,37 @@ function withHomeLogs(site: Site, paths: VarnishBackendPaths, use: (logsFd: numb
   }
 }
 
+/** A log's place from newest to oldest: 0 for the current one, then by its number, or by its date. */
+function logAge(name: string): number {
+  const [, date, number] = /\.log(?:-([0-9-]+)|\.([0-9]+))?/.exec(name) ?? [];
+  return date ? 99_999_999 - Number(date.replaceAll("-", "")) : Number(number ?? 0);
+}
+
 /**
  * Copy nginx's logs from the site's own directory into root's, the current ones
- * first and then the newest, until one of the limits is reached. Only a log
- * that was copied whole is removed; anything else stays where it is.
+ * first and then the newest, until one of the limits is reached or the disk is
+ * full. Only a log that was copied whole, and not written to since, is removed;
+ * anything else stays where it is.
  */
 function migrateLogs(nginxFd: number, siteLogDir: string, owner: Owner): void {
-  const age = (name: string) => name === "access.log" ? 0 : name === "error.log" ? 1 : 2;
   let left = MAX_LOG_MIGRATE_BYTES;
   const names = readdirSync(at(nginxFd, ".")).filter((name) => NGINX_LOG_NAME.test(name));
-  for (const name of names.sort((a, b) => age(a) - age(b) || (a < b ? 1 : -1)).slice(0, MAX_LOG_MIGRATE_FILES)) {
+  for (const name of names.sort((a, b) => logAge(a) - logAge(b) || a.localeCompare(b)).slice(0, MAX_LOG_MIGRATE_FILES)) {
     if (left <= 0) return;
-    const log = readLogTail(at(nginxFd, name), left);
+    const path = at(nginxFd, name);
     // The end of a gzip file cannot be read without its start.
-    if (log === null || (!log.whole && name.endsWith(".gz"))) continue;
-    if (!createFileAt(join(siteLogDir, name), log.data, owner, 0o640)) continue;
-    left -= log.data.length;
-    if (log.whole) {
-      try { unlinkSync(at(nginxFd, name)); } catch {}
+    const log = readLogTail(path, left, name.endsWith(".gz"));
+    if (log === null) continue;
+    try {
+      if (!createFileAt(join(siteLogDir, name), log.data, owner, 0o640)) continue;
+    } catch {
+      return;
     }
+    left -= log.data.length;
+    try {
+      const now = lstatSync(path);
+      if (log.whole && now.ino === log.info.ino && now.size === log.info.size && now.mtimeMs === log.info.mtimeMs) unlinkSync(path);
+    } catch {}
   }
 }
 
@@ -557,6 +571,15 @@ function unstageSiteLogs(all: Site[], paths: VarnishBackendPaths, passwd: Map<st
  */
 export function syncVarnishBackends(options: VarnishBackendOptions = {}): string[] {
   const { paths } = contextOf(options);
+  // One at a time, or a second run makes empty logs while the first still
+  // copies the old ones. Nginx is waiting, so it goes on without after a while.
+  let lock: FileLockHandle | null = null;
+  try { if (paths.syncLock) lock = acquireFileLockSync(paths.syncLock, 30, "another sync is running"); } catch {}
+  try { return syncUnlocked(paths); }
+  finally { lock?.release(); }
+}
+
+function syncUnlocked(paths: VarnishBackendPaths): string[] {
   const { all, users } = withPanelDb(paths.panelDb, (db) => ({ all: sites(db), users: siteUsers(db) }));
   const passwd = passwdUsers(paths.passwdFile);
   mkdirSync(paths.includeDir, { recursive: true, mode: 0o755 });
