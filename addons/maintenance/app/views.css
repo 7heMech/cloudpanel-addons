@@ -8,7 +8,10 @@
 .disclosure .form-actions { flex-wrap:wrap; margin-top:16px; }
 .disclosure .form-actions .btn { white-space:nowrap; }
 .bypass-list { display:block; width:100%; resize:vertical; font-family:var(--mono); }
-.editor-toolbar { margin-bottom:12px; }
+.editor-toolbar { margin-bottom:16px; gap:12px 16px; }
+.editor-toolbar > .hint { flex:1 1 320px; margin:0; }
+/* As tall as the tab buttons, so turning Edit on moves nothing. */
+.editor-toolbar > .switch-field { min-height:39px; }
 .editor-tabs { display:flex; gap:8px; }
 .editor-tabs[hidden] { display:none; }
 .editor-tabs button[aria-selected="true"] { color:var(--accent); border-color:var(--accent); }

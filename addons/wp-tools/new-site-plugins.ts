@@ -13,7 +13,7 @@
 
 import { errorMessage } from "../../lib/errors";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { readBoundedBytes, readBoundedText } from "../../lib/app-http";
@@ -244,6 +244,26 @@ export function releaseUploads(uploadsDir: string, ids: string[]): void {
   }
 }
 
+export function uploadedZip(uploadsDir: string, id: string): string {
+  return join(uploadDir(uploadsDir, id), "plugin.zip");
+}
+
+/** A default plugin's zip as an upload its job already claimed, so it is installed and deleted as any other. */
+export function claimCopy(uploadsDir: string, zip: Uint8Array, plugin: PluginZip, now = new Date()): StagedUpload {
+  const id = randomBytes(16).toString("hex");
+  const dir = uploadDir(uploadsDir, id);
+  mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(dir, { mode: 0o700 });
+  try {
+    writeFileSync(uploadedZip(uploadsDir, id), zip, { mode: 0o600 });
+    saveMeta(dir, { createdAt: now.toISOString(), parts: 1, received: zip.byteLength, plugin, claimed: true });
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return { id, ...plugin };
+}
+
 export function removeUploads(uploadsDir: string, ids: string[]): void {
   for (const id of ids) rmSync(uploadDir(uploadsDir, id), { recursive: true, force: true });
 }
@@ -414,7 +434,7 @@ async function installOne(run: NewSiteRun, site: WpSite, plugin: NewSitePlugin, 
     } else {
       let zip: Uint8Array;
       if (plugin.source === "upload") {
-        zip = readFileSync(join(uploadDir(run.uploadsDir, plugin.upload ?? ""), "plugin.zip"));
+        zip = readFileSync(uploadedZip(run.uploadsDir, plugin.upload ?? ""));
         // Inspected again: the job trusts nothing it did not just read.
         if ((await inspectPluginZip(zip)).slug !== plugin.slug) throw new Error("the uploaded zip changed since it was checked");
       } else {

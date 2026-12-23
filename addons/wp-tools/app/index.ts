@@ -40,12 +40,14 @@ function newSiteChoice(body: Record<string, unknown>): NewSiteChoice | string {
   const list = (value: unknown) => Array.isArray(value) ? value as Record<string, unknown>[] : null;
   const plugins = list(body.plugins ?? []);
   const uploads = list(body.uploads ?? []);
-  if (!plugins || !uploads) return "plugins and uploads must be lists";
-  if (plugins.length + uploads.length > MAX_NEW_SITE_PLUGINS) return `a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`;
+  const defaults = list(body.defaults ?? []);
+  if (!plugins || !uploads || !defaults) return "plugins, uploads and defaults must be lists";
+  if (plugins.length + uploads.length + defaults.length > MAX_NEW_SITE_PLUGINS) return `a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`;
   const valid = (item: Record<string, unknown>, key: string, pattern: RegExp) =>
     item && typeof item === "object" && typeof item[key] === "string" && pattern.test(item[key]) && typeof item.activate === "boolean";
   if (!plugins.every((item) => valid(item, "slug", DIRECTORY_SLUG_RE))) return "that is not a WordPress.org plugin slug";
   if (!uploads.every((item) => valid(item, "id", UPLOAD_ID_RE))) return "an uploaded plugin is no longer waiting; upload it again";
+  if (!defaults.every((item) => valid(item, "id", UPLOAD_ID_RE))) return "that is not a default plugin";
   const twoFactor = body.twoFactor as Record<string, unknown> | undefined;
   if (twoFactor !== undefined && (!twoFactor || typeof twoFactor.user !== "string" || !WP_ADMIN_USER_RE.test(twoFactor.user))) {
     return "enter the WordPress administrator's name first";
@@ -54,6 +56,7 @@ function newSiteChoice(body: Record<string, unknown>): NewSiteChoice | string {
     domain,
     plugins: plugins.map((item) => ({ slug: item.slug as string, activate: item.activate as boolean })),
     uploads: uploads.map((item) => ({ id: item.id as string, activate: item.activate as boolean })),
+    defaults: defaults.map((item) => ({ id: item.id as string, activate: item.activate as boolean })),
     ...(twoFactor ? { twoFactorUser: twoFactor.user as string } : {}),
   };
 }

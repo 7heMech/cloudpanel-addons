@@ -108,7 +108,7 @@ export function newSiteFormSnippet(url: string, settings: WpNewSiteAccess): stri
                   <label class="col-form-label" for="clp-wp-plugin-search">Plugins</label>
                   <div class="clp-wp-plugins-defaults" id="clp-wp-plugins-defaults" hidden>
                     <span class="clp-wp-plugins-origin" id="clp-wp-plugins-origin" role="status"></span>
-                    <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-save"{% if is_granted('ROLE_ADMIN') %} title="WordPress.org plugins only: an uploaded zip is for this site alone"{% endif %} hidden>Save as my default</button>
+                    <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-save"{% if is_granted('ROLE_ADMIN') %} title="A zip uploaded here is for this site alone; add it to the server's default plugins in WordPress Tools to keep it"{% endif %} hidden>Save as my default</button>
                     <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-reset" hidden>Reset to server default</button>
                   </div>
                 </div>

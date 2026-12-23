@@ -19,6 +19,7 @@ import {
   type NewSiteResult,
 } from "../addons/wp-tools/new-site-plugins";
 import { emptyMainwpState } from "../addons/wp-tools/mainwp";
+import type { DefaultPlugin } from "../addons/wp-tools/new-site-defaults";
 import { inspectPluginZip } from "../addons/wp-tools/plugin-zip";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import { webVerb } from "../lib/gateway-protocol";
@@ -285,6 +286,7 @@ function options(extra: Partial<WpToolsActionOptions> = {}): WpToolsActionOption
       jobsDir: join(root, "jobs"), jobsLockFile: join(root, "wp-jobs.lock"), actionBinary: "/usr/local/bin/clp-addons",
       uploadsDir: uploads(), pluginsLockFile: join(root, "wp-plugins.lock"), newSiteAccessState: join(root, "new-site-access.json"),
       pluginDefaultsState: join(root, "plugin-defaults.json"), pluginDefaultsLockFile: join(root, "wp-plugin-defaults.lock"),
+      defaultZipsDir: join(root, "default-plugins"),
     },
     startJob: (unit) => { started.push(unit); return { ok: true, stdout: "", stderr: "" }; },
     domainValidator: (domain) => domain.toLowerCase(),
@@ -726,6 +728,89 @@ test("a site manager cannot upload, and cannot reach a site that exists", async 
   expect(started).toEqual([]);
 });
 
+// --- zips among the default plugins --------------------------------------
+
+type Defaults = { pluginDefaults: { server: DefaultPlugin[] } };
+const defaultZips = () => existsSync(join(root, "default-plugins")) ? readdirSync(join(root, "default-plugins")).sort() : [];
+const setDefaults = async (plugins: unknown[]) =>
+  (await act<Defaults>(["new-site-defaults"], { input: JSON.stringify({ plugins }) })).pluginDefaults.server;
+const ownDefaults = (user: string, plugins: unknown) =>
+  act<{ account: DefaultPlugin[] | null }>(["save-my-new-site-defaults", `--panel-user=${user}`], { input: JSON.stringify({ plugins }) });
+
+test("an uploaded zip becomes a default under the folder and name root read, and goes with it", async () => {
+  const id = await upload();
+  // What the browser calls it does not count.
+  const server = await setDefaults([{ slug: "woocommerce", name: "WooCommerce", activate: true }, { slug: "akismet", name: "Akismet", activate: false, zip: id }]);
+  expect(server).toEqual([
+    { slug: "woocommerce", name: "WooCommerce", activate: true },
+    { slug: "acme-payments", name: "Acme Payments 1.2.3", activate: false, zip: id },
+  ]);
+  expect(defaultZips()).toEqual([`${id}.zip`]);
+  expect(readdirSync(uploads())).toEqual([]);
+
+  // Saved again from the list, it needs no upload.
+  await setDefaults([{ ...server[1], activate: true }]);
+  expect(defaultZips()).toEqual([`${id}.zip`]);
+
+  // A refused save leaves the list, the kept zip and the new upload alone.
+  const next = await upload();
+  await expect(setDefaults([server[1], { slug: "other", name: "Other", activate: true, zip: next }])).rejects.toThrow("in the default twice");
+  expect(readdirSync(uploads())).toEqual([next]);
+  expect((await act<{ server: DefaultPlugin[] }>(["my-new-site-defaults", "--panel-user=admin"])).server.map((plugin) => plugin.zip)).toEqual([id]);
+  await expect(setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: "0".repeat(32) }])).rejects.toThrow("no longer waiting");
+  await expect(setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: "../../x" }])).rejects.toThrow("not an uploaded plugin");
+
+  await setDefaults([]);
+  expect(defaultZips()).toEqual([]);
+});
+
+test("an account's own default keeps only the server's zips, and follows them", async () => {
+  const first = await upload();
+  const [zip] = await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: first }]);
+  const waiting = await upload("beta-tools", "Beta Tools");
+  await expect(ownDefaults("admin", [{ slug: "beta-tools", name: "Beta Tools", activate: true, zip: waiting }])).rejects.toThrow("no longer among the server's default plugins");
+  expect((await ownDefaults("admin", [{ ...zip, name: "Mine", activate: false }])).account).toEqual([{ ...zip!, activate: false }]);
+
+  const second = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: second }]);
+  const own = async () => (await act<{ account: DefaultPlugin[] | null }>(["my-new-site-defaults", "--panel-user=admin"])).account;
+  expect(await own()).toEqual([{ ...zip!, zip: second, activate: false }]);
+  expect(defaultZips()).toEqual([`${second}.zip`]);
+  await setDefaults([]);
+  expect(await own()).toEqual([]);
+});
+
+test("a default zip is installed from the job's own copy, for a site manager too", async () => {
+  await allowSiteManagers(true);
+  const id = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: id }]);
+  const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1", `--defaults=${id}:1`, "--as-user=mgr"]);
+  expect(job.plugins.map((plugin) => [plugin.source, plugin.slug])).toEqual([["wordpress.org", "woocommerce"], ["upload", "acme-payments"]]);
+  expect(job.plugins[1]!.upload).not.toBe(id);
+  // Removed from the defaults while the job waits, it still installs.
+  await setDefaults([]);
+  addSite("new.example.com", "newsite");
+  logCreation("new.example.com", "mgr");
+  const done = await runJob(job.id);
+  expect((done.result as NewSiteResult).plugins.map((plugin) => plugin.status)).toEqual(["activated", "activated"]);
+  expect(installed.newsite).toEqual({ woocommerce: true, "acme-payments": true });
+  expect(readdirSync(uploads())).toEqual([]);
+});
+
+test("--defaults names nothing but the server's default zips, and never a plugin twice", async () => {
+  await allowSiteManagers(true);
+  const waiting = await upload();
+  for (const user of [[], ["--as-user=mgr"]]) {
+    await expect(act(["new-site", "--domain=new.example.com", `--defaults=${waiting}:1`, ...user])).rejects.toThrow("no longer on the server");
+    await expect(act(["new-site", "--domain=new.example.com", "--defaults=../x:1", ...user])).rejects.toThrow("not a valid");
+  }
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: waiting }]);
+  const again = await upload();
+  await expect(act(["new-site", "--domain=new.example.com", `--defaults=${waiting}:1`, `--uploads=${again}:1`])).rejects.toThrow("chosen twice");
+  expect(readdirSync(uploads())).toEqual([again]);
+  expect(started).toEqual([]);
+});
+
 test("a site manager replaces and clears only their own choices", async () => {
   await allowSiteManagers(true);
   const admins = (await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1"])).job;
@@ -879,7 +964,7 @@ test("a site manager chooses WordPress.org plugins on their own account's behalf
   // The search asks root first, and does not run while the switch is off.
   expect((await get("/api/plugin-search?q=woo", roles)).status).toBe(403);
   expect(called).toEqual([
-    { domain: "new.example.com", plugins: [{ slug: "woocommerce", activate: true }], uploads: [], asUser: "mgr" },
+    { domain: "new.example.com", plugins: [{ slug: "woocommerce", activate: true }], uploads: [], defaults: [], asUser: "mgr" },
     ["status", "20261029T192025Z-4a8d82", "mgr"],
     ["access", "mgr"],
   ]);
@@ -912,6 +997,7 @@ test("the new-site route checks the choice before root sees it", async () => {
     [{ domain: "new.example.com", plugins: [{ slug: "../x", activate: true }] }, "slug"],
     [{ domain: "new.example.com", plugins: [{ slug: "woocommerce", activate: "yes" }] }, "slug"],
     [{ domain: "new.example.com", uploads: [{ id: "/etc/passwd", activate: true }] }, "upload it again"],
+    [{ domain: "new.example.com", defaults: [{ id: "../default", activate: true }] }, "not a default plugin"],
     [{ domain: "new.example.com", plugins: Array.from({ length: 21 }, () => ({ slug: "woocommerce", activate: true })) }, "at most 20"],
   ];
   for (const [body, error] of refused) {
@@ -921,10 +1007,10 @@ test("the new-site route checks the choice before root sees it", async () => {
   }
   expect(sent).toEqual([]);
   expect((await post("/api/new-site", JSON.stringify({ domain: " New.Example.com ", plugins: [{ slug: "woocommerce", activate: false }] }))).status).toBe(200);
-  expect(sent).toEqual([{ domain: "new.example.com", plugins: [{ slug: "woocommerce", activate: false }], uploads: [] }]);
+  expect(sent).toEqual([{ domain: "new.example.com", plugins: [{ slug: "woocommerce", activate: false }], uploads: [], defaults: [] }]);
   // No plugins at all clears an earlier choice; root decides what that touches.
   expect((await post("/api/new-site", JSON.stringify({ domain: "new.example.com", plugins: [], uploads: [] }))).status).toBe(200);
-  expect(sent[1]).toEqual({ domain: "new.example.com", plugins: [], uploads: [] });
+  expect(sent[1]).toEqual({ domain: "new.example.com", plugins: [], uploads: [], defaults: [] });
 });
 
 test("an upload over 32 MB is refused before root sees any of it", async () => {

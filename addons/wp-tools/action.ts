@@ -51,14 +51,15 @@ import {
   type WpJobs, type WpJobView,
 } from "./jobs";
 import {
-  MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE, claimUploads, discardUpload, parsePluginList, pruneUploads, releaseUploads, removeUploads, stagedUploads,
-  runNewSitePlugins, stageUploadPart, type NewSiteLookup, type NewSiteOptions, type NewSitePlugin,
+  MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE, claimCopy, claimUploads, discardUpload, parsePluginList, pruneUploads, releaseUploads, removeUploads,
+  runNewSitePlugins, stageUploadPart, stagedUploads, type NewSiteLookup, type NewSiteOptions, type NewSitePlugin, type StagedUpload,
 } from "./new-site-plugins";
 import { DIRECTORY_SLUG_RE } from "./plugin-zip";
 import { DEFAULT_NEW_SITE_ACCESS, isPasswordManager, readNewSiteAccess, saveNewSiteAccess, type WpNewSiteAccess } from "./new-site-access";
 import { TWO_FACTOR_PLUGIN, TOTP_SECRET_RE, WP_ADMIN_USER_RE, totpSecret, twoFactorSetup, type TwoFactorPlan, type TwoFactorSetup } from "./two-factor";
 import {
-  accountDefault, defaultPluginList, readPluginDefaults, savePluginDefaults, withAccountDefault, type DefaultPlugin, type PluginDefaults,
+  accountDefault, adoptUploads, defaultPluginList, followServerZips, pruneDefaultZips, readDefaultZip, readPluginDefaults, savePluginDefaults,
+  withAccountDefault, withKeptZips, type DefaultPlugin, type PluginDefaults,
 } from "./new-site-defaults";
 import {
   NEW_SITE_PENDING_MS, certificateStamp, noteSites, readNewSitesState, saveNewSitesState, wordpressInstalled,
@@ -175,6 +176,8 @@ interface WpToolsActionPaths {
   /** The plugins that form starts with: the server's and each account's own. */
   pluginDefaultsState: string;
   pluginDefaultsLockFile: string;
+  /** The zips among the server's default plugins, as `<upload id>.zip`. */
+  defaultZipsDir: string;
   mainwpState: string;
   mainwpLockFile: string;
   wpCronState: string;
@@ -235,6 +238,7 @@ export const DEFAULT_WP_TOOLS_PATHS: WpToolsActionPaths = {
   newSiteAccessState: `${addonStateDir("wp-tools")}/new-site-access.json`,
   pluginDefaultsState: `${addonStateDir("wp-tools")}/plugin-defaults.json`,
   pluginDefaultsLockFile: `${LOCK_DIR}/wp-plugin-defaults.lock`,
+  defaultZipsDir: `${addonStateDir("wp-tools")}/default-plugins`,
   mainwpState: `${addonStateDir("wp-tools")}/mainwp.json`,
   mainwpLockFile: `${LOCK_DIR}/wp-mainwp.lock`,
   wpCronState: `${addonStateDir("wp-tools")}/wp-cron.json`,
@@ -1115,11 +1119,13 @@ function discard(paths: WpToolsActionPaths, rest: string[]): unknown {
 }
 
 /**
- * `new-site --domain=<d> [--plugins=slug:1,...] [--uploads=id:0,...] [--as-user=<u>]`:
+ * `new-site --domain=<d> [--plugins=slug:1,...] [--uploads=id:0,...] [--defaults=id:1,...] [--as-user=<u>]`:
  * the plugins chosen on CloudPanel's new-site form, recorded as a job that
  * waits for that site. Directory plugins go first, so an uploaded add-on finds
- * the plugin it extends already active. `--as-user` names a site manager, held
- * to the switch, to directory plugins and to their own earlier choices.
+ * the plugin it extends already active. `--defaults` names zips an administrator
+ * put among the server's default plugins, which each job gets a copy of.
+ * `--as-user` names a site manager, held to the switch, to directory and default
+ * plugins and to their own earlier choices.
  *
  * Any earlier choice still waiting for the same domain is replaced, and one
  * with no plugins only clears it: CloudPanel sent the form back, and it was
@@ -1130,16 +1136,18 @@ async function recordNewSite(
 ): Promise<{ job: WpJobView | null; twoFactor?: TwoFactorSetup }> {
   const fields: Record<string, string> = {};
   for (const argument of rest) {
-    const match = /^--(domain|plugins|uploads|as-user|two-factor-user)=(.*)$/.exec(argument);
+    const match = /^--(domain|plugins|uploads|defaults|as-user|two-factor-user)=(.*)$/.exec(argument);
     if (!match || fields[match[1]!] !== undefined) failAction(`unexpected argument '${argument}'`);
     fields[match[1]!] = match[2]!;
   }
   const domain = (options.domainValidator ?? ((value: string) => validateDomain(value)))(fields.domain ?? "").toLowerCase();
   let directory: { key: string; activate: boolean }[];
   let uploads: { key: string; activate: boolean }[];
+  let defaults: { key: string; activate: boolean }[];
   try {
     directory = parsePluginList(fields.plugins, DIRECTORY_SLUG_RE, "WordPress.org plugin slug");
     uploads = parsePluginList(fields.uploads, UPLOAD_ID_RE, "upload id");
+    defaults = parsePluginList(fields.defaults, UPLOAD_ID_RE, "default plugin");
   } catch (error) {
     failAction(errorMessage(error));
   }
@@ -1159,7 +1167,7 @@ async function recordNewSite(
     if (chosen) chosen.activate = true;
     else directory.push({ key: TWO_FACTOR_PLUGIN, activate: true });
   }
-  const total = directory.length + uploads.length;
+  const total = directory.length + uploads.length + defaults.length;
   if (total > MAX_NEW_SITE_PLUGINS) failAction(`a new site takes at most ${MAX_NEW_SITE_PLUGINS} plugins`);
   return withFileLock(paths.pluginsLockFile, 15, "another plugin choice is being saved", async () => {
     // Only a site that does not exist yet: this is no way into an existing one.
@@ -1172,14 +1180,27 @@ async function recordNewSite(
     const released = replaced.flatMap((view) => view.plugins.flatMap((plugin) => plugin.upload ? [plugin.upload] : []));
     // Everything that can refuse the new choice is checked before the earlier
     // one is superseded, so a refused resubmission leaves it waiting, uploads and all.
+    const copies: StagedUpload[] = [];
     if (total) {
       let staged;
       try { staged = stagedUploads(paths.uploadsDir, uploads.map((upload) => upload.key), released); }
       catch (error) { failAction(errorMessage(error)); }
-      const slugs = [...directory.map((plugin) => plugin.key), ...staged.map((upload) => upload.slug)].map((slug) => slug.toLowerCase());
+      const server = defaults.length ? storedDefaults(paths).server : [];
+      const zips = defaults.map(({ key }) => server.find((plugin) => plugin.zip === key)
+        ?? failAction("a default plugin is no longer on the server; remove it from the list, or reload the page"));
+      const slugs = [...directory.map((plugin) => plugin.key), ...zips.map((plugin) => plugin.slug), ...staged.map((upload) => upload.slug)].map((slug) => slug.toLowerCase());
       if (new Set(slugs).size !== slugs.length) failAction("the same plugin is chosen twice");
       const automatic = automaticPlugins(paths).find((slug) => slugs.includes(slug));
       if (automatic) failAction(`${automatic} is installed on new sites by WordPress Tools' automation; remove it from the list`);
+      try {
+        for (const { slug, name, zip } of zips) {
+          const bytes = readDefaultZip(paths.defaultZipsDir, zip!);
+          copies.push(claimCopy(paths.uploadsDir, bytes, { slug, name, version: "", size: bytes.byteLength }));
+        }
+      } catch (error) {
+        removeUploads(paths.uploadsDir, copies.map((copy) => copy.id));
+        failAction(`a default plugin's zip could not be read: ${errorMessage(error)}`);
+      }
     }
     for (const view of replaced) jobSet(jobDir(paths.jobsDir, view.id), "superseded", "1");
     releaseUploads(paths.uploadsDir, released);
@@ -1189,9 +1210,15 @@ async function recordNewSite(
     }
     let claimed;
     try { claimed = claimUploads(paths.uploadsDir, uploads.map((upload) => upload.key)); }
-    catch (error) { failAction(errorMessage(error)); }
+    catch (error) {
+      removeUploads(paths.uploadsDir, copies.map((copy) => copy.id));
+      failAction(errorMessage(error));
+    }
     const plan: NewSitePlugin[] = [
       ...directory.map(({ key, activate }) => ({ source: "wordpress.org" as const, slug: key, name: key, activate })),
+      ...copies.map((copy, index) => ({
+        source: "upload" as const, slug: copy.slug, name: copy.name, activate: defaults[index]!.activate, upload: copy.id,
+      })),
       ...claimed.map((upload, index) => ({
         source: "upload" as const, slug: upload.slug, name: upload.name, activate: uploads[index]!.activate, upload: upload.id,
       })),
@@ -1209,6 +1236,7 @@ async function recordNewSite(
       };
     } catch (error) {
       releaseUploads(paths.uploadsDir, claimed.map((upload) => upload.id));
+      removeUploads(paths.uploadsDir, copies.map((copy) => copy.id));
       throw error;
     }
   });
@@ -1330,7 +1358,7 @@ function defaultsToSave(paths: WpToolsActionPaths, value: unknown): DefaultPlugi
   let plugins: DefaultPlugin[];
   try { plugins = defaultPluginList(value); }
   catch (error) { failAction(errorMessage(error)); }
-  const automatic = automaticPlugins(paths).find((slug) => plugins.some((plugin) => plugin.slug === slug));
+  const automatic = automaticPlugins(paths).find((slug) => plugins.some((plugin) => plugin.slug.toLowerCase() === slug));
   if (automatic) failAction(`${automatic} is installed on new sites by WordPress Tools' automation, so it cannot be a default while that is on`);
   return plugins;
 }
@@ -1364,23 +1392,49 @@ function saveMyNewSiteDefaults(paths: WpToolsActionPaths, rest: string[], input:
   const body = parseJsonRequest(input, 16 * 1024);
   const plugins = body.plugins === null ? null : defaultsToSave(paths, body.plugins);
   return withFileLockSync(paths.pluginDefaultsLockFile, 15, "another default is being saved", () => {
-    const state = withAccountDefault(storedDefaults(paths), user, plugins);
+    const stored = storedDefaults(paths);
+    let own = plugins;
+    try { own = plugins && defaultPluginList(withKeptZips(plugins, stored.server)); }
+    catch (error) { failAction(errorMessage(error)); }
+    const state = withAccountDefault(stored, user, own);
     savePluginDefaults(paths.pluginDefaultsState, state);
     return accountView(paths, state, user);
   });
 }
 
-/** `new-site-defaults`, with `{"plugins": [...]}` on stdin: the server's default, an administrator's. */
+/**
+ * `new-site-defaults`, with `{"plugins": [...]}` on stdin: the server's
+ * default, an administrator's. A `zip` is one the default already has, or a
+ * finished upload, which is kept from then on.
+ */
 function saveServerDefaults(paths: WpToolsActionPaths, rest: string[], input: string): { pluginDefaults: { server: DefaultPlugin[]; automatic: string[] } } {
   if (rest.length) failAction("'new-site-defaults' takes its plugins on stdin");
   if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before choosing default plugins");
-  const plugins = defaultsToSave(paths, parseJsonRequest(input, 16 * 1024).plugins);
+  const wanted = defaultsToSave(paths, parseJsonRequest(input, 16 * 1024).plugins);
   return withFileLockSync(paths.pluginDefaultsLockFile, 15, "another default is being saved", () => {
     // Saving the server's default is also how an administrator replaces a file that cannot be read.
-    let accounts: PluginDefaults["accounts"] = [];
-    try { accounts = readPluginDefaults(paths.pluginDefaultsState).accounts; } catch { /* replaced below */ }
-    savePluginDefaults(paths.pluginDefaultsState, { server: plugins, accounts });
-    return { pluginDefaults: { server: plugins, automatic: automaticPlugins(paths) } };
+    let before: PluginDefaults = { server: [], accounts: [] };
+    try { before = readPluginDefaults(paths.pluginDefaultsState); } catch { /* replaced below */ }
+    const save = (adopted: DefaultPlugin[]) => {
+      // Checked again, now with the zips' own folder names.
+      const server = defaultsToSave(paths, withKeptZips(wanted, [...before.server, ...adopted]));
+      const accounts = before.accounts.map(({ user, plugins }) => ({ user, plugins: followServerZips(plugins, server) }));
+      savePluginDefaults(paths.pluginDefaultsState, { server, accounts });
+      return { pluginDefaults: { server, automatic: automaticPlugins(paths) } };
+    };
+    const known = new Set(before.server.map((plugin) => plugin.zip));
+    const fresh = wanted.flatMap((plugin) => plugin.zip && !known.has(plugin.zip) ? [plugin.zip] : []);
+    try {
+      const saved = fresh.length ? withFileLockSync(paths.pluginsLockFile, 15, "a plugin upload is still being saved", () => {
+        const done = save(adoptUploads(wanted, before.server, paths.uploadsDir, paths.defaultZipsDir));
+        removeUploads(paths.uploadsDir, fresh);
+        return done;
+      }) : save([]);
+      pruneDefaultZips(paths.defaultZipsDir, saved.pluginDefaults.server);
+      return saved;
+    } catch (error) {
+      failAction(errorMessage(error));
+    }
   });
 }
 

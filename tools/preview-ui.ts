@@ -2051,6 +2051,7 @@ let wpServerDefaults: DefaultPlugin[] = [
   { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
   { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true, icon: `${PS}/wp-mail-smtp/assets/icon-128x128.png?rev=1755440` },
   { slug: "contact-form-7", name: "Contact Form 7", activate: false },
+  { slug: "acme-payments", name: "Acme Payments 2.4.1", activate: true, zip: "ac3e".repeat(8) },
 ];
 let wpAccountDefault: DefaultPlugin[] | null = null;
 /**
@@ -2231,6 +2232,8 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
         ...(Array.isArray(body.uploads) ? body.uploads as { id: string; activate: boolean }[] : []).map((upload) => ({
           source: "upload" as const, slug: `uploaded-${upload.id.slice(0, 4)}`, activate: upload.activate, name: "Acme Payments 2.4.1", upload: upload.id,
         })),
+        ...(Array.isArray(body.defaults) ? body.defaults as { id: string; activate: boolean }[] : []).flatMap(({ id, activate }) =>
+          wpServerDefaults.filter((plugin) => plugin.zip === id).map(({ slug, name }) => ({ source: "upload" as const, slug, name, activate, upload: id }))),
       ];
       if (domain === "shop.example.com") return Response.json({ ok: false, error: "CloudPanel already has a site called shop.example.com; plugins are chosen here only for a new one" }, { status: 400 });
       const twoFactorUser = (body.twoFactor as { user?: unknown } | undefined)?.user;
@@ -3171,6 +3174,7 @@ const server = Bun.serve({
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
+        dockerInstalled: () => url.searchParams.has("docker"),
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },
@@ -3182,7 +3186,7 @@ const server = Bun.serve({
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
         `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(ADDONS[openDialog]!.title)}" hidden></div>`
-          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(el)disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
+          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(!el)return;var on=document.querySelector('button[onclick*="enableAddon(\\''+el.dataset.addon+'\\'"]');if(on)on.click();else disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
     }
     if (path === "/addons/maintenance/" || path === "/addons/maintenance") {
       const fleet = maintenancePreviewFleet(url);

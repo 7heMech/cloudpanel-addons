@@ -307,7 +307,7 @@ finish as unlisted `not-created` jobs and delete their uploads.
 ### Installing
 
 WordPress.org plugins install before uploaded ZIPs so add-ons find base plugins
-active. Preexisting folders are kept and activated if requested. Root fetches
+active; zips from the server's default come between them. Preexisting folders are kept and activated if requested. Root fetches
 `api.wordpress.org` `plugin_information`, requires `download_link` to match
 `https://downloads.wordpress.org/plugin/<name>.zip` with no redirects and a
 64 MiB cap, enforces slug regex `^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$`, and
@@ -354,7 +354,7 @@ validated `new-site` calls.
 ### Who may choose
 
 `ROLE_ADMIN` always has the picker and ZIP uploads; `ROLE_SITE_MANAGER` gets
-WordPress.org search only when **Site managers choose plugins for new sites**
+WordPress.org search and the server's default plugins only when **Site managers choose plugins for new sites**
 is enabled in root-owned `0600`
 `/var/lib/clp-addons/wp-tools/new-site-access.json`, which triggers template
 reconciliation because Twig gates the markup. ZIP uploads remain admin-only.
@@ -372,14 +372,25 @@ logs for all callers. `ROLE_USER` is rejected everywhere.
 ### Defaults
 
 Server defaults live on the **New sites** tab, and permitted accounts can save
-or reset per-account defaults from the New WordPress Site form, supporting up
-to 20 WordPress.org plugins only. Stored in root-owned `0600`
+or reset per-account defaults from the New WordPress Site form, up to 20 plugins
+each. Stored in root-owned `0600`
 `/var/lib/clp-addons/wp-tools/plugin-defaults.json` with accounts as a list to
 avoid `__proto__` collisions. Account default routes `GET` and
 `POST /api/my-new-site-defaults` are `own-account` verbs whose caller comes
 from the gateway's session check, verified active in SQLite. Repair prunes
-deleted accounts' defaults unless the panel lists zero accounts. Defaults naming plugins later claimed by automation render as **Automatic** and
-are omitted from recorded choices and subsequent saves.
+deleted accounts' defaults unless the panel lists zero accounts. Defaults naming
+plugins later claimed by automation render as **Automatic** and are omitted from
+recorded choices and subsequent saves.
+
+A server default may be a ZIP. Saving copies the finished upload into root-only
+`/var/lib/clp-addons/wp-tools/default-plugins/<upload id>.zip` and records the
+folder and name root read from it, never the browser's. Browsers name one only
+by that id, in `new-site --defaults`, which root looks up in the server's list
+alone, so site managers may use one without being able to add one. Each job gets
+its own copy as a claimed upload, so replacing or removing the default cannot
+break a waiting job. An account's default may keep a ZIP the server has; it
+follows a replacement and drops a removal. ZIPs no default names are deleted
+after a successful save. ZIP defaults do not update themselves.
 
 ### Two-factor sign-in for new sites
 
