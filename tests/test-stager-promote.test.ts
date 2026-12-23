@@ -21,6 +21,7 @@ import { handle } from "../addons/stager/app/index";
 import { dropPromoteLeftovers, runTarCopy, stagingUploads } from "../addons/stager/action";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
+import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { jobGet, pruneJobs } from "../lib/job-store";
 
 const repo = join(import.meta.dir, "..");
@@ -201,7 +202,7 @@ test("repair moves the uploads a promote cut off after its switch left behind, a
     withRunuser(root, () => {
       const { ctx, read } = assembled(root);
       const id = "20260916T090000Z-aabbcc";
-      const paths = { jobsDir: join(root, "jobs") } as unknown as StagerActionPaths;
+      const paths = { jobsDir: join(root, "jobs"), lockDir: join(root, "locks") } as unknown as StagerActionPaths;
       const prevRoot = join(root, "htdocs", `.clp-stager-prev-live.example.test-${id}`);
       renameSync(ctx.dstRoot, prevRoot);
       renameSync(ctx.stageRoot, ctx.dstRoot);
@@ -300,6 +301,64 @@ test("repair removes the copies a killed promote left, but none of a running or 
       expect(dropPromoteLeftovers({ jobsDir } as StagerActionPaths)).toBe(3);
       expect([killed(), running(), unfinished(), stranded(), foreign()]).toEqual([[false, false], [true, true], [true, true], [false, true], [true, true]]);
       expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("repair leaves a failed promote alone until its runner has let go of the target", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const htdocs = join(root, "home", "live", "htdocs");
+      const paths = { jobsDir: join(root, "jobs"), lockDir: join(root, "locks") } as unknown as StagerActionPaths;
+      const [failing, rolling] = ["20260916T090000Z-aabbc1", "20260916T090000Z-aabbc2"];
+      const at = (name: string) => join(htdocs, name);
+      // Both are recorded as failed before the runner has rolled back: one had not switched yet, one had.
+      for (const path of [`.clp-stager-promote-${failing}`, "live.example.test", `.clp-stager-prev-live.example.test-${rolling}/wp-content/uploads`]) mkdirSync(at(path), { recursive: true });
+      writeJob(join(paths.jobsDir, failing), { kind: "promote", target: "live.example.test", state: "failed", stageRoot: at(`.clp-stager-promote-${failing}`) });
+      writeJob(join(paths.jobsDir, rolling), {
+        kind: "promote", target: "live.example.test", state: "failed", swap: "moved", preserved: '["wp-content/uploads"]',
+        liveRoot: at("live.example.test"), prevRoot: at(`.clp-stager-prev-live.example.test-${rolling}`),
+      });
+      const lock = tryAcquireFileLockSync(join(paths.lockDir, "stager-live.example.test.lock"))!;
+      expect([recoverInterruptedPromotions(paths), dropPromoteLeftovers(paths)]).toEqual([0, 0]);
+      expect(existsSync(at(`.clp-stager-prev-live.example.test-${rolling}/wp-content/uploads`))).toBe(true);
+      expect(existsSync(at(`.clp-stager-promote-${failing}`))).toBe(true);
+      lock.release();
+      expect([recoverInterruptedPromotions(paths), dropPromoteLeftovers(paths)]).toEqual([1, 1]);
+      expect(existsSync(at("live.example.test/wp-content/uploads"))).toBe(true);
+      expect(existsSync(at(`.clp-stager-promote-${failing}`))).toBe(false);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a promote's record outlives its retention while a copy it names is still there, and a link in its place is not followed", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const htdocs = join(root, "home", "live", "htdocs");
+      const paths = { jobsDir: join(root, "jobs"), lockDir: join(root, "locks"), nginxVhostDir: join(root, "vhosts"), tempDir: join(root, "tmp") };
+      mkdirSync(paths.tempDir);
+      const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+      const record = (id: string) => {
+        const stageRoot = join(htdocs, `.clp-stager-promote-${id}`);
+        writeJob(join(paths.jobsDir, id), { kind: "promote", target: "live.example.test", state: "failed", stageRoot });
+        utimesSync(join(paths.jobsDir, id), old, old);
+        return stageRoot;
+      };
+      const [copied, linked] = ["20260801T090000Z-aabbc1", "20260801T090000Z-aabbc2"];
+      mkdirSync(record(copied), { recursive: true });
+      mkdirSync(join(root, "elsewhere"));
+      symlinkSync(join(root, "elsewhere"), record(linked));
+      const prune = () => JSON.parse(runAction(paths, ["prune"]).output).data;
+      expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 1 });
+      expect(readdirSync(paths.jobsDir)).toEqual([copied]);
+      expect(existsSync(join(root, "elsewhere"))).toBe(true);
+      expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 0 });
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -448,7 +507,7 @@ test("an interrupted switch puts the live document root back", () => {
       createdAt: "2026-09-16T09:00:00Z",
     });
 
-    const paths = { jobsDir } as unknown as StagerActionPaths;
+    const paths = { jobsDir, lockDir: join(root, "locks") } as unknown as StagerActionPaths;
     withRunuser(root, (users) => {
       expect(recoverInterruptedPromotions(paths)).toBe(1);
       expect(statSync(liveRoot).isDirectory()).toBe(true);
@@ -504,7 +563,7 @@ test("a completed switch is left alone, and so is a job still running", async ()
       prevRoot, createdAt: "2026-09-16T10:00:00Z",
     });
 
-    const paths = { jobsDir } as unknown as StagerActionPaths;
+    const paths = { jobsDir, lockDir: join(root, "locks") } as unknown as StagerActionPaths;
     expect(recoverInterruptedPromotions(paths)).toBe(0);
     expect(await Bun.file(join(liveRoot, "index.php")).text()).toBe("promoted\n");
     expect(statSync(prevRoot).isDirectory()).toBe(true);
@@ -533,7 +592,7 @@ test("a replaced document root goes away with the record that named it", () => {
       state: "done", swap: "done", prevRoot: recent, createdAt: "2026-09-16T09:00:00Z",
     });
 
-    const paths = { jobsDir } as unknown as StagerActionPaths;
+    const paths = { jobsDir, lockDir: join(root, "locks") } as unknown as StagerActionPaths;
     expect(dropExpiredPromoteRoots(paths)).toBe(1);
     expect(() => statSync(expired)).toThrow();
     expect(statSync(recent).isDirectory()).toBe(true);

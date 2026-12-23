@@ -22,7 +22,7 @@ import {
   ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
-import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
+import { acquireFileLock, tryAcquireFileLockSync, type FileLockHandle } from "../../lib/file-lock";
 import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
@@ -2639,6 +2639,28 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
   return left.length > 0;
 }
 
+const stagerLock = (paths: Pick<StagerActionPaths, "lockDir">, target: string) => join(paths.lockDir, `stager-${target}.lock`);
+
+/**
+ * Every finished promote whose target nothing works on, with that target's
+ * lock held. A failed one is recorded as such before it has rolled back, and
+ * keeps the lock until it has.
+ */
+function* settledPromotes(paths: StagerActionPaths): Generator<{ id: string; dir: string }> {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    if (jobGet(dir, "kind") !== "promote" || isActiveJobState(jobGet(dir, "state"))) continue;
+    const target = jobGet(dir, "target");
+    const lock = target ? tryAcquireFileLockSync(stagerLock(paths, target)) : null;
+    if (target && !lock) continue;
+    try {
+      yield { id, dir };
+    } finally {
+      lock?.release();
+    }
+  }
+}
+
 /**
  * Put back a document root whose promote died between the two renames. The
  * window is one rename wide, but a site with no document root is the worst
@@ -2646,10 +2668,7 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
  */
 export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   let recovered = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (jobGet(dir, "swap") !== "moved") continue;
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
@@ -2697,21 +2716,21 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
 }
 
 /** The release a killed promote was assembling, or the one its rollback had taken off: each a copy of the staging site. */
+function promoteLeftovers(id: string, dir: string): string[] {
+  // Until the live site has a document root again, nothing is thrown away.
+  if (jobGet(dir, "kind") !== "promote" || jobGet(dir, "swap") === "moved") return [];
+  const stageRoot = jobGet(dir, "stageRoot");
+  const discard = jobGet(dir, "discard");
+  return [
+    stageRoot.endsWith(`/.clp-stager-promote-${id}`) ? stageRoot : "",
+    discard.includes("/.clp-stager-prev-") && discard.endsWith(`-${id}.discard`) ? discard : "",
+  ].filter((path) => path && isDirectory(path, true));
+}
+
 export function dropPromoteLeftovers(paths: StagerActionPaths): number {
   let removed = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote" || isActiveJobState(jobGet(dir, "state"))) continue;
-    // Until the live site has a document root again, nothing is thrown away.
-    if (jobGet(dir, "swap") === "moved") continue;
-    const stageRoot = jobGet(dir, "stageRoot");
-    const discard = jobGet(dir, "discard");
-    const left = [
-      stageRoot.endsWith(`/.clp-stager-promote-${id}`) ? stageRoot : "",
-      discard.includes("/.clp-stager-prev-") && discard.endsWith(`-${id}.discard`) ? discard : "",
-    ];
-    for (const path of left) {
-      if (!path || !isDirectory(path)) continue;
+  for (const { id, dir } of settledPromotes(paths)) {
+    for (const path of promoteLeftovers(id, dir)) {
       if (asSiteUser(userOfRoot(path), "rm", ["-rf", "--", path]).ok) removed++;
       else warnLine(`could not remove ${path}`);
     }
@@ -2901,9 +2920,9 @@ function cmdPrune(paths: StagerActionPaths): void {
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
-    keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
+    keep: (dir) => jobGet(dir, "kind") === "promote" && (jobGet(dir, "swap") === "moved" || promoteLeftovers(basename(dir), dir).length > 0),
   });
-  // After pruneJobs, which marks a killed promote failed: neither touches one that may still run.
+  // After pruneJobs, which marks a killed promote failed.
   const promotionsRecovered = recoverInterruptedPromotions(paths);
   const rootsRemoved = expiredRoots + dropPromoteLeftovers(paths);
 
@@ -2994,7 +3013,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
     try {
       if (action.verb === "clone" || action.verb === "promote") {
         lock = await acquireFileLock(
-          join(paths.lockDir, `stager-${action.target}.lock`),
+          stagerLock(paths, action.target),
           30,
           `another operation is already running for ${action.target}`,
         );
@@ -3003,7 +3022,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
         if (target) {
           const normalized = validateDomain(target, paths.panelIdentityFile, "target");
           lock = await acquireFileLock(
-            join(paths.lockDir, `stager-${normalized}.lock`),
+            stagerLock(paths, normalized),
             30,
             `another operation is already running for ${normalized}`,
           );

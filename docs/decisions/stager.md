@@ -173,7 +173,9 @@ with the job record and expire with it. A promote that dies between the two
 renames is put back by the repair pass that marks it failed, which also removes
 the release it was assembling, or the one its rollback took off unless that
 holds the live site's uploads, and the retained roots once their records
-expire.
+expire. A failing promote is recorded as failed before it has rolled back, so
+repair takes the target's lock, which the runner holds until it ends, before it
+touches any of these. A record is kept while such a release is still there.
 
 ## Mail
 
