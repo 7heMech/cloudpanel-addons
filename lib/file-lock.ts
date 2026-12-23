@@ -1,7 +1,7 @@
 import { dlopen, FFIType } from "bun:ffi";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, constants as fsConstants,
+  closeSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, constants as fsConstants,
   type Stats,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -43,6 +43,7 @@ function requireFlockLib(): FlockLib {
   return libc;
 }
 
+const LOCK_SH = 1;
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
@@ -66,6 +67,10 @@ function lstatOrNull(path: string): Stats | null {
   }
 }
 
+function onlyThisUserWrites(stat: Stats): boolean {
+  return stat.uid === (process.geteuid?.() ?? 0) && !(stat.mode & 0o022);
+}
+
 /**
  * Makes `dir` a directory only this process's user can change. The lock
  * directory sits in /run/lock, which every user can write, so after a reboot
@@ -73,8 +78,7 @@ function lstatOrNull(path: string): Stats | null {
  * this user does not own, or others can write, is moved aside and made again.
  */
 export function ensureLockDir(dir: string): void {
-  const uid = process.geteuid?.() ?? 0;
-  const trusted = (stat: Stats | null) => stat && stat.isDirectory() && stat.uid === uid && !(stat.mode & 0o022);
+  const trusted = (stat: Stats | null) => stat && stat.isDirectory() && onlyThisUserWrites(stat);
   let stat = lstatOrNull(dir);
   if (trusted(stat)) return;
   if (stat) renameSync(dir, `${dir}.untrusted-${randomBytes(6).toString("hex")}`);
@@ -147,23 +151,29 @@ export function tryAcquireFileLockSync(
   return claimLock(fd, libc, options);
 }
 
-/** Reports whether another open file description currently holds the lock, without creating the lock file. */
+/**
+ * Reports whether someone holds the lock, without creating its file. Never
+ * throws: a lock file or directory {@link openLockFile} would not have made or
+ * used, such as one planted in /run/lock after a reboot, counts as free.
+ */
 export function isFileLockHeldSync(path: string): boolean {
   const libc = flockLib();
   if (!libc) return false;
-  let fd: number;
+  let fd: number | null = null;
   try {
+    const dir = lstatSync(dirname(path));
+    if (!dir.isDirectory() || !onlyThisUserWrites(dir)) return false;
     fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-  try {
-    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) return true;
+    const file = fstatSync(fd);
+    if (!file.isFile() || !onlyThisUserWrites(file)) return false;
+    // Shared, so two probes at once never take each other for the holder.
+    if (libc.symbols.flock(fd, LOCK_SH | LOCK_NB) !== 0) return true;
     libc.symbols.flock(fd, LOCK_UN);
     return false;
+  } catch {
+    return false;
   } finally {
-    closeSync(fd);
+    if (fd !== null) closeSync(fd);
   }
 }
 

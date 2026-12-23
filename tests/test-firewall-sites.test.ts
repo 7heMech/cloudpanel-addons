@@ -503,7 +503,8 @@ test("vhost recovery completes before releasing the database lock to another add
     f.db.exec = (sql, ...bindings) => {
       const result = execute(sql, ...bindings);
       if (sql === "ROLLBACK;") {
-        withNginxTransaction(second!, f.paths, successCommand, (changes) => {
+        // Its own reload lock, as root's default one is still held here: this is about the database's.
+        withNginxTransaction(second!, { ...f.paths, reloadLock: join(f.root, "second-reload.lock") }, successCommand, (changes) => {
           const backup = trustedVhost(path, realUid);
           changes.push({ backup, content: transformVhost(backup.content, "concurrent", true) });
           second!.exec("UPDATE site SET allow_traffic_from_cloudflare_only = 1;");

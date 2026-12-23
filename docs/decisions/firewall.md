@@ -17,9 +17,10 @@ and the card warns while `nginx.conf` still allows it. A Cloudflare Tunnel
 connects from loopback, which the list does not hold, so a site reached through
 one stops answering.
 
-Bulk updates hold one exclusive addon lock and one immediate SQLite
-transaction, sharing trusted regular-file checks, owned atomic replacement,
-and rollback error collection in `lib/nginx-transaction.ts`. Changes stage all
+Bulk updates hold one exclusive addon lock, the `nginx-reload.lock` every
+addon's Nginx change takes, and one immediate SQLite transaction, sharing
+trusted regular-file checks, owned atomic replacement, and rollback error
+collection in `lib/nginx-transaction.ts`. Changes stage all
 vhosts, run `nginx -t`, reload Nginx once, and commit SQLite only after reload
 succeeds. The stored vhost template changes with the site's row when System
 Tweaks has written the access log line into it, so a later render keeps the

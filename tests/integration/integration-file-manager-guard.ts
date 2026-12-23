@@ -160,6 +160,11 @@ const CASES: Case[] = [
   { name: "setting permissions repairs a directory tree without execute bits", path: "permissions", body: { id: "/pm", permissions: "755" }, session: "fm1", refused: false,
     answer: { status: 200, body: '{"invalid":false,"error":"","id":"\\/pm","permissions":"755"}' },
     after: `${owned("pm", "755")} && ${owned("pm/sub", "755")} && ${owned("pm/sub/file.txt", "755")}` },
+  { name: "setting permissions while a file under it is deleted still changes the others", path: "permissions", body: { id: "/pv", permissions: "750" }, session: "fm1", refused: false,
+    answer: { status: 200, body: '{"invalid":false,"error":"","id":"\\/pv","permissions":"750"}' },
+    after: `[ ! -e /home/tenant/pv/vanishing-session ] && ${["pv", "pv/a.txt", "pv/z.txt", "pv/sub/b.txt"].map((path) => owned(path, "750")).join(" && ")}` },
+  { name: "setting permissions that close the folder over its files", path: "permissions", body: { id: "/pc", permissions: "644" }, session: "fm1", refused: false,
+    answer: { status: 200, body: '{"invalid":false,"error":"","id":"\\/pc","permissions":"644"}' }, after: `${owned("pc", "644")} && ${owned("pc/a.txt", "640")}` },
   { name: "setting permissions on the home", path: "permissions", body: { id: "/", permissions: "770" }, session: "fm1", refused: false, answer: { status: 200, body: "[]" } },
   { name: "setting permissions on a file that does not exist", path: "permissions", body: { id: "/d/nope", permissions: "770" }, session: "fm1", refused: false, answer: invalid },
   { name: "setting permissions with a shell word", path: "permissions", body: { id: "/d/a.txt", permissions: "7;id" }, session: "fm1", refused: true },
@@ -230,6 +235,7 @@ mkdir -p $h/d $h/c/f $h/m/dst $h/z $h/g/out /home/tenant-other
 echo a > $h/d/a.txt; echo a > $h/c/a.txt; echo a > $h/m/a.txt; echo a > /home/tenant-other/secret
 echo r > $h/d/r.txt; echo m > $h/d/mv.txt; echo w > $h/d/w.txt; echo x > $h/d/del.txt
 mkdir -p $h/d/deldir/in $h/d/rd $h/d/full/x; echo x > $h/d/deldir/in/f; echo k > $h/d/full/x/k
+mkdir -p $h/pv/sub $h/pc; for f in pv/a.txt pv/vanishing-session pv/z.txt pv/sub/b.txt pc/a.txt; do echo v > $h/$f; chmod 640 $h/$f; done
 mkdir -p $h/zipme/in $h/zl $h/pf/inner $h/pm/sub; echo z > $h/zipme/in/zz.txt; echo p > $h/pm/sub/file.txt; ln -s /etc/passwd $h/zl/out
 ln -s $h/d/a.txt $h/in-link
 ln -s /etc/passwd $h/out-link
@@ -279,6 +285,14 @@ const shell = (version: string) => `set -eu
 ln -sf /usr/local/bin/php /usr/bin/php${version}
 sh /work/home.sh
 php /work/setup.php
+# chmod, for a file its site deletes after find has listed it.
+mv /bin/chmod /bin/chmod.real
+cat > /bin/chmod <<'SH'
+#!/bin/sh
+for file; do case $file in */vanishing-*) rm -f -- "$file";; esac; done
+exec /bin/chmod.real "$@"
+SH
+/bin/chmod.real 755 /bin/chmod
 # One server per script, each its own router, since a missing path falls back
 # to a docroot's index.php. PHP 8.1's server does not prepend to a router, so
 # each requires the guard first, as auto_prepend_file would.

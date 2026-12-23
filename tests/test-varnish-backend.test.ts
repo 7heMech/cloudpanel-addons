@@ -13,7 +13,8 @@ import {
   type VarnishBackendOptions,
 } from "../addons/system-tweaks/varnish-backend";
 import { transformVhost } from "../addons/firewall/action";
-import { withNginxTransaction } from "../lib/nginx-transaction";
+import { isFileLockHeldSync } from "../lib/file-lock";
+import { withNginxTransaction, withNginxTransactionAsync, type NginxChange } from "../lib/nginx-transaction";
 import { SITE_LOG_DIR } from "../lib/site-vhost";
 
 const dirs: string[] = [];
@@ -628,6 +629,74 @@ test("CloudPanel's form followed by Firewall's opposite toggle keeps Firewall's 
     syncVarnishBackends(syncOptions);
     expect(c.state()[1]).toBe(firewallOn ? 0 : 1);
     expect(c.state()[3]).toBe(!firewallOn);
+  }
+});
+
+test("a reload by anyone else while a transaction is still testing Nginx leaves its staged vhost alone", async () => {
+  for (const firewallOn of [true, false]) {
+    for (const waits of ["sync", "async"] as const) {
+      for (const reloads of [true, false]) {
+        const c = cloudflareFixture(firewallOn);
+        const reloadLock = join(c.f.dir, "nginx-reload.lock");
+        const syncOptions: VarnishBackendOptions = { ...c.f.options, paths: { ...c.f.options.paths, reloadLock } };
+        installVarnishBackends(syncOptions);
+        // CloudPanel's form flips only the DB row, leaving stored vhost_template stale.
+        c.row(!firewallOn);
+        const before = vhost(c.f);
+        const logs = join(c.f.dir, "nginx-logs");
+        const staged = transformVhost(before.replaceAll(logs, SITE_LOG_DIR), "shop", firewallOn)
+          .replaceAll(SITE_LOG_DIR, logs) + "# staged\n";
+
+        const db = new Database(c.f.db);
+        const seen: string[] = [];
+        const paths = { nginx: "nginx", systemctl: "systemctl", reloadLock };
+        // logrotate, certbot or CloudPanel reloads Nginx, and with it runs the sync, during every command.
+        const command = (_command: string, args: string[]): CommandResult => {
+          const atStart = vhost(c.f);
+          syncVarnishBackends(syncOptions);
+          expect(vhost(c.f)).toBe(atStart);
+          expect(isFileLockHeldSync(reloadLock)).toBe(true);
+          seen.push(`${args[0]} ${atStart === staged ? "staged" : atStart === before ? "before" : "other"}`);
+          return args[0] === "reload" && !reloads
+            ? { ok: false, exitCode: 1, stdout: "", stderr: "reload refused" }
+            : { ok: true, exitCode: 0, stdout: "", stderr: "" };
+        };
+        const stage = (changes: NginxChange[]) => {
+          db.query("UPDATE site SET allow_traffic_from_cloudflare_only = ? WHERE domain_name = 'shop.example.com'").run(firewallOn ? 1 : 0);
+          changes.push({
+            backup: {
+              path: join(c.f.dir, "sites-enabled", "shop.example.com.conf"), content: before, mode: 0o644,
+              uid: process.getuid!(), gid: process.getgid!(),
+            },
+            content: staged,
+          });
+        };
+        const started = Date.now();
+        let failure = "";
+        try {
+          if (waits === "sync") withNginxTransaction(db, paths, command, stage);
+          else await withNginxTransactionAsync(db, paths, command, stage, async (signal) => { signal(); await Bun.sleep(1); });
+        } catch (error) {
+          failure = (error as Error).message;
+        } finally {
+          db.close();
+        }
+        // Taking the lock again to reload would wait 30 seconds for itself.
+        expect(Date.now() - started).toBeLessThan(5_000);
+        expect(isFileLockHeldSync(reloadLock)).toBe(false);
+        expect(vhost(c.f)).toBe(reloads ? staged : before);
+        if (reloads) {
+          expect(failure).toBe("");
+          expect(seen).toEqual(["-t staged", "reload staged"]);
+        } else {
+          // The rollback reloads too, and says so when that fails as well.
+          expect(failure).toContain("Nginx reload failed: reload refused; rollback failed: ");
+          expect(failure).toContain("Nginx rollback reload");
+          expect(failure).not.toContain("another Nginx change is running");
+          expect(seen).toEqual(["-t staged", "reload staged", "-t before", "reload before"]);
+        }
+      }
+    }
   }
 });
 

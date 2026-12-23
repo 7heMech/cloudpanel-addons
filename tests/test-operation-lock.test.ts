@@ -2,12 +2,13 @@
 // root shell and the reconcile timer all write the same config files, units,
 // Twig templates and Nginx fragments, so the second one has to wait and, when
 // it gives up, say what it was waiting for.
+import { dlopen, FFIType } from "bun:ffi";
 import { expect, spyOn, test } from "bun:test";
 import * as nodeFs from "node:fs";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireFileLockSync, withFileLockSync } from "../lib/file-lock";
+import { acquireFileLockSync, isFileLockHeldSync, withFileLockSync } from "../lib/file-lock";
 import { OPERATION_LOCK_ENV, withOperationLock, withOperationLockSync } from "../lib/operation-lock";
 
 const REPO = join(import.meta.dir, "..");
@@ -165,5 +166,95 @@ test("a lock directory planted as a link is moved aside, and what it points at i
     expect(lstatSync(join(root, "locks")).isDirectory()).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a lock reads as held only while its holder has it, and asking never makes the file", () => {
+  const dir = tempLockDir();
+  try {
+    const path = join(dir, "nginx-reload.lock");
+    expect(isFileLockHeldSync(path)).toBe(false);
+    expect(existsSync(path)).toBe(false);
+    const lock = acquireFileLockSync(path, 1, "busy");
+    expect(isFileLockHeldSync(path)).toBe(true);
+    lock.release();
+    expect(isFileLockHeldSync(path)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock path that cannot be one reads as free instead of throwing", () => {
+  const dir = tempLockDir();
+  try {
+    const held = join(dir, "held.lock");
+    const lock = acquireFileLockSync(held, 1, "busy");
+    symlinkSync(held, join(dir, "link.lock"));
+    expect(isFileLockHeldSync(join(dir, "link.lock"))).toBe(false);
+    symlinkSync("loop.lock", join(dir, "loop.lock"));
+    expect(isFileLockHeldSync(join(dir, "loop.lock"))).toBe(false);
+    symlinkSync("loop", join(dir, "loop"));
+    expect(isFileLockHeldSync(join(dir, "loop", "any.lock"))).toBe(false);
+    expect(isFileLockHeldSync(join(held, "any.lock"))).toBe(false);
+    expect(isFileLockHeldSync(join(held, "deeper", "any.lock"))).toBe(false);
+    expect(isFileLockHeldSync(join(dir, "missing", "any.lock"))).toBe(false);
+    mkdirSync(join(dir, "folder.lock"));
+    expect(isFileLockHeldSync(join(dir, "folder.lock"))).toBe(false);
+    lock.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a lock others could have planted reads as free even while it is locked", () => {
+  const base = tempLockDir();
+  try {
+    const dir = join(base, "locks");
+    const path = join(dir, "nginx-reload.lock");
+    const lock = acquireFileLockSync(path, 1, "busy");
+    expect(isFileLockHeldSync(path)).toBe(true);
+    for (const mode of [0o770, 0o707, 0o1777]) {
+      chmodSync(dir, mode);
+      expect(isFileLockHeldSync(path)).toBe(false);
+    }
+    chmodSync(dir, 0o700);
+    for (const mode of [0o620, 0o602, 0o666]) {
+      chmodSync(path, mode);
+      expect(isFileLockHeldSync(path)).toBe(false);
+    }
+    chmodSync(path, 0o600);
+    expect(isFileLockHeldSync(path)).toBe(true);
+    symlinkSync(dir, join(base, "linked"));
+    expect(isFileLockHeldSync(join(base, "linked", "nginx-reload.lock"))).toBe(false);
+
+    // Another user's directory and file, whichever user runs this.
+    const uid = process.geteuid!();
+    const euid = spyOn(process, "geteuid").mockReturnValue(uid + 1);
+    try { expect(isFileLockHeldSync(path)).toBe(false); }
+    finally { euid.mockRestore(); }
+    lock.release();
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("two processes asking about a free lock at once do not take each other for its holder", () => {
+  const dir = tempLockDir();
+  const libc = dlopen("libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
+  try {
+    const path = join(dir, "nginx-reload.lock");
+    writeFileSync(path, "", { mode: 0o600 });
+    // The other probe, caught between its shared lock and letting go of it.
+    const fd = nodeFs.openSync(path, "r");
+    try {
+      expect(libc.symbols.flock(fd, 1 | 4)).toBe(0);
+      expect(isFileLockHeldSync(path)).toBe(false);
+      expect(isFileLockHeldSync(path)).toBe(false);
+    } finally {
+      nodeFs.closeSync(fd);
+    }
+  } finally {
+    libc.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

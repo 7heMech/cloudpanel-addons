@@ -141,8 +141,8 @@ be replaced atomically, preserving mode and ownership.
 Disable removes helpers and then config under the sign-in lock, and sign-in
 refuses once config is gone. The sign-in lock waits up to 5 seconds; site-user
 minting times out at 10 seconds before the SQLite write transaction; DB waits
-cap at 1 second. `lib/nginx-transaction.ts` validates and reloads Nginx before
-committing, killing commands after 2 seconds and waiting up to 3 seconds via
+cap at 1 second, after up to 30 seconds for another addon's Nginx change.
+`lib/nginx-transaction.ts` validates and reloads Nginx before committing, killing commands after 2 seconds and waiting up to 3 seconds via
 `/run/nginx.pid` and `/proc` for worker generation handoff. Failures restore
 the vhost before releasing the SQLite write lock, roll back the DB, and wait
 for the restored workers if reload ran, all within the 60-second gateway limit.
