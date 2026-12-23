@@ -89,7 +89,7 @@ sites it has the shared search and filters by type and application.
 
 The clone form names the source in one line from the `sites` listing and
 prefills the hostname `stg`. It does not measure the source, because measuring
-a large site as root takes tens of seconds. A bare label goes
+a large site as root takes tens of seconds; the job does, as below. A bare label goes
 under the source's domain, without a leading `www.`; `expandTarget` in
 `app/service.ts` is the one copy, and the page's script carries its source.
 
@@ -133,6 +133,11 @@ a fragment and mounted in a shadow root, so the panel draws its own header,
 site information, tab strip and footer and only the content below them is this
 addon's.
 
+A clone or promote first measures what it is about to copy, with `du` as the
+source site's user, and stops when that would leave less than 5% of the disk, or
+less than 512 MiB, free: a full disk takes the database and every other site
+down. The figures are estimates, and what cannot be measured refuses nothing.
+
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
@@ -143,14 +148,18 @@ would be worse than any missed edit. The two configuration files are then
 copied from the live root into the staged one before the rename. A root that went live without a `wp-config.php` and gained
 one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
-gigabytes, so the staging copy's is never copied, and the live site's is moved
+gigabytes, so the staging copy's is left out, unless a link hides it from `tar`,
+and the live site's is moved
 onto the new root after the switch: the cost is a rename rather than a second
 copy, and a moment without it costs images. A staging copy in which one of these
 paths lies behind a link that leads out of it, as a shared `wp-content` does, is
-refused: clearing it there would delete the live site's own. So is a live site
-whose links put them elsewhere than the staging copy's do, or whose uploads are a
-link to another folder of the site; what is moved is then the real place, once,
-whatever links lead to it.
+refused: clearing it there would delete the live site's own. What is kept is the
+real place, once, whatever links lead to it, and it goes to the real place in the
+release: those may differ, as where `current` leads to `releases/5` and
+`releases/6`. Refused is a site where two of these places are one on the other
+side, where one lies inside another's uploads, or where one is itself a link that
+would lead elsewhere from the release, such as to a folder of the site that the
+release replaces. A link out of the site, or to another of these places, is kept.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -180,7 +189,9 @@ the release it was assembling, or the one its rollback took off unless that
 holds the live site's uploads, and the retained roots once their records
 expire. A failing promote is recorded as failed before it has rolled back, so
 repair takes the target's lock, which the runner holds until it ends, before it
-touches any of these. A record is kept while a release or root it names is still there.
+touches any of these. A record is kept while a release or root it names is still
+there, but not for one behind a linked `htdocs`, which root does not follow and
+so never removes.
 
 ## Mail
 

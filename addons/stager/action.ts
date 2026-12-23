@@ -28,6 +28,7 @@ import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { at, isDirNoFollow, removeNoFollow } from "../../lib/no-follow";
+import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -65,6 +66,7 @@ export interface StagerActionPaths {
   actionBinary: string;
   tempDir: string;
   sqlite3: string;
+  mysqlDir: string;
   /** Present while SMTP Relay is enabled. */
   smtpConfigFile?: string;
   accessFile?: string;
@@ -80,6 +82,7 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   nginxVhostDir: DISTRO_NGINX_SITES_DIR,
   instaticDataDir: addonStateDir("instatic"),
+  mysqlDir: "/var/lib/mysql",
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
@@ -1501,6 +1504,25 @@ export async function runTarCopy(source: string, reader: string, destination: st
   }
 }
 
+/** What one of a site's databases takes on disk; MySQL spells other characters in its directory's name as @ and a number. */
+function databaseUse(paths: StagerActionPaths, name: string): number {
+  const folder = name.replace(/[^A-Za-z0-9_$]/g, (char) => `@${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return name ? diskUse(join(paths.mysqlDir, folder)) : 0;
+}
+
+/** What an Instatic site's database and uploads take, in its site user's home or where older versions kept them. */
+function instaticUse(paths: StagerActionPaths, user: string, domain: string): number {
+  const asUser = (command: string, args: string[]) => asSiteUser(user, command, args);
+  const state = join(paths.instaticDataDir, domain);
+  return diskUse(join(dirname(htdocsOf(user)), "instatic", domain), [], asUser) + diskUse(join(htdocsOf(user), domain, "uploads"), [], asUser)
+    + diskUse(join(state, "data")) + diskUse(join(state, "uploads"));
+}
+
+function requireDiskSpace(ctx: { dir: string; step: string; failed: boolean }, needs: DiskNeed[]): void {
+  const shortage = diskShortage(needs);
+  if (shortage) failJob(ctx, `${shortage}; nothing was changed`);
+}
+
 function unreadNote(unread: number, source: string): string {
   return `${unread} file(s) in ${source} could not be read as its site's user and were left out of the copy; the job log names them`;
 }
@@ -1934,6 +1956,17 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       ctx.srcApp = "";
     }
     if (!ctx.srcApp) ctx.srcApp = "Generic";
+
+    setStep(ctx, "checking the disk space");
+    if (ctx.srcType === "reverse-proxy") {
+      const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
+      requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
+    } else {
+      const database = databaseUse(paths, ctx.srcDb);
+      const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
+      // The dump is compressed, and is there until it has been imported.
+      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: paths.mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
+    }
 
     if (ctx.srcType === "reverse-proxy") {
       const backend = instaticBackendOf(paths, ctx.source);
@@ -2464,12 +2497,20 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   if (!isDirectory(ctx.srcRoot)) failJob(ctx, `staging directory not found: ${ctx.srcRoot}`);
   if (!isDirectory(ctx.dstRoot)) failJob(ctx, `live directory not found: ${ctx.dstRoot}`);
 
+  const uploads = stagingUploads(live.root, ctx.target);
+  let liveDb = "";
+  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
+
+  setStep(ctx, "checking the disk space");
+  requireDiskSpace(ctx, [
+    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, uploads.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
+  ]);
+
   // Taken before anything is touched, and taken even though this promote never
   // writes to the database: the code being promoted can run a destructive
   // migration on its first request, and by then the only copy of what the
   // database held is this one.
-  let liveDb = "";
-  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
   if (liveDb) {
     setStep(ctx, `backing up the live database ${liveDb}`);
     const backup = join(ctx.dir, "live-db.sql.gz");
@@ -2487,7 +2528,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
   if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
-  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, stagingUploads(siteRow(paths, ctx.target)?.root ?? "", ctx.target));
+  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, uploads);
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   // A clone rewrites the configuration in its site directory or in its root
@@ -2585,6 +2626,11 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   const targetPassword = readFileSync(targetPasswordPath, "utf8").replace(/\n+$/g, "");
   const sourceMfa = jobGet(dir, "mfa");
   const targetMfa = jobGet(dir, "targetMfa");
+
+  setStep(ctx, "checking the disk space");
+  // Two bundles are kept with the job, and the live site takes one of them in.
+  const staged = instaticUse(paths, ctx.srcUser, ctx.source);
+  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: htdocsOf(ctx.dstUser), bytes: staged }]);
 
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);

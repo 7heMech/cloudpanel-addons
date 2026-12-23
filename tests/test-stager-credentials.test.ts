@@ -116,13 +116,13 @@ esac
     writeFileSync(join(root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: "0.0.18" }));
     const paths = {
       panelDb, lockDir: join(root, "locks"), jobsDir: join(root, "jobs"), tempDir: root,
-      instaticDataDir: join(root, "instatic"), actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
+      instaticDataDir: join(root, "instatic"), mysqlDir: "/nonexistent", actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
     };
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, CURL_LOG: join(root, "curl.log") } as Record<string, string>;
     return { root, bin, paths, env };
   }
 
-  function failedRun(): { left: string[]; curl: string[]; state: string; error: string } {
+  function failedRun(prepare: (b: ReturnType<typeof box>) => void = () => {}): { left: string[]; curl: string[]; state: string; error: string } {
     const b = box();
     try {
       const id = "20260910T093000Z-a1b2c3";
@@ -130,10 +130,11 @@ esac
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const fields = { source: SOURCE, target: TARGET, tls: "no", port: "39501", email: "admin@example.test", mfa: "123456", srcPassword: "hunter2", state: "queued" };
       for (const [name, value] of Object.entries(fields)) writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
+      prepare(b);
       runAction(b, ["run", "--job", id]);
       return {
         left: readdirSync(dir).filter((name) => ["srcPassword", "mfa", "cookies-src", "cookies-dst", ".api-req", ".api-out", "site-bundle.zip"].includes(name)),
-        curl: readFileSync(join(b.root, "curl.log"), "utf8").trim().split("\n"),
+        curl: existsSync(join(b.root, "curl.log")) ? readFileSync(join(b.root, "curl.log"), "utf8").trim().split("\n") : [],
         state: jobGet(dir, "state"),
         error: jobGet(dir, "error"),
       };
@@ -153,6 +154,19 @@ esac
     ]);
     expect(run.state).toBe("failed");
     expect(run.error).toInclude("refused the export (HTTP 500)");
+  });
+
+  test("a clone its disk has no room for stops before it signs in anywhere", () => {
+    const refused = failedRun((b) => {
+      mkdirSync(join(b.root, "instatic", SOURCE, "uploads"));
+      writeFileSync(join(b.root, "instatic", SOURCE, "uploads", "photo.jpg"), "photo");
+      writeFileSync(join(b.bin, "df"), "#!/bin/sh\nprintf 'size avail target\\n100000000000 5000001000 /\\n'\n", { mode: 0o755 });
+    });
+    expect(refused.state).toBe("failed");
+    expect(refused.error).toContain("not enough disk space");
+    expect(refused.error).toEndWith("nothing was changed");
+    expect(refused.curl).toEqual([]);
+    expect(refused.left).toEqual([]);
   });
 
   // Deleted, not merely 0600, and as soon as the sign-in has succeeded: a job
