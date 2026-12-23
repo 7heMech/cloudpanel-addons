@@ -406,7 +406,7 @@ test("the Addons page lists what is paused, for which addons, and what to run; w
   const busy = await indexPage(["stager"], null, { holds: [{ ...hold, reason: "busy" as const }] }).text();
   expect(busy).toContain("<code>dpkg -l cloudpanel</code>");
   expect(busy).toContain("<code>dpkg --configure -a</code>");
-  expect(busy).toContain("<code>apt-get install --reinstall cloudpanel</code>.");
+  expect(busy).toContain("<code>apt-get install --reinstall cloudpanel</code>");
 });
 
 test("a held package is installed, not being updated, so its files are judged like any other", () => {

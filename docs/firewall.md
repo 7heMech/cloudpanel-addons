@@ -17,7 +17,7 @@ without it.
 
 ## Cloudflare visitor IPs
 
-**Cloudflare visitor IPs** sits on the **Cloudflare only** tab and is on by
+**Cloudflare visitor IPs** sits on the **Sites** tab and is on by
 default. Sites behind Cloudflare's proxy or a Cloudflare Tunnel on this server
 read the visitor's IP in access logs and PHP from Cloudflare, and ignore
 untrusted headers from other clients. Point a Cloudflare Tunnel at port 80 or
@@ -88,7 +88,7 @@ keeps the choices for when it is on again.
 
 ## Panel access
 
-**Panel access** on the **Server access** tab chooses who reaches CloudPanel's
+The **Panel access** tab chooses who reaches CloudPanel's
 sign-in:
 
 - **Open**, CloudPanel's default: anyone, at `https://<server IP>:8443`.

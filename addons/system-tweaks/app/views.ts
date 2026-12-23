@@ -1,13 +1,14 @@
 import { esc } from "../../../lib/app-http";
 import { createAddonChrome, TWEAK_ROW_JS, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
 import type { CoverageRow, LastRun, UpdateSchedule, UpdateSettings, UpdatesStatus } from "../updates";
 import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
-import { badge, lockableRow, settingRow, stateRow, warning } from "./rows";
+import { badge, lockableRow, settingRow, stateRow } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
@@ -76,7 +77,11 @@ function phpGap(status: UpdatesStatus): string {
   const php = status.coverage.find((row) => row.name === "CloudPanel PHP");
   if (!status.enabled || !php || php.covered === "all") return "";
   return status.managed
-    ? warning("apt's configuration leaves CloudPanel's PHP out of automatic updates, so its security fixes wait for apt upgrade.")
+    ? taskNotice({
+      title: "CloudPanel's PHP is not updated automatically",
+      text: "apt's configuration leaves it out, so its security fixes wait until you run this as root:",
+      command: "apt update && apt upgrade",
+    })
     : `<p class="hint st-suggest">Switch on Install updates automatically to also get CloudPanel's PHP security updates.</p>`;
 }
 
@@ -103,7 +108,10 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings): string {
   const install = status.installed ? "" : `
           <div class="st-install"><button class="btn" type="button" onclick="installUpdates(this)">Install unattended-upgrades</button></div>`;
   const lists = status.enabled && !status.listsUpdated
-    ? warning("Package lists are not refreshed automatically, so it only installs updates something else downloaded.")
+    ? taskNotice({
+      title: "Package lists are not refreshed automatically",
+      text: "New updates go unnoticed until something else refreshes them.",
+    })
     : "";
   const option = (key: "nginx" | "database" | "panel" | "reboot", title: string, description: string, extra = "") => `
             <div class="st-option">
@@ -175,8 +183,10 @@ function statusList(status: UpdatesStatus, now: number): string {
   const failure = status.lastRun?.outcome === "failed"
     ? `<details class="st-run-details"><summary>Failure details</summary><pre>${esc(status.lastRun.message)}</pre></details>` : "";
   const overdue = required && !status.reboot && now - Date.parse(required.since) > REBOOT_OVERDUE_DAYS * DAY_MS
-    ? warning(`A reboot has been needed since ${esc(required.since.slice(0, 10))} and automatic reboot is off, so the server still runs the old ${
-      required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}. Restart it, or switch on Reboot when required.`)
+    ? taskNotice({
+      title: `A reboot has been needed since ${esc(required.since.slice(0, 10))}`,
+      text: `The server still runs the old ${required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}, and automatic reboot is off. Restart it, or switch on Reboot when required.`,
+    })
     : "";
   return `
       <dl class="kv st-kv">
@@ -228,8 +238,8 @@ function hardeningCard(state: SystemTweaksState, lock: LockState): string {
   return `
     <div class="card">
       <div class="card-header"><h2>Hardening</h2>${lockControl(lock)}</div>${lock === "locked" ? `
-      <p class="hint st-lock-note">${LOCK_NOTICE.locked}</p>` : lock === "damaged" ? `
-      <p class="notice st-lock-notice">${LOCK_NOTICE.damaged}</p>` : ""}
+      <p class="hint st-lock-note">${LOCK_NOTE}</p>` : lock === "damaged" ? `
+      ${LOCK_DAMAGED}` : ""}
       <div class="tweak-list">${HARDENING.map((tweak) => tweak.row(state, locked)).join("")}
       </div>
     </div>`;
@@ -243,13 +253,13 @@ const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} failed logins within an hour`;
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
   if (!on) return `${badge("Off", "plain")}`;
   if (jails.missing.length) return `${badge("Not running", "warn")} <span>Install fail2ban below.</span>`;
-  if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban.service is masked. Unmask it, then run clp-addons repair.</span>`;
+  if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban.service is masked. Run ${commandHtml("systemctl unmask fail2ban")}, then ${commandHtml("clp-addons repair")}, as root.</span>`;
   if (jail === PANEL_JAIL && jails.panelLog === null) {
     return `${badge("Not running", "warn")} <span>This CloudPanel has no separate panel nginx to log failed logins from.</span>`;
   }
   if (jail === PANEL_JAIL && jails.problem) return `${badge("Not running", "warn")} <span>${esc(jails.problem)}</span>`;
   if (!jails.running.includes(jail) || (jail === PANEL_JAIL && !jails.panelLog)) {
-    return `${badge("Not running", "warn")} <span>Run clp-addons repair.</span>`;
+    return `${badge("Not running", "warn")} <span>${RUN_REPAIR}</span>`;
   }
   return `${badge("On", "ok")} <span>fail2ban is watching.</span>`;
 }
@@ -263,11 +273,15 @@ function sshdWarning(sshd: SshLogin | null): string {
     ...(sshd.password ? ["PasswordAuthentication no"] : []),
     ...(sshd.keyboard ? ["KbdInteractiveAuthentication no"] : []),
     ...(root ? ["PermitRootLogin prohibit-password"] : []),
-  ].map((line) => `<code>${line}</code>`);
+  ];
   if (!lines.length) return "";
   const problem = passwords ? (root ? "SSH accepts passwords, root's too" : "SSH accepts passwords") : "Root can log in over SSH";
-  const settings = lines.length > 1 ? `${lines.slice(0, -1).join(", ")} and ${lines.at(-1)}` : lines[0];
-  return warning(`${problem}. Once your key logs in, put ${settings} in <code>/etc/ssh/sshd_config.d/10-keys-only.conf</code>, then run <code>systemctl reload ssh</code>.`);
+  return taskNotice({
+    title: problem,
+    text: "Check that you can log in with an SSH key, then run this as root:",
+    // Appended, so a file from following this before keeps its other lines.
+    command: `printf '%s\\n' ${lines.map((line) => `'${line}'`).join(" ")} >> /etc/ssh/sshd_config.d/10-keys-only.conf\nsystemctl reload ssh`,
+  });
 }
 
 function bansTable(bans: Ban[]): string {
@@ -289,10 +303,13 @@ function customDomainLine(jails: LoginJailsReady): string {
   const domain = jails.customDomain;
   if (!domain || !jails.panel || jails.missing.length) return "";
   if (!domain.supported) {
-    return warning(`Logins through ${esc(domain.name)} are not counted: its vhost has more than one server block or server_name, so System Tweaks leaves it alone.`);
+    return taskNotice({
+      title: `Logins through ${esc(domain.name)} are not counted`,
+      text: "Its vhost has more than one server block or server_name, so System Tweaks leaves it alone.",
+    });
   }
   if (!domain.logged || !jails.running.includes(DOMAIN_JAIL)) {
-    return warning(`Logins through ${esc(domain.name)} are not counted yet. Run clp-addons repair.`);
+    return taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: RUN_REPAIR });
   }
   return `<p class="hint st-suggest">Logins through ${esc(domain.name)} count too. A block for those covers HTTPS on port 443 for every site on this server, because the firewall cannot tell sites apart.</p>`;
 }
@@ -336,10 +353,12 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     </div>`;
 }
 
-const LOCK_NOTICE: Record<Exclude<LockState, "unlocked">, string> = {
-  locked: "Switches here and under Failed logins can go on but not off, and Panel PHP only moves to a newer version. To unlock, run <code>clp-addons unlock system-tweaks</code> as root.",
-  damaged: "Root's lock file cannot be trusted, so switches here and under Failed logins can go on but not off. Run <code>clp-addons lock</code> as root to see how to fix it.",
-};
+const LOCK_NOTE = `Switches here and under Failed logins can go on but not off, and Panel PHP only moves to a newer version. To unlock, run ${commandHtml("clp-addons unlock system-tweaks")} as root.`;
+const LOCK_DAMAGED = taskNotice({
+  title: "Root's lock file cannot be trusted",
+  text: "Switches here and under Failed logins can go on but not off. To see how to fix it, run this as root:",
+  command: "clp-addons lock",
+});
 
 /** In Hardening's header: the button that switches everything on and locks, or the lock once there is one. */
 function lockControl(lock: LockState): string {

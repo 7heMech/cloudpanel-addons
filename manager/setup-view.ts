@@ -2,6 +2,7 @@ import { esc } from "../lib/app-http";
 import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
 import { actionKey, firstRunHasItems, orderPathSteps, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { SETUP_GUIDES } from "./setup-guides";
+import { commandsHtml } from "../lib/notices";
 import { CLI_VERSION } from "../lib/version";
 
 const MARK: Record<SetupItem["state"] | "here", string> = {
@@ -169,7 +170,7 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, skipBt
     return `<div class="setup-controls"><button class="btn btn-primary" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo skip</button></div>`;
   }
   if (step.state === "na") {
-    return `<p class="setup-hint">This step does not apply on this server.</p>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">Open ${esc(step.title)}</a></div>`;
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
@@ -275,7 +276,7 @@ function stepRowHtml(
     ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="setup-textbtn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
     : "";
   const skipBtn = step.state === "todo"
-    ? `<button class="setup-textbtn setup-push" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
+    ? `<button class="btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
     : "";
   const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
   const unlocksHint = step.state === "todo" ? unlocksNoteHtml(blockedDependents) : "";
@@ -315,11 +316,6 @@ function returnLinks(html: string, id: string): string {
   });
 }
 
-/** A reason with the root commands it names set as code. */
-function reasonHtml(reason: string): string {
-  return esc(reason).replace(/clp-addons step-up (?:reset|trust (?:&lt;user&gt;|[^\s;,]+?))(?=[;,.]?(?:\s|$))/g, "<code>$&</code>");
-}
-
 function actionBandHtml(actions: ActionItem[]): string {
   if (!actions.length) return "";
   const rows = actions.map((item) => {
@@ -333,7 +329,7 @@ function actionBandHtml(actions: ActionItem[]): string {
           <strong>${esc(item.title)}</strong>
           <span class="setup-action-owner">${esc(owner)}</span>
         </div>
-        <p class="setup-action-reason">${reasonHtml(item.reason)}</p>
+        <p class="setup-action-reason">${commandsHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
         <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>

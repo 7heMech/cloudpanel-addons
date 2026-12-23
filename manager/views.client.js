@@ -176,6 +176,8 @@ function readNews(event) {
   }).catch(() => {});
 }
 document.addEventListener('click', readNews);
+// The row the update pop-up, or the Updates page, sent the administrator to.
+if (/^#addon-/.test(location.hash)) flashTarget();
 // A middle click opens it in a tab without a click event; a right click opens nothing.
 document.addEventListener('auxclick', (event) => { if (event.button === 1) readNews(event); });
 

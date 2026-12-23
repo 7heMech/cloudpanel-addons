@@ -33,6 +33,7 @@ import WRAPPER_SCRIPT from "./clpctl-wrapper.sh" with { type: "text" };
 import { CLPCTL_GUARD_GATEWAY_TIMEOUT_MS, COMMAND_MS } from "./limits";
 import { tweak } from "./tweak";
 import { badge, statusLine, switchRow } from "./app/rows";
+import { commandHtml } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 const DEFAULT_CLPCTL_GUARD_PATHS = {
@@ -250,7 +251,7 @@ function clpctlGuardLine(state: ClpctlGuardState): string {
   const where = state.version ? ` (CloudPanel ${esc(state.version)})` : "";
   if (state.active) return `${badge("On", "ok")} <span>The hardened clpctl wrapper is active${where}.</span>`;
   if (state.enabled && state.wrapper === "ours") {
-    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's original wrapper, then run clp-addons repair.</span>`;
+    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's original wrapper, then run ${commandHtml("clp-addons repair")} as root.</span>`;
   }
   if (state.enabled) {
     return `${badge("Paused", "warn")} <span>${esc(state.reason ?? "the wrapper was left in place")}. CloudPanel's own wrapper is untouched.</span>`;

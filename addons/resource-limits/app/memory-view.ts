@@ -1,5 +1,6 @@
 import { STOCK_PROFILE, type PoolSiteState } from "../action";
 import { esc } from "../../../lib/app-http";
+import { RUN_REPAIR } from "../../../lib/notices";
 import { badgeHtml as badge, settingRowHtml as settingRow } from "../../../lib/app-ui";
 import { CONNECTION_MB, type MemoryProfile } from "../memory";
 import type { ResourceMemoryState } from "../memory-settings";
@@ -82,7 +83,7 @@ function mysqlMemoryLine(state: Memory): string {
   const { plan } = state;
   const numbers = `${size(plan.bufferPoolMb)} buffer pool, up to ${plan.maxConnections} connections`;
   if (!state.mysql.installed && !state.settings.mysql) return `${badge("Not installed", "plain")} <span>MySQL is not installed here.</span>`;
-  if (state.settings.mysql && !state.mysql.inPlace) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.settings.mysql && !state.mysql.inPlace) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   if (state.settings.mysql && state.mysql.pending) {
     return `${badge("Pending", "warn")} <span>${esc(numbers)} from MySQL's next restart.</span> ${RESTART_BUTTON}`;
   }
@@ -97,14 +98,14 @@ function redisMemoryLine(state: Memory): string {
   if (redis.problem) return `${badge("Unknown", "warn")} <span>${esc(redis.problem)}</span>`;
   const used = redis.usedMb === null ? "" : `Using ${size(redis.usedMb)}`;
   if (state.settings.redis && redis.capped) return `${badge("On", "ok")} <span>${esc(used)} of ${esc(size(state.plan.redisMb))}.</span>`;
-  if (state.settings.redis) return `${badge("Not applied", "warn")} <span>${redis.maxmemoryMb === null ? "Redis is not running; the cap applies when it starts." : "Run clp-addons repair."}</span>`;
+  if (state.settings.redis) return `${badge("Not applied", "warn")} <span>${redis.maxmemoryMb === null ? "Redis is not running; the cap applies when it starts." : RUN_REPAIR}</span>`;
   if (redis.maxmemoryMb === null) return `${badge("Off", "plain")}`;
   return `${badge("Off", "plain")} <span>${esc(used)}${redis.maxmemoryMb ? `, with Redis's own limit of ${esc(size(redis.maxmemoryMb))}` : ", with no limit"}.</span>`;
 }
 
 function oomLine(state: Memory): string {
   if (state.oom.inPlace && state.settings.oom) return `${badge("On", "ok")} <span>A site's PHP is killed first.</span>`;
-  if (state.settings.oom) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.settings.oom) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   return `${badge("Off", "plain")} <span>The kernel usually kills MySQL first, the largest process.</span>`;
 }
 

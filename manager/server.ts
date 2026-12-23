@@ -9,7 +9,7 @@ import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { run } from "../lib/command";
 import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
-import { mountPath, splitMount } from "../lib/mount";
+import { ADDONS_BASE_PATH, mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
 import { isDelegatableAddon } from "../lib/delegated-addons";
@@ -21,7 +21,7 @@ import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
-import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
+import { accessErrorPage, accessPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
 const PRE_GATE_ADDONS = ADDON_NAMES.filter((name) => Boolean(ADDONS[name]!.preGate));
@@ -199,6 +199,13 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       csrf: newCsrfToken(),
       user,
     });
+  }
+  if (page && req.headers.get("accept")?.includes("text/html")) {
+    const name = path.split("/")[1] ?? "";
+    const spec = Object.hasOwn(ADDONS, name) ? ADDONS[name]! : null;
+    // Its row on the Addons page, highlighted, is where it is switched on.
+    if (spec?.handler && !addonEnabled(spec)) return new Response(null, { status: 303, headers: { Location: `${ADDONS_BASE_PATH}/#addon-${name}`, "Cache-Control": "no-store" } });
+    return notFoundPage(notice, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
   return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
 }

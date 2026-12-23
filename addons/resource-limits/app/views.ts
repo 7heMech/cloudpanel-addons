@@ -6,6 +6,7 @@ import {
   createAddonChrome, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
+import { taskNotice } from "../../../lib/notices";
 import { mountPath } from "../../../lib/mount";
 import {
   DEFAULT_CATEGORY_PROFILE, PM_MODES, type ResourceLimitsState, type PoolCategory, type PoolProfile,
@@ -238,8 +239,11 @@ export function dashboardView(state: ResourceLimitsState): string {
   const total = state.sites.length;
 
   const sitesPanel = `${drifted
-    ? `<div class="notice">${drifted} ${drifted === 1 ? "site no longer matches the category it is" : "sites no longer match the category they are"} in, which is what changing a PHP version leaves behind. Repair puts ${drifted === 1 ? "it" : "them"} back within fifteen minutes.
-      <div class="actions notice-actions"><button class="btn" type="button" onclick="repairDrifted()">Put them back now</button></div></div>`
+    ? taskNotice({
+      title: drifted === 1 ? "1 site no longer matches its category" : `${drifted} sites no longer match their category`,
+      text: `Changing a PHP version does this. Repair puts ${drifted === 1 ? "it" : "them"} back within fifteen minutes.`,
+      action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
+    })
     : ""}
   <div class="card card-table">
   ${total

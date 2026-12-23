@@ -524,7 +524,7 @@ describe("the card", () => {
     untouched(b);
   });
 
-  test("Server access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
+  test("Panel access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
     const base = { level: "open" as const, on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
     expect(panelGateAttention({ ...base, tunnel: { state: "off", hostname: HOST, problems: ["lacks permission"] } })).toBeUndefined();
     expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: [] } })).toBeUndefined();

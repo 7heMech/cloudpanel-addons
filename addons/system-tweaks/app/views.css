@@ -1,6 +1,5 @@
 @import "../../../lib/assets/tweak-rows.css";
 .st-install { margin-top: 12px; }
-.st-inline-notice { margin: 12px 0 0 !important; padding: 10px 14px; color: var(--warn) !important; }
 .st-kv { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr); gap: 10px 25px; align-items: baseline;
   margin: 0; padding-top: 18px; border-top: 1px solid var(--row-border); font-size: 14px; }
 .st-kv dt { color: var(--muted); }
@@ -39,6 +38,8 @@
 .st-fold > summary .badge { margin-right: 6px; }
 .st-fold[open] > summary { margin-bottom: 10px; }
 .st-fold > .hint { margin: 0 0 10px; font-size: 13px; }
+.card > .task-notice + .tweak-list { margin-top: 20px; }
+.card > .tweak-list + .st-fold { margin-top: 0; }
 .card > .st-fold { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--row-border); }
 #panel-php-status:empty { display: none; }
 @media (max-width: 760px) {

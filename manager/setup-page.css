@@ -175,13 +175,12 @@ html.dark #setup-page-root {
 .setup-finding-line { margin: 0 0 16px; max-width: 72ch; font-size: 14px; }
 .setup-body-note { margin: 0 0 14px; max-width: 78ch; font-size: 14px; }
 .setup-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.setup-push { margin-left: auto; }
 .setup-hint { margin: 10px 0 0; font-size: 13px; color: var(--muted); max-width: 72ch; }
 .setup-textbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; padding: 6px 4px; cursor: pointer; }
 .setup-textbtn:hover { color: var(--accent); text-decoration: underline; }
 .setup-substep-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; margin-top: 10px; }
 .setup-substep-foot .setup-hint { margin: 0; }
-.setup-substep-foot .setup-push { margin-left: auto; }
+.setup-substep-foot .btn { margin-left: auto; }
 .setup-substeps { list-style: none; margin: 0; padding: 0; counter-reset: substep; }
 .setup-substeps > li { display: flex; align-items: flex-start; gap: 14px; padding: 14px 0; border-top: 1px solid var(--row-border); counter-increment: substep; }
 .setup-substeps > li:first-child { border-top: 0; padding-top: 0; }
@@ -270,7 +269,6 @@ html.dark #setup-page-root {
   .setup-step-head { gap: 10px; }
   .setup-step-note { margin-left: 0; text-align: left; flex-basis: 100%; }
   .setup-host-input { flex: 1 1 100%; }
-  .setup-push { margin-left: 0; }
   .setup-guide-row { grid-template-columns: minmax(0, 1fr) auto; }
   .setup-guide-uses { grid-column: 1; grid-row: 3; padding-top: 4px; }
   .setup-guide-len { grid-column: 2; grid-row: 1; }

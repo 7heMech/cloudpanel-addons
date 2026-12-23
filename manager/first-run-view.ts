@@ -53,18 +53,14 @@ function consentPage(sharing: NonNullable<SetupView["usageSharing"]>, note: stri
   };
 }
 
-/** An addon that is new opens at its row on the Addons page; one that changed shows its newest note, and all of them once opened. */
+/** Opens the addon's row on the Addons page, which has every note and keeps them until the addon is opened. */
 function entryRow(entry: UpdateEntry): string {
   const title = `<strong>${esc(entry.title)}</strong>`;
-  if (entry.kind === "new") {
-    return `<li><a class="guide-row" href="/addons/#addon-${esc(entry.name)}">
-      <span class="guide-row-text"><span class="guide-row-head">${title}<span class="badge tone-info">New</span></span><small>${esc(entry.description)}</small></span>${GO_ICON}
-    </a></li>`;
-  }
   const count = entry.notes.length;
-  return `<li><details class="guide-notes"><summary class="guide-row">
-      <span class="guide-row-text"><span class="guide-row-head">${title}${count > 1 ? `<span class="guide-count">${count} changes</span>` : ""}</span><small>${esc(entry.notes[0]!)}</small></span>${GO_ICON}
-    </summary><ul>${entry.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul></details></li>`;
+  const mark = entry.kind === "new" ? '<span class="badge tone-info">New</span>' : count > 1 ? `<span class="guide-count">${count} changes</span>` : "";
+  return `<li><a class="guide-row" href="/addons/#addon-${esc(entry.name)}">
+      <span class="guide-row-text"><span class="guide-row-head">${title}${mark}</span><small>${esc(entry.kind === "new" ? entry.description : entry.notes[0]!)}</small></span>${GO_ICON}
+    </a></li>`;
 }
 
 function updatePage(view: SetupView, entries: UpdateEntry[], version: string, note: string): Page {
@@ -86,7 +82,8 @@ function updatePage(view: SetupView, entries: UpdateEntry[], version: string, no
     close: { outcome: "seen", label: "Close" },
     body: `${actions ? `<ul class="guide-list guide-actions" aria-label="Action needed">${actions}</ul>${moreActions > 0 ? `<p class="guide-note">And ${moreActions} more in Setup.</p>` : ""}` : ""}
       <ul class="guide-list">${shown.map(entryRow).join("")}</ul>
-      ${moreEntries > 0 ? `<p class="guide-note">And ${moreEntries} more on the <a href="/addons/">Addons page</a>.</p>` : ""}`,
+      ${moreEntries > 0 ? `<p class="guide-note">And ${moreEntries} more on the <a href="/addons/">Addons page</a>.</p>` : ""}
+      <p class="guide-note">You can read these again on the <a href="/addons/update#release-changes">Updates page</a>.</p>`,
     foot: `${setupShows(view) ? `<a class="btn" href="${SETUP_PATH}">Open Setup</a>` : ""}<button class="btn btn-primary" type="button" data-guide-finish="seen">Got it</button>`,
   };
 }

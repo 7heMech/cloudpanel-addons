@@ -22,6 +22,7 @@ import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST 
 import { COMMAND_MS, PANEL_CERT_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, statusLine, switchRow } from "./app/rows";
+import { RUN_REPAIR } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 /** CloudPanel's shared certificate, `CN=cloudpanel.clp`. */
@@ -237,7 +238,7 @@ export function panelCertLine(state: PanelCertState): string {
   const until = state.expires ? ` It expires on ${state.expires.slice(0, 10)}.` : "";
   const line = {
     shared: `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel uses CloudPanel's default certificate.${
-      state.replace ? " Run clp-addons repair." : ""}</span>`,
+      state.replace ? ` ${RUN_REPAIR}` : ""}</span>`,
     generated: `${badge("Generated", "ok")} <span>The panel uses a certificate made on this server for ${esc((state.names ?? []).join(", "))}.${until}</span>`,
     own: `${badge("Own", "ok")} <span>The panel uses its own certificate${state.subject ? `, ${esc(state.subject)}` : ""}.${until}</span>`,
     unknown: `${badge("Unknown", "warn")} <span>${esc(state.problem ?? "")}</span>`,

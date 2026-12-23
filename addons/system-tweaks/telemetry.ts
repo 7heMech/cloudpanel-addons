@@ -13,6 +13,7 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { COMMAND_MS, TELEMETRY_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, statusLine, switchRow } from "./app/rows";
+import { RUN_REPAIR } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 const DEFAULT_TELEMETRY_PATHS = {
@@ -143,7 +144,7 @@ function telemetryLine(state: TelemetryState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
   if (!state.agent) return `${badge("No agent", "plain")} <span>CloudPanel's clp-agent is not installed here.</span>`;
   if (state.blocked) return `${badge("Blocked", "ok")} <span>clp-agent can reach only this server.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   return `${badge("Sending", "plain")} <span>clp-agent sends CloudPanel every site's domain and every panel user's name and email once a day.</span>`;
 }
 

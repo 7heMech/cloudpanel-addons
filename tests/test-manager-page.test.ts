@@ -3,7 +3,8 @@
 // every other addon does -- through the shared dialog the shell ships, not the
 // browser's confirm() in a box this project does not style.
 import { beforeAll, describe, expect, test } from "bun:test";
-import { indexPage } from "../manager/views";
+import { releaseChanges } from "../addons/catalog";
+import { indexPage, notFoundPage, updatePage } from "../manager/views";
 
 let page = "";
 let empty = "";
@@ -155,4 +156,35 @@ test("only a successful manager update reloads its replaced script", async () =>
     expect(repaints).toBe(reloads ? 0 : 1);
     if (!reloads) expect(notices[0]).toContain(state === "failed" ? "download failed" : "git");
   }
+});
+
+test("an unknown address is a page with a way back", async () => {
+  const missing = notFoundPage();
+  expect(missing.status).toBe(404);
+  const html = await missing.text();
+  expect(html).toInclude("Page not found");
+  expect(html).toInclude('href="/addons/">Back to Addons</a>');
+});
+
+describe("what the installed release changed", () => {
+  test("comes from the newest release up to the installed one that has notices", () => {
+    const changes = releaseChanges("2.2.0-rc.5")!;
+    expect(changes.release).toBe("2.2.0");
+    expect(changes.addons.find((addon) => addon.name === "redirects")).toMatchObject({ isNew: true });
+    expect(changes.addons.find((addon) => addon.name === "firewall")!.notes.length).toBeGreaterThan(0);
+    // A patch release without notices still shows the last ones.
+    expect(releaseChanges("2.2.1")!.release).toBe("2.2.0");
+    expect(releaseChanges("2.1.0")?.release).not.toBe("2.2.0");
+    expect(releaseChanges("0.0.1")).toBeNull();
+  });
+
+  test("the Updates page lists every note, read or not", async () => {
+    const html = await updatePage(null, "2.2.0").text();
+    expect(html).toInclude('id="release-changes"');
+    expect(html).toInclude("What changed in v2.2.0");
+    for (const { name, notes } of releaseChanges("2.2.0")!.addons) {
+      expect(html).toInclude(`id="release-changes-${name}"`);
+      for (const note of notes) expect(html).toInclude(Bun.escapeHTML(note));
+    }
+  });
 });

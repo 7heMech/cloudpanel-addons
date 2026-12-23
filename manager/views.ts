@@ -1,6 +1,6 @@
 // The Addons page: the card list, the update page, and the job card a
 // mutation leaves behind.
-import { ADDONS, addonHandler, addonNews } from "../addons/catalog";
+import { ADDONS, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, renderLayout, type SetupNavState } from "../lib/app-ui";
@@ -13,6 +13,7 @@ import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
+import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
 import MANAGER_INDEX_CSS from "./views.css" with { type: "text" };
@@ -119,9 +120,8 @@ type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: s
  */
 function panelHoldsNotice(holds: PanelHold[]): string {
   if (!holds.length) return "";
-  const command = (text: string) => esc(text).replace(/clp-addons (?:repair --rebaseline|repair|update)|dpkg --configure -a|(?:dpkg -l|apt-get install --reinstall) [a-z0-9][a-z0-9.+-]*[a-z0-9+]/g, "<code>$&</code>");
   const items = holds.map((hold) => `<li><strong>${esc(hold.addons.join(", "))}</strong>
-    <span>${esc(holdSummary(hold))} ${command(holdAdvice(hold))}</span></li>`).join("");
+    <span>${esc(holdSummary(hold))} ${commandsHtml(holdAdvice(hold))}</span></li>`).join("");
   return `<section class="notice panel-holds" aria-label="Paused until checked">
   <h2>Paused until checked</h2>
   <p>These files changed in a way the addons cannot prove their additions still fit, so they are left as they are. Everything else keeps working.</p>
@@ -189,6 +189,24 @@ export function indexPage(
   return managerPage("CloudPanel Addons", content, update, options);
 }
 
+/** What the installed release changed, read or not, so a note opened once can be found again. */
+function releaseChangesCard(version: string): string {
+  const changes = releaseChanges(version);
+  if (!changes) return "";
+  const rows = changes.addons.map(({ name, isNew, notes }) => {
+    const { title, description } = ADDONS[name]!;
+    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
+    return `<li><details id="release-changes-${esc(name)}">
+      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
+      ${notes.length ? `<ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
+    </details></li>`;
+  }).join("");
+  return `<section class="card release-changes" id="release-changes">
+    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2></div>
+    <ul class="release-changes-list">${rows}</ul>
+  </section>`;
+}
+
 /** A GET only shows the release; installation still requires a guarded POST. */
 export function updatePage(
   info: CliUpdateInfo | null,
@@ -218,8 +236,15 @@ export function updatePage(
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
     ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
+  ${releaseChangesCard(info?.current ?? currentVersion)}
 </div>`;
   return managerPage("Update CloudPanel Addons", content, update, options);
+}
+
+export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {
+  const content = `<div class="page-heading"><h1>Page not found</h1><a class="btn" href="/addons/">Back to Addons</a></div>
+  <div class="card empty">Nothing is at this address. The page may have moved or been removed.</div>`;
+  return managerPage("Page not found · CloudPanel Addons", content, update, { ...options, status: 404 });
 }
 
 export function setupPage(

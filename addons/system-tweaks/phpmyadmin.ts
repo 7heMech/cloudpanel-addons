@@ -17,6 +17,7 @@ import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { COMMAND_MS, REAL_IP_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, statusLine, switchRow } from "./app/rows";
+import { RUN_REPAIR } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 // The /addons/ proxy's baseline in cli/inject.ts leaves this block out with withoutPhpMyAdminRules.
@@ -148,7 +149,7 @@ type PhpMyAdminState = PhpMyAdminStatus & { enabled: boolean };
 function phpMyAdminLine(state: PhpMyAdminState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
   if (state.active) return `${badge("On", "ok")} <span>phpMyAdmin restrictions are active.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
+  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   return `${badge("Off", "plain")} <span>phpMyAdmin restrictions are off.</span>`;
 }
 

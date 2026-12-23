@@ -150,7 +150,7 @@ function panelHostContext(): { panelHost: string | null; connected: boolean } {
 export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-connection", level: "domain", title: "Connect DNS", href: `${PAGE}#dns-connection`,
-    why: "Connect Cloudflare or PowerDNS once so DNS can manage site records, wildcards and the panel hostname automatically.",
+    why: "Connect Cloudflare or PowerDNS once so DNS can manage site records, wildcards and the panel hostname automatically. Skip it if you manage DNS elsewhere.",
     check: () => connectionCheck(dnsState()),
   },
   {

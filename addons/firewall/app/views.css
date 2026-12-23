@@ -51,13 +51,15 @@ p.pg-way-back { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(-
 .pa-text .hint { display: block; margin: 2px 0 0; }
 .is-unavailable .pa-pick { cursor: not-allowed; }
 .is-unavailable .pa-text strong, .is-unavailable .pa-pick::before { opacity: .55; }
-.pa-note, .pa-need { margin-top: -6px; padding: 0 0 14px 32px; }
+.pa-note { margin-top: -6px; padding: 0 0 14px 32px; }
 .pa-row:last-child > :last-child { padding-bottom: 0; }
 .pa-note p { margin: 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 .pa-note .notice { margin-top: 8px; }
+.pa-need { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.pa-need .pg-list { flex: 1 1 100%; margin: -4px 0 0; }
+.pa-tunnel .pa-need { margin-top: 12px; padding: 0; }
 .notice.pa-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; width: fit-content; max-width: 100%; box-sizing: border-box; margin-bottom: 0; padding: 8px 12px; }
 .notice.pa-warn p { margin: 0; color: inherit; overflow-wrap: anywhere; }
-.notice.pa-warn .pg-list { flex: 1 1 100%; margin: -4px 0 0; color: inherit; }
 .pa-tunnel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pa-tunnel-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; font-size: 15px; }
 .pa-tunnel-row .pa-text strong { font-weight: 700; }

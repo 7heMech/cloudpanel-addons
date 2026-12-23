@@ -817,7 +817,7 @@ describe("Only through its domain", () => {
     expect(ready).toContain(`This page came in through a Cloudflare Tunnel at <strong>${HOST}</strong>.`);
     const unmarked = await card(seenAt(null, null, true));
     expect(unmarked).toMatch(/value="domain" disabled/);
-    expect(unmarked).toContain("Run clp-addons repair as root");
+    expect(unmarked).toContain("<code>clp-addons repair</code>");
     expect(unmarked).not.toContain("Open at");
     await choose(b, "domain", PROXIED);
     const on = await card(PROXIED);

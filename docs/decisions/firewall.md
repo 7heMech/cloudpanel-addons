@@ -29,11 +29,14 @@ back the database.
 
 ## Dashboard
 
-The page uses `.section-shell` to split Cloudflare only, Cloudflare edge,
-Server access, and Protocols. Server access holds Panel access and the
-Hetzner or netcup card, omitting a provider card when the provider is absent
-and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
-`#netcup-card` links open it. Unconnected Cloudflare edge shows
+The page uses `.section-shell` to split Sites, Cloudflare edge, Panel access,
+and Protocols. Sites holds everything that decides who reaches the sites: the
+per-site switches, the new-site policy, visitor IPs, and the Hetzner or netcup
+card, omitted when the provider is absent and unconfigured. Port 8443 follows
+Panel access, so that card links to the other tab. Links to
+`#panel-gate-card`, `#hetzner-card` and `#netcup-card` open the tab that holds
+them. What an unavailable Panel access level needs is plain text with its
+button; amber is for something wrong with the level in force. Unconnected Cloudflare edge shows
 a focused first-run connect card. Bulk selection confirms changed-site counts
 and warns when enabling on unproxied sites, while per-site switches apply
 immediately. A site change repaints only the Cloudflare-only card, without
@@ -636,7 +639,9 @@ attached is unknown.
 
 `hetzner.json` caches switch state and `seenAt` under the Hetzner lock for
 offline `hetznerSetupState`. Setup marks `hetzner-firewall` and
-`netcup-firewall` `hostSpecific` and raises Action needed when `seenAt` is over
+`netcup-firewall` `hostSpecific`, lists them as not applying until
+`usesCloudflare` finds a saved Cloudflare connection or a Cloudflare-only site,
+and raises Action needed when `seenAt` is over
 one hour old, representing four missed 15-minute repairs.
 
 ## Provider firewalls

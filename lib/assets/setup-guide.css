@@ -54,16 +54,6 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-actions { margin-bottom: 8px; padding: 0 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
 .guide-actions + .guide-note { margin: 0 0 8px; }
 
-/* Opened, the newest note's one line gives way to every note in full. */
-.guide-notes > summary { list-style: none; cursor: pointer; }
-.guide-notes > summary::-webkit-details-marker { display: none; }
-.guide-notes .guide-go { transform: rotate(90deg); }
-.guide-notes[open] .guide-go { transform: rotate(-90deg); }
-.guide-notes[open] > summary { padding-bottom: 4px; }
-.guide-notes[open] > summary small { display: none; }
-.guide-notes > ul { list-style: disc; margin: 0; padding: 0 24px 14px 18px; color: var(--muted); font-size: 13.5px; }
-.guide-notes > ul > li + li { margin-top: 6px; }
-
 .guide-foot { flex: 0 0 auto; align-items: center; }
 .guide-textbtn { margin: 0 auto 0 -4px; padding: 6px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
 .guide-textbtn:hover { color: var(--accent); text-decoration: underline; }

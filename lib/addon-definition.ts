@@ -98,6 +98,8 @@ export interface SetupCheck {
   state: "done" | "todo" | "na";
   /** One line: what was found, or what is missing. */
   reason: string;
+  /** Lists a `hostSpecific` step although it answers `na`: the host is right, but the server does not use what it is for. */
+  listed?: true;
   /** Optional destination override when the check routes elsewhere, such as /admin/settings without Cloudflare. */
   href?: string;
 }
@@ -114,7 +116,7 @@ export interface SetupStep {
   why?: string;
   /** Step ids that must be done before this step can run; unmet ones lock it inline behind its prerequisite. */
   requires?: string[];
-  /** Omit from Setup when the check answers `na`, for host-specific cloud vendors such as Hetzner or netcup. */
+  /** Omit from Setup when the check answers `na` without `listed`, for host-specific cloud vendors such as Hetzner or netcup. */
   hostSpecific?: true;
   /**
    * Run as root on every addon page an administrator opens, so it reads local
