@@ -16,6 +16,7 @@ import { handle as handleTerminal } from "../addons/terminal/app/index";
 import {
   ownerOf, parseHelperLine, RING_BYTES, TerminalSessions, type OpenRequest, type StreamOpener,
 } from "../addons/terminal/app/sessions";
+import { stdio } from "../lib/stdio";
 
 const REPO = join(import.meta.dir, "..");
 let root = "";
@@ -206,11 +207,11 @@ describe("the root worker", () => {
   test("starts nothing unless the gateway's checked stream started it", async () => {
     fixture([{ domain: "www.example.test", user: "example", uid: 2001 }]);
     let spawned = false;
-    const write = process.stdout.write;
-    const errWrite = process.stderr.write;
+    const write = stdio.out;
+    const errWrite = stdio.err;
     let printed = "";
-    process.stdout.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stdout.write;
-    process.stderr.write = (() => true) as typeof process.stderr.write;
+    stdio.out = ((chunk: string) => { printed += chunk; }) as typeof stdio.out;
+    stdio.err = () => {};
     try {
       const code = await runTerminalAction(
         ["session", "--domain=www.example.test", "--panel-user=admin", "--cols=80", "--rows=24"],
@@ -218,8 +219,8 @@ describe("the root worker", () => {
       );
       expect(code).toBe(1);
     } finally {
-      process.stdout.write = write;
-      process.stderr.write = errWrite;
+      stdio.out = write;
+      stdio.err = errWrite;
     }
     expect(spawned).toBe(false);
     expect(JSON.parse(printed).error).toBe("terminal sessions start only through the gateway's stream");

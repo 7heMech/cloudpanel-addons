@@ -71,6 +71,7 @@ import {
 import { basicAuthBlocks, basicAuthRewritable, withBasicAuthBypass, type reloadNginx } from "./basic-auth";
 import { readWpCronState, saveWpCronState, syncWpCron, wpCronActive, type WpCronResult, type WpCronRun, type WpCronState } from "./wp-cron";
 import { queueAddonPass } from "../../lib/job-store";
+import { stdio } from "../../lib/stdio";
 
 type WpToolsVerb =
   "sites" | "sign-in" | "site-kind" | "remove" | "sync" | "varnish-settings" | "varnish-install" | "varnish-sync" | "domain-link-settings"
@@ -1470,9 +1471,9 @@ async function runJob(paths: WpToolsActionPaths, id: string, options: WpToolsAct
   // A new site this policy's job kept waiting, or one whose check this was, is checked again now.
   try {
     const { failed } = await reconcileWpNewSites(options, "job");
-    for (const failure of failed) process.stderr.write(`[wp-tools] WARN: ${failure}\n`);
+    for (const failure of failed) stdio.err(`[wp-tools] WARN: ${failure}\n`);
   } catch (error) {
-    process.stderr.write(`[wp-tools] WARN: new sites were not checked again: ${errorMessage(error)}\n`);
+    stdio.err(`[wp-tools] WARN: new sites were not checked again: ${errorMessage(error)}\n`);
   }
   return wpJobView(paths.jobsDir, id);
 }
@@ -1489,7 +1490,7 @@ export function pruneWpJobs(options: WpToolsActionOptions = {}): void {
   try {
     pruneAccountDefaults(paths);
   } catch (error) {
-    process.stderr.write(`[wp-tools] WARN: default plugins were not pruned: ${errorMessage(error)}\n`);
+    stdio.err(`[wp-tools] WARN: default plugins were not pruned: ${errorMessage(error)}\n`);
   }
   pruneJobs({
     addon: "wp-tools",

@@ -14,6 +14,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { constants, userInfo } from "node:os";
 import { MAX_TERMINAL_SIZE } from "./action";
+import { stdio } from "../../lib/stdio";
 
 export const MAX_INPUT_LINE_BYTES = 64 * 1024;
 const COALESCE_MS = 8;
@@ -86,13 +87,13 @@ function directory(candidate: string | undefined, home: string): string {
 
 export async function runTerminalPty(argv: string[]): Promise<number> {
   if (argv.length > 0) {
-    process.stderr.write("terminal-pty takes no arguments\n");
+    stdio.err("terminal-pty takes no arguments\n");
     return 2;
   }
   // Only the worker's root shell runs this as root, and it says so; a site's
   // shell that somehow resolved to root stops here.
   if (process.getuid?.() === 0 && process.env.CLP_ROOT_SHELL !== "1") {
-    process.stderr.write("terminal-pty runs as root only for a root shell\n");
+    stdio.err("terminal-pty runs as root only for a root shell\n");
     return 2;
   }
   const account = userInfo();

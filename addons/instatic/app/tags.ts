@@ -2,6 +2,8 @@
 // upstream tags a release. The registry is the one the action pins; only the
 // tag crosses the privilege boundary.
 
+import { compareSemver } from "../../../lib/semver";
+
 const REGISTRY = "https://ghcr.io";
 const REPOSITORY = "corebunch/instatic";
 const TOKEN_URL = `${REGISTRY}/token?scope=repository:${REPOSITORY}:pull&service=ghcr.io`;
@@ -24,7 +26,7 @@ const FIRST_ARM64_TAG = "1.0.0";
 
 /** Why `tag` cannot run on `arch`, or null when it can. */
 export function tagArchRefusal(tag: string, arch: string = process.arch): string | null {
-  if (arch !== "arm64" || Bun.semver.order(tag, FIRST_ARM64_TAG) >= 0) return null;
+  if (arch !== "arm64" || compareSemver(tag, FIRST_ARM64_TAG) >= 0) return null;
   return `Instatic ${tag} has no arm64 image; arm64 servers need ${FIRST_ARM64_TAG} or later`;
 }
 
@@ -52,7 +54,7 @@ export function resetTagCache(): void {
 }
 
 function byVersionDesc(a: string, b: string): number {
-  return Bun.semver.order(b, a);
+  return compareSemver(b, a);
 }
 
 export function isNewerThan(candidate: string, current: string): boolean {

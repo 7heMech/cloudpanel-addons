@@ -7,6 +7,7 @@ import { panelUserGid, panelUserUid } from "./unix-ids";
 import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy } from "./delegated-access";
 import type { DelegatableAddon } from "./delegated-addons";
 import { jsonResponse } from "./app-http";
+import { requestCookie } from "./cookies";
 import { callGatewayAuth } from "./gateway-client";
 
 export { panelUserGid, panelUserUid };
@@ -89,10 +90,6 @@ export function panelSessionLifetime(iniPath = PANEL_PHP_INI): number {
 interface AuthenticatedRequest {
   user: string;
   roles: string[];
-}
-
-function readCookie(req: Request, name: string): string | null {
-  return new Bun.CookieMap(req.headers.get("cookie") ?? "").get(name) || null;
 }
 
 /**
@@ -595,7 +592,7 @@ export function adminGate(auth: AuthenticatedRequest | null): Response | null {
 }
 
 export function panelSessionId(req: Request): string | null {
-  const sessionId = readCookie(req, SESSION_COOKIE);
+  const sessionId = requestCookie(req, SESSION_COOKIE);
   if (!sessionId || sessionId.length > MAX_SESSION_ID_LENGTH || !SESSION_ID_RE.test(sessionId)) return null;
   return sessionId;
 }

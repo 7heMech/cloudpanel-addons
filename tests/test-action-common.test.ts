@@ -13,6 +13,7 @@ import { readPanelSiteDomains, tableColumns } from "../lib/panel-db";
 import {
   availableSiteUser, dbNameFor, dbUserFor, panelSiteUserFor, siteUserFor, siteUserTaken,
 } from "../lib/site-user";
+import { stdio } from "../lib/stdio";
 
 const DOMAINS = [
   "demo.clp-stg.local",
@@ -202,9 +203,9 @@ describe("parseActionFlags", () => {
       expect(() => parseActionFlags(args, spec)).toThrow(/--email needs a value/);
     }
     // End-to-end through stager's action parser: fails closed and never runs as admin.
-    const stderr = process.stderr.write;
+    const stderr = stdio.err;
     const logged: string[] = [];
-    process.stderr.write = ((chunk: string | Uint8Array) => { logged.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    stdio.err = ((chunk: string | Uint8Array) => { logged.push(String(chunk)); }) as typeof stdio.err;
     try {
       for (const argv of [
         ["sites", "--email", "--as-user=bob", "--access-level=write"],
@@ -213,7 +214,7 @@ describe("parseActionFlags", () => {
         expect(await runStagerAction(argv, { rootUid: 0, paths: { emitReply: false } })).toBe(1);
       }
     } finally {
-      process.stderr.write = stderr;
+      stdio.err = stderr;
     }
     expect(logged.join("")).toContain("--email needs a value");
   });

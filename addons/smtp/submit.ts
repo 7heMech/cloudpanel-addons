@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { CONFIG_DIR } from "../../lib/paths";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { senderFor, smtpAddress, type SmtpRewriteRule, type SmtpSubmissionRule } from "./config";
+import { stdio } from "../../lib/stdio";
 
 /** One rule file per site uid, readable only by that site's group. */
 export const RULE_DIR = `${CONFIG_DIR}/smtp`;
@@ -151,7 +152,7 @@ function sendmail(path: string, argv: string[], stdin: Uint8Array | "inherit"): 
   try {
     return Bun.spawnSync([path, ...argv], { stdin, stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
   } catch (error) {
-    process.stderr.write(`[smtp] cannot run ${path}: ${errorMessage(error)}\n`);
+    stdio.err(`[smtp] cannot run ${path}: ${errorMessage(error)}\n`);
     return 1;
   }
 }
@@ -171,7 +172,7 @@ export async function runSmtpSubmit(
   try {
     input = options.input ?? await readBoundedSubmission(Bun.stdin.stream());
   } catch (error) {
-    process.stderr.write(`[smtp] ${errorMessage(error)}\n`);
+    stdio.err(`[smtp] ${errorMessage(error)}\n`);
     return 1;
   }
   let prepared: { message: Uint8Array; sender: string };

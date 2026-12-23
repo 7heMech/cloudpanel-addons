@@ -48,6 +48,7 @@ import {
 } from "../lib/root-locks";
 import { rootCommandFor, sessionSignedIn, stepUpRefusalAsync, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
+import { stdio } from "../lib/stdio";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
 const MAX_AUTH_REPLY_BYTES = 32 * 1024;
@@ -831,7 +832,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             cleanup();
             // An action's own account of what went wrong, kept even when it answered in JSON.
             const said = stderr.trim();
-            if (said) process.stderr.write(said.slice(-8192).split("\n").map((line) => line.startsWith("[") ? `${line}\n` : `[${request.addon} ${request.verb}] ${line}\n`).join(""));
+            if (said) stdio.err(said.slice(-8192).split("\n").map((line) => line.startsWith("[") ? `${line}\n` : `[${request.addon} ${request.verb}] ${line}\n`).join(""));
 
             const trimmed = stdout.trim();
             if (trimmed.startsWith("{")) {
@@ -981,7 +982,7 @@ async function readBoundedStdin(): Promise<Uint8Array | null> {
 export async function runAuthActionStdin(argv: string[] = [], options: AuthActionOptions = {}): Promise<number> {
   requireRoot("auth");
   if (argv.length !== 0) {
-    process.stdout.write(invalidReply());
+    stdio.out(invalidReply());
     return 1;
   }
   if (process.env.LISTEN_FDS || options.listenPath) {
@@ -989,6 +990,6 @@ export async function runAuthActionStdin(argv: string[] = [], options: AuthActio
     return 0;
   }
   const input = await readBoundedStdin();
-  process.stdout.write(await runAuthAction(input ?? new Uint8Array(), options));
+  stdio.out(await runAuthAction(input ?? new Uint8Array(), options));
   return 0;
 }

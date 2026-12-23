@@ -185,15 +185,15 @@ test.serial("repair's automatic entry point runs prune for real: a stuck job fli
     const { STAGER_ADDON } = await import("./addons/stager/addon.ts");
     const stagerSpec = { ...STAGER_ADDON, configFile: "", stateDir: "" };
     const maintenanceOutput = [];
-    const originalWrite = process.stdout.write.bind(process.stdout);
-    process.stdout.write = (chunk) => {
-      maintenanceOutput.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
-      return true;
+    const { stdio } = await import("./lib/stdio.ts");
+    const originalWrite = stdio.out;
+    stdio.out = (chunk) => {
+      maintenanceOutput.push(chunk);
     };
     try {
       await runAddonRepairs([stagerSpec], { paths });
     } finally {
-      process.stdout.write = originalWrite;
+      stdio.out = originalWrite;
     }
 
     const { readFileSync } = await import("node:fs");

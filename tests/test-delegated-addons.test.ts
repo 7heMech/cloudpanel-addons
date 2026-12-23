@@ -15,6 +15,7 @@ import { handle as instaticHandle } from "../addons/instatic/app/index";
 import { runStagerAction } from "../addons/stager/action";
 import { handle as stagerHandle } from "../addons/stager/app/index";
 import { appRequest } from "./app-request";
+import { stdio } from "../lib/stdio";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -49,16 +50,16 @@ function makePanelDb(dir: string): string {
 
 async function captureJson(run: () => Promise<number>): Promise<{ code: number; body: any }> {
   let out = "";
-  const orig = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string | Uint8Array) => {
+  const orig = stdio.out;
+  stdio.out = ((chunk: string | Uint8Array) => {
     out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     return true;
-  }) as typeof process.stdout.write;
+  }) as typeof stdio.out;
   try {
     const code = await run();
     return { code, body: JSON.parse(out.trim()) };
   } finally {
-    process.stdout.write = orig;
+    stdio.out = orig;
   }
 }
 

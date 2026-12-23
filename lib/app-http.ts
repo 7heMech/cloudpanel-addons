@@ -3,6 +3,7 @@
 // browser requests.
 
 import { HOSTNAME_RE } from "./validate";
+import { requestCookie } from "./cookies";
 import { errorMessage } from "./errors";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
@@ -90,10 +91,6 @@ const UTF8_DECODER = new TextDecoder();
 
 export function newCsrfToken(): string {
   return randomBytes(32).toString("base64url");
-}
-
-function readCookie(req: Request, name: string): string | null {
-  return new Bun.CookieMap(req.headers.get("cookie") ?? "").get(name);
 }
 
 export function withCsrfCookie(headers: Record<string, string>, token: string): Headers {
@@ -343,7 +340,7 @@ export function guardMutation(req: Request): Response | null {
   if (denied) return denied;
 
   const sent = req.headers.get(CSRF_HEADER);
-  const cookie = readCookie(req, CSRF_COOKIE);
+  const cookie = requestCookie(req, CSRF_COOKIE);
   if (!sent || !cookie || !secretEquals(sent, cookie)) {
     // The cookie is set Secure, so a browser on plain http never stores it.
     return jsonResponse({

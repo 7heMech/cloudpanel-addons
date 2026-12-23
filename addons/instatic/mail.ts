@@ -13,6 +13,7 @@ import { smtpAddress } from "../smtp/config";
 import { deliverAsSite, MAX_MESSAGE_BYTES } from "../smtp/submit";
 import { DEFAULT_INSTATIC_ACTION_PATHS, resolveOwner, siteUserOf, type InstaticActionPaths } from "./action";
 import { MAIL_NETWORK } from "./mail-bridge";
+import { stdio } from "../../lib/stdio";
 
 const MAX_LINE_BYTES = 4096;
 const MAX_RECIPIENTS = 100;
@@ -180,10 +181,10 @@ export async function smtpSession(
 
 export async function runInstaticMail(): Promise<number> {
   const site = instaticSiteAt((process.env.REMOTE_ADDR ?? "").replace(/^::ffff:/, ""));
-  if (typeof site === "string") process.stderr.write(`[instatic-mail] refused: ${site}\n`);
+  if (typeof site === "string") stdio.err(`[instatic-mail] refused: ${site}\n`);
   await smtpSession(Bun.stdin.stream(), (text) => { writeSync(1, text); }, site, (envelope) => {
     const result = deliverAsSite({ user: (site as MailSite).user, uid: (site as MailSite).uid, ...envelope });
-    process.stderr.write(`[instatic-mail] ${(site as MailSite).domain}: ${envelope.recipients.length} recipient(s), sendmail ${result.code}${result.code ? `: ${result.said}` : ""}\n`);
+    stdio.err(`[instatic-mail] ${(site as MailSite).domain}: ${envelope.recipients.length} recipient(s), sendmail ${result.code}${result.code ? `: ${result.said}` : ""}\n`);
     return result;
   });
   return 0;

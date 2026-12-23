@@ -75,7 +75,7 @@ export interface HetznerOptions {
   paths?: Partial<HetznerPaths>;
   fetch?: ApiFetch;
   sleep?: (ms: number) => Promise<void>;
-  /** A hostname's A and AAAA addresses; none when it does not resolve. */
+  /** A hostname's A and AAAA addresses; none when it does not resolve. Throws when DNS cannot tell. */
   resolve?: (host: string) => Promise<string[]>;
   run?: (command: string, args: string[]) => CommandResult;
   now?: () => number;

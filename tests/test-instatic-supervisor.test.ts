@@ -45,7 +45,7 @@ function contain(f: Fixture, commands: ReturnType<typeof installCommands>, state
 const supervise = (f: Fixture, env: Record<string, string> = {}) =>
   runIn(f, `process.exit(await instatic.runInstaticSupervisor([${JSON.stringify(domain)}], options));`, env);
 const repair = (f: Fixture, env: Record<string, string> = {}) =>
-  runIn(f, "console.log(instatic.superviseInstances(options));", env);
+  runIn(f, "console.log(String(instatic.superviseInstances(options)));", env);
 
 /** The site user putting a link to another site's directory where uploads was. */
 function linkUploads(f: Fixture): void {

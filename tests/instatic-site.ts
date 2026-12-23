@@ -171,7 +171,7 @@ if (command === 'docker') {
     process.exit(names.every((name) => name in state) ? 0 : 1);
   }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('RestartPolicy'))) { console.log(state[args.at(-1)] + ' ' + of(args.at(-1)).policy); process.exit(0); }
-  if (args[0] === 'inspect' && args.includes('{{.State.Pid}}')) { console.log(state[args.at(-1)] === 'running' ? of(args.at(-1)).pid || 0 : 0); process.exit(0); }
+  if (args[0] === 'inspect' && args.includes('{{.State.Pid}}')) { console.log(String(state[args.at(-1)] === 'running' ? of(args.at(-1)).pid || 0 : 0)); process.exit(0); }
   if (args[0] === 'inspect' && args.includes('{{json .Mounts}}')) {
     console.log(JSON.stringify(['data', 'uploads'].map((dir) => ({ Type: 'bind', Source: of(args.at(-1))[dir], Destination: '/app/' + dir }))));
     process.exit(0);

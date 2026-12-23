@@ -10,6 +10,7 @@ import {
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
 import type { CommandResult } from "../lib/command";
 import { trustedVhost, withNginxTransaction } from "../lib/nginx-transaction";
+import { stdio } from "../lib/stdio";
 
 const realUid = process.getuid?.() ?? 0;
 const originalGetuid = process.getuid;
@@ -77,15 +78,15 @@ const successCommand = (): CommandResult => ({ ok: true, stdout: "", stderr: "",
 
 async function captureActionFailure(action: () => Promise<number>): Promise<{ code: number; stderr: string }> {
   let stderr = "";
-  const originalWrite = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => {
+  const originalWrite = stdio.err;
+  stdio.err = ((chunk: string | Uint8Array) => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     return true;
-  }) as typeof process.stderr.write;
+  }) as typeof stdio.err;
   try {
     return { code: await action(), stderr };
   } finally {
-    process.stderr.write = originalWrite;
+    stdio.err = originalWrite;
   }
 }
 

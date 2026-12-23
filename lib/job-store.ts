@@ -17,6 +17,7 @@ import { CLI_BIN } from "./paths";
 
 export { isActiveJobState, JOB_ID_RE, validateJobId } from "./job-id";
 import { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
+import { stdio } from "./stdio";
 
 // A field is a hostname, a state word or an error message. Anything longer is
 // either corruption or something that has no business being in the record, and
@@ -128,7 +129,7 @@ function writeTranscript(fd: number, text: string): void {
 
 export function diagnostic(text: string): void {
   if (activeTranscript !== null) writeTranscript(activeTranscript, text);
-  else process.stderr.write(text);
+  else stdio.err(text);
 }
 
 export function forwardCommandOutput(result: { stdout: string; stderr: string }): void {

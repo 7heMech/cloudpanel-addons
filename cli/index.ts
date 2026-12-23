@@ -1,6 +1,7 @@
 import { CLI_VERSION } from "../lib/version";
 import { fatal, Fatal, log, requireRoot } from "../lib/log";
 import { errorMessage } from "../lib/errors";
+import { stdio } from "../lib/stdio";
 import type { ManagerOps } from "../manager/action";
 import {
   CLI_ADDON_NAMES,
@@ -184,7 +185,7 @@ async function addonArgs(verb: string, argv: string[]) {
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
   if (args.length === 0) {
-    if (process.stdin.isTTY && process.stdout.isTTY && process.getuid?.() === 0) {
+    if (stdio.isTerminal(0) && stdio.isTerminal(1) && process.getuid?.() === 0) {
       const { cmdMenu } = await import("./menu");
       await cmdMenu();
     } else {

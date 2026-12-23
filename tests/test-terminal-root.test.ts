@@ -20,6 +20,7 @@ import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
 import { renderLayout } from "../lib/app-ui";
 import { ownerOf, TerminalSessions, type StreamOpener } from "../addons/terminal/app/sessions";
 import { dashboardView, popupPage } from "../addons/terminal/app/views";
+import { stdio } from "../lib/stdio";
 
 const uid = process.getuid?.() ?? 0;
 const base = realpathSync(mkdtempSync(`${tmpdir()}/terminal-root-`));
@@ -223,11 +224,11 @@ test("a revoked shell that ignores the hangup is killed", async () => {
 
 test("root-access, like every terminal verb, answers only root", async () => {
   allow("alice");
-  const write = process.stdout.write;
-  const errWrite = process.stderr.write;
+  const write = stdio.out;
+  const errWrite = stdio.err;
   let printed = "";
-  process.stdout.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stdout.write;
-  process.stderr.write = (() => true) as typeof process.stderr.write;
+  stdio.out = ((chunk: string) => { printed += chunk; }) as typeof stdio.out;
+  stdio.err = () => {};
   try {
     expect(await runTerminalAction(["root-access", "--panel-user=alice"], { paths, processUid: 1000 })).toBe(1);
     expect(JSON.parse(printed).error).toBe("terminal actions must run as root");
@@ -235,8 +236,8 @@ test("root-access, like every terminal verb, answers only root", async () => {
     expect(await runTerminalAction(["root-access", "--panel-user=alice"], { paths, processUid: 0, env: { CLP_ADDONS_SESSION_2FA: "1" } })).toBe(0);
     expect(JSON.parse(printed).data).toEqual({ granted: true, problem: null });
   } finally {
-    process.stdout.write = write;
-    process.stderr.write = errWrite;
+    stdio.out = write;
+    stdio.err = errWrite;
   }
 });
 

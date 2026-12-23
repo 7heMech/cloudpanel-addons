@@ -612,6 +612,16 @@ Root computes a digested review on preview and re-verifies on confirmation:
   resolving outside Cloudflare, never claiming full coverage when any fails to
   resolve, and names any other attached firewall leaving ports open past
   Cloudflare.
+- **DNS lookups.** `resolve.ts` asks the nameservers in `/etc/resolv.conf` for A
+  and AAAA records over UDP, then over TCP when the answer is truncated (`TC=1`)
+  or none comes, since some networks pass only one of the two. It leaves
+  `/etc/hosts` out, where a site is often pointed at loopback. Only NXDOMAIN or
+  an answer without records means a name does not resolve. When either type
+  cannot be settled, the review warns that the hostname could not be checked,
+  because a Cloudflare address of one type says nothing about the other. The
+  review looks up six hostnames at a time, which a small local resolver can
+  take, and starts none after 45 seconds, leaving the switch time to finish; the
+  rest count as not checked.
 
 ### The token and Setup state
 

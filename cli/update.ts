@@ -228,7 +228,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
       try {
         replaceArtifacts(artifacts, target);
         options.beforeManagerRestart?.();
-        run(CLI_BIN, handoff, { stdio: "inherit", env: operationLockEnv() });
+        run(CLI_BIN, handoff, { inherit: true, env: operationLockEnv() });
         const state = unitActive(MANAGER_UNIT);
         if (state !== "active") failure = `${MANAGER_UNIT} is ${state} after the update`;
       } catch (error) {
