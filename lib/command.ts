@@ -17,14 +17,17 @@ function outputText(value: unknown): string {
   return value == null ? "" : String(value);
 }
 
-/** `env` is added to this process's environment. */
-export function runCommand(command: string, args: string[], timeoutMs?: number, env?: Record<string, string>): CommandResult {
+/** `env` is added to this process's environment. `input` goes to stdin, where a secret is not readable in /proc as in `args`. */
+export function runCommand(
+  command: string, args: string[], timeoutMs?: number, env?: Record<string, string>, input?: string, cwd?: string,
+): CommandResult {
   try {
     const result = Bun.spawnSync([command, ...args], {
-      stdin: "ignore",
+      stdin: input === undefined ? "ignore" : Buffer.from(input),
       stdout: "pipe",
       stderr: "pipe",
       env: env ? { ...process.env, ...env } : process.env,
+      cwd,
       timeout: timeoutMs,
       killSignal: "SIGKILL",
     });

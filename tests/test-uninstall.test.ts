@@ -49,6 +49,14 @@ mock.module("./cli/reconcile.ts", () => ({
   reconcilePanelBlocks: (_quiet, enabled) => { event("maintenance " + enabled()); return true; },
   reconcileNginx: (_quiet, enabled) => { event("nginx " + enabled); return process.env.CLP_TEST_NGINX_FAILS !== "1"; },
 }));
+mock.module("./addons/instatic/supervisor.ts", () => ({
+  busySites: () => process.env.CLP_TEST_INSTATIC === "busy" ? ["a.example.com"] : [],
+  withdrawSupervisor: () => {
+    event("supervisor");
+    if (process.env.CLP_TEST_INSTATIC === "stuck") throw new Error("systemd says no");
+    return process.env.CLP_TEST_INSTATIC ? ["a.example.com"] : [];
+  },
+}));
 mock.module("./lib/php-guard.ts", () => ({ reconcilePhpGuard: (wanted) => event("phpGuard " + wanted) }));
 mock.module("./cli/inject.ts", () => ({ purgeTwigCache: () => event("purgeTwigCache") }));
 mock.module("./lib/operation-lock.ts", () => ({ withOperationLockSync: (_name, fn) => fn() }));
@@ -71,11 +79,11 @@ try {
 }
 `;
 
-function uninstall(args: readonly string[], nginxFails = false): { ok: boolean; error?: string; events: string[] } {
+function uninstall(args: readonly string[], nginxFails = false, env: Record<string, string> = {}): { ok: boolean; error?: string; events: string[] } {
   const result = spawnSync(process.execPath, ["-e", childScript], {
     cwd: repo,
     encoding: "utf8",
-    env: { ...process.env, CLP_TEST_ROOT: root, CLP_TEST_ARGS: JSON.stringify(args), CLP_TEST_NGINX_FAILS: nginxFails ? "1" : "0" },
+    env: { ...process.env, CLP_TEST_ROOT: root, CLP_TEST_ARGS: JSON.stringify(args), CLP_TEST_NGINX_FAILS: nginxFails ? "1" : "0", ...env },
   });
   if (result.status !== 0) throw new Error(`uninstall harness failed: ${result.stderr || result.stdout}`);
   const events = existsSync(eventsPath) ? readFileSync(eventsPath, "utf8").trim().split("\n") : [];
@@ -120,7 +128,7 @@ test("with every addon disabled it removes the installation and keeps addon data
   const result = uninstall(["--yes"]);
   expect(result).toEqual({
     ok: true,
-    events: ["anchors nav=false", "maintenance false", "nginx false", "purgeTwigCache", "stopUnits", "phpGuard false"],
+    events: ["anchors nav=false", "maintenance false", "nginx false", "supervisor", "purgeTwigCache", "stopUnits", "phpGuard false"],
   });
   for (const path of [binary, libexec, identityPath]) expect(existsSync(path)).toBe(false);
   expect(existsSync(join(stateDir, "settings.json"))).toBe(true);
@@ -133,6 +141,30 @@ test("a CloudPanel change it cannot undo stops it before the units or the binary
   expect(result.events).toEqual(["anchors nav=false", "maintenance false", "nginx false"]);
   expect(existsSync(binary)).toBe(true);
   expect(existsSync(identityPath)).toBe(true);
+});
+
+test("refuses while an Instatic operation runs, which would put its site's unit back afterwards", () => {
+  const result = uninstall(["--yes"], false, { CLP_TEST_INSTATIC: "busy" });
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("a.example.com; try again");
+  expect(result.events).toEqual([]);
+  expect(existsSync(binary)).toBe(true);
+});
+
+test("Instatic units it cannot remove stop it before its own units or the binary go", () => {
+  const result = uninstall(["--yes"], false, { CLP_TEST_INSTATIC: "stuck" });
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("still installed");
+  expect(result.error).toContain("systemd says no");
+  expect(result.events).toEqual(["anchors nav=false", "maintenance false", "nginx false", "supervisor"]);
+  expect(existsSync(binary)).toBe(true);
+  expect(existsSync(identityPath)).toBe(true);
+});
+
+test("names the Instatic sites nothing starts again once their units are gone", () => {
+  const { ok, events } = uninstall(["--yes"], false, { CLP_TEST_INSTATIC: "1" });
+  expect(ok).toBe(true);
+  expect(events.some((line) => line.startsWith("warn:") && line.includes("a.example.com"))).toBe(true);
 });
 
 test("warns when a Cloudflare Tunnel unit is left running", () => {
