@@ -1832,19 +1832,27 @@ export function rollbackRun(ctx: RunContext): void {
     runStdoutAsDiagnostic(ctx.paths.clpctl, ["vhost-template:delete", `--name=${ctx.templateName}`]);
     ctx.templateName = "";
   }
+  let left = "";
   if (ctx.siteViaInstatic) {
     warnLine("removing the staging Instatic instance this run created");
-    callInstatic(ctx, ["delete", "--domain", ctx.target, "--confirm", ctx.target]);
+    const removed = callInstatic(ctx, ["delete", "--domain", ctx.target, "--confirm", ctx.target]);
+    if (!removed.ok) left = `the Instatic addon could not delete ${ctx.target} (${removed.error}), so check that it is gone and delete it if not`;
   } else if (ctx.siteCreated) {
     warnLine("removing the staging site this run created");
-    runStdoutAsDiagnostic(ctx.paths.clpctl, ["site:delete", `--domainName=${ctx.target}`, "--force"]);
+    const removed = runCommand(ctx.paths.clpctl, ["site:delete", `--domainName=${ctx.target}`, "--force"]);
+    forwardCommandOutput(removed);
+    if (!removed.ok) {
+      left = `CloudPanel could not delete ${ctx.target}, so check that it is gone, and if not delete it or give ${ctx.stgUser} a new password`;
+    }
   }
-  if (jobGet(ctx.dir, "state") !== "failed") {
-    try {
+  if (left) warnLine(left);
+  try {
+    if (jobGet(ctx.dir, "state") !== "failed") {
       jobSet(ctx.dir, "error", `clone failed during '${ctx.step}'`);
       jobSet(ctx.dir, "state", "failed");
-    } catch {
     }
+    if (left) jobSet(ctx.dir, "error", `${jobGet(ctx.dir, "error")}; ${left}`);
+  } catch {
   }
 }
 
@@ -2010,7 +2018,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     if (ctx.srcType !== "reverse-proxy") {
       const replaced = replaceSiteUserPassword(ctx.stgUser);
       forwardCommandOutput(replaced);
-      if (!replaced.ok) failJob(ctx, `could not replace the password clpctl gave ${ctx.stgUser}, so the clone was removed`);
+      if (!replaced.ok) failJob(ctx, `could not replace the password clpctl gave ${ctx.stgUser}`);
     }
 
     // Before anything is copied in: from here on the clone is a site that serves
@@ -2204,11 +2212,12 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     logLine(`clone complete: ${ctx.target}`);
     jobSet(dir, "state", "done");
   } catch (error) {
-    if (ctx.rollbackActive) rollbackRun(ctx);
     if (!(error instanceof JobFailure) && !ctx.failed) {
       const message = error instanceof Error ? error.message : "clone failed";
       recordJobFailure("stager", dir, message, { finishedAt: false });
     }
+    // After the reason is on record, which it adds to when it leaves something behind.
+    if (ctx.rollbackActive) rollbackRun(ctx);
     if (error instanceof JobFailure) throw error;
     throw new JobFailure(error instanceof Error ? error.message : "clone failed");
   } finally {

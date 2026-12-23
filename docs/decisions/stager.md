@@ -42,8 +42,9 @@ content is limited to what the supplied Instatic account can access.
 `/proc` while it runs. The copy's site user is therefore given another password
 through `chpasswd` on stdin as soon as its site exists, which is also how
 CloudPanel changes one; CloudPanel stores no copy of it, and nobody is shown it.
-A copy whose password cannot be replaced is removed. For an Instatic site the
-Instatic addon does the same.
+When that password cannot be replaced the clone fails and CloudPanel is asked to
+delete the copy, as after any other failure; the job's error says when it could
+not. For an Instatic site the Instatic addon does the same.
 
 The copy's database password stays the one `clpctl db:add` was given, and this
 exposure is accepted. CloudPanel keeps its own encrypted copy, which the

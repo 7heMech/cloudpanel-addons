@@ -1,11 +1,12 @@
 {
   "version": 1,
   "files": {
+    "tests/test-instatic-backups.test.ts": 30000,
     "tests/test-toggle-lifecycle.test.ts": 23666,
     "tests/test-wp-tools.test.ts": 22253,
     "tests/test-provision.test.ts": 21121,
-    "tests/test-instatic-backups.test.ts": 20640,
     "tests/test-manager-gate.test.ts": 16593,
+    "tests/test-instatic-supervisor.test.ts": 11000,
     "tests/test-action-git.test.ts": 7684,
     "tests/test-dns.test.ts": 5854,
     "tests/test-operation-lock.test.ts": 5025,

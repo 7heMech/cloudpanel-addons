@@ -197,14 +197,14 @@ esac
 // clpctl takes a new site user's password as an argument, which any local
 // account can read in /proc while it runs.
 describe("the site user's password", () => {
-  function cloneSite(type: "static" | "php", chpasswdExit: number) {
+  function cloneSite(type: "static" | "php", chpasswdExit: number, deleteExit = 0) {
     const root = mkdtempSync(join(tmpdir(), "clp-stager-password-"));
     try {
       const bin = join(root, "bin");
       mkdirSync(bin);
       const calls = join(root, "calls");
       const stub = (name: string, script: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-      stub("clpctl", `echo "clpctl $*" >> '${calls}'`);
+      stub("clpctl", `echo "clpctl $*" >> '${calls}'\ncase "$1" in site:delete) echo 'clpctl says' >&2; exit ${deleteExit} ;; esac`);
       stub("chpasswd", `echo "chpasswd $*" >> '${calls}'\ncat > '${root}/stdin'\necho 'chpasswd says' >&2\nexit ${chpasswdExit}`);
       stub("getent", "exit 2");
       stub("runuser", 'shift 3\nexec "$@"');
@@ -232,7 +232,7 @@ describe("the site user's password", () => {
       }, ["run", "--job", "20260910T093000Z-a1b2c3"]);
       return {
         calls: readFileSync(calls, "utf8").trim().split("\n"), stdin: readFileSync(join(root, "stdin"), "utf8"),
-        error: jobGet(dir, "error"), log: readFileSync(join(dir, "log"), "utf8"),
+        error: jobGet(dir, "error"), state: jobGet(dir, "state"), log: readFileSync(join(dir, "log"), "utf8"),
       };
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -253,8 +253,18 @@ describe("the site user's password", () => {
 
   test("a copy that keeps the one on clpctl's command line is removed", () => {
     const { calls, error, log } = cloneSite("static", 1);
-    expect(error).toContain("could not replace the password clpctl gave addon-");
+    expect(error).toMatch(/^could not replace the password clpctl gave addon-\S+$/);
     expect(log).toContain("chpasswd says");
     expect(calls.at(-1)).toBe("clpctl site:delete --domainName=stg.example.test --force");
+  });
+
+  test("a copy that keeps it and cannot be deleted is named in the job's error", () => {
+    const { calls, error, state, log } = cloneSite("static", 1, 1);
+    expect(calls.at(-1)).toBe("clpctl site:delete --domainName=stg.example.test --force");
+    expect(state).toBe("failed");
+    expect(error).toMatch(/^could not replace the password clpctl gave (addon-\S+); CloudPanel could not delete stg\.example\.test, so check that it is gone, and if not delete it or give \1 a new password$/);
+    expect(log).toContain("clpctl says");
+    expect(log).toContain("CloudPanel could not delete stg.example.test");
+    expect(`${error}${log}`).not.toContain("was removed");
   });
 });

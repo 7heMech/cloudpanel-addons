@@ -46,7 +46,7 @@ starts the job; it never runs the repository's code. The site user's name comes
 out of the panel database and is checked against the shape an account name can
 have before it reaches a `runuser -u` argument.
 
-A deployment starts `runuser` in `/`, never in the site's directory. Root would
+Every one of them starts `runuser` in `/`, never in the site's directory. Root would
 enter that directory before `runuser` drops its privileges, and the site user
 could have put a link there to one they may not enter. Commands that need the
 directory change to it themselves, as the site user: `git -C`, and a `cd` in

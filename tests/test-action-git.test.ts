@@ -291,8 +291,10 @@ test("runuser never starts in the site's directory, which the commands enter the
 
     const started = readFileSync(cwds, "utf8").trim().split("\n").map((line) => line.split("|"));
     const postDeploy = started.filter(([, command]) => command!.includes("bash -lc"));
-    expect(postDeploy.map(([cwd]) => cwd)).toEqual(["/"]);
-    expect(started.some(([cwd]) => cwd!.startsWith(fx.siteDir))).toBe(false);
+    expect(postDeploy).toHaveLength(1);
+    // Every way the action has of running a command: its output streamed, captured, or read with a time limit.
+    for (const command of ["fetch", "ssh-keygen", "timeout --signal=KILL"]) expect(started.some(([, line]) => line!.includes(command)), command).toBe(true);
+    expect(started.filter(([cwd]) => cwd !== "/")).toEqual([]);
     expect(readFileSync(join(fx.siteDir, "public", "where.txt"), "utf8").trim()).toBe(join(fx.siteDir, "public"));
   } finally {
     rmSync(fx.root, { recursive: true, force: true });

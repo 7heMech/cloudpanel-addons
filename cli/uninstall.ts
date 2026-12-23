@@ -1,4 +1,5 @@
 import { enabledAddons } from "../addons/catalog";
+import { withdrawSupervisor } from "../addons/instatic/supervisor";
 import { purgeTwigCache } from "./inject";
 import { withOperationLockSync } from "../lib/operation-lock";
 import { CLI_BIN, LIBEXEC_DIR, PANEL_TUNNEL_UNIT, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
@@ -37,6 +38,8 @@ export function cmdSelfUninstall(argv: string[]): void {
     }
     purgeTwigCache();
     stopUnits();
+    const unsupervised = withdrawSupervisor();
+    if (unsupervised.length) log.warn(`nothing starts these Instatic sites again after a crash or a reboot now: ${unsupervised.join(", ")}`);
     if (tunnelKept) log.warn(`${PANEL_TUNNEL_UNIT} was left running because the panel may still be reached through it`);
     reconcilePanelIdentity(true, []);
     reconcilePhpGuard(false, true);

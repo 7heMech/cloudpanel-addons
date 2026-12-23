@@ -1,5 +1,5 @@
 import { handle } from "./app/index";
-import { pruneInstaticJobs, runInstaticAction } from "./action";
+import { pruneInstaticJobs, runInstaticAction, runInstaticSupervisor, superviseInstances } from "./action";
 import { INSTATIC_TARGETS } from "./inject/targets";
 import { ensureMailBridge, mailGateway, syncMailFirewall, withdrawMailBridge } from "./mail-bridge";
 import { runInstaticMail } from "./mail";
@@ -23,15 +23,23 @@ export const INSTATIC_ADDON = defineAddon({
   docs: "https://github.com/CoreBunch/Instatic",
   changed: [
     { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
+    { in: "2.2.0", note: "systemd now starts Instatic containers again after a crash or a reboot, one clp-instatic@<domain> unit per site, instead of Docker. Stop a site from the panel or with clp-addons: one stopped with docker stop comes back. A site whose data or uploads folder is a link no longer starts." },
     { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
   ],
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,
   handler: handle,
   action: runInstaticAction,
-  commands: { "instatic-mail": { root: true, enabledOnly: true, run: runInstaticMail } },
+  commands: {
+    "instatic-mail": { root: true, enabledOnly: true, run: runInstaticMail },
+    // With the addon disabled too: its sites keep running.
+    "instatic-supervise": { root: true, run: runInstaticSupervisor },
+  },
   // The network exists once a container has been started on it.
-  activate: () => { keepMailBridge(); },
+  activate: () => {
+    keepMailBridge();
+    superviseInstances();
+  },
   deactivate: () => withdrawMailBridge(),
   firewall: { label: "instatic mail", run: () => syncMailFirewall() },
   // A creation job killed part-way stays `running` for ever, and `running` is
@@ -43,7 +51,11 @@ export const INSTATIC_ADDON = defineAddon({
       // speaks to a person.
       const { removed, stuck } = pruneInstaticJobs();
       keepMailBridge();
-      return removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : null;
+      const migrated = superviseInstances();
+      return [
+        removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : "",
+        migrated ? `${migrated} container(s) now started again by systemd instead of Docker` : "",
+      ].filter(Boolean).join("; ") || null;
     },
   },
 });

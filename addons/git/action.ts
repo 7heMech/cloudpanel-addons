@@ -521,7 +521,7 @@ function asSiteUser(paths: GitActionPaths, user: string, command: string, args: 
 function runAsSiteUser(
   paths: GitActionPaths, user: string, command: string, args: string[], keyPath?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
-  return runCommand(paths.runuser, asSiteUser(paths, user, command, args, keyPath));
+  return runCommand(paths.runuser, asSiteUser(paths, user, command, args, keyPath), undefined, undefined, undefined, "/");
 }
 
 function shellQuote(value: string): string {
@@ -731,7 +731,7 @@ async function readCommit(paths: GitActionPaths, user: string, path: string): Pr
   let stdout: string;
   try {
     const child = Bun.spawn([paths.runuser, ...asSiteUser(paths, user, "timeout", ["--signal=KILL", String(COMMIT_READ_SECONDS), "git", "-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`])],
-      { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     stdout = await new Response(child.stdout).text();
     if (await child.exited !== 0) return null;
   } catch {
