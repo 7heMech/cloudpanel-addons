@@ -15,8 +15,9 @@ import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../li
 import { isDelegatableAddon } from "../lib/delegated-addons";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
+import { requestUser } from "../lib/request-user";
 import { savedUpdate } from "../lib/update-check";
-import { handleManagerRoute, setupOpened } from "./index";
+import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
@@ -68,7 +69,8 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
   const gate = await authenticateRequest(req);
   // Sent as the gate built it, so a refusal here looks like the panel's own.
   if (gate.response) return gate.response;
-  return gatewaySession.run(panelSessionId(req), () => handleSignedIn(req, server, url, path, gate));
+  return gatewaySession.run(panelSessionId(req), () =>
+    requestUser.run(gate.auth?.user, () => handleSignedIn(req, server, url, path, gate)));
 }
 
 async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
@@ -136,44 +138,46 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
 
   const hit = splitMount(path, candidateMountedAddons(path));
   if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
+  const user = gate.auth?.user;
   if (path === "/update" && req.method === "GET") {
-    return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken() });
+    return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
   if ((path === "/access" || path === "/access/") && req.method === "GET") {
     const csrf = newCsrfToken();
     const [result, job] = await Promise.all([accessGet(), latestManagerJobView()]);
     if (!result.ok || !result.data) {
-      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, job, csrf });
+      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, job, csrf, user });
     }
-    return accessPage(result.data, notice, { job, csrf });
+    return accessPage(result.data, notice, { job, csrf, user });
   }
   if (path === "/access/preview" && req.method === "GET") {
     const csrf = newCsrfToken();
     const result = await accessGet();
     if (!result.ok || !result.data) {
-      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, csrf });
+      return accessErrorPage(result.ok ? "Delegated access settings returned no answer." : result.error, notice, { status: 502, csrf, user });
     }
     const preview = await renderAccessPreview(result.data, {
       user: url.searchParams.get("user") ?? "",
       addon: url.searchParams.get("addon") ?? "",
       domain: url.searchParams.get("domain") ?? "",
     });
-    return accessPreviewPage(preview.title, preview.html, preview.addonCss, notice, { status: preview.status, csrf });
+    return accessPreviewPage(preview.title, preview.html, preview.addonCss, notice, { status: preview.status, csrf, user });
   }
   if ((path === "/setup" || path === "/setup/") && req.method === "GET") {
-    const user = gate.auth?.user ?? "";
+    const setupUser = user ?? "";
     const csrf = newCsrfToken();
     const job = await latestManagerJobView();
-    if (!PANEL_USER_NAME_RE.test(user)) {
-      return setupErrorPage("No panel user for this session.", notice, { status: 400, job, csrf });
+    if (!PANEL_USER_NAME_RE.test(setupUser)) {
+      return setupErrorPage("No panel user for this session.", notice, { status: 400, job, csrf, user });
     }
-    const result = await setupAction(user, [], true);
+    const epoch = currentQuietEpoch();
+    const result = await setupAction(setupUser, [], true);
     if (!result.ok || !result.data) {
-      return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf });
+      return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf, user });
     }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    setupOpened(user, view, req);
-    return setupPage(view, notice, { job, csrf });
+    setupOpened(setupUser, view, req, epoch);
+    return setupPage(view, notice, { job, csrf, user: setupUser });
   }
   if (path === "/") {
     const enabled = ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
@@ -186,6 +190,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       holds,
       ...news,
       csrf: newCsrfToken(),
+      user,
     });
   }
   return jsonResponse({ ok: false, error: "not found" }, { status: 404 });

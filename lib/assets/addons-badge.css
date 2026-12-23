@@ -1,0 +1,11 @@
+/* The badge on CloudPanel's own Addons link: amber for Action needed, a dot for
+   open Setup steps or unread release notices. It sits in the link's own side
+   padding, so the navigation is the same width with and without it. */
+.header .nav-link-container a.clp-addon-nav { position: relative; }
+.clp-addons-badge { position: absolute; top: 50%; right: 1px; width: 8px; height: 8px; margin-top: -12px; border-radius: 50%; background: #267ddd; }
+.clp-addons-badge.is-action { right: -4px; width: 16px; height: 16px; margin-top: -17px; background: #936319; color: #fff;
+  font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
+html.dark .clp-addons-badge.is-action { background: #e5bc76; color: #1c1f26; }
+.clp-addons-badge.is-entering { animation: clp-addons-badge-in .18s ease-out both; }
+@keyframes clp-addons-badge-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .clp-addons-badge.is-entering { animation: none; } }

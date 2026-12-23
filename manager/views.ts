@@ -110,7 +110,7 @@ function managerJobFailure(job: ManagerJobView | null): string {
   return failureBlock;
 }
 
-type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string };
+type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: string };
 
 /**
  * What the addons are leaving alone in CloudPanel's files, and why. A notice
@@ -225,9 +225,9 @@ export function updatePage(
 export function setupPage(
   view: SetupView,
   update?: UpdateNotice | null,
-  options: ManagerPageOptions = {},
+  options: ManagerPageOptions & { version?: string; user?: string } = {},
 ): Response {
-  const content = `<div id="setup-page-root">${setupPanelHtml(view)}</div>`;
+  const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     activeNav: "setup",
@@ -291,6 +291,7 @@ export function accessPreviewPage(
     base: "/addons",
     css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
     script: "",
+    user: options.user,
     updateNotice: update,
   }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
 }
@@ -307,6 +308,7 @@ function managerPage(
     base: "/addons",
     activeNav: options.activeNav,
     setupNav: options.setupNav,
+    user: options.user,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');

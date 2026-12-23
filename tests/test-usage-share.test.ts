@@ -46,6 +46,10 @@ describe("counted actions", () => {
 });
 
 describe("opting in and out", () => {
+  test("the payload shown before an answer names the ID in a few words", () => {
+    expect(usageSharingStatus(["dns"], paths, "2.5.4", "2.2.0", "x64").payload.usage?.id).toBe("a random ID");
+  });
+
   test("starts unanswered; yes makes a random ID in a 0600 file; no drops it", () => {
     expect(readUsageSharing(paths)).toEqual({ answered: false, enabled: false, id: null, lastSentAt: null });
     const on = saveUsageSharing(true, paths);
