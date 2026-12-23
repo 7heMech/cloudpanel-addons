@@ -962,6 +962,7 @@ if (setupCalls !== afterFreshCalls + 1 || !guideJson.popup) {
 }
 
 // 3. In-flight GET /api/setup?header=1 cannot repopulate quiet after POST /api/addons/news-seen.
+now += 61_000;
 let releaseHeader;
 let headerStarted;
 const headerReady = new Promise((resolve) => { headerStarted = resolve; });
@@ -1064,6 +1065,76 @@ for (const open of [
   same(Boolean(reply.popup), true, "the summary is due");
 }
 `, "2.2.0");
+});
+
+test("pages opened together share one root answer, unless a change came in between", () => {
+  quietProbe(`
+const open = answer({ steps: [step("updates")] });
+let before = setupCalls;
+const finish = await hold(() => header());
+const others = [header(), call("/api/setup/guide"), call("/api/setup/guide?bar=updates"), header({ "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" })];
+const fresh = call("/api/setup?fresh=1");
+same((await finish(open)).show, true, "the first page");
+await Promise.all([...others, fresh]);
+same(setupCalls, before + 2, "one answer shared, one asked fresh");
+
+now += 61_000;
+before = setupCalls;
+const older = await hold(() => header());
+setupImpl = async () => answer({ steps: [step("updates", "skipped")] });
+await post({ skip: "updates" });
+now += 61_000;
+same((await header()).show, false, "after the change");
+same(setupCalls, before + 3, "a page after the change asks root itself");
+await older(open);
+
+now += 61_000;
+setupImpl = async () => { throw new Error("gateway gone"); };
+await header().catch(() => {});
+setupImpl = async () => open;
+same((await header()).show, true, "a failed answer is not shared later");
+`);
+});
+
+test("a pop-up that is due stays due without asking root on every page, until it is dealt with", () => {
+  quietProbe(`
+const due = () => answer({ firstRun: undefined, usageSharing: { answered: false, enabled: false, lastSentAt: null, payload: {} } });
+const guide = async () => { const reply = await call("/api/setup/guide"); return { cookie: reply.headers.get("Set-Cookie") ?? "", ...await reply.json() }; };
+const asked = async (request) => { const before = setupCalls; const reply = await request(); return [setupCalls - before, reply]; };
+setupImpl = async () => due();
+const [calls, first] = await asked(guide);
+same([calls, Boolean(first.popup)], [1, true], "the first page");
+const [again, second] = await asked(guide);
+same([again, second.popup === first.popup, second.badge], [0, true, first.badge], "the next page");
+same(second.cookie.includes("clp_addons_csrf="), true, "its buttons can post");
+const [none, state] = await asked(header);
+same([none, state.firstRun], [0, true], "the header check");
+same((await asked(() => call("/api/setup/guide?bar=updates")))[0], 1, "the bar back to Setup asks root");
+
+for (const deal of [
+  () => post({ firstRun: "seen", release: "${CLI_VERSION}", user: "ops" }),
+  () => call("/api/usage-sharing", { method: "POST", headers: csrf, body: JSON.stringify({ enabled: true }) }),
+]) {
+  now += 61_000;
+  setupImpl = async () => due();
+  same(Boolean((await guide()).popup), true, "due");
+  setupImpl = async () => answer();
+  await deal();
+  same((await guide()).popup, undefined, "dealt with");
+}
+
+// Setup opened: root answers another page before it has recorded the pop-up as seen.
+now += 61_000;
+setupImpl = async () => due();
+const recorded = await hold(async () => setupOpened("ops", due().data, new Request("https://panel.example/addons/setup")));
+now += 61_000;
+setupImpl = async () => due();
+await guide();
+setupImpl = async () => answer();
+await recorded(answer());
+await new Promise((resolve) => setImmediate(resolve));
+same((await guide()).popup, undefined, "after Setup opened");
+`);
 });
 
 test("each origin keeps its own header state, and a change drops them all", () => {

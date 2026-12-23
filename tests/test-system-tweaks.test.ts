@@ -15,7 +15,7 @@ import {
 } from "../addons/system-tweaks/action";
 import { LOCK_SETTINGS, type SystemTweaksState } from "../addons/system-tweaks/registry";
 import {
-  allowedPatterns, coverageOf, dropInFor, fnmatch, parseAptConfig, parsePolicy, updatesStatus,
+  allowedPatterns, coverageOf, dropInFor, fnmatch, parseAptConfig, parsePolicy, updatesStatus, updatesSwitch,
   DEFAULT_UPDATE_SETTINGS, SCHEDULE_ERROR, UPDATE_SCHEDULES, validUpdateSchedule, type UpdatesStatus,
 } from "../addons/system-tweaks/updates";
 import { iniBoolean, iniSetting, phpDefaultUploadProgress, uploadProgressStatus } from "../addons/system-tweaks/upload-progress";
@@ -985,6 +985,28 @@ test("the last run and a pending reboot are read from the log and the flag file"
   const status = updatesStatus(b.options.updates);
   expect(status.lastRun).toEqual({ at: "2026-10-23 06:12:01", outcome: "upgraded", packages: ["php8.3-cli", "php8.3-fpm"], message: "" });
   expect(status.rebootRequired?.packages).toEqual(["linux-image-6.1.0-53-amd64"]);
+});
+
+test("Setup learns whether updates are on without reading the package lists", async () => {
+  const b = box();
+  for (const enabled of [true, false]) {
+    await act(b, ["set-updates"], { enabled });
+    const status = updatesStatus(b.options.updates);
+    b.commands.length = 0;
+    expect(updatesSwitch(b.options.updates)).toEqual({ installed: status.installed, enabled: status.enabled });
+    expect(b.commands.filter((command) => /^(apt-cache|lsb_release|systemctl show)/.test(command))).toEqual([]);
+  }
+});
+
+test("the distro comes from os-release, and from lsb_release only without it", () => {
+  const b = box();
+  const { osRelease } = b.options.updates!.paths!;
+  writeFileSync(osRelease!, 'ID=ubuntu\nVERSION_CODENAME=noble\n');
+  b.commands.length = 0;
+  expect(updatesStatus(b.options.updates).distro).toEqual({ id: "Ubuntu", codename: "noble" });
+  expect(b.commands.some((command) => command.startsWith("lsb_release"))).toBe(false);
+  rmSync(osRelease!);
+  expect(updatesStatus(b.options.updates).distro).toEqual({ id: "Debian", codename: "bookworm" });
 });
 
 test("disabling the addon withdraws the drop-in and enabling it again restores it", async () => {
