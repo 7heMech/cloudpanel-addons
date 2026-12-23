@@ -188,8 +188,8 @@ copies, removes, `chmod`s and `chown`s through the open descriptor
 (`/proc/<pid>/fd/<n>`). SQLite opens the database, its WAL and its shared
 memory by name, so a backup checks that every file SQLite opened is one of
 those three in the held data directory before copying anything. Snapshots are
-assembled in the instance's root-owned state directory and only the finished
-archive is moved into the site's `backups` directory.
+assembled in the instance's root-owned state directory, where an update's stays,
+and only a finished archive is moved into the site's `backups` directory.
 
 Docker takes paths, so each one a container is given is checked around it:
 
@@ -255,7 +255,13 @@ the units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-Update and recreate take a clean local snapshot before replacing the container.
+An update, and a recreate that moves older storage, take a clean local snapshot
+before replacing the container. The uploads are copied while the site still
+serves; once it is stopped, only those whose change time or inode moved on since
+are copied again, then the database and the key. The snapshot stays the directory
+this made, as compressing media takes minutes, saves nothing, and would have the
+site wait. Updates run one at a time, each unit waiting in `flock` for its turn,
+so a bulk update does not take every site down together.
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. A rollback gives the previous container its name
 back first, and what cannot be removed or restored, such as a directory the site
@@ -265,8 +271,8 @@ was stopped before an update is started for the check and stopped again after it
 one that was crash-looping stays running. The check needs a 2xx or 3xx from the container
 itself, then a 2xx, 3xx, 401, 403 or 503 through Nginx: a site that
 allows Cloudflare only refuses the server's own address with 403, and maintenance
-mode answers 503, before the request is proxied. User-created snapshots are a five-file rolling
-window. Deletion writes a separate final archive and does not prune earlier
+mode answers 503, before the request is proxied. Both kinds of snapshot share a
+rolling window of five. Deletion writes a separate final archive and does not prune earlier
 deletion archives.
 
 Repair removes the `.snapshot-*`, `.rollback-*` and `.run-env-*` working copies

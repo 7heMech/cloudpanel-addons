@@ -221,6 +221,11 @@ describe("starting transient job units", () => {
       expect(capturedArgs).toContain("--property=IOSchedulingClass=best-effort");
       expect(capturedArgs).toContain("--property=IOSchedulingPriority=7");
       expect(capturedArgs).toContain("--property=OOMScoreAdjust=500");
+      expect(capturedArgs.slice(capturedArgs.indexOf("--") + 1)[0]).toBe("/usr/local/bin/clp-addons");
+      startJobUnit({ addon: "instatic", id: "20260911T160031Z-35e759", description: "test job", actionBinary: "/usr/local/bin/clp-addons", turnLock: "/run/turn.lock" });
+      expect(capturedArgs.slice(capturedArgs.indexOf("--") + 1)).toEqual([
+        "/usr/bin/flock", "--close", "/run/turn.lock", "/usr/local/bin/clp-addons", "action", "instatic", "run", "--job", "20260911T160031Z-35e759",
+      ]);
     } finally {
       Bun.spawnSync = origSpawnSync;
     }

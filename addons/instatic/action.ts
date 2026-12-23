@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { basename, dirname, join } from "node:path";
 import {
-  at, copyFileAt, copyFileNoFollow, copyTreeNoFollow, mkdirNoFollow, openFileNoFollow, readFileNoFollow, removeNoFollow, withDirNoFollow,
+  at, copyFileAt, copyFileNoFollow, copyTreeNoFollow, mkdirNoFollow, openFileNoFollow, readFileNoFollow, removeNoFollow, withDirNoFollow, type CopiedFiles,
 } from "../../lib/no-follow";
 import {
   ActionCommandFailure, ActionFailure, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags,
@@ -1080,10 +1080,44 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
   }
 }
 
+/**
+ * What a failed replacement goes back to: a directory of the data, the uploads
+ * and the key. The uploads are copied while the site still serves, so once it
+ * is stopped `finish` copies only what changed since, and compresses nothing.
+ */
+function startRollbackCopy(dir: string, storage: SnapshotSources): { finish(out: string): void; discard(): void } {
+  const stage = mkdtempSync(join(dir, ".snapshot-"));
+  const payload = join(stage, "payload");
+  const copied: CopiedFiles = new Map();
+  const discard = () => rmSync(stage, { recursive: true, force: true });
+  const copyUploads = () => {
+    if (isDirectory(storage.uploadsDir)) {
+      withDirNoFollow(storage.uploadsDir, (from) => withDirNoFollow(payload, (into) => copyTreeNoFollow(from, into, "uploads", copied)));
+    } else rmSync(join(payload, "uploads"), { recursive: true, force: true });
+  };
+  try {
+    mkdirSync(payload, { mode: 0o700 });
+    copyUploads();
+  } catch (error) {
+    discard();
+    throw error;
+  }
+  return {
+    finish(out) {
+      copyUploads();
+      mkdirSync(join(payload, "data"));
+      if (isDirectory(storage.dataDir) && !snapshotData(storage.dataDir, join(payload, "data"))) throw new Error("its database could not be copied");
+      if (isRegularFile(storage.envFile)) copyFileNoFollow(storage.envFile, join(payload, "instatic.env"));
+      renameSync(payload, out);
+    },
+    discard,
+  };
+}
+
 export function pruneSnapshots(dir: string): void {
   if (!isDirectory(dir)) return;
   const files = readdirSync(dir)
-    .filter((name) => !name.startsWith(".") && name.endsWith(".tar.gz"))
+    .filter((name) => !name.startsWith(".") && (name.endsWith(".tar.gz") || /^pre-(?:update|migration)-/.test(name)))
     .map((name) => {
       const path = join(dir, name);
       try {
@@ -1094,7 +1128,7 @@ export function pruneSnapshots(dir: string): void {
     })
     .filter((item): item is { path: string; mtime: number } => item !== null)
     .sort((a, b) => b.mtime - a.mtime);
-  for (const file of files.slice(5)) rmSync(file.path, { force: true });
+  for (const file of files.slice(5)) rmSync(file.path, { recursive: true, force: true });
 }
 
 /** The server's local time as `date +%Y%m%d%H%M%S` writes it, for snapshot names; UTC for job records. */
@@ -1304,16 +1338,9 @@ function copyStorage(source: SnapshotSources, destination: SnapshotSources, uplo
   if (isRegularFile(source.envFile)) copyFileNoFollow(source.envFile, destination.envFile);
 }
 
-function restoreLocalSnapshot(snapshot: string, storage: SnapshotSources, dir: string): void {
-  const stage = mkdtempSync(join(dir, ".rollback-"));
-  try {
-    const restored = runCommand("tar", ["-xzf", snapshot, "-C", stage]);
-    if (!restored.ok) throw commandFailure("tar", restored);
-    removeStorage(storage);
-    copyStorage({ dataDir: join(stage, "data"), uploadsDir: join(stage, "uploads"), envFile: join(stage, "instatic.env") }, storage);
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+function restoreLocalSnapshot(snapshot: string, storage: SnapshotSources): void {
+  removeStorage(storage);
+  copyStorage({ dataDir: join(snapshot, "data"), uploadsDir: join(snapshot, "uploads"), envFile: join(snapshot, "instatic.env") }, storage);
 }
 
 /** After a rollback that did not finish: nothing starts the site until an operator has. */
@@ -1364,6 +1391,13 @@ async function replaceInstance(
     if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
   }
 
+  let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
+  if (updating || storage.legacy) {
+    step("copying the uploads");
+    try { rollbackCopy = startRollbackCopy(dir, storage); }
+    catch (error) { failAction(`could not copy the uploads of ${domain}: ${errorMessage(error)}; nothing was changed`); }
+  }
+
   let snapshot = "";
   let renamed = false;
   let candidate = false;
@@ -1378,13 +1412,15 @@ async function replaceInstance(
       if (!result.ok) throw commandFailure("docker stop", result);
       stopped = true;
     }
-    if (updating || storage.legacy) {
+    if (rollbackCopy) {
       step("snapshotting the stopped instance");
       const snapshots = join(dir, "snapshots");
       mkdirSync(snapshots, { recursive: true, mode: 0o700 });
       chmodSync(snapshots, 0o700);
-      snapshot = join(snapshots, `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}.tar.gz`);
-      if (!makeSnapshot(dir, snapshot, storage)) failAction(`could not snapshot ${domain}; refusing to continue`);
+      const out = join(snapshots, `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}`);
+      try { rollbackCopy.finish(out); }
+      catch (error) { failAction(`could not snapshot ${domain}: ${errorMessage(error)}; refusing to continue`); }
+      snapshot = out;
     }
     if (present) {
       const result = runCommand("docker", ["rename", name, `${name}-prev`]);
@@ -1414,7 +1450,7 @@ async function replaceInstance(
     const problems = rollback([
       renamed && (() => restoreName(name)),
       !copied && candidate && updating && snapshot !== "" && (() => {
-        restoreLocalSnapshot(snapshot, storage, dir);
+        restoreLocalSnapshot(snapshot, storage);
         enforceOwnership(storage, owner);
       }),
     ]);
@@ -1426,6 +1462,8 @@ async function replaceInstance(
     }
     if (paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
     failAction(`${errorMessage(error)}; previous instance preserved`, { failedTag: tag, restoredTag: previousTag, logs });
+  } finally {
+    rollbackCopy?.discard();
   }
 
   const removed = !renamed || runDiagnostic("docker", ["rm", `${name}-prev`]);
@@ -1465,6 +1503,8 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
     actionBinary: paths.actionBinary,
     name: "update",
     forwardOutput: true,
+    // Updating several sites at once would have them all down together, and slow each other's start past its health check.
+    turnLock: join(paths.lockDir, "instatic-updates.lock"),
   });
   emitActionOk({ job: id, domain, tag, status: "queued" });
 }

@@ -172,6 +172,25 @@ test("failed update rolls back the database, uploads and metadata in the site ho
   } finally { f.cleanup(); }
 });
 
+test("an update copies the uploads while the site serves, and goes back to them as they were when it stopped", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { WRITE_AT_STOP: "late media", FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
+    expect(result.reply.ok).toBe(false);
+    expect(JSON.parse(readFileSync(join(f.root, "calls.jsonl.copied"), "utf8"))).toEqual([["photo.txt"]]);
+    const [snapshot] = readdirSync(join(f.state, "snapshots"));
+    expect(snapshot).toMatch(/^pre-update-0\.0\.18-\d{14}$/);
+    for (const uploads of [join(f.state, "snapshots", snapshot!, "uploads"), f.storage.uploadsDir]) {
+      expect(readdirSync(uploads)).toEqual(["late.txt"]);
+      expect(readFileSync(join(uploads, "late.txt"), "utf8")).toBe("late media");
+    }
+    expect(readFileSync(join(f.state, "snapshots", snapshot!, "instatic.env"), "utf8")).toBe(key);
+    expect(rows(join(f.state, "snapshots", snapshot!, "data", "instatic.db"))).toEqual(["committed in WAL"]);
+    expect(readdirSync(f.state).filter((name) => name.startsWith("."))).toEqual([]);
+  } finally { f.cleanup(); }
+});
+
 test("an update leaves a stopped instance stopped, and starts any other", () => {
   // One its unit is starting again after every crash looks stopped to Docker in between.
   for (const [before, after, crashing] of [["exited", "exited"], ["running", "running"], ["restarting", "running"], ["exited", "running", true]] as const) {

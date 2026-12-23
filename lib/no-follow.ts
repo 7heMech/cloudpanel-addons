@@ -7,7 +7,7 @@
  */
 import {
   closeSync, constants, copyFileSync, fchmodSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync,
-  readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, type Stats,
+  readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, type BigIntStats, type Stats,
 } from "node:fs";
 import { basename, dirname } from "node:path";
 
@@ -143,28 +143,53 @@ export function copyFileAt(dirFd: number, name: string, destination: string): vo
   }
 }
 
+/** The version of each file already copied, by its path in the tree. */
+export type CopiedFiles = Map<string, string>;
+
+/** Its user can set a file's modification time, but not its change time. */
+const versionOf = (stat: BigIntStats) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}`;
+
 /**
  * cp -a of the directory `from` has open into a new directory `name` in
  * `into`. A link is copied as a link; anything but files, directories and
- * links is left out.
+ * links is left out. A second call with the same `copied` brings the first
+ * one's copy up to date, reading only the files that changed since.
  */
-export function copyTreeNoFollow(from: number, into: number, name: string): void {
+export function copyTreeNoFollow(from: number, into: number, name: string, copied?: CopiedFiles, path = ""): void {
   const info = fstatSync(from);
-  mkdirSync(at(into, name), { mode: 0o700 });
+  const existing = copied && lstatSync(at(into, name), { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) rmSync(at(into, name));
+  if (!existing?.isDirectory()) mkdirSync(at(into, name), { mode: 0o700 });
   const to = openSync(at(into, name), DIRECTORY);
   try {
-    for (const entry of readdirSync(at(from))) {
+    const entries = readdirSync(at(from));
+    if (existing) {
+      const kept = new Set(entries);
+      for (const entry of readdirSync(at(to))) if (!kept.has(entry)) rmSync(at(to, entry), { recursive: true, force: true });
+    }
+    for (const entry of entries) {
       const source = at(from, entry);
-      let stat: Stats;
-      try { stat = lstatSync(source); } catch (error) { if (code(error) === "ENOENT") continue; throw error; }
+      const place = `${path}/${entry}`;
+      let stat: BigIntStats;
+      try { stat = lstatSync(source, { bigint: true }); } catch (error) { if (code(error) === "ENOENT") continue; throw error; }
+      if (existing && !stat.isDirectory()) {
+        if (stat.isFile() && copied!.get(place) === versionOf(stat) && lstatSync(at(to, entry), { throwIfNoEntry: false })?.isFile()) continue;
+        rmSync(at(to, entry), { recursive: true, force: true });
+      }
       if (stat.isSymbolicLink()) {
         symlinkSync(readlinkSync(source), at(to, entry));
       } else if (stat.isDirectory() || stat.isFile()) {
-        const fd = openSync(source, stat.isDirectory() ? DIRECTORY : FILE);
+        let fd: number;
+        try { fd = openSync(source, stat.isDirectory() ? DIRECTORY : FILE); } catch (error) { if (code(error) === "ENOENT") continue; throw error; }
         try {
           const opened = fstatSync(fd);
-          if (opened.isDirectory()) copyTreeNoFollow(fd, to, entry);
-          else if (opened.isFile()) copyOpenFile(fd, opened, to, entry);
+          if (opened.isDirectory()) copyTreeNoFollow(fd, to, entry, copied, place);
+          else if (opened.isFile()) {
+            const before = fstatSync(fd, { bigint: true });
+            copyOpenFile(fd, opened, to, entry);
+            // One written moments ago could be written again without its change time moving on.
+            if (copied && Number(before.ctimeMs) < Date.now() - 1000) copied.set(place, versionOf(before));
+          }
         } finally {
           closeSync(fd);
         }
