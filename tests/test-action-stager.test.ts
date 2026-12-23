@@ -752,6 +752,35 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(done.notes.join()).toContain("cached Laravel configuration");
   });
 
+  test.skipIf(!Bun.which("php"))("a clone whose wp-config.php includes the one above it is judged by what PHP makes of both", () => {
+    const clone = (parent: string) => {
+      let outcome = { error: "", notes: [] as string[], parent: "" };
+      withStubs((root) => {
+        const site = join(root, "site");
+        mkdirSync(join(site, "public"), { recursive: true });
+        writeFileSync(join(site, "wp-config.php"), parent);
+        // Its own credentials only count when the file above sets none.
+        writeFileSync(join(site, "public", "wp-config.php"), `<?php\nrequire_once dirname(__DIR__) . '/wp-config.php';\nif (!defined('DB_NAME')) {\n${LIVE.replace("<?php\n", "")}}\n${SETTINGS}`);
+        writeFileSync(join(site, "public", "wp-settings.php"), "<?php echo 'WordPress must not load'; exit;");
+        const dir = join(root, "job");
+        writeJob(dir, { state: "running" });
+        const ctx = Object.assign(newRunContext("20260910T120000Z-abcdef", dir, testPaths(root)), {
+          source: "shop.test", target: "stg.shop.test", srcRoot: "shop.test/public", srcDb: "live", stgUser: "stg", phpVersion: "8.3",
+          stgDbName: "stg_db", stgDbUser: "stg_u", stgDbPass: "secret",
+        });
+        let error = "";
+        try { repointClone(ctx, site); } catch (failure) { error = (failure as Error).message; }
+        outcome = { error, notes: ctx.notes, parent: readFileSync(join(site, "wp-config.php"), "utf8") };
+      }, { "php8.3": `exec php "$@"`, wp: wp("stg_db") });
+      return outcome;
+    };
+    const literal = clone(LIVE);
+    expect(literal).toMatchObject({ error: "", notes: [] });
+    expect(literal.parent).toContain("'stg_db'");
+    // One the rewrite cannot read still leads to the live database, so the clone fails.
+    expect(clone(LIVE.replace("'live'", "'li' . 've' /* 'live' */")).error).toContain("still uses the database live");
+  });
+
   test.skipIf(!Bun.which("php"))("PHP itself says which database a wp-config.php uses", () => {
     withStubs((root) => {
       const web = join(root, "public");
