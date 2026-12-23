@@ -26,7 +26,7 @@ test("a snapshot from the web only queues a job, whose runner makes it and recor
   expect(archives(f)).toEqual([]);
   expect(jobOf(f, id)).toMatchObject({ kind: "snapshot", state: "queued", tag: "0.0.18" });
 
-  for (const verb of [["snapshot"], ["delete", "--confirm", domain], ["update", "--tag", "0.0.19"]]) {
+  for (const verb of [["snapshot"], ["delete", "--confirm", domain], ["update", "--tag", "1.0.0"]]) {
     const [name, ...rest] = verb;
     expect(action(f, [name!, "--domain", domain, ...rest, "--async"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
   }
