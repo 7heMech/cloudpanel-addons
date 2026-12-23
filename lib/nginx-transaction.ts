@@ -2,9 +2,12 @@
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
+import { join } from "node:path";
 import { ActionFailure, failAction } from "./action";
 import { errorMessage } from "./errors";
 import { type CommandResult } from "./command";
+import { withFileLockSync } from "./file-lock";
+import { LOCK_DIR } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 
 interface NginxFileBackup {
@@ -114,6 +117,8 @@ interface NginxInstance {
   systemctl: string;
   config?: string;
   service?: string;
+  /** Held across `systemctl reload` so pre-reload hooks like `sync-varnish` leave staged vhosts alone. */
+  reloadLock?: string;
 }
 
 function testArgs(paths: NginxInstance): string[] {
@@ -164,9 +169,17 @@ class NginxTransaction {
   }
 
   reload(label = "Nginx reload"): void {
-    this.attemptedReload = true;
-    const reloaded = this.command(this.paths.systemctl, ["reload", this.paths.service ?? "nginx"]);
-    if (!reloaded.ok) throw new Error(commandError(label, reloaded));
+    const lockPath = this.paths.reloadLock ?? ((process.geteuid?.() ?? 0) === 0 ? join(LOCK_DIR, "nginx-reload.lock") : null);
+    const runReload = () => {
+      this.attemptedReload = true;
+      const reloaded = this.command(this.paths.systemctl, ["reload", this.paths.service ?? "nginx"]);
+      if (!reloaded.ok) throw new Error(commandError(label, reloaded));
+    };
+    if (lockPath) {
+      withFileLockSync(lockPath, 30, "another Nginx reload is already in progress", runReload);
+    } else {
+      runReload();
+    }
   }
 
   commit(): void {

@@ -147,6 +147,26 @@ export function tryAcquireFileLockSync(
   return claimLock(fd, libc, options);
 }
 
+/** Reports whether another open file description currently holds the lock, without creating the lock file. */
+export function isFileLockHeldSync(path: string): boolean {
+  const libc = flockLib();
+  if (!libc) return false;
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    if (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) return true;
+    libc.symbols.flock(fd, LOCK_UN);
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export async function acquireFileLock(
   path: string,
   timeoutSeconds: number,

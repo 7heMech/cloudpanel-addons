@@ -739,6 +739,17 @@ describe("a killed clone does not leave the box worse off", () => {
         "  {{nginx_error_log}}",
         "}",
       ].join("\n"));
+
+      const crlfStored = stored.replaceAll("\n", "\r\n");
+      expect(managedVhostLines(crlfStored, "shop.example.com").get("{{nginx_access_log}}"))
+        .toBe("access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;\r\n  include /etc/nginx/cloudflare/ips;");
+      expect(withCloudPanelPlaceholders(crlfStored, "shop.example.com")).toBe([
+        "server {",
+        "  listen 443 ssl;",
+        "  {{nginx_access_log}}",
+        "  {{nginx_error_log}}",
+        "}",
+      ].join("\r\n"));
     });
   });
 });

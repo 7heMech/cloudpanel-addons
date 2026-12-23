@@ -43,6 +43,7 @@ export interface CloudflareActionPaths {
   nginxVhostDir: string;
   policyFile: string;
   lockFile: string;
+  reloadLock?: string;
   nginx: string;
   systemctl: string;
   vhostUid: number;

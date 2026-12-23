@@ -21,9 +21,10 @@ import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
+import { isFileLockHeldSync } from "../../lib/file-lock";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
-import { CLI_BIN, DISTRO_NGINX_SITES_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
+import { CLI_BIN, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
 import { learnVhostMapContent, renderVhostBodyResult, SITE_LOG_DIR, SITE_VARNISH_DIR } from "../../lib/site-vhost";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { daemonReload } from "../../lib/systemd";
@@ -48,6 +49,7 @@ const DEFAULT_VARNISH_BACKEND_PATHS = {
   logDir: SITE_LOG_DIR,
   logrotateDir: "/etc/logrotate.d",
   dropIn: `${SYSTEMD_DIR}/nginx.service.d/zz-clp-addons-varnish.conf`,
+  reloadLock: join(LOCK_DIR, "nginx-reload.lock"),
   unit: "nginx.service",
   bin: CLI_BIN,
   vhostUid: ROOT_UID,
@@ -396,7 +398,7 @@ function renderedCloudflare(site: Site, paths: VarnishBackendPaths): boolean | n
 }
 
 /** Keep the site's logs in root's directory, linked from `~/logs/nginx`, and the rendered vhost's log lines pointed there. */
-function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rendered: string): void {
+function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rendered: string, transactionActive = false): void {
   const siteLogDir = join(paths.logDir, site.user);
   ensureRootDir(siteLogDir, 0o750, paths.vhostUid, owner.gid);
   linkHomeLogs(site, paths, siteLogDir, owner);
@@ -406,7 +408,9 @@ function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rend
 
   // Before nginx opens anything: CloudPanel renders a new site, or one whose
   // stored vhost still has the placeholders, with paths in the user's home.
-  const cloudflare = renderedCloudflare(site, paths);
+  // Skip Cloudflare rewriting while an addon's Nginx transaction holds the
+  // reload lock, or a stale DB/template mismatch would overwrite its staged vhost.
+  const cloudflare = transactionActive ? null : renderedCloudflare(site, paths);
   if (pointLogsAtRoot(rendered, site, paths, cloudflare) === rendered) return;
   const vhostPath = join(paths.vhostDir, `${site.domain}.conf`);
   try {
@@ -529,6 +533,7 @@ export function syncVarnishBackends(options: VarnishBackendOptions = {}): string
   mkdirSync(paths.includeDir, { recursive: true, mode: 0o755 });
   const kept = new Set<string>();
   const refused: string[] = [];
+  const transactionActive = isFileLockHeldSync(paths.reloadLock);
   let logDirReady = false;
   for (const site of all) {
     const rendered = regularText(join(paths.vhostDir, `${site.domain}.conf`)) ?? "";
@@ -537,7 +542,7 @@ export function syncVarnishBackends(options: VarnishBackendOptions = {}): string
       try {
         if (!logDirReady) ensureRootDir(paths.logDir, 0o711, paths.vhostUid, 0);
         logDirReady = true;
-        syncSiteLogs(site, paths, siteOwner(site, paths, passwd), rendered);
+        syncSiteLogs(site, paths, siteOwner(site, paths, passwd), rendered, transactionActive);
       } catch {}
     }
     try { syncLogrotate(site, paths, true); } catch {}

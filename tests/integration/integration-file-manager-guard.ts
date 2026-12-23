@@ -157,6 +157,9 @@ const CASES: Case[] = [
   { name: "setting permissions hands root's files under it to the site user", path: "permissions", body: { id: "/pf", permissions: "750" }, session: "fm1", refused: false,
     answer: { status: 200, body: '{"invalid":false,"error":"","id":"\\/pf","permissions":"750"}' },
     after: `${owned("pf", "750")} && ${owned("pf/inner", "750")} && ${owned("pf/inner/rootfile", "750")} && [ "$(stat -c %U /etc/passwd)" = root ]` },
+  { name: "setting permissions repairs a directory tree without execute bits", path: "permissions", body: { id: "/pm", permissions: "755" }, session: "fm1", refused: false,
+    answer: { status: 200, body: '{"invalid":false,"error":"","id":"\\/pm","permissions":"755"}' },
+    after: `${owned("pm", "755")} && ${owned("pm/sub", "755")} && ${owned("pm/sub/file.txt", "755")}` },
   { name: "setting permissions on the home", path: "permissions", body: { id: "/", permissions: "770" }, session: "fm1", refused: false, answer: { status: 200, body: "[]" } },
   { name: "setting permissions on a file that does not exist", path: "permissions", body: { id: "/d/nope", permissions: "770" }, session: "fm1", refused: false, answer: invalid },
   { name: "setting permissions with a shell word", path: "permissions", body: { id: "/d/a.txt", permissions: "7;id" }, session: "fm1", refused: true },
@@ -227,7 +230,7 @@ mkdir -p $h/d $h/c/f $h/m/dst $h/z $h/g/out /home/tenant-other
 echo a > $h/d/a.txt; echo a > $h/c/a.txt; echo a > $h/m/a.txt; echo a > /home/tenant-other/secret
 echo r > $h/d/r.txt; echo m > $h/d/mv.txt; echo w > $h/d/w.txt; echo x > $h/d/del.txt
 mkdir -p $h/d/deldir/in $h/d/rd $h/d/full/x; echo x > $h/d/deldir/in/f; echo k > $h/d/full/x/k
-mkdir -p $h/zipme/in $h/zl $h/pf/inner; echo z > $h/zipme/in/zz.txt; ln -s /etc/passwd $h/zl/out
+mkdir -p $h/zipme/in $h/zl $h/pf/inner $h/pm/sub; echo z > $h/zipme/in/zz.txt; echo p > $h/pm/sub/file.txt; ln -s /etc/passwd $h/zl/out
 ln -s $h/d/a.txt $h/in-link
 ln -s /etc/passwd $h/out-link
 ln -s /etc $h/dir-link
@@ -264,6 +267,8 @@ chown -R tenant:tenant $h
 chown root:root $h/rootonly $h/g2/locked; chmod 755 $h/rootonly $h/g2/locked; echo k > $h/rootonly/kept
 echo root-only > $h/rootfile; chmod 600 $h/rootfile; chown root:root $h/rootfile
 echo r > $h/pf/inner/rootfile; chmod 600 $h/pf/inner/rootfile; chown root:root $h/pf/inner/rootfile
+# Locked folders (no execute bit) that chmod -R 755 must repair top-down.
+chmod 644 $h/pm/sub/file.txt $h/pm/sub $h/pm
 `;
 
 const shell = (version: string) => `set -eu

@@ -1302,8 +1302,10 @@ function importInstaticBundle(
 export function urlReplacements(from: string, to: string, network: boolean, servedElsewhere: (domain: string) => boolean): [string, string][] {
   if (network) return [[from, to]];
   const other = from.startsWith("www.") ? from.slice(4) : `www.${from}`;
-  return [from, ...(other === to || servedElsewhere(other) ? [] : [other])]
-    .flatMap((host): [string, string][] => [[`https://${host}`, `https://${to}`], [`http://${host}`, `https://${to}`]]);
+  const hosts = other === to || servedElsewhere(other)
+    ? [from]
+    : to.startsWith(other) ? [other, from] : [from, other];
+  return hosts.flatMap((host): [string, string][] => [[`https://${host}`, `https://${to}`], [`http://${host}`, `https://${to}`]]);
 }
 
 /** Runs each replacement; `replaced` is how many WP-CLI reports in all. */

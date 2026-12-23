@@ -449,8 +449,8 @@
             if (!is_string($real) || !str_starts_with($real, $prefix) || !file_exists($real)) $reply('[]');
             $loadManager();
             if (!$chownUnder($real)) $crash('chown', "find could not hand {$real} to {$user}");
-            foreach (['d', 'f'] as $type) {
-                [$set, , $error] = $asUser(['/usr/bin/find', '-P', $real, '-type', $type, '-exec', '/bin/chmod', $post('permissions'), '{}', '+'], $sudoMask);
+            foreach ([['d', ';'], ['f', '+']] as [$type, $terminator]) {
+                [$set, , $error] = $asUser(['/usr/bin/find', '-P', $real, '-type', $type, '-exec', '/bin/chmod', $post('permissions'), '{}', $terminator], $sudoMask);
                 if (!$set) $crash('chmod', $error);
             }
             $reply(json_encode(['invalid' => false, 'error' => '', 'id' => $fileData($real)['id'] ?? null, 'permissions' => $post('permissions')]));

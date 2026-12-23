@@ -13,6 +13,7 @@ import {
   type VarnishBackendOptions,
 } from "../addons/system-tweaks/varnish-backend";
 import { transformVhost } from "../addons/firewall/action";
+import { withNginxTransaction } from "../lib/nginx-transaction";
 import { SITE_LOG_DIR } from "../lib/site-vhost";
 
 const dirs: string[] = [];
@@ -573,6 +574,60 @@ test("the sync a reload runs leaves a change alone whose row and stored vhost ar
     writeFileSync(join(c.f.dir, "sites-enabled", "shop.example.com.conf"), next);
     syncVarnishBackends(c.f.options);
     expect(vhost(c.f)).toBe(next);
+  }
+});
+
+test("CloudPanel's form followed by Firewall's opposite toggle keeps Firewall's vhost across reload", () => {
+  for (const firewallOn of [true, false]) {
+    const c = cloudflareFixture(firewallOn);
+    const reloadLock = join(c.f.dir, "nginx-reload.lock");
+    const syncOptions: VarnishBackendOptions = {
+      ...c.f.options,
+      paths: { ...c.f.options.paths, reloadLock },
+    };
+    installVarnishBackends(syncOptions);
+    // CloudPanel's form flips only the DB row, leaving stored vhost_template stale.
+    c.row(!firewallOn);
+
+    const db = new Database(c.f.db);
+    try {
+      const logs = join(c.f.dir, "nginx-logs");
+      const vhostPath = join(c.f.dir, "sites-enabled", "shop.example.com.conf");
+      let sawReload = false;
+      withNginxTransaction(
+        db,
+        { nginx: "nginx", systemctl: "systemctl", reloadLock },
+        (_cmd, args) => {
+          if (args[0] === "reload") {
+            sawReload = true;
+            syncVarnishBackends(syncOptions);
+          }
+          return { ok: true, exitCode: 0, stdout: "", stderr: "" };
+        },
+        (changes) => {
+          db.query("UPDATE site SET allow_traffic_from_cloudflare_only = ? WHERE domain_name = 'shop.example.com'")
+            .run(firewallOn ? 1 : 0);
+          const next = transformVhost(vhost(c.f).replaceAll(logs, SITE_LOG_DIR), "shop", firewallOn).replaceAll(SITE_LOG_DIR, logs);
+          changes.push({
+            backup: { path: vhostPath, content: vhost(c.f), mode: 0o644, uid: process.getuid?.() ?? 0, gid: process.getgid?.() ?? 0 },
+            content: next,
+          });
+        },
+        { alwaysValidate: true },
+      );
+      expect(sawReload).toBe(true);
+    } finally {
+      db.close();
+    }
+
+    const want = firewallOn ? ON : OFF;
+    expect(c.state()[1]).toBe(want[1]);
+    expect(c.state()[3]).toBe(want[3]);
+    // Without the reload lock held, a later sync still reconciles any genuine CloudPanel-form mismatch.
+    c.row(!firewallOn);
+    syncVarnishBackends(syncOptions);
+    expect(c.state()[1]).toBe(firewallOn ? 0 : 1);
+    expect(c.state()[3]).toBe(!firewallOn);
   }
 });
 

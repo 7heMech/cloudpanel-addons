@@ -563,6 +563,17 @@ test("a clone's URLs are rewritten from either scheme and with or without www, a
   expect(urlReplacements("shop.test", "www.shop.test", false, nowhere)).toHaveLength(2);
   expect(urlReplacements("shop.test", "stg.shop.test", true, nowhere)).toEqual([["shop.test", "stg.shop.test"]]);
 
+  const applySeq = (input: string, pairs: [string, string][]) =>
+    pairs.reduce((text, [from, to]) => text.replaceAll(from, to), input);
+  for (const [from, to] of [
+    ["www.example.com", "example.com.staging.test"],
+    ["example.com", "www.example.com.staging.test"],
+  ] as const) {
+    const pairs = urlReplacements(from, to, false, nowhere);
+    expect(applySeq(`https://${from}/about`, pairs)).toBe(`https://${to}/about`);
+    expect(applySeq(`http://${from}/about`, pairs)).toBe(`https://${to}/about`);
+  }
+
   withStubs((root) => {
     const urls = urlReplacements("shop.test", "stg.shop.test", false, nowhere);
     expect(runWpSearchReplace("stg", "/srv/site", urls, false)).toEqual({ ok: true, replaced: 7 });
