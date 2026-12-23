@@ -87,6 +87,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.value }}
         run: bun run smoke:binary
 
+      - name: Check sizes against their limits
+        run: bun run sizes
+
       - name: Stage the bootstrap installer
         # install.sh is part of the release, not just a file in the repo. Being
         # a release asset gets it into SHA256SUMS, under the same provenance

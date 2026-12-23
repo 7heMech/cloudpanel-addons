@@ -225,9 +225,10 @@ const MIN_COMPRESSED_BYTES = 1024;
 /**
  * For an answer that shows a lasting secret beside text a stranger can choose:
  * compressed, its size would tell someone watching the connection how alike the
- * two are (BREACH). `no-transform` holds a proxy such as Cloudflare to it too.
+ * two are (BREACH). CloudPanel's Nginx gzips any answer without a
+ * `Content-Encoding` and ignores `no-transform`, which is for Cloudflare.
  */
-export const UNCOMPRESSED = { "Cache-Control": "no-store, no-transform" };
+export const UNCOMPRESSED = { "Cache-Control": "no-store, no-transform", "Content-Encoding": "identity" };
 
 /** Gzips a finished 200 page or JSON answer for a browser that takes it. The login redirect must stay byte for byte the panel's. */
 export async function compressedResponse(req: Request, response: Response): Promise<Response> {

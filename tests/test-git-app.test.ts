@@ -69,7 +69,7 @@ describe("Git view replies", () => {
       gitReader();
       expect(await ask(path), path).toEqual([false, "gzip", "no-store"]);
       gitReader(hooked);
-      expect(await ask(path), path).toEqual([true, null, "no-store, no-transform"]);
+      expect(await ask(path), path).toEqual([true, "identity", "no-store, no-transform"]);
     }
   });
 

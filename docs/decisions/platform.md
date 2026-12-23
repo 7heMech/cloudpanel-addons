@@ -653,10 +653,12 @@ remain in TypeScript.
 The manager gzips HTML, JSON, CSS, scripts and other text it answers with
 (`compressedResponse` in `lib/app-http.ts`). It leaves alone event streams,
 redirects and errors, small answers, anything already encoded, and any answer
-marked `Cache-Control: no-transform`, which Cloudflare honours too. A page marks
-itself so when it shows a lasting secret beside text an outsider can choose,
-since the compressed length would then leak the secret (BREACH):
-[Git's site page](git.md) does.
+marked `Cache-Control: no-transform`. CloudPanel's Nginx gzips what the manager
+leaves plain. A page that shows a lasting secret beside text an outsider can
+choose must not be compressed, since the length would then leak the secret
+(BREACH). It is sent with `UNCOMPRESSED`: `Content-Encoding: identity` stops
+Nginx, which ignores `no-transform`, and `no-transform` stops Cloudflare.
+[Git's site page](git.md) does this.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.
