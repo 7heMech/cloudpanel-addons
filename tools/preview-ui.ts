@@ -894,7 +894,7 @@ function tunnelPreview(url: URL, locked = false): PanelTunnelView | undefined {
   if ("plan" in here && here.plan.route === "tunnel") return undefined;
   if (url.searchParams.get("cf") === "none") return { state: "off", hostname, problems: ["Needs a Cloudflare connection."], connect: true };
   return {
-    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens", proxied: "plan" in here && here.plan.route === "proxied",
     problems: mode === "needs" ? ["The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare."] : [],
   };
 }

@@ -60,6 +60,10 @@ p.pg-way-back { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(-
 .pa-tunnel .pa-need { margin-top: 12px; padding: 0; }
 .notice.pa-warn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; width: fit-content; max-width: 100%; box-sizing: border-box; margin-bottom: 0; padding: 8px 12px; }
 .notice.pa-warn p { margin: 0; color: inherit; overflow-wrap: anywhere; }
+.pa-more { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.pa-more > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.pa-text .badge { margin-left: 6px; font-weight: 700; }
+p.hint.pa-pending { margin: 12px 0 0; }
 .pa-tunnel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pa-tunnel-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; font-size: 15px; }
 .pa-tunnel-row .pa-text strong { font-weight: 700; }

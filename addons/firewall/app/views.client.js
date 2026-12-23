@@ -122,7 +122,12 @@ async function loadPanelGate() {
   if (!card || !card.hasAttribute('data-pending')) return;
   const swap = function (html) {
     const current = CLP_ROOT.getElementById('panel-gate-card');
-    if (current && current.hasAttribute('data-pending') && html) current.outerHTML = html;
+    if (!current || !current.hasAttribute('data-pending') || !html) return;
+    const more = current.querySelector('.pa-more');
+    const open = more && more.open;
+    current.outerHTML = html;
+    const swapped = CLP_ROOT.getElementById('panel-access-more');
+    if (open && swapped) swapped.open = true;
   };
   if (panelGateRead && Date.now() - panelGateRead.at < 60000) {
     swap(panelGateRead.html);
@@ -136,8 +141,10 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
-    const status = card.querySelector('.pa-pending');
-    if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
+    const lines = card.querySelectorAll('.pa-pending');
+    lines.forEach(function (line) { line.textContent = 'How the panel can be reached could not be read: ' + error.message; });
+    const more = lines.length && lines[0].closest('details');
+    if (more) more.open = true;
   }
 }
 

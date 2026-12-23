@@ -241,6 +241,12 @@ and `on` without a level is Cloudflare Access, as earlier state has it. Any
 level moves to any other after a review. Each level's Nginx write strips the
 other's lines, so the two never coexist.
 
+The card shows the level in force. At Open it adds one more, marked
+Recommended: Cloudflare Access when nothing it needs is missing, else Only
+through its domain, with what choosing it takes. The rest wait in a closed Other
+choices, so ways a server does not use do not read as steps left to do. Until
+the page's request is read, nothing is recommended.
+
 Both locked levels prepend a marked block in `cloudpanel.conf` returning 444
 if `$realip_remote_addr` is not `127.0.0.1`, `::ffff:127.0.0.1` or `::1`, using
 `$realip_remote_addr` because `clp-nginx` rewrites `$remote_addr` from
@@ -491,7 +497,9 @@ deleting a row would change what Open restores.
 `panel-tunnel.ts` sets up a tunnel for CloudPanel's custom domain on a server
 without one. It is a way in, not a level: Only through its domain then detects it
 as it does any tunnel. The card offers nothing when the page came through a tunnel
-or the domain's record already points at one.
+or the domain's record already points at one. The offer sits in Other choices and
+is optional; it says so when the page or the domain's record shows it already
+comes through Cloudflare's proxy. A tunnel that exists stays in view.
 
 - **Straight to 8443.** The remote-managed route goes to `https://localhost:8443`
   with `noTLSVerify`, as that certificate is self-signed and the connection stays on

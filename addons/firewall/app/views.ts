@@ -64,14 +64,14 @@ function linkPanelSettings(html: string): string {
 const WAY_BACK = `Shut out? Run ${commandHtml("ssh -L 8443:127.0.0.1:8443 root@<server>")} on your computer, then open https://127.0.0.1:8443, or run ${commandHtml("clp-addons firewall panel-gate off")} as root.`;
 
 /** One choice on the Panel access card; a level that cannot be chosen yet says what it needs in `note`. */
-interface AccessLevel { id: PanelLevel; title: string; text: string; on: boolean; can: boolean; note: string }
+interface AccessLevel { id: PanelLevel; title: string; text: string; on: boolean; can: boolean; note: string; recommended?: boolean }
 
 function accessLevels(levels: AccessLevel[]): string {
   return `
       <div class="pa-list" role="radiogroup" aria-label="Panel access">${levels.map((level) => `
         <div class="pa-row${level.can ? "" : " is-unavailable"}">
           <label class="pa-pick"><input type="radio" id="panel-access-${level.id}" name="panel-access" value="${level.id}"${level.on ? " checked data-current" : ""}${level.can ? "" : " disabled"} onchange="setPanelAccess(this)">
-            <span class="pa-text"><strong>${level.title}</strong><span class="hint">${level.text}</span></span></label>${level.note}
+            <span class="pa-text"><strong>${level.title}${level.recommended ? ` ${badgeHtml("Recommended", "info")}` : ""}</strong><span class="hint">${level.text}</span></span></label>${level.note}
         </div>`).join("")}
       </div>`;
 }
@@ -141,7 +141,9 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
         <div class="pa-tunnel-row"><div class="pa-text"><strong>Cloudflare Tunnel</strong><span class="hint">${text}</span></div>${control}</div>${warn}
       </div>`;
   if (view.state === "off") {
-    const text = `Brings ${host} to this server without an open port.`;
+    const text = view.proxied
+      ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
+      : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
     if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', { dns: false, edge: false, panelGate: false, panelTunnel: true })"));
     const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
@@ -155,7 +157,12 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
     problems.length ? paWarn(problems.map((line) => `<p>${linkPanelSettings(commandsHtml(line))}</p>`).join("")) : "");
 }
 
-/** Panel access: who can reach the panel's sign-in, as one choice of three; the third is Cloudflare Access, the gate. */
+/**
+ * Panel access: who can reach the panel's sign-in, as one choice of three; the
+ * third is Cloudflare Access, the gate. Shown is the one in force and, at Open,
+ * the strongest that can be chosen now; the rest, and the offer of a tunnel,
+ * wait under Other choices.
+ */
 export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
   const card = (body: string, wayBack: boolean) => `
@@ -166,19 +173,28 @@ export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   if ("error" in view) return card(`<div class="alert pa-alert" role="alert">${esc(view.error)}</div>`, true);
   const leftover = view.leftover ? '<div class="notice pa-leftover" role="status">Cloudflare still has the Access application or origin-pull certificate of Cloudflare Access; the next repair deletes them.</div>' : "";
   const domainCan = view.level === "domain" || (Boolean(view.here && "plan" in view.here) && !view.domainProblems.length);
-  return card(`${leftover}${accessLevels([
+  const accessCan = view.level === "access" || (!view.pending && !view.problems.length);
+  const levels: AccessLevel[] = [
     { id: "open", title: "Open", text: "CloudPanel's default. Anyone can reach the sign-in at this server's IP on port 8443.", on: view.level === "open", can: true, note: "" },
     {
       id: "domain", title: "Only through its domain",
-      text: "The sign-in answers only at the domain you opened this page at, the way you came: a Cloudflare Tunnel, Cloudflare's proxy, or directly. Port 8443 takes nothing from outside this server.",
+      text: "The sign-in answers only at the panel's domain. Port 8443 takes nothing from outside this server.",
       on: view.level === "domain", can: domainCan, note: domainNote(view),
     },
     {
       id: "access", title: "Cloudflare Access",
       text: "The sign-in answers only at the panel's domain, through Cloudflare, which first emails a code to a panel user. Port 8443 takes nothing from outside this server.",
-      on: view.level === "access", can: view.level === "access" || (!view.pending && !view.problems.length), note: accessNote(view),
+      on: view.level === "access", can: accessCan, note: accessNote(view),
     },
-  ])}${tunnelRow(view.tunnel)}`, view.on);
+  ];
+  const next = view.level !== "open" || view.pending ? null : accessCan ? "access" : "domain";
+  const shown = levels.filter((level) => level.on || level.id === next).map((level) => ({ ...level, recommended: level.id === next }));
+  const rest = levels.filter((level) => !level.on && level.id !== next);
+  const reading = view.level === "open" && view.pending ? '<p class="hint pa-pending" role="status">Checking how this page reached the panel…</p>' : "";
+  const offer = view.tunnel?.state === "off";
+  return card(`${leftover}${accessLevels(shown)}${reading}${offer ? "" : tunnelRow(view.tunnel)}
+      <details class="pa-more" id="panel-access-more"><summary>Other choices</summary>${accessLevels(rest)}${offer ? tunnelRow(view.tunnel) : ""}
+      </details>`, view.on);
 }
 
 /** Hetzner has no prefilled token form, and a project's token page needs the project's id, which neither the API nor the metadata service gives. */

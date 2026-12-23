@@ -7,7 +7,7 @@ import { runCommand, type CommandResult } from "../lib/command";
 import { acquireFileLock } from "../lib/file-lock";
 import {
   applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateActionNeeded, panelGateOffLocally, panelGateSummary, panelGateView,
-  repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions, type GateReview,
+  repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
 } from "../addons/firewall/panel-gate";
 import {
   domainLockMisfit, hasPanelGate, hasSitesGate, hopMarkMisfit, panelGateMisfit, peerGeo, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark,
@@ -829,6 +829,35 @@ describe("Only through its domain", () => {
     expect(moved).toContain('onclick="applyPanelDetection()">Apply</button>');
     await choose(b, "domain", DIRECT, PASSED);
     expect(await card(DIRECT)).toContain("not through Cloudflare. Anyone who knows the name can reach the sign-in there.");
+  });
+});
+
+describe("the card's choices", () => {
+  const card = (over: Partial<PanelGateView> = {}) => {
+    const html = panelGateCard({
+      level: "open", on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [],
+      problems: ["The token lacks something."], drift: [], checkedAt: null, leftover: false, editUrl: null, ...over,
+    });
+    const fold = html.indexOf('<details class="pa-more"');
+    const values = (part: string) => [...part.matchAll(/name="panel-access" value="(\w+)"/g)].map((match) => match[1]);
+    return { html, shown: values(html.slice(0, fold)), more: values(html.slice(fold)) };
+  };
+  const here = { plan: { domain: HOST, route: "proxied" as const, custom: true } };
+
+  test("Open shows the strongest one that can be chosen, and folds the rest", () => {
+    expect(card({ here })).toMatchObject({ shown: ["open", "domain"], more: ["access"] });
+    expect(card({ here, problems: [] })).toMatchObject({ shown: ["open", "access"], more: ["domain"] });
+    // With neither ready, the one that says where to open the page.
+    expect(card({ here: { problem: "Open this page at the domain.", elsewhere: true } })).toMatchObject({ shown: ["open", "domain"], more: ["access"] });
+    expect(card({ here }).html.match(/Recommended/g)).toHaveLength(1);
+  });
+
+  test("a locked level shows alone, and none is recommended before the page's request is read", () => {
+    expect(card({ level: "domain", on: true, domain: HOST, route: "proxied", here })).toMatchObject({ shown: ["domain"], more: ["open", "access"] });
+    expect(card({ level: "access", on: true, here })).toMatchObject({ shown: ["access"], more: ["open", "domain"] });
+    const pending = card({ pending: true });
+    expect(pending).toMatchObject({ shown: ["open"], more: ["domain", "access"] });
+    expect(pending.html).not.toContain("Recommended");
   });
 });
 
@@ -1841,16 +1870,19 @@ describe("the page's script", () => {
     return { client, said };
   }
 
-  test("a failed read of what Cloudflare Access needs changes only its own status, not Only through its domain's notice", async () => {
+  test("a failed read says so on its own status, opens Other choices when it sits there, and leaves Only through its domain's notice", async () => {
     const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };
-    const pending = { textContent: "Checking what it needs in Cloudflare…" };
+    const more = { open: false };
+    const pending = { textContent: "Checking what it needs in Cloudflare…", closest: () => more };
     const card = {
       hasAttribute: (name: string) => name === "data-pending",
-      querySelector: (selector: string) => selector === ".pa-pending" ? pending : selector === '[role="status"]' ? domainNotice : null,
+      querySelector: (selector: string) => selector === '[role="status"]' ? domainNotice : null,
+      querySelectorAll: (selector: string) => selector === ".pa-pending" ? [pending] : [],
     };
     const { client } = harness({ "panel-gate-card": card }, () => Promise.resolve({}));
     await client.loadPanelGate();
-    expect(pending.textContent).toBe("What Cloudflare Access needs could not be read: Cloudflare could not be reached");
+    expect(pending.textContent).toBe("How the panel can be reached could not be read: Cloudflare could not be reached");
+    expect(more.open).toBe(true);
     expect(domainNotice.textContent).toBe("This page came in through a Cloudflare Tunnel at panel.example.com instead.");
   });
 
