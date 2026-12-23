@@ -1213,6 +1213,15 @@ describe("automatic SSL", () => {
     expect(requests[second]).toMatchObject({ attempts: 1, nextAttemptAt: started + 9 * 60_000, state: "Attempt 1 of 5 failed; trying again later" });
   });
 
+  test("a request that comes due while the check reads DNS is made in that check", async () => {
+    const env = await pending();
+    env.cf.zones[0]!.status = "active";
+    const start = env.clock.now;
+    env.unanswered = () => { env.clock.now = start + 3 * 60_000; return false; };
+    await env.act("reconcile");
+    expect(env.issued.map((entry) => entry.domain)).toEqual(["brand-new.example.com"]);
+  });
+
   test("ends without trying once a real certificate is installed", async () => {
     const env = await pending();
     env.cf.zones[0]!.status = "active";

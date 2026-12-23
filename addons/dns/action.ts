@@ -478,7 +478,6 @@ const ENDS_WILDCARD = "That would end the wildcard DNS record another site here 
 class Action {
   readonly files: Files;
   readonly cfPaths: CloudflareStorePaths;
-  readonly now: number;
   private cachedSites: PanelSite[] | null = null;
   private cachedRedirects: RedirectDomain[] | null = null;
   private cachedEdge: { panel: PanelSite[]; hidden: Set<string> } | null = null;
@@ -491,7 +490,11 @@ class Action {
   constructor(readonly paths: DnsPaths, readonly options: DnsActionOptions) {
     this.cfPaths = cloudflarePathsOf(paths);
     this.files = new Files(paths, this.cfPaths);
-    this.now = options.now?.() ?? Date.now();
+  }
+
+  /** Asked anew each time: a wait for the lock or for a certificate takes minutes. */
+  private get now(): number {
+    return this.options.now?.() ?? Date.now();
   }
 
   /** CloudPanel's sites as the panel lists them, stand-ins included. */
@@ -516,6 +519,7 @@ class Action {
   edgeStandIns(fresh = false): Set<string> {
     const panel = this.panelSites(fresh);
     if (!fresh && this.cachedEdge?.panel === panel) return this.cachedEdge.hidden;
+    if (fresh) this.cachedRedirects = null;
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid);
     const edge = readEdgeSources({ statusFile: this.paths.redirectsStatusFile, rootUid: this.paths.rootUid });
     const sources = marks ? null : new Set(this.redirects().map((redirect) => redirect.source));
@@ -1552,7 +1556,7 @@ class Action {
 
   /** Last half of a manual retry, under the DNS lock again: records the outcome and leaves any automatic schedule as it was. */
   finishSslRetry(domain: string, retry: SslRetry, issued: boolean, delegated: boolean): { detail: SiteDnsDetail; notice: string } {
-    const refreshedSite = this.sites(true).find((candidate) => candidate.domain === domain) ?? retry.site;
+    const refreshedSite = this.sites(true).find((candidate) => candidate.id === retry.site.id) ?? retry.site;
     const installed = issued && !refreshedSite.selfSigned;
     const requests = this.files.ssl();
     const current = requests[domain]?.siteId === retry.site.id ? requests[domain] : undefined;
@@ -1737,7 +1741,7 @@ class Action {
   /** Records an attempt for `domain`, or answers null when a change since the check means it is not due any more. */
   beginSslAttempt(domain: string): SslAttempt | null {
     // Earlier certificates may have taken minutes, so neither the plans nor the time of the check still hold.
-    const now = this.options.now?.() ?? Date.now();
+    const { now } = this;
     const policy = this.files.policy();
     const plan = this.files.status().plans[domain];
     const requests = this.files.ssl();
