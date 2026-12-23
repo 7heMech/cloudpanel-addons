@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
-  appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
+  appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync,
   rmSync, statSync, symlinkSync, truncateSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -341,6 +341,42 @@ test("a site's logs are copied into root's directory once, and only so many of t
   syncVarnishBackends(f.options);
   expect(copied()).toBe(64 * MiB);
   expect(aside()).toContain("access.log-2026-11-03");
+  expect(readlinkSync(own)).toBe(managed);
+});
+
+test("a log that is not copied whole stays with the site", () => {
+  const f = fixture();
+  const logs = join(f.dir, "home", "shop", "logs");
+  const own = join(logs, "nginx");
+  const managed = join(f.dir, "nginx-logs", "shop");
+  mkdirSync(own, { recursive: true });
+  writeFileSync(join(own, "access.log"), "today\n");
+  writeFileSync(join(own, "error.log-2026-11-02"), "linked\n");
+  linkSync(join(own, "error.log-2026-11-02"), join(logs, "second-name"));
+  symlinkSync("/etc/hostname", join(own, "error.log-2026-11-01"));
+  for (const [name, size] of [["access.log-2026-11-02", 50], ["access.log-2026-11-01.gz", 20]] as const) {
+    writeFileSync(join(own, name), "");
+    truncateSync(join(own, name), size * 1024 * 1024);
+  }
+  writeFileSync(join(own, "access.log.backup.log"), "not nginx's\n");
+  syncVarnishBackends(f.options);
+  expect(readdirSync(managed).sort()).toEqual(["access.log", "access.log-2026-11-02", "error.log"]);
+  const [aside] = readdirSync(logs).filter((name) => name.startsWith("nginx.before-clp-addons-"));
+  expect(readdirSync(join(logs, aside!)).sort()).toEqual(["access.log-2026-11-01.gz", "access.log.backup.log", "error.log-2026-11-01", "error.log-2026-11-02"]);
+  expect(readFileSync(join(logs, aside!, "error.log-2026-11-02"), "utf8")).toBe("linked\n");
+});
+
+test("only the run that made root's directory copies logs into it", () => {
+  const f = fixture();
+  const own = join(f.dir, "home", "shop", "logs", "nginx");
+  const managed = join(f.dir, "nginx-logs", "shop");
+  mkdirSync(own, { recursive: true });
+  writeFileSync(join(own, "error.log-2026-11-01"), "x");
+  // As an earlier run that was cut short, or one at the same moment, leaves it.
+  mkdirSync(managed, { recursive: true });
+  writeFileSync(join(managed, "error.log-2026-11-02"), "y");
+  syncVarnishBackends(f.options);
+  expect(readdirSync(managed).sort()).toEqual(["access.log", "error.log", "error.log-2026-11-02"]);
   expect(readlinkSync(own)).toBe(managed);
 });
 

@@ -179,7 +179,7 @@ type Owner = { uid: number; gid: number };
 const LOG_NAME = /^[A-Za-z0-9._-]+\.log(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|\.[0-9]+)?(?:\.gz)?$/;
 
 /** The logs nginx itself writes for a site, and their rotated copies. */
-const NGINX_LOG_NAME = /^(?:access|error)\.log(?=$|[-.])/;
+const NGINX_LOG_NAME = /^(?:access|error)\.log(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|\.[0-9]+)?(?:\.gz)?$/;
 
 function openDirNoFollow(path: string): number | null {
   try {
@@ -191,7 +191,8 @@ function openDirNoFollow(path: string): number | null {
 
 /**
  * The last `limit` bytes of a regular file with one link, opened without
- * following a link or blocking on a FIFO, and whether that is all of it.
+ * following a link or blocking on a FIFO, and whether that is all of it, with
+ * nothing written to it meanwhile.
  */
 function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES): { data: Buffer; whole: boolean } | null {
   let fd: number;
@@ -211,7 +212,7 @@ function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES): { data: Buffe
       if (n === 0) break;
       read += n;
     }
-    return { data: data.subarray(0, read), whole: length === info.size };
+    return { data: data.subarray(0, read), whole: read === info.size && fstatSync(fd).size === read };
   } catch {
     return null;
   } finally {
@@ -281,20 +282,21 @@ function withHomeLogs(site: Site, paths: VarnishBackendPaths, use: (logsFd: numb
 
 /**
  * Copy nginx's logs from the site's own directory into root's, the current ones
- * first and then the newest, until one of the limits is reached. A log is removed once all of it is
- * copied.
+ * first and then the newest, until one of the limits is reached. Only a log
+ * that was copied whole is removed; anything else stays where it is.
  */
 function migrateLogs(nginxFd: number, siteLogDir: string, owner: Owner): void {
   const age = (name: string) => name === "access.log" ? 0 : name === "error.log" ? 1 : 2;
   let left = MAX_LOG_MIGRATE_BYTES;
-  const names = readdirSync(at(nginxFd, ".")).filter((name) => LOG_NAME.test(name) && NGINX_LOG_NAME.test(name));
+  const names = readdirSync(at(nginxFd, ".")).filter((name) => NGINX_LOG_NAME.test(name));
   for (const name of names.sort((a, b) => age(a) - age(b) || (a < b ? 1 : -1)).slice(0, MAX_LOG_MIGRATE_FILES)) {
     if (left <= 0) return;
     const log = readLogTail(at(nginxFd, name), left);
-    const created = log !== null && createFileAt(join(siteLogDir, name), log.data, owner, 0o640);
-    if (created) left -= log.data.length;
-    // A link or a FIFO under a log's name is not a log; removing the name never follows it.
-    if (log === null || (created && log.whole)) {
+    // The end of a gzip file cannot be read without its start.
+    if (log === null || (!log.whole && name.endsWith(".gz"))) continue;
+    if (!createFileAt(join(siteLogDir, name), log.data, owner, 0o640)) continue;
+    left -= log.data.length;
+    if (log.whole) {
       try { unlinkSync(at(nginxFd, name)); } catch {}
     }
   }
@@ -308,9 +310,10 @@ function migrateLogs(nginxFd: number, siteLogDir: string, owner: Owner): void {
 function linkHomeLogs(site: Site, paths: VarnishBackendPaths, siteLogDir: string, owner: Owner, migrate: boolean): void {
   withHomeLogs(site, paths, (logsFd) => {
     const entry = at(logsFd, "nginx");
+    const linked = () => { try { return readlinkSync(entry) === siteLogDir; } catch { return false; } };
+    if (linked()) return;
     let info: ReturnType<typeof lstatSync> | null = null;
     try { info = lstatSync(entry); } catch {}
-    if (info?.isSymbolicLink() && readlinkSync(entry) === siteLogDir) return;
     if (info?.isDirectory()) {
       const nginxFd = openDirNoFollow(entry);
       if (nginxFd === null) return;
@@ -322,6 +325,8 @@ function linkHomeLogs(site: Site, paths: VarnishBackendPaths, siteLogDir: string
       try {
         rmdirSync(entry);
       } catch {
+        // Another run may have moved it and made the link meanwhile.
+        if (linked()) return;
         try { renameSync(entry, at(logsFd, `nginx.before-clp-addons-${Date.now()}`)); } catch { return; }
       }
     } else if (info) {
@@ -416,10 +421,15 @@ function renderedCloudflare(site: Site, paths: VarnishBackendPaths): boolean | n
 /** Keep the site's logs in root's directory, linked from `~/logs/nginx`, and the rendered vhost's log lines pointed there. */
 function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rendered: string, transactionActive = false): void {
   const siteLogDir = join(paths.logDir, site.user);
+  // Only the run that makes the directory copies logs into it, even with
+  // another at the same time or after one that was cut short: from then on
+  // nginx writes there, and any later `~/logs/nginx` is one the site's user made.
+  let fresh = false;
+  try {
+    mkdirSync(siteLogDir, { mode: 0o750 });
+    fresh = true;
+  } catch {}
   ensureRootDir(siteLogDir, 0o750, paths.vhostUid, owner.gid);
-  // Only into a new directory: from then on nginx writes there, and any later
-  // `~/logs/nginx` directory is one the site's user made.
-  const fresh = !["access.log", "error.log"].some((name) => present(join(siteLogDir, name)));
   linkHomeLogs(site, paths, siteLogDir, owner, fresh);
   for (const name of ["access.log", "error.log"]) {
     createFileAt(join(siteLogDir, name), new Uint8Array(), { uid: paths.vhostUid, gid: owner.gid }, 0o640);
