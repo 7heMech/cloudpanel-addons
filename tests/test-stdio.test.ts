@@ -64,7 +64,7 @@ test("only a terminal is one", () => {
   const piped = spawnSync(process.execPath, ["-e", probe], { cwd: repo, encoding: "utf8", input: "", env: { ...process.env, TERM: "xterm", FORCE_COLOR: "1" } });
   expect(JSON.parse(piped.stdout)).toEqual([false, false, null, false]);
   const devNull = openSync("/dev/null", constants.O_RDWR);
-  const nulled = spawnSync(process.execPath, ["-e", `${probe.replace("console.log(", "console.error(")}`], { cwd: repo, encoding: "utf8", stdio: [devNull, devNull, "pipe"] });
+  const nulled = spawnSync(process.execPath, ["-e", `${probe.replace("console.log(", "stdio.err(")}`], { cwd: repo, encoding: "utf8", stdio: [devNull, devNull, "pipe"] });
   closeSync(devNull);
   expect(JSON.parse(nulled.stderr)).toEqual([false, false, null, false]);
   expect(typeof stdio.isTerminal(2)).toBe("boolean");
