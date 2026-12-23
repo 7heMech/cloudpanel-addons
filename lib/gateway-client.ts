@@ -11,6 +11,20 @@ import {
 export type { ActionResult } from "./gateway-protocol";
 
 const UTF8_DECODER = new TextDecoder();
+const UTF8_ENCODER = new TextEncoder();
+
+/**
+ * Sends one request line, all of it: a socket takes only what fits its buffer
+ * and calls `drain` when it has room again, so `open` and `drain` both call
+ * this. Counted in bytes, because that is what `write` reports.
+ */
+function requestSender(line: string): (connection: Pick<Bun.Socket, "write">) => void {
+  let rest = UTF8_ENCODER.encode(line);
+  return (connection) => {
+    if (rest.byteLength === 0) return;
+    rest = rest.subarray(Math.max(0, connection.write(rest)));
+  };
+}
 
 function decodeChunks(chunks: Uint8Array[], total: number): string {
   if (chunks.length === 0) return "";
@@ -185,7 +199,7 @@ async function callGatewaySocket<T>(
     const chunks: Uint8Array[] = [];
     let total = 0;
     let settled = false;
-    let socket: { end: () => void; write: (data: string) => void } | null = null;
+    let socket: { end: () => void } | null = null;
 
     const finish = (reply: ActionResult<T>) => {
       if (settled) return;
@@ -201,7 +215,7 @@ async function callGatewaySocket<T>(
       finish({ ok: false, error: "gateway socket request timed out" });
     }, timeoutMs);
 
-    const payload = JSON.stringify(request) + "\n";
+    const send = requestSender(JSON.stringify(request) + "\n");
 
     Bun.connect({
       unix: socketPath,
@@ -213,7 +227,10 @@ async function callGatewaySocket<T>(
             return;
           }
           socket = connection;
-          connection.write(payload);
+          send(connection);
+        },
+        drain(connection) {
+          if (!settled) send(connection);
         },
         data(_connection, chunk) {
           if (total + chunk.byteLength > 16 * 1024 * 1024) {
@@ -426,7 +443,6 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
   const maxLineBytes = options.maxLineBytes ?? MAX_GATEWAY_STREAM_BUFFER_BYTES;
   const outbox: Uint8Array[] = [];
   let outboxBytes = 0;
-  const encoder = new TextEncoder();
 
   const endTransport = () => {
     try {
@@ -490,7 +506,7 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
 
   const write = (line: string) => {
     if (closed || declared?.stream !== "duplex" || sessionId === undefined) return;
-    const bytes = encoder.encode(line.endsWith("\n") ? line : `${line}\n`);
+    const bytes = UTF8_ENCODER.encode(line.endsWith("\n") ? line : `${line}\n`);
     if (outboxBytes + bytes.byteLength > MAX_GATEWAY_OUTBOX_BYTES) return finish("the stream stopped taking input");
     outbox.push(bytes);
     outboxBytes += bytes.byteLength;
@@ -510,14 +526,17 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
     timeoutTimer = setTimeout(() => finish("gateway stream request timed out"), options.timeoutMs);
   }
   const socketPath = options.socketPath ?? AUTH_SOCKET_PATH;
-  const payload = JSON.stringify({
+  const request = UTF8_ENCODER.encode(JSON.stringify({
     kind: "stream-action",
     addon: options.addon,
     verb: options.verb,
     args: options.args,
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(options.ticket ? { ticket: options.ticket } : {}),
-  }) + "\n";
+  }) + "\n");
+  // First in line, so anything written before the socket opens follows it.
+  outbox.push(request);
+  outboxBytes += request.byteLength;
 
   const refused = refusedForCaller(options.addon, options.verb);
   if (refused) {
@@ -574,7 +593,6 @@ export function streamGatewayAction<A extends GatewayAddon>(options: {
           endTransport();
           return;
         }
-        connection.write(payload);
         flushOutbox();
       },
       data(_connection, chunk) {
@@ -629,7 +647,7 @@ export async function callGatewayAuth(
     const chunks: Uint8Array[] = [];
     let total = 0;
     let settled = false;
-    let socket: { end: () => void; write: (data: string) => void } | null = null;
+    let socket: { end: () => void } | null = null;
 
     const finish = (reply: string) => {
       if (settled) return;
@@ -645,7 +663,7 @@ export async function callGatewayAuth(
       finish("");
     }, timeoutMs);
 
-    const payload = JSON.stringify({ kind: "auth", sessionId }) + "\n";
+    const send = requestSender(JSON.stringify({ kind: "auth", sessionId }) + "\n");
 
     Bun.connect({
       unix: socketPath,
@@ -657,7 +675,10 @@ export async function callGatewayAuth(
             return;
           }
           socket = connection;
-          connection.write(payload);
+          send(connection);
+        },
+        drain(connection) {
+          if (!settled) send(connection);
         },
         data(_connection, chunk) {
           if (total + chunk.byteLength > 64 * 1024) {
