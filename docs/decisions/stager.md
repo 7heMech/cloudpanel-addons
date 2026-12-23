@@ -145,7 +145,9 @@ one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
 gigabytes, so the staging copy's is never copied, and the live site's is moved
 onto the new root after the switch: the cost is a rename rather than a second
-copy, and a moment without it costs images.
+copy, and a moment without it costs images. A staging copy in which one of these
+paths lies behind a link that leads out of it, as a shared `wp-content` does, is
+refused: clearing it there would delete the live site's own.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -160,8 +162,8 @@ exported first and kept with the job. It keeps its container, port, key, users
 and integration secrets; the operator must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every
-rename of the root itself, runs as that site's user; a retired root is removed
-through its open parent, following no link. Both trees belong to site users, and root acting by path there
+rename of the root itself, runs as that site's user; a retired root or an
+unfinished release is removed through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's

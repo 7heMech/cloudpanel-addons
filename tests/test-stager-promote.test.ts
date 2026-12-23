@@ -18,7 +18,7 @@ import {
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
-import { dropPromoteLeftovers, runTarCopy, stagingUploads } from "../addons/stager/action";
+import { clearFromRelease, dropPromoteLeftovers, runTarCopy, stagingUploads } from "../addons/stager/action";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
@@ -283,14 +283,14 @@ test("a promote leaves the staging copy's uploads out of the release, and only t
 test("repair removes the copies a killed promote left, but none of a running or unfinished one", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   try {
-    withRunuser(root, (users) => {
+    withRunuser(root, () => {
       const jobsDir = join(root, "jobs");
       const htdocs = join(root, "home", "live", "htdocs");
       const copies = (id: string, fields: Record<string, string>) => {
         const stageRoot = join(htdocs, `.clp-stager-promote-${id}`);
         const discard = join(htdocs, `.clp-stager-prev-live.example.test-${id}.discard`);
         for (const path of [stageRoot, discard]) mkdirSync(join(path, "wp-content"), { recursive: true });
-        writeJob(join(jobsDir, id), { kind: "promote", stageRoot, discard, ...fields });
+        writeJob(join(jobsDir, id), { kind: "promote", target: "live.example.test", stageRoot, discard, ...fields });
         return () => [existsSync(stageRoot), existsSync(discard)];
       };
       const killed = copies("20260916T090000Z-aabbc1", { state: "failed" });
@@ -298,9 +298,51 @@ test("repair removes the copies a killed promote left, but none of a running or 
       const unfinished = copies("20260916T090000Z-aabbc3", { state: "failed", swap: "moved" });
       const stranded = copies("20260916T090000Z-aabbc4", { state: "failed", swap: "rolled-back", discard: "" });
       const foreign = copies("20260916T090000Z-aabbc5", { state: "failed", stageRoot: htdocs, discard: htdocs });
-      expect(dropPromoteLeftovers({ jobsDir } as StagerActionPaths)).toBe(3);
+      expect(dropPromoteLeftovers({ jobsDir, lockDir: join(root, "locks") } as StagerActionPaths)).toBe(3);
       expect([killed(), running(), unfinished(), stranded(), foreign()]).toEqual([[false, false], [true, true], [true, true], [false, true], [true, true]]);
-      expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a promote still being queued is not taken for a finished one", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    const id = "20260916T090000Z-aabbc1";
+    const stageRoot = join(root, "home", "live", "htdocs", `.clp-stager-promote-${id}`);
+    mkdirSync(stageRoot, { recursive: true });
+    const paths = { jobsDir: join(root, "jobs"), lockDir: join(root, "locks") } as StagerActionPaths;
+    for (const fields of [{}, { target: "live.example.test" }] as Record<string, string>[]) {
+      writeJob(join(paths.jobsDir, id), { kind: "promote", stageRoot, ...fields });
+      expect(dropPromoteLeftovers(paths)).toBe(0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a release whose link leads to the live site's own files is refused before anything there is removed", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, htdocs, read } = assembled(root);
+      mkdirSync(join(htdocs, "shared", "wp-content", "uploads"), { recursive: true });
+      writeFileSync(join(htdocs, "shared", "wp-content", "uploads", "s.jpg"), "s");
+      for (const link of ["../live.example.test/wp-content", "../shared/wp-content"]) {
+        symlinkSync(link, join(ctx.stageRoot, "wp-content"));
+        expect(() => clearFromRelease(ctx, UPLOADS)).toThrow();
+        expect(jobGet(ctx.dir, "error")).toContain("wp-content in the staging copy is a link to a place outside it");
+        rmSync(join(ctx.stageRoot, "wp-content"));
+      }
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(existsSync(join(htdocs, "shared", "wp-content", "uploads", "s.jpg"))).toBe(true);
+
+      // One that stays inside the release is no danger.
+      mkdirSync(join(ctx.stageRoot, "wp-content", "uploads"), { recursive: true });
+      symlinkSync(".", join(ctx.stageRoot, "public"));
+      clearFromRelease(ctx, UPLOADS);
+      expect(existsSync(join(ctx.stageRoot, "wp-content", "uploads"))).toBe(false);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -389,10 +431,10 @@ test("an expired root is never removed through a link the site user put in its w
     mkdirSync(join(root, "elsewhere", name), { recursive: true });
     symlinkSync(join(root, "elsewhere"), join(root, "htdocs"));
     const dir = join(root, "jobs", "20260801T090000Z-aabbcc");
-    writeJob(dir, { kind: "promote", state: "done", swap: "done", prevRoot: join(root, "htdocs", name) });
+    writeJob(dir, { kind: "promote", target: "live.example.test", state: "done", swap: "done", prevRoot: join(root, "htdocs", name) });
     const stale = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     utimesSync(dir, stale, stale);
-    expect(dropExpiredPromoteRoots({ jobsDir: join(root, "jobs") } as unknown as StagerActionPaths)).toBe(0);
+    expect(dropExpiredPromoteRoots({ jobsDir: join(root, "jobs"), lockDir: join(root, "locks") } as unknown as StagerActionPaths)).toBe(0);
     expect(existsSync(join(root, "elsewhere", name))).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -516,6 +558,10 @@ test("an interrupted switch puts the live document root back", () => {
       expect(users()).toEqual([basename(root)]);
       // Idempotent: a second pass has nothing left to do.
       expect(recoverInterruptedPromotions(paths)).toBe(0);
+      // Nor is there anything once an operator has moved it back by hand, so the record may expire.
+      writeFileSync(join(jobsDir, "20260916T090000Z-aabbcc", "swap"), "moved\n");
+      expect(recoverInterruptedPromotions(paths)).toBe(0);
+      expect(jobGet(join(jobsDir, "20260916T090000Z-aabbcc"), "swap")).toBe("done");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -531,7 +577,7 @@ test("one repair puts back a site whose promote was killed between its renames, 
       const [liveRoot, prevRoot, stageRoot] = ["live.example.test", `.clp-stager-prev-live.example.test-${id}`, `.clp-stager-promote-${id}`].map((name) => join(htdocs, name)) as [string, string, string];
       for (const path of [prevRoot, stageRoot]) mkdirSync(path, { recursive: true });
       const job = join(root, "jobs", id);
-      writeJob(job, { kind: "promote", state: "running", swap: "moved", preserved: "[]", liveRoot, prevRoot, stageRoot });
+      writeJob(job, { kind: "promote", target: "live.example.test", state: "running", swap: "moved", preserved: "[]", liveRoot, prevRoot, stageRoot });
       const hourAgo = new Date(Date.now() - 3_600_000);
       utimesSync(job, hourAgo, hourAgo);
       mkdirSync(join(root, "tmp"));
@@ -615,7 +661,7 @@ test("only a path this addon put there is ever removed", () => {
     const stale = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     utimesSync(dir, stale, stale);
 
-    expect(dropExpiredPromoteRoots({ jobsDir } as unknown as StagerActionPaths)).toBe(0);
+    expect(dropExpiredPromoteRoots({ jobsDir, lockDir: join(root, "locks") } as unknown as StagerActionPaths)).toBe(0);
     expect(statSync(notOurs).isDirectory()).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });

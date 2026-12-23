@@ -15,7 +15,7 @@ import { runCommand } from "./command";
 import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
 
-export { isActiveJobState, JOB_ID_RE, validateJobId } from "./job-id";
+export { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
 import { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
 import { stdio } from "./stdio";
 

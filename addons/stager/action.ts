@@ -13,7 +13,7 @@ import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
-  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
+  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState, isTerminalJobState,
   JobFailure, jobCommonFields, jobDir, jobGet, jobSet, jobTimestamp, listJobIds, markJobRunning, pruneJobs,
   queueJob, readJobResult, recordJobFailure, requireJobDir, runStdoutAsDiagnostic, setJobStep,
   startJobTranscript, jobViews, watchJob, writeJobResult,
@@ -2361,13 +2361,32 @@ export function rollbackPromote(ctx: PromoteContext): void {
     if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) noteSwap(ctx, "rolled-back");
     else warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
   }
-  if (ctx.stageRoot) asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
+  if (ctx.stageRoot) {
+    try { removeNoFollow(ctx.stageRoot); } catch (error) { warnLine(`could not remove ${ctx.stageRoot}: ${errorMessage(error)}`); }
+  }
 
   if (jobGet(ctx.dir, "state") !== "failed") {
     try {
       jobSet(ctx.dir, "error", `promote failed during '${ctx.step}'`);
       jobSet(ctx.dir, "state", "failed");
     } catch {
+    }
+  }
+}
+
+/** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
+export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
+  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-m", "--", path]).stdout.trim();
+  const release = real(ctx.stageRoot);
+  for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
+    const found = real(join(ctx.stageRoot, folder));
+    if (!release || (found !== release && !found.startsWith(`${release}/`))) {
+      failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
+    }
+  }
+  for (const relative of relatives) {
+    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
+      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
     }
   }
 }
@@ -2415,11 +2434,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   // Whatever the staging copy holds at these paths is dropped here rather than
   // after the switch, so the release that goes live never contains the staging
   // site's database credentials even for an instant.
-  for (const relative of [...copied, ...moved]) {
-    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
-    }
-  }
+  clearFromRelease(ctx, [...copied, ...moved]);
 
   // Then the live site's own copies go in, so the root that becomes live has
   // them from its first served request. lstat rather than stat: a symlink at
@@ -2649,14 +2664,14 @@ const stagerLock = (paths: Pick<StagerActionPaths, "lockDir">, target: string) =
 function* settledPromotes(paths: StagerActionPaths): Generator<{ id: string; dir: string }> {
   for (const id of listJobIds(paths.jobsDir)) {
     const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote" || isActiveJobState(jobGet(dir, "state"))) continue;
     const target = jobGet(dir, "target");
-    const lock = target ? tryAcquireFileLockSync(stagerLock(paths, target)) : null;
-    if (target && !lock) continue;
+    if (jobGet(dir, "kind") !== "promote" || !target) continue;
+    const lock = tryAcquireFileLockSync(stagerLock(paths, target));
+    if (!lock) continue;
     try {
-      yield { id, dir };
+      if (isTerminalJobState(jobGet(dir, "state"))) yield { id, dir };
     } finally {
-      lock?.release();
+      lock.release();
     }
   }
 }
@@ -2673,7 +2688,11 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
     if (!liveRoot || !prevRoot) continue;
-    if (!pathExists(prevRoot)) continue;
+    if (!pathExists(prevRoot)) {
+      // An operator already put it back, so nothing is left to recover.
+      if (pathExists(liveRoot)) jobSet(dir, "swap", "done");
+      continue;
+    }
     if (pathExists(liveRoot)) {
       if (finishPreserved(dir, liveRoot, prevRoot)) recovered++;
       continue;
@@ -2695,10 +2714,7 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
  */
 export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   let removed = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
     // An unfinished switch may still have the site's uploads there.
     if (jobGet(dir, "swap") === "moved") continue;
@@ -2731,8 +2747,7 @@ export function dropPromoteLeftovers(paths: StagerActionPaths): number {
   let removed = 0;
   for (const { id, dir } of settledPromotes(paths)) {
     for (const path of promoteLeftovers(id, dir)) {
-      if (asSiteUser(userOfRoot(path), "rm", ["-rf", "--", path]).ok) removed++;
-      else warnLine(`could not remove ${path}`);
+      try { removeNoFollow(path); removed++; } catch (error) { warnLine(`could not remove ${path}: ${errorMessage(error)}`); }
     }
   }
   return removed;
