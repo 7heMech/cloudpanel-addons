@@ -358,12 +358,12 @@ retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
 15, 60, and 360 minutes up to five attempts, saving the count before invoking
 `clpctl`. Real certificates end the request; unassigned sites drop it.
 
-A site's SSL/TLS tab fetches `GET /addons/dns/api/site`, answering from cached
-state with zero provider calls or lock waits, and displays
-`lib/nameserver-notice.ts` with per-nameserver copy buttons while the zone is
-pending. Users with admin or delegated DNS access also fetch
+On a site's SSL/TLS tab, users with admin or delegated DNS access fetch
 `GET /addons/dns/api/site/detail?cached=1` to render a compact DNS and SSL card
-with a Retry Let's Encrypt button when `Site Write` applies. The injected
+with a Retry Let's Encrypt button when `Site Write` applies. For anyone else, or
+when that fails, `GET /addons/dns/api/site` displays `lib/nameserver-notice.ts`
+with per-nameserver copy buttons while the zone is pending. Both answer from
+cached state with zero provider calls or lock waits. The injected
 script's API URL is written server-side, never read from the page.
 
 ## Site DNS tab and delegated access

@@ -10,6 +10,7 @@
 
 import { redirectResponse, validateDomain, validateExactDomain } from "./app-http";
 import SITE_EMBED_SOURCE from "./assets/site-embed.client.js" with { type: "text" };
+import { MY_ACCESS_JS } from "./my-access";
 import { ADDON_SITE_TABS } from "./site-context";
 
 /** Query parameter that tells the loader to mount as soon as the page lands. */
@@ -77,7 +78,7 @@ export const SITE_EMBED_STYLE = `html.${EMBED_LANDING_CLASS} .site-content { vis
  * markup is still being parsed rather than after it. Only the half that reads
  * markup waits for the document, since this block sits ahead of it.
  */
-export const SITE_EMBED_SCRIPT = SITE_EMBED_SOURCE
+export const SITE_EMBED_SCRIPT = `${MY_ACCESS_JS}\n${SITE_EMBED_SOURCE}`
   .split("EMBED_TABS_JSON").join(EMBED_TABS)
   .split("EMBED_MARKER").join(EMBED_MARKER)
   .split("EMBED_LANDING_CLASS").join(EMBED_LANDING_CLASS);

@@ -3,6 +3,7 @@
 
 import type { AddonTarget } from "../../../lib/addon-target";
 import { STAGER_SITE_TYPES } from "../../../lib/delegated-addons";
+import { MY_ACCESS_JS } from "../../../lib/my-access";
 import { siteTabTarget, twigSiteTypes } from "../../../lib/site-tab-target";
 import { MENU_ONLY_CLASS, MENU_ONLY_STYLE } from "../../../lib/row-actions";
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
@@ -14,16 +15,16 @@ import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
  */
 const CLONABLE = twigSiteTypes(STAGER_SITE_TYPES);
 
-const DELEGATED_CLONE_SCRIPT = `(function () {
+const DELEGATED_CLONE_SCRIPT = `${MY_ACCESS_JS}
+(function () {
   var links = document.querySelectorAll('a[data-clp-delegated-stager-clone]');
   if (!links.length) return;
   function dropAll() {
     Array.prototype.forEach.call(links, function (link) { link.remove(); });
   }
-  fetch('/addons/api/my-access', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    .then(function (res) { return res.ok ? res.json() : null; })
-    .then(function (reply) {
-      if (reply && reply.ok && reply.data && reply.data.grants && reply.data.grants.stager === 'write') {
+  clpMyAccess()
+    .then(function (access) {
+      if (access && access.grants && access.grants.stager === 'write') {
         Array.prototype.forEach.call(links, function (link) { link.removeAttribute('hidden'); });
       } else {
         dropAll();
