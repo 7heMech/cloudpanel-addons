@@ -43,13 +43,15 @@ exit(1);
 /**
  * Puts the stand-in at `wp-settings.php` while the rest of the arguments run,
  * then puts WordPress's own back. The limit is inside, so that running into it
- * does not leave the stand-in there.
+ * does not leave the stand-in there. A linked `wp-load.php` looks for the
+ * others where it really is, as PHP does.
  */
 const WITH_STAND_IN = `
 cd -- "$1" || exit 1
 aside=$2 stand_in=$3 locked=
 shift 3
 [ -f wp-load.php ] || { echo "there is no WordPress in its root directory" >&2; exit 1; }
+cd -- "$(dirname -- "$(readlink -f wp-load.php)")" || exit 1
 [ -w . ] || { chmod u+w . && locked=1; }
 mv -- wp-settings.php "$aside" || exit 1
 printf %s "$stand_in" > wp-settings.php

@@ -150,6 +150,13 @@ test("a promote keeps the live site's files at every level, and beside a WordPre
         writeFileSync(join(base, "public/wp/wp-load.php"), "<?php");
       }
       expect(liveOwnedRoots(ctx, "shop.test/public")).toEqual(["", "public", "public/wp"]);
+      // And between the two, where WordPress also reads its configuration.
+      for (const base of [ctx.stageRoot, ctx.dstRoot]) {
+        mkdirSync(join(base, "cms/wp"), { recursive: true });
+        writeFileSync(join(base, "index.php"), "<?php require __DIR__ . '/cms/wp/wp-blog-header.php';");
+        writeFileSync(join(base, "cms/wp/wp-load.php"), "<?php");
+      }
+      expect(liveOwnedRoots(ctx, "shop.test")).toEqual(["", "cms/wp", "cms"]);
       // One the new release does not have has nowhere to go.
       rmSync(join(ctx.stageRoot, "public/wp"), { recursive: true });
       expect(liveOwnedRoots(ctx, "shop.test/public")).toEqual(["", "public"]);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
@@ -537,7 +537,8 @@ test("a site's database is the one its application uses, and a doubtful one is r
     const base = join(root, "site");
     const folders = [join(base, "public"), base];
     mkdirSync(folders[0]!, { recursive: true });
-    const choose = (databases: string[]) => chooseDatabase("shop.example.test", databases, "shop", { "wp-config.php": folders, ".env": folders });
+    let core: string | null = base;
+    const choose = (databases: string[]) => chooseDatabase("shop.example.test", databases, "shop", { "wp-config.php": folders, ".env": folders, core });
     // One database needs no configuration to name it; several do.
     expect(choose([])).toBe("");
     expect(choose(["shop"])).toBe("shop");
@@ -550,6 +551,9 @@ test("a site's database is the one its application uses, and a doubtful one is r
     writeFileSync(join(folders[0]!, "wp-config.php"), "<?php define('DB_NAME', 'old');");
     expect(choose(["old", "shop"])).toBe("old");
     expect(() => choose(["shop"])).toThrow("shop.example.test's wp-config.php uses the database old, which is not one of the site's databases in CloudPanel (shop)");
+    // With no WordPress to read it, it is a leftover.
+    core = null;
+    expect(choose(["old", "shop"])).toBe("shop");
   });
 });
 
@@ -836,6 +840,17 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
       const said = ask(`<?php\nthrow new Exception("Can't connect with 'hunter2'");\n`);
       expect(said.ok ? "" : said.reason).toContain("Can…");
       expect(JSON.stringify(said)).not.toContain("hunter2");
+      // A linked wp-load.php runs the WordPress it leads to, so that one gets the stand-in.
+      const shared = join(root, "shared");
+      mkdirSync(shared);
+      for (const [name, content] of Object.entries({ ...CORE, "wp-config.php": full.replace("'stg_db'", "'live'") })) writeFileSync(join(shared, name), content);
+      rmSync(join(web, "wp-load.php"));
+      symlinkSync("../shared/wp-load.php", join(web, "wp-load.php"));
+      expect(ask(full)).toMatchObject({ ok: true, name: "live" });
+      expect(existsSync(join(shared, "loaded"))).toBe(false);
+      expect(readFileSync(join(shared, "wp-settings.php"), "utf8")).toBe(CORE["wp-settings.php"]);
+      rmSync(join(web, "wp-load.php"));
+      writeFileSync(join(web, "wp-load.php"), LOAD);
       // A read-only directory, as on hardened sites, stays one.
       chmodSync(web, 0o555);
       writeFileSync(file, full);
@@ -858,6 +873,10 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(both.left["wp/wp-config.php"]).toContain("WP_HOME");
     expect(both.left["wp-config.php"]).toContain("'stg_db'");
     expect(both.left["wp-config.php"]).not.toContain("WP_HOME");
+    // Nor is a whole WordPress left above it, or one only a comment names.
+    const moved = repoint({ ...CORE, ...below, "index.php": index.replace("require", "// require '/old/wp-blog-header.php';\nrequire"), "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": LIVE + SETTINGS }, commands);
+    expect(moved.left["wp/wp-config.php"]).toContain("WP_HOME");
+    expect(moved.left["wp-config.php"]).not.toContain("WP_HOME");
   });
 
   test("a configuration between the root directory and the site's is found, and Laravel's goes before one in public", () => {

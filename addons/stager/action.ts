@@ -1335,11 +1335,15 @@ function wpDefine(name: string, flags = "g"): RegExp {
   return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
 }
 
+function withoutPhpComments(content: string): string {
+  return content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+}
+
 /** The database an application's configuration names, or null when it names none this can read as one literal value. */
 export function configuredDatabase(file: "wp-config.php" | ".env", content: string): string | null {
   let names: string[];
   if (file === "wp-config.php") {
-    const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+    const code = withoutPhpComments(content);
     names = wpDefineMentions(code, "DB_NAME") === 1 ? [...code.matchAll(wpDefine("DB_NAME"))].map((match) => match[3]!) : [];
   } else {
     const read = (key: string) => [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`, "gm"))]
@@ -1362,7 +1366,7 @@ export function configuredDatabase(file: "wp-config.php" | ".env", content: stri
  */
 export function chooseDatabase(domain: string, databases: string[], user: string, folders: ConfigFolders): string {
   if (!databases.length) return "";
-  for (const name of ["wp-config.php", ".env"] as const) {
+  for (const name of configNames(folders)) {
     const file = folders[name].map((folder) => join(folder, name)).find(isRegularFile);
     const content = file ? readAsSiteUser(user, file) : null;
     const configured = content === null ? null : configuredDatabase(name, content);
@@ -1374,8 +1378,13 @@ export function chooseDatabase(domain: string, databases: string[], user: string
   failAction(`${domain} has ${databases.length} databases in CloudPanel (${databases.join(", ")}), and no wp-config.php or .env names the one it uses`);
 }
 
-/** Where a site's applications may keep each configuration file, in the order they look. */
-type ConfigFolders = Record<"wp-config.php" | ".env", string[]>;
+/** Where a site's applications may keep each configuration file, in the order they look, and its WordPress if it has one. */
+type ConfigFolders = Record<"wp-config.php" | ".env", string[]> & { core: string | null };
+
+/** The one the site uses first: without a WordPress to read it, a `wp-config.php` is only a leftover beside a `.env`. */
+function configNames(folders: ConfigFolders): readonly ("wp-config.php" | ".env")[] {
+  return folders.core ? ["wp-config.php", ".env"] : [".env", "wp-config.php"];
+}
 
 /** Every directory from a site's root directory up to its own, relative to that one, such as `app/public`, `app` and "". */
 function rootLevels(root: string, domain: string): string[] {
@@ -1385,21 +1394,22 @@ function rootLevels(root: string, domain: string): string[] {
 }
 
 /**
- * The directory of the WordPress a site serves: its root directory, or one
- * below that its `index.php` loads WordPress from. Null when there is none.
+ * The directory of the WordPress a site serves: one below its root directory
+ * that its `index.php` loads WordPress from, or its root directory, which may
+ * still hold the files of one that has moved. Null when there is none.
  */
 function wordpressCore(user: string, webRoot: string): string | null {
-  if (existsForSite(user, join(webRoot, "wp-load.php"))) return webRoot;
-  const below = /['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/.exec(readAsSiteUser(user, join(webRoot, "index.php")) ?? "")?.[1];
-  if (!below || below.split("/").includes("..") || !existsForSite(user, join(webRoot, below, "wp-load.php"))) return null;
-  return join(webRoot, below);
+  const index = withoutPhpComments(readAsSiteUser(user, join(webRoot, "index.php")) ?? "");
+  const named = [...index.matchAll(/['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/g)].map((match) => match[1]!);
+  return [...named.filter((below) => !below.split("/").includes("..")), ""].map((below) => join(webRoot, below))
+    .find((folder) => existsForSite(user, join(folder, "wp-load.php"))) ?? null;
 }
 
 /**
  * WordPress reads its configuration beside itself or from one level above;
  * Laravel, whose root directory is `public`, reads the `.env` above that.
  */
-export function configFolders(base: string, root: string, domain: string, user: string): ConfigFolders & { webRoot: string; core: string | null } {
+export function configFolders(base: string, root: string, domain: string, user: string): ConfigFolders & { webRoot: string } {
   const levels = rootLevels(root, domain).map((level) => join(base, level));
   const webRoot = levels[0]!;
   const core = wordpressCore(user, webRoot);
@@ -1554,9 +1564,7 @@ export function repointClone(ctx: RunContext, destination: string): void {
   const { webRoot } = folders;
   const core = folders.core ?? webRoot;
   for (const folder of folders[".env"]) dropCachedConfig(ctx, folder);
-  // Without a WordPress to read it, a wp-config.php is only a leftover beside a .env.
-  const names = folders.core ? ["wp-config.php", ".env"] as const : [".env", "wp-config.php"] as const;
-  const found = names.flatMap((name) => folders[name].map((dir) => ({ name, dir, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
+  const found = configNames(folders).flatMap((name) => folders[name].map((dir) => ({ name, dir, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
   const main = found[0];
   if (!main) failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
   // The application reads the first.
@@ -2460,16 +2468,14 @@ export function rollbackPromote(ctx: PromoteContext): void {
 
 /**
  * The directories of a release whose configuration and uploads are the live
- * site's own: those a clone rewrites, which are every one from the site's own
- * to its root directory, such as `public`, and a WordPress below that.
+ * site's own, which are those a clone looks in, on either site.
  */
 export function liveOwnedRoots(ctx: PromoteContext, root: string): string[] {
   const levels = rootLevels(root, ctx.target);
-  const cores = [ctx.dstRoot, ctx.stageRoot].flatMap((base) => {
-    const core = wordpressCore(ctx.dstUser, join(base, levels[0]!))?.slice(base.length + 1);
-    return core && existsForSite(ctx.dstUser, join(ctx.stageRoot, core)) ? [core] : [];
-  });
-  return [...new Set([...levels.toReversed(), ...cores])];
+  const looked = [ctx.dstRoot, ctx.stageRoot].flatMap((base) =>
+    configFolders(base, root, ctx.target, ctx.dstUser)["wp-config.php"].map((folder) => folder.slice(base.length + 1)));
+  return [...new Set([...levels.toReversed(), ...looked])]
+    .filter((folder) => levels.includes(folder) || existsForSite(ctx.dstUser, join(ctx.stageRoot, folder)));
 }
 
 /**

@@ -38,12 +38,12 @@ load the copy, the URLs are left as they are and a note says so.
 
 The files are looked for in every directory from the root directory up to the
 site's own. WordPress may also lie below the root directory, where its
-`index.php` says, and its `wp-config.php` beside it or one level above. A `.env`
+`index.php` says, and its `wp-config.php` beside it or one level above.
+Without a WordPress, a `.env` goes before a leftover `wp-config.php`. A `.env`
 above the root directory goes before one inside it, as Laravel reads it. Any
 other `wp-config.php` or `.env` that names the live database is rewritten too.
 When it cannot be rewritten, a note says so and the clone goes on, because the
-application does not read it on its own. A promote keeps the live site's own
-files in the same places.
+application does not read it on its own.
 
 The job shows one line of a failed check without its quoted text, which can be a
 credential. Laravel's `bootstrap/cache/config.php` is removed from the copy,
@@ -164,7 +164,7 @@ addon's.
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-in its site directory and in its root directory, such as `public`:
+in every directory a clone looks in:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
