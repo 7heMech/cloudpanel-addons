@@ -4,20 +4,22 @@
  * permissions that token lacks there.
  */
 import { errorMessage } from "../../lib/errors";
-import { ProviderError, type ApiFetch } from "../../lib/provider-http";
+import { ProviderError, type ApiFetch, type Backoff } from "../../lib/provider-http";
 import { grants, selfReadPermission, targetFor, type TokenOwner } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
-import { listCloudflareSecrets } from "../../lib/cloudflare/store";
+import { listCloudflareSecrets, sharedBackoff } from "../../lib/cloudflare/store";
 import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 
-export interface Connection { id: string; label: string; token: string }
+export interface Connection { id: string; label: string; token: string; backoff: Backoff }
 
-export function connections(paths: { cloudflareDir: string; rootUid: number }): Connection[] {
-  return listCloudflareSecrets({ stateDir: paths.cloudflareDir, rootUid: paths.rootUid });
+export function connections(paths: { cloudflareDir: string; cloudflareLockFile: string; rootUid: number }): Connection[] {
+  const store = { stateDir: paths.cloudflareDir, lockFile: paths.cloudflareLockFile, rootUid: paths.rootUid };
+  const backoff = sharedBackoff(store);
+  return listCloudflareSecrets(store).map((connection) => ({ ...connection, backoff }));
 }
 
 export function apiFor(connection: Connection, options: { fetch?: ApiFetch }): CloudflareApi {
-  return new CloudflareApi(connection.token, options.fetch);
+  return new CloudflareApi(connection.token, options.fetch, connection.backoff);
 }
 
 export interface Found { connection: Connection; api: CloudflareApi; zone: CfZone }

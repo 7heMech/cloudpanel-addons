@@ -5,7 +5,11 @@ import { join } from "node:path";
 import {
   DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, planZoneEdge, type EdgeDefaults,
 } from "../lib/cloudflare/edge";
-import { cloudflareConnectionViews, removeCloudflareConnection, saveCloudflareConnection, type CloudflareStorePaths } from "../lib/cloudflare/store";
+import {
+  checkCloudflareConnections, cloudflareConnectionViews, readCloudflareStatus, removeCloudflareConnection, saveCloudflareConnection,
+  type CloudflareStorePaths,
+} from "../lib/cloudflare/store";
+import { connections, findZone } from "../addons/firewall/panel-cloudflare";
 import {
   checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
   edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge,
@@ -439,6 +443,72 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(editReview.review!.zones.some((z) => z.changes.some((c) => c.action === "delete" && c.destructive))).toBe(true);
     await confirmCloudflareEdge(editReview.review!.token, env.options);
     expect(env.cf.rulesets.get(`${safeZone.id}:http_config_settings`)!.rules).toEqual([]);
+  });
+
+  test("a check Cloudflare does not answer keeps what waits for review, and its 429 is remembered", async () => {
+    const env = makeEnv();
+    env.cf.zone("calm.example", env.agency);
+    const strict = env.cf.zone("strict.example", env.agency);
+    await env.connect();
+    await saveCloudflareEdge({
+      approve: true,
+      defaults: { ssl: "full", alwaysHttps: null, acmeFullSsl: false, webmailFullSsl: false, skipFirewallIps: [] },
+    }, env.options);
+    env.cf.settings.set(`${strict.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const zone = (name: string) => edgePageView(env.options).zones.find((entry) => entry.zoneName === name)!;
+    const waiting = () => edgeActionNeeded(env.options).some((item) => item.reason.includes("strict.example"));
+    expect(zone("strict.example").status).toBe("needs_review");
+
+    // The token and its zones answer, but one zone does not.
+    const answer = (status: number, matches: (path: string) => boolean): EdgeOptions => ({
+      ...env.options,
+      fetch: async (address, init) => matches(new URL(address).pathname)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: "Upstream outage" }] }), { status })
+        : env.cf.fetch(address, init),
+    });
+    await checkCloudflareEdge(answer(503, (path) => path.includes(strict.id)));
+    expect(zone("strict.example")).toMatchObject({ status: "needs_review", error: expect.stringContaining("Upstream outage") });
+    expect(zone("calm.example").status).toBe("synced");
+
+    // Nothing answers.
+    const down = await checkCloudflareEdge(answer(503, () => true));
+    expect(down).toMatchObject({ held: 1, errors: 1 });
+    expect(waiting()).toBe(true);
+    expect(zone("strict.example").changes).toHaveLength(1);
+    expect(zone("calm.example")).toMatchObject({ status: "error", error: expect.stringContaining("Upstream outage") });
+    expect(cloudflareConnectionViews(undefined, {}, env.cfPaths).zones).toEqual(["calm.example", "strict.example"]);
+    const report = () => readCloudflareStatus(env.cfPaths).reports[0]!;
+    expect(report()).toMatchObject({ active: false, zones: 2, token: { readable: true } });
+    expect(report()).not.toHaveProperty("transient");
+
+    // A 429 while the zones are read, after the token was checked, stops the next run.
+    await checkCloudflareEdge(answer(429, (path) => path.includes("/settings/")));
+    expect(readCloudflareStatus(env.cfPaths).backoffUntil).toBeGreaterThan(Date.now());
+    const calls = env.cf.calls.length;
+    const [connection] = connections({ cloudflareDir: env.cfPaths.stateDir, cloudflareLockFile: env.cfPaths.lockFile, rootUid: uid });
+    expect((await findZone("strict.example", [connection!], { fetch: env.cf.fetch })).errors[0]).toContain("asked to wait");
+    expect(env.cf.calls.length).toBe(calls);
+    expect(waiting()).toBe(true);
+  });
+
+  test("Panel access's 429 is remembered, and a revoked token keeps nothing", async () => {
+    const env = makeEnv();
+    env.cf.zone("calm.example", env.agency);
+    await env.connect();
+    const list = () => connections({ cloudflareDir: env.cfPaths.stateDir, cloudflareLockFile: env.cfPaths.lockFile, rootUid: uid });
+    env.cf.limit = { after: 0, retryAfter: "600" };
+    await findZone("calm.example", list(), { fetch: env.cf.fetch });
+    expect(readCloudflareStatus(env.cfPaths).backoffUntil).toBeGreaterThan(Date.now() + 500_000);
+
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.cf.limit = null;
+    env.cf.tokens.get(TOKEN)!.status = "disabled";
+    await checkCloudflareConnections({ paths: env.cfPaths, fetch: env.cf.fetch });
+    const report = readCloudflareStatus(env.cfPaths).reports[0]!;
+    expect(report).toMatchObject({ active: false, status: "disabled", zones: 0, accounts: [] });
+    expect(report.token).toBeUndefined();
   });
 
   test("lowering a zone, or letting another address skip the WAF, needs step-up; raising does not", async () => {

@@ -190,7 +190,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    while multiple, compound, or competing foreign rules block until resolved in
    Cloudflare. Saved `zoneChoices` resolve before single-candidate fallback so
    outages never switch accounts. Guarded zones raise Setup Action needed and
-   apply only after per-zone confirmation. Editing approved defaults requires a
+   apply only after per-zone confirmation, and stay listed with the error while
+   a timeout, 429 or 5xx keeps Cloudflare from being read. Editing approved defaults requires a
    fleet review; pausing disables enforcement immediately without writes.
 
 ### Token permissions and upgrade migration

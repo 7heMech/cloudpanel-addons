@@ -165,6 +165,7 @@ function box(): Box {
         operationLockDir: join(dir, "locks"),
         certDir: join(dir, "certs"),
         cloudflareDir: join(dir, "cloudflare"),
+        cloudflareLockFile: join(dir, "cloudflare.lock"),
         panelDb: join(dir, "panel.db"),
         customDomain: join(dir, "custom-domain"),
         customDomainVhost: join(dir, "sites", "custom-domain.conf"),

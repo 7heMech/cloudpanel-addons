@@ -23,14 +23,15 @@ import {
   type ZoneCurrentSummary,
 } from "../../lib/cloudflare/edge";
 import {
-  INACTIVE_ZONES, jsonHash, listCloudflareSecrets, readCloudflareStore, recordCloudflareReports, verifyCloudflareToken, zoneMapKey,
+  INACTIVE_ZONES, jsonHash, listCloudflareSecrets, readCloudflareStore, recordCloudflareReports, sharedBackoff,
+  verifyCloudflareToken, zoneMapKey,
   type CloudflareConnectionReport, type CloudflareConnectionSecret, type CloudflareStorePaths,
 } from "../../lib/cloudflare/store";
 import { connectionId, cloudflareId, dnsName } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../../lib/paths";
-import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
+import { type ApiFetch, isTransient, ProviderError, redact } from "../../lib/provider-http";
 import { LOWER_STEP_UP_WORDING, stepUpHeld } from "../../lib/root-locks";
 import { readState, writeState } from "../../lib/root-state";
 
@@ -436,7 +437,6 @@ interface DiscoveryResult {
   connectionErrors: string[];
   reports: CloudflareConnectionReport[];
   checkedTokens: Record<string, string>;
-  backoffUntil: number;
 }
 
 /**
@@ -453,7 +453,7 @@ async function discoverZones(
 ): Promise<DiscoveryResult> {
   const secrets = listCloudflareSecrets(cfPathsOf(paths));
   const store = readCloudflareStore(cfPathsOf(paths));
-  const backoff = { until: store.backoffUntil };
+  const backoff = sharedBackoff(cfPathsOf(paths));
   const checkedTokens: Record<string, string> = {};
   const reports: CloudflareConnectionReport[] = [];
   const connectionErrors: string[] = [];
@@ -488,7 +488,7 @@ async function discoverZones(
   const needs = { ...defaults, cleanup: pendingRuleCleanup(defaults, readEdgeStatus(paths).trackedManagedRules ?? {}) };
   const connScore = (connId: string): number => {
     const stored = store.reports.find((entry) => entry.id === connId);
-    if (!stored?.active || !stored.token?.readable) return 0;
+    if (!stored?.token?.readable) return 0;
     const { missing } = connectionPermissions(stored, needs, { includeDns: false, includeEdge: true, requirePanelGate: false });
     return missing.length === 0 ? 1 : -missing.length;
   };
@@ -516,7 +516,7 @@ async function discoverZones(
     ambiguous.push({ zoneName, candidates: list });
   }
 
-  return { zones: selected, ambiguous, connectionErrors, reports, checkedTokens, backoffUntil: backoff.until };
+  return { zones: selected, ambiguous, connectionErrors, reports, checkedTokens };
 }
 
 /** Approving covers every zone, so it needs every connection; a change to approved defaults needs one that answers. */
@@ -533,6 +533,8 @@ interface EvaluatedZone {
   managedRules: EdgeRuleKey[];
   current: ZoneCurrentSummary;
   error: string | null;
+  /** Cloudflare could not be asked about it, rather than refusing. */
+  unasked?: true;
 }
 
 /**
@@ -601,6 +603,7 @@ async function evaluateZone(
       managedRules: [...prevManaged],
       current: {},
       error: redact(errorMessage(error), [connection.token]),
+      ...(isTransient(error) ? { unasked: true as const } : {}),
     };
   }
 }
@@ -634,6 +637,21 @@ function zoneStatusOf(evaluated: EvaluatedZone, approved: boolean): EdgeZoneStat
     status: finalStatus,
     managedRules,
   };
+}
+
+/** A zone Cloudflare could not be asked about: one that waits for a decision still does. */
+function unaskedStatusOf(last: EdgeZoneStatus, error: string): EdgeZoneStatus {
+  return { ...last, error, status: last.status === "needs_review" || last.status === "conflict" ? last.status : "error" };
+}
+
+/** The last status of the zones whose connections could not be asked, but for the names this check settled. */
+function unaskedZones(last: EdgeZoneStatus[], reports: CloudflareConnectionReport[], settled: EdgeZoneStatus[]): EdgeZoneStatus[] {
+  const errors = new Map(reports.filter((report) => report.transient).map((report) => [report.id, `${report.label}: ${report.error}`]));
+  const names = new Set(settled.map((zone) => zone.zoneName));
+  return last.flatMap((zone) => {
+    const id = [zone.connectionId, ...(zone.zoneChoices ?? []).map((choice) => choice.connectionId)].find((entry) => errors.has(entry));
+    return id && !names.has(zone.zoneName) ? [unaskedStatusOf(zone, errors.get(id)!)] : [];
+  });
 }
 
 function ambiguousStatusOf(ambiguous: AmbiguousZone): EdgeZoneStatus {
@@ -766,7 +784,7 @@ async function mergeRefusedPermissions(
     const api = apis.get(report.id);
     return api ? { ...report, refused: [...api.refused], allowed: [...api.allowed] } : report;
   });
-  await recordCloudflareReports(mergedReports, discovery.backoffUntil, fullPass, discovery.checkedTokens, cfPathsOf(paths));
+  await recordCloudflareReports(mergedReports, 0, fullPass, discovery.checkedTokens, cfPathsOf(paths));
 }
 
 // ---------------------------------------------------------------------------
@@ -998,10 +1016,15 @@ export async function checkCloudflareEdge(
 
     await mergeRefusedPermissions(paths, discovery, true);
 
-    const zoneStatuses = [
-      ...finalEvaluated.map((entry) => zoneStatusOf(entry, approved)),
+    const lastByKey = new Map(status.zones.map((zone) => [zone.zoneKey, zone]));
+    const checked = [
+      ...finalEvaluated.map((entry) => {
+        const last = lastByKey.get(entry.discovered.zoneKey);
+        return entry.unasked && last ? unaskedStatusOf(last, entry.error!) : zoneStatusOf(entry, approved);
+      }),
       ...discovery.ambiguous.map(ambiguousStatusOf),
-    ].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
+    ];
+    const zoneStatuses = [...checked, ...unaskedZones(status.zones, discovery.reports, checked)].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
 
     const nextKnown = [...known].sort();
     if (nextKnown.join(",") !== config.knownZones.join(",")) {
@@ -1017,7 +1040,7 @@ export async function checkCloudflareEdge(
 
     const held = zoneStatuses.filter((zone) => zone.status === "needs_review").length;
     const conflicts = zoneStatuses.filter((zone) => zone.status === "conflict").length;
-    const errors = zoneStatuses.filter((zone) => zone.status === "error").length + discovery.connectionErrors.length;
+    const errors = finalEvaluated.filter((entry) => entry.error).length + discovery.connectionErrors.length;
     const synced = zoneStatuses.filter((zone) => zone.status === "synced").length;
 
     const parts: string[] = [];
@@ -1394,7 +1417,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
     for (const connection of store.connections) {
       if (!store.tokens[connection.id]) continue;
       const report = store.reports.find((entry) => entry.id === connection.id);
-      if (!report?.active) continue;
+      if (!report?.active && !report?.token?.readable) continue;
       const needs = { ...config.defaults, cleanup: pendingRuleCleanup(config.defaults, status.trackedManagedRules ?? {}) };
       const { missing } = connectionPermissions(report, needs, {
         includeDns: false,

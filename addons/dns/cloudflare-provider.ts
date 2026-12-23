@@ -38,8 +38,8 @@ export class CloudflareDnsProvider implements DnsProvider {
   }
 
   async discover(readTokens = false): Promise<ProviderCheckResult> {
-    const { active, status, accounts, zones, error, token } = await discoverCloudflareApi(this.api, readTokens, [this.token]);
-    return { active, status, accounts, zones, error, ...(token ? { token } : {}) };
+    const { active, status, accounts, zones, error, token, transient } = await discoverCloudflareApi(this.api, readTokens, [this.token]);
+    return { active, status, accounts, zones, error, ...(token ? { token } : {}), ...(transient ? { transient } : {}) };
   }
 
   listZones(): Promise<DnsZone[]> {
