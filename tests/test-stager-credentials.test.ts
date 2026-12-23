@@ -49,6 +49,23 @@ describe("the stdin framing", () => {
   });
 });
 
+/** Runs `runStagerAction` as root would, on a panel whose hostname is panel.example.test. */
+function runAction(b: { paths: object; env: Record<string, string> }, argv: string[], input = ""): void {
+  // The action refuses a domain without the panel's root-owned identity file.
+  const script = `
+    import { mock } from "bun:test";
+    Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
+    const realCommon = await import("./lib/panel-identity.ts");
+    mock.module("./lib/panel-identity.ts", () => ({
+      ...realCommon,
+      readPanelIdentity: () => ({ primary: "panel.example.test", aliases: [] }),
+    }));
+    const { runStagerAction } = await import("./addons/stager/action.ts");
+    process.exit(await runStagerAction(${JSON.stringify(argv)}, { paths: ${JSON.stringify(b.paths)} }));
+  `;
+  Bun.spawnSync([process.execPath, "-e", script], { cwd: repo, env: b.env, stdin: Buffer.from(input) });
+}
+
 describe("what a finished or failed job leaves behind", () => {
   const SOURCE = "app.example.test";
   const TARGET = "stg.example.test";
@@ -103,22 +120,6 @@ esac
     };
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, CURL_LOG: join(root, "curl.log") } as Record<string, string>;
     return { root, bin, paths, env };
-  }
-
-  function runAction(b: ReturnType<typeof box>, argv: string[], input = ""): void {
-    // The action refuses a domain without the panel's root-owned identity file.
-    const script = `
-      import { mock } from "bun:test";
-      Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
-      const realCommon = await import("./lib/panel-identity.ts");
-      mock.module("./lib/panel-identity.ts", () => ({
-        ...realCommon,
-        readPanelIdentity: () => ({ primary: "panel.example.test", aliases: [] }),
-      }));
-      const { runStagerAction } = await import("./addons/stager/action.ts");
-      process.exit(await runStagerAction(${JSON.stringify(argv)}, { paths: ${JSON.stringify(b.paths)} }));
-    `;
-    Bun.spawnSync([process.execPath, "-e", script], { cwd: repo, env: b.env, stdin: Buffer.from(input) });
   }
 
   function failedRun(): { left: string[]; curl: string[]; state: string; error: string } {
@@ -190,5 +191,70 @@ esac
     } finally {
       rmSync(b.root, { recursive: true, force: true });
     }
+  });
+});
+
+// clpctl takes a new site user's password as an argument, which any local
+// account can read in /proc while it runs.
+describe("the site user's password", () => {
+  function cloneSite(type: "static" | "php", chpasswdExit: number) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-password-"));
+    try {
+      const bin = join(root, "bin");
+      mkdirSync(bin);
+      const calls = join(root, "calls");
+      const stub = (name: string, script: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      stub("clpctl", `echo "clpctl $*" >> '${calls}'`);
+      stub("chpasswd", `echo "chpasswd $*" >> '${calls}'\ncat > '${root}/stdin'\necho 'chpasswd says' >&2\nexit ${chpasswdExit}`);
+      stub("getent", "exit 2");
+      stub("runuser", 'shift 3\nexec "$@"');
+      // The action looks under /home, so the source's user leads back here.
+      const user = `..${root}/source`;
+      mkdirSync(join(root, "source", "htdocs", "app.example.test"), { recursive: true });
+      const panelDb = join(root, "panel.db");
+      const db = new Database(panelDb);
+      db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, root_directory TEXT, application TEXT, reverse_proxy_url TEXT, vhost_template TEXT)");
+      db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
+      db.run("CREATE TABLE vhost_template (id INTEGER PRIMARY KEY, name TEXT, template TEXT)");
+      db.run("CREATE TABLE database (id INTEGER PRIMARY KEY, site_id INTEGER, name TEXT)");
+      db.query("INSERT INTO site (id, domain_name, type, user, root_directory, application) VALUES (1, 'app.example.test', ?, ?, 'app.example.test', 'Generic')").run(type, user);
+      db.run("INSERT INTO php_settings VALUES (1, '8.4')");
+      db.close();
+      const jobsDir = join(root, "jobs");
+      const dir = join(jobsDir, "20260910T093000Z-a1b2c3");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      for (const [name, value] of Object.entries({ source: "app.example.test", target: "stg.example.test", tls: "no", state: "queued" })) {
+        writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
+      }
+      runAction({
+        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), smtpConfigFile: join(root, "smtp") },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } as Record<string, string>,
+      }, ["run", "--job", "20260910T093000Z-a1b2c3"]);
+      return {
+        calls: readFileSync(calls, "utf8").trim().split("\n"), stdin: readFileSync(join(root, "stdin"), "utf8"),
+        error: jobGet(dir, "error"), log: readFileSync(join(dir, "log"), "utf8"),
+      };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  for (const type of ["static", "php"] as const) test(`a ${type} copy's is replaced through stdin as soon as its site exists`, () => {
+    const { calls, stdin, log } = cloneSite(type, 0);
+    const added = calls.findIndex((call) => call.startsWith(`clpctl site:add:${type} `));
+    const [, user, given] = /--siteUser=(\S+) --siteUserPassword=(\S+)/.exec(calls[added]!)!;
+    expect(calls[added + 1]).toBe("chpasswd ");
+    const [, renamed, password] = /^([^:\n]+):(\S{16,})\n$/.exec(stdin)!;
+    expect(renamed).toBe(user!);
+    expect(password).not.toBe(given!);
+    expect(calls.join("\n")).not.toContain(password!);
+    expect(log).not.toContain(password!);
+  });
+
+  test("a copy that keeps the one on clpctl's command line is removed", () => {
+    const { calls, error, log } = cloneSite("static", 1);
+    expect(error).toContain("could not replace the password clpctl gave addon-");
+    expect(log).toContain("chpasswd says");
+    expect(calls.at(-1)).toBe("clpctl site:delete --domainName=stg.example.test --force");
   });
 });

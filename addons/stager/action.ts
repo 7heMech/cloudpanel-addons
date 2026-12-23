@@ -23,7 +23,7 @@ import {
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
-import { dbNameFor, dbUserFor, siteUserFor, siteUserTaken } from "../../lib/site-user";
+import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
@@ -2005,6 +2005,12 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       ctx.siteViaInstatic = true;
       if (created.data?.siteCreatedByAddon === true) ctx.siteCreated = true;
       else ctx.notes.push(`the CloudPanel site for ${ctx.target} already existed and was adopted rather than created, so its vhost and panel record were left as they were`);
+    }
+
+    if (ctx.srcType !== "reverse-proxy") {
+      const replaced = replaceSiteUserPassword(ctx.stgUser);
+      forwardCommandOutput(replaced);
+      if (!replaced.ok) failJob(ctx, `could not replace the password clpctl gave ${ctx.stgUser}, so the clone was removed`);
     }
 
     // Before anything is copied in: from here on the clone is a site that serves

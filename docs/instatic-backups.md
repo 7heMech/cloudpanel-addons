@@ -59,6 +59,7 @@ the archive timestamp is newer than the last successful run before restoring.
 
 The command validates the archive, restores the database and key, fixes
 ownership for the current site user, starts the recorded version, and runs a
-health check. Uploads must already be present. On success, the command reports a
+health check. It refuses an archive larger than 512 MiB or a database larger than
+1 GiB. Uploads must already be present. On success, the command reports a
 `previousData` directory when older local data was preserved; remove it after
 you verify the restored site.

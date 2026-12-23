@@ -534,16 +534,20 @@ function shellQuote(value: string): string {
  *
  * A fetch of a large repository says nothing for a minute or two otherwise, and
  * a log that appears only at the end cannot be watched.
+ *
+ * Root enters the working directory before `runuser` drops its privileges, so
+ * it is never one the site user could point elsewhere: a command that needs the
+ * site's directory changes to it itself.
  */
 async function streamAsSiteUser(
   paths: GitActionPaths, user: string, command: string, args: string[],
-  options: { keyPath?: string; cwd?: string } = {},
+  options: { keyPath?: string } = {},
 ): Promise<boolean> {
   const child = Bun.spawn([paths.runuser, ...asSiteUser(paths, user, command, args, options.keyPath)], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    ...(options.cwd ? { cwd: options.cwd } : {}),
+    cwd: "/",
     env: process.env,
     timeout: GIT_TIMEOUT_MS,
   });
@@ -1174,7 +1178,7 @@ async function cmdRun(
       // installs such as Bun, Composer or custom toolchains are normally
       // exposed.
       const postDeployScript = `cd -- ${shellQuote(target)} && ${config.postDeploy}`;
-      if (!await streamAsSiteUser(paths, site.user, "bash", ["-lc", postDeployScript], { cwd: target })) {
+      if (!await streamAsSiteUser(paths, site.user, "bash", ["-lc", postDeployScript])) {
         failJob(dir, "the post-deploy command failed; the files are deployed and the command did not finish");
       }
       postDeployRan = true;

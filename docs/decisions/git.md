@@ -46,6 +46,12 @@ starts the job; it never runs the repository's code. The site user's name comes
 out of the panel database and is checked against the shape an account name can
 have before it reaches a `runuser -u` argument.
 
+A deployment starts `runuser` in `/`, never in the site's directory. Root would
+enter that directory before `runuser` drops its privileges, and the site user
+could have put a link there to one they may not enter. Commands that need the
+directory change to it themselves, as the site user: `git -C`, and a `cd` in
+front of the post-deploy command.
+
 The deploy key is generated as the site user, into that account's own `.ssh`
 directory, and only its public half is ever reported. A key is never accepted
 from the browser: what the panel can send is "generate one" and "replace the

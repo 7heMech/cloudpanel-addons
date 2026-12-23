@@ -275,6 +275,30 @@ test("a post-deploy command can use the site's configured login PATH", async () 
   }
 });
 
+// Root would enter the directory before runuser drops its privileges, and the
+// site user can put a link to any directory there.
+test("runuser never starts in the site's directory, which the commands enter themselves", async () => {
+  const fx = fixture();
+  try {
+    const cwds = join(fx.root, "cwds");
+    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\nprintf '%s|%s\\n' "$(pwd -P)" "$*" >> '${cwds}'\nshift 3\nexec "$@"\n`, { mode: 0o755 });
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({
+      remote: fx.bare, branch: "main", directory: "public", postDeploy: "pwd -P > where.txt",
+    }));
+    const dir = queueJob(fx, "20260918T124500Z-abcdef");
+    expect(await runGitAction(["run", "--job=20260918T124500Z-abcdef"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(field(dir, "state")).toBe("done");
+
+    const started = readFileSync(cwds, "utf8").trim().split("\n").map((line) => line.split("|"));
+    const postDeploy = started.filter(([, command]) => command!.includes("bash -lc"));
+    expect(postDeploy.map(([cwd]) => cwd)).toEqual(["/"]);
+    expect(started.some(([cwd]) => cwd!.startsWith(fx.siteDir))).toBe(false);
+    expect(readFileSync(join(fx.siteDir, "public", "where.txt"), "utf8").trim()).toBe(join(fx.siteDir, "public"));
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 // The lock is how a runner claims its job, not how it holds the site: a second
 // deploy must meet the duplicate-job guard and be told the site is deploying,
 // rather than wait on a lock until its caller's gateway gives up.

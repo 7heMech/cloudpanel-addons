@@ -75,6 +75,12 @@ port, version, site user, and ownership of the CloudPanel site under
 An existing CloudPanel site is adopted only when it is already a reverse proxy
 to the requested local port. The panel hostname itself is always rejected.
 
+`clpctl` takes a new site user's password as an argument, which any local
+account can read in `/proc` while it runs. The addon replaces that password
+through `chpasswd` on stdin (`replaceSiteUserPassword` in `lib/site-user.ts`)
+as soon as the site exists, and removes a site whose password it could not
+replace.
+
 A site the addon creates gets the site user CloudPanel's own New Site page
 would have suggested: the registrable label, then any subdomain labels in the
 order they are written, so `the.staging.example.com` becomes
@@ -176,6 +182,31 @@ those three in the held data directory before copying anything. Snapshots are
 assembled in the instance's root-owned state directory and only the finished
 archive is moved into the site's `backups` directory.
 
+Docker takes paths, so each one a container is given is checked around it:
+
+- `docker create` reads the environment from a `0600` copy in a `0700`
+  directory of the instance's state directory, written from the content root
+  has just checked and removed once the command returns. A link at
+  `.instatic.env` would otherwise put another site's key into this container.
+- The mail bridge, which runs many commands, is set up before the storage is
+  checked.
+- The two directories are bound with `--mount`, which refuses a missing source;
+  `-v` creates one as root, wherever a dangling link leads.
+- Between `docker create` and `docker start`, Docker's own record must bind
+  exactly those two paths, and each must still be the directory root checked, by
+  device and inode.
+- Docker resolves a bind's path again at every start, and `docker inspect` goes
+  on naming the path whatever it led to. So after each start or restart the
+  addon makes, a rollback's included, the directories the container has at
+  `/app/data` and `/app/uploads`, read through `/proc/<pid>/root`, are compared
+  with the ones root checked, and a container with any other is killed.
+
+A container that fails a check is removed when it is new, and left stopped when
+it is an existing one. A start Docker makes itself, as after a reboot, is not
+checked. The container has only the site user's own rights in either case, so
+what a swapped directory could gain is reading what the permissions of a
+directory above it would have kept from that user.
+
 Update and recreate take a clean local snapshot before replacing the container.
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. An instance that was stopped before an update is
@@ -193,6 +224,15 @@ A scheduled recovery archive combines a consistent SQLite copy, the encryption
 key, and instance metadata. It is written atomically into the site user's home
 so CloudPanel Remote Backups can capture it with uploads. Recovery is explicit
 through `recreate --from-backup`; ordinary recreate always uses live data.
+
+The site user can replace that archive at any moment, so a restore opens it
+once, following no link and accepting only a regular file, copies it into a
+`0700` staging directory of the instance's state directory, and reads the
+metadata, key and database from the copy. All three then come from one archive,
+and never from one root was led to in between. An archive over 512 MiB,
+metadata or a key file over 64 KiB, a database over 1 GiB, or a member that
+takes more than 60 seconds to read is refused, so a crafted archive cannot fill
+the disk or hold a root process.
 
 Database and uploads are captured at different times, so the Remote Backup is
 not a single point-in-time application snapshot. See the operator steps in

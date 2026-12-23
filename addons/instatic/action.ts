@@ -5,7 +5,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync, closeSync, copyFileSync, cpSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, constants, openSync,
-  readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -19,7 +19,7 @@ import {
 } from "../../lib/action";
 import { commandFailure, runCommand } from "../../lib/command";
 import { validateDomain } from "../../lib/panel-identity";
-import { availableSiteUser, siteUserTaken } from "../../lib/site-user";
+import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
 import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { validateFlag, validatePort, validateTag } from "../../lib/validate";
 import { withFileLock } from "../../lib/file-lock";
@@ -40,6 +40,11 @@ const HEALTH_TIMEOUT = 60;
 // Creation records are kept as long as the stager's clone records, so the two
 // addons expire their history on the same schedule.
 const JOB_RETENTION_DAYS = 14;
+// A recovery archive holds the database, its key and the instance record, never uploads.
+const MAX_RECOVERY_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const MAX_RECOVERY_DATABASE_BYTES = 1024 * 1024 * 1024;
+const MAX_RECOVERY_TEXT_BYTES = 64 * 1024;
+const RECOVERY_READ_MS = 60_000;
 
 export interface InstaticJobView {
   id: string;
@@ -72,6 +77,7 @@ export interface InstaticActionPaths {
   panelIdentityFile: string;
   homeDir: string;
   systemdDir: string;
+  procDir: string;
   accessFile?: string;
 }
 
@@ -86,6 +92,7 @@ export const DEFAULT_INSTATIC_ACTION_PATHS: InstaticActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   homeDir: "/home",
   systemdDir: SYSTEMD_DIR,
+  procDir: "/proc",
 };
 
 type InstaticVerb = keyof typeof INSTATIC_VERBS;
@@ -467,7 +474,8 @@ export function portHolder(port: number, self: string, paths: InstaticActionPath
   return null;
 }
 
-function writeEnvFile(file: string, key: string, port: number, domain: string): void {
+/** Returns what it wrote. */
+function writeEnvFile(file: string, key: string, domain: string): string {
   assertSafePath(file);
   const content = [
     `PORT=${CONTAINER_PORT}`,
@@ -499,6 +507,7 @@ function writeEnvFile(file: string, key: string, port: number, domain: string): 
       throw error;
     }
   }, 0o750);
+  return content;
 }
 
 function secretKey(file: string): string {
@@ -510,18 +519,16 @@ function secretKey(file: string): string {
   return key;
 }
 
-function ensureEnvFile(storage: SnapshotSources, port: number, domain: string, fresh = false): void {
+/** Returns the environment the container gets, which is the file's content without reading it again. */
+function ensureEnvFile(storage: SnapshotSources, domain: string, fresh = false): string {
   const file = storage.envFile;
   checkStorage(storage);
-  if (isRegularFile(file)) {
-    writeEnvFile(file, secretKey(file), port, domain);
-    return;
-  }
+  if (isRegularFile(file)) return writeEnvFile(file, secretKey(file), domain);
   if (!fresh || (isDirectory(storage.dataDir) && readdirSync(storage.dataDir).length > 0)) {
     failAction(`missing encryption key for ${domain}; restore the original .instatic.env before starting`);
   }
   diagnostic(`[instatic] generating a master key for ${domain}\n`);
-  writeEnvFile(file, randomBytes(32).toString("base64"), port, domain);
+  return writeEnvFile(file, randomBytes(32).toString("base64"), domain);
 }
 
 export function resolveOwner(domain: string, paths: InstaticActionPaths): string {
@@ -541,37 +548,128 @@ export function resolveOwner(domain: string, paths: InstaticActionPaths): string
   return `${uid}:${gid}`;
 }
 
+/** Which directories a container's binds must be, whatever their paths name later. */
+interface BoundDirs {
+  data: string;
+  uploads: string;
+}
+
+function inodeOf(stat: { dev: bigint; ino: bigint }): string {
+  return `${stat.dev}:${stat.ino}`;
+}
+
 /** Through open descriptors: the site user owns the directories above uploads and could swap any of them for a link. */
-function enforceOwnership(storage: SnapshotSources, owner: string): void {
+function enforceOwnership(storage: SnapshotSources, owner: string): BoundDirs {
   checkStorage(storage);
-  withDirNoFollow(storage.dataDir, (data) => withDirNoFollow(storage.uploadsDir, (uploads) => {
+  const dirs = withDirNoFollow(storage.dataDir, (data) => withDirNoFollow(storage.uploadsDir, (uploads) => {
     if (!runDiagnostic("chown", ["-hR", owner, at(data, "."), at(uploads, ".")])) throw new ActionCommandFailure("chown");
     fchmodSync(data, 0o750);
     fchmodSync(uploads, 0o750);
+    return { data: inodeOf(fstatSync(data, { bigint: true })), uploads: inodeOf(fstatSync(uploads, { bigint: true })) };
   }, 0o750), 0o750);
   const env = openFileNoFollow(storage.envFile);
-  if (env === null) return;
+  if (env === null) return dirs;
   try {
     fchmodSync(env, 0o600);
     if (!runDiagnostic("chown", [`root:${owner.split(":")[1]}`, at(env)])) throw new ActionCommandFailure("chown");
   } finally {
     closeSync(env);
   }
+  return dirs;
 }
 
-function runContainer(name: string, port: number, tag: string, domain: string, storage: SnapshotSources, paths: InstaticActionPaths, fresh = false): void {
-  const owner = resolveOwner(domain, paths);
-  ensureEnvFile(storage, port, domain, fresh);
-  enforceOwnership(storage, owner);
-  let gateway: string;
+/** A new 0700 directory in instance directory `dir`, which only root may be able to change. */
+function privateStage(dir: string, prefix: string): string {
+  const parent = lstatSync(dir);
+  if (!parent.isDirectory() || parent.uid !== process.geteuid!()) failAction(`refusing ${dir}: it is not root's own directory`);
+  if (parent.mode & 0o022) chmodSync(dir, 0o750);
+  const stage = mkdtempSync(join(dir, prefix));
+  chmodSync(stage, 0o700);
+  return stage;
+}
+
+/** Runs `body` with `content` in a file only root can reach, which is gone when it returns. */
+function withPrivateFile<T>(dir: string, content: string, body: (file: string) => T): T {
+  const stage = privateStage(dir, ".run-env-");
   try {
-    gateway = ensureMailBridge({ systemdDir: paths.systemdDir });
+    const file = join(stage, "env");
+    writeFileSync(file, content, { mode: 0o600, flag: "wx" });
+    return body(file);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+/** Refuses a container whose binds are not `storage`, or a directory swapped since `dirs` was taken. */
+function requireBinds(name: string, storage: SnapshotSources, dirs: BoundDirs): void {
+  let mounts: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
+  try {
+    const listed: unknown = JSON.parse(runCommand("docker", ["inspect", "-f", "{{json .Mounts}}", name]).stdout);
+    if (Array.isArray(listed)) mounts = listed;
+  } catch {}
+  checkStorage(storage);
+  for (const [target, source, inode] of [
+    ["/app/data", storage.dataDir, dirs.data],
+    ["/app/uploads", storage.uploadsDir, dirs.uploads],
+  ] as const) {
+    const bound = mounts.filter((mount) => mount.Destination === target);
+    if (bound.length !== 1 || bound[0]!.Type !== "bind" || bound[0]!.Source !== source) failAction(`${name} does not have ${source} at ${target}`);
+    if (withDirNoFollow(source, (fd) => inodeOf(fstatSync(fd, { bigint: true }))) !== inode) failAction(`${source} was replaced while ${name} was being created`);
+  }
+}
+
+function mountedDirs(name: string, paths: InstaticActionPaths): BoundDirs | null {
+  // A container that restarts itself has no process for a moment.
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const pid = runCommand("docker", ["inspect", "-f", "{{.State.Pid}}", name]).stdout.trim();
+    if (/^[1-9]\d*$/.test(pid)) {
+      const app = join(paths.procDir, pid, "root", "app");
+      try {
+        return {
+          data: inodeOf(statSync(join(app, "data"), { bigint: true })),
+          uploads: inodeOf(statSync(join(app, "uploads"), { bigint: true })),
+        };
+      } catch {}
+    }
+    Bun.sleepSync(100);
+  }
+  return null;
+}
+
+/**
+ * Docker looks a bind's path up again at every start, and `docker inspect` goes
+ * on naming the path whatever it led to. So the directories the started
+ * container has are compared with `dirs`, and one with any other is killed.
+ */
+function startContainer(name: string, dirs: BoundDirs, paths: InstaticActionPaths, verb: "start" | "restart" = "start"): void {
+  const result = runCommand("docker", [verb, name]);
+  forwardCommandOutput(result);
+  if (!result.ok) throw commandFailure("docker", result);
+  const mounted = mountedDirs(name, paths);
+  if (mounted?.data === dirs.data && mounted.uploads === dirs.uploads) return;
+  const killed = runDiagnostic("docker", ["kill", name]);
+  if (!mounted) failAction(`${name} did not stay up long enough for its directories to be checked`);
+  failAction(`${name} started with a directory that is not its site's, ${killed ? "so it was stopped" : "and Docker could not stop it"}`);
+}
+
+function containerGateway(paths: InstaticActionPaths): string {
+  try {
+    return ensureMailBridge({ systemdDir: paths.systemdDir });
   } catch (error) {
     diagnostic(`[instatic] WARN: mail from this site cannot reach the server yet: ${errorMessage(error)}\n`);
-    gateway = ensureMailNetwork();
+    return ensureMailNetwork();
   }
-  const result = runCommand("docker", [
-    "run", "-d",
+}
+
+/** Every caller removes the container when this fails. */
+function runContainer(name: string, port: number, tag: string, domain: string, storage: SnapshotSources, paths: InstaticActionPaths, fresh = false): void {
+  const owner = resolveOwner(domain, paths);
+  // Before the storage is checked: it runs many commands, and the site user could swap a directory meanwhile.
+  const gateway = containerGateway(paths);
+  const env = ensureEnvFile(storage, domain, fresh);
+  const dirs = enforceOwnership(storage, owner);
+  const result = withPrivateFile(instanceDir(domain, paths), env, (envFile) => runCommand("docker", [
+    "create",
     "--name", name,
     "--user", owner,
     "--restart", "unless-stopped",
@@ -579,13 +677,16 @@ function runContainer(name: string, port: number, tag: string, domain: string, s
     "--network", MAIL_NETWORK,
     "--add-host", `${MAIL_HOST}:${gateway}`,
     "-p", `127.0.0.1:${port}:${CONTAINER_PORT}`,
-    "--env-file", storage.envFile,
-    "-v", `${storage.dataDir}:/app/data`,
-    "-v", `${storage.uploadsDir}:/app/uploads`,
+    "--env-file", envFile,
+    // Unlike -v, refuses a missing source instead of creating it as root.
+    "--mount", `type=bind,source=${storage.dataDir},target=/app/data`,
+    "--mount", `type=bind,source=${storage.uploadsDir},target=/app/uploads`,
     `${REGISTRY_IMAGE}:${tag}`,
-  ]);
+  ]));
   forwardCommandOutput(result);
   if (!result.ok) throw commandFailure("docker", result);
+  requireBinds(name, storage, dirs);
+  startContainer(name, dirs, paths);
 }
 
 /**
@@ -965,6 +1066,9 @@ async function provisionInstance(
       forwardCommandOutput(result);
       if (!result.ok) failAction(`clpctl site:add:reverse-proxy failed for ${domain}`);
       siteCreated = true;
+      const replaced = replaceSiteUserPassword(siteUser);
+      forwardCommandOutput(replaced);
+      if (!replaced.ok) failAction(`could not replace the password clpctl gave ${siteUser}`);
     }
 
     step("preparing instance storage");
@@ -1136,7 +1240,7 @@ async function replaceInstance(
         enforceOwnership(storage, owner);
       }
       if (renamed && !runDiagnostic("docker", ["rename", `${name}-prev`, name])) throw new Error("could not rename previous container");
-      if (wasRunning && !runDiagnostic("docker", ["start", name])) throw new Error("could not restart previous container");
+      if (wasRunning) startContainer(name, enforceOwnership(storage, owner), paths);
     } catch (rollbackError) {
       failAction(`replacement failed; recovery failed: ${String(rollbackError)}; snapshot: ${snapshot}`, { logs });
     }
@@ -1214,14 +1318,17 @@ async function cmdLifecycle(action: ParsedInstaticAction, paths: InstaticActionP
   const { verb, domain } = action;
   const name = containerName(domain);
   if (!containerExists(name)) failAction(`no such container for ${domain}`);
-  if (verb !== "stop") {
+  if (verb === "start" || verb === "restart") {
     const storage = instanceStorage(domain, paths);
     secretKey(storage.envFile);
-    enforceOwnership(storage, resolveOwner(domain, paths));
-  }
-  const result = runCommand("docker", [verb, name]);
-  forwardCommandOutput(result);
-  if (!result.ok) failAction(`docker ${verb} failed for ${domain}`);
+    const dirs = enforceOwnership(storage, resolveOwner(domain, paths));
+    try {
+      startContainer(name, dirs, paths, verb);
+    } catch (error) {
+      if (error instanceof ActionCommandFailure) failAction(`docker ${verb} failed for ${domain}`);
+      throw error;
+    }
+  } else if (!runDiagnostic("docker", [verb, name])) failAction(`docker ${verb} failed for ${domain}`);
   emitActionOk({ domain, action: verb });
 }
 
@@ -1362,13 +1469,60 @@ async function cmdBackup(action: ParsedInstaticAction, paths: InstaticActionPath
   emitActionOk({ backups });
 }
 
+function writeAll(fd: number, bytes: Uint8Array): void {
+  for (let written = 0; written < bytes.length;) written += writeSync(fd, bytes, written);
+}
+
+/**
+ * Copies `archive`, which the site user can replace or grow at any time, to
+ * `destination` through one descriptor; false when there is none.
+ */
+export function stageRecoveryArchive(archive: string, destination: string, maxBytes = MAX_RECOVERY_ARCHIVE_BYTES): boolean {
+  const from = openFileNoFollow(archive);
+  if (from === null) return false;
+  try {
+    const tooLarge = () => failAction(`the recovery archive is larger than ${maxBytes} bytes`);
+    if (fstatSync(from).size > maxBytes) tooLarge();
+    const to = openSync(destination, "wx", 0o600);
+    try {
+      const buffer = new Uint8Array(1024 * 1024);
+      let copied = 0;
+      for (let read; (read = readSync(from, buffer, 0, buffer.length, null)) > 0;) {
+        if ((copied += read) > maxBytes) tooLarge();
+        writeAll(to, buffer.subarray(0, read));
+      }
+    } finally {
+      closeSync(to);
+    }
+    return true;
+  } finally {
+    closeSync(from);
+  }
+}
+
 // Extract only fixed members to root-owned files via stdout. Never let an
-// externally restored tar archive choose filesystem paths, symlinks or owners.
-function extractRecoveryMember(archive: string, member: string, destination: string): void {
+// externally restored tar archive choose filesystem paths, symlinks or owners,
+// or how much is written.
+export async function extractRecoveryMember(archive: string, member: string, destination: string, maxBytes: number, timeoutMs = RECOVERY_READ_MS): Promise<void> {
   const fd = openSync(destination, "wx", 0o600);
   try {
-    const result = Bun.spawnSync(["tar", "-xOzf", archive, "--", member], { stdin: "ignore", stdout: fd, stderr: "pipe" });
-    if (!result.success) failAction(`recovery archive is missing ${member}`);
+    const tar = Bun.spawn(["tar", "-xOzf", archive, "--", member], {
+      stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: timeoutMs, killSignal: "SIGKILL",
+    });
+    let written = 0;
+    try {
+      for await (const chunk of tar.stdout) {
+        if ((written += chunk.length) > maxBytes) failAction(`${member} in the recovery archive is larger than ${maxBytes} bytes`);
+        writeAll(fd, chunk);
+      }
+    } catch (error) {
+      tar.kill("SIGKILL");
+      await tar.exited;
+      throw error;
+    }
+    await tar.exited;
+    if (tar.signalCode) failAction(`reading ${member} from the recovery archive took too long`);
+    if (tar.exitCode !== 0) failAction(`recovery archive is missing ${member}`);
   } finally {
     closeSync(fd);
   }
@@ -1379,23 +1533,28 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
   const storage = homeStorage(domain, paths);
   const owner = resolveOwner(domain, paths);
   const archive = nativeBackupPath(domain, paths);
+  const missing = `no recovery archive at ${archive}; restore it from CloudPanel first`;
   assertSafePath(archive);
-  if (!isRegularFile(archive)) failAction(`no recovery archive at ${archive}; restore it from CloudPanel first`);
+  if (!isRegularFile(archive)) failAction(missing);
   checkStorage(storage);
   if (!isDirectory(storage.uploadsDir)) failAction(`restore uploads to ${storage.uploadsDir} before recreating from backup`);
   const dir = instanceDir(domain, paths);
   mkdirSync(dir, { recursive: true, mode: 0o750 });
   const meta = join(dir, "meta.json");
   if (isRegularFile(meta) && instanceStorage(domain, paths).legacy) failAction("migrate the existing instance before restoring a site-home backup");
-  const stage = mkdtempSync(join(dir, ".restore-"));
+  const stage = privateStage(dir, ".restore-");
   const name = containerName(domain);
   let recovery = "";
   try {
     const incoming = { dataDir: join(stage, "data"), envFile: join(stage, "instatic.env"), uploadsDir: storage.uploadsDir };
     mkdirSync(incoming.dataDir);
-    extractRecoveryMember(archive, "./meta.json", join(stage, "meta.json"));
-    extractRecoveryMember(archive, "./instatic.env", incoming.envFile);
-    extractRecoveryMember(archive, "./data/instatic.db", join(stage, "database"));
+    // Read once: whatever the path names after this, all three members come from one archive.
+    const staged = join(stage, "archive.tar.gz");
+    if (!stageRecoveryArchive(archive, staged)) failAction(missing);
+    await extractRecoveryMember(staged, "./meta.json", join(stage, "meta.json"), MAX_RECOVERY_TEXT_BYTES);
+    await extractRecoveryMember(staged, "./instatic.env", incoming.envFile, MAX_RECOVERY_TEXT_BYTES);
+    await extractRecoveryMember(staged, "./data/instatic.db", join(stage, "database"), MAX_RECOVERY_DATABASE_BYTES);
+    rmSync(staged);
     const recorded = JSON.parse(readFileSync(join(stage, "meta.json"), "utf8"));
     if (recorded.domain !== domain || recorded.storage !== "site-home") failAction("recovery archive does not match this site or storage layout");
     const tag = validateTag(String(recorded.tag ?? ""));
@@ -1456,7 +1615,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
           enforceOwnership(storage, owner);
         }
         if (renamed && !runDiagnostic("docker", ["rename", `${name}-prev`, name])) throw new Error("could not rename previous container");
-        if (wasRunning && !runDiagnostic("docker", ["start", name])) throw new Error("could not restart previous container");
+        if (wasRunning) startContainer(name, enforceOwnership(storage, owner), paths);
       } catch (rollbackError) {
         recovery = stage;
         failAction(`restore failed; rollback failed: ${String(rollbackError)}. Previous data retained at ${stage}/previous`);
