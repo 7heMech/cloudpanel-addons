@@ -1360,10 +1360,10 @@ export function configuredDatabase(file: "wp-config.php" | ".env", content: stri
  * for the site, or having several and naming none, is refused rather than
  * copying or backing up the wrong one.
  */
-export function chooseDatabase(domain: string, databases: string[], user: string, folders: string[]): string {
+export function chooseDatabase(domain: string, databases: string[], user: string, folders: ConfigFolders): string {
   if (!databases.length) return "";
   for (const name of ["wp-config.php", ".env"] as const) {
-    const file = folders.map((folder) => join(folder, name)).find(isRegularFile);
+    const file = folders[name].map((folder) => join(folder, name)).find(isRegularFile);
     const content = file ? readAsSiteUser(user, file) : null;
     const configured = content === null ? null : configuredDatabase(name, content);
     if (configured === null) continue;
@@ -1374,14 +1374,41 @@ export function chooseDatabase(domain: string, databases: string[], user: string
   failAction(`${domain} has ${databases.length} databases in CloudPanel (${databases.join(", ")}), and no wp-config.php or .env names the one it uses`);
 }
 
-/** The site's directory and, first, its root directory inside it, where an application keeps its configuration. */
-function configFolders(base: string, root: string, domain: string): string[] {
-  const sub = removePathPrefix(root, domain);
-  return [...new Set([sub && !sub.split("/").includes("..") ? join(base, sub) : base, base])];
+/** Where a site's applications may keep each configuration file, in the order they look. */
+type ConfigFolders = Record<"wp-config.php" | ".env", string[]>;
+
+/** Every directory from a site's root directory up to its own, relative to that one, such as `app/public`, `app` and "". */
+function rootLevels(root: string, domain: string): string[] {
+  const parts = removePathPrefix(root, domain).split("/").filter(Boolean);
+  if (parts.includes("..")) return [""];
+  return [...parts.map((_, index) => parts.slice(0, parts.length - index).join("/")), ""];
+}
+
+/**
+ * The directory of the WordPress a site serves: its root directory, or one
+ * below that its `index.php` loads WordPress from. Null when there is none.
+ */
+function wordpressCore(user: string, webRoot: string): string | null {
+  if (existsForSite(user, join(webRoot, "wp-load.php"))) return webRoot;
+  const below = /['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/.exec(readAsSiteUser(user, join(webRoot, "index.php")) ?? "")?.[1];
+  if (!below || below.split("/").includes("..") || !existsForSite(user, join(webRoot, below, "wp-load.php"))) return null;
+  return join(webRoot, below);
+}
+
+/**
+ * WordPress reads its configuration beside itself or from one level above;
+ * Laravel, whose root directory is `public`, reads the `.env` above that.
+ */
+export function configFolders(base: string, root: string, domain: string, user: string): ConfigFolders & { webRoot: string; core: string | null } {
+  const levels = rootLevels(root, domain).map((level) => join(base, level));
+  const webRoot = levels[0]!;
+  const core = wordpressCore(user, webRoot);
+  const wordpress = core && core !== webRoot ? [core, dirname(core), ...levels] : levels;
+  return { webRoot, core, "wp-config.php": [...new Set(wordpress)], ".env": levels.length > 1 ? [levels[1]!, webRoot, ...levels.slice(2)] : levels };
 }
 
 function siteDatabase(paths: StagerActionPaths, domain: string, row: SiteRow): string {
-  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain));
+  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain, row.user));
 }
 
 function databaseFailure(error: unknown): string {
@@ -1399,8 +1426,9 @@ function wpDefineMentions(content: string, name: string): number {
  * step runs `wp search-replace` against whatever database the file names, so a
  * credential this cannot rewrite fails the clone rather than leave the copy
  * writing to the live database. Without a `target` only the credentials change.
+ * `corePath` is where WordPress lies under the site's address, such as `/wp`.
  */
-export function rewriteWpConfig(content: string, target: string | null, db: { name: string; user: string; pass: string }): string {
+export function rewriteWpConfig(content: string, target: string | null, db: { name: string; user: string; pass: string }, corePath = ""): string {
   const values: Record<string, string> = { DB_NAME: db.name, DB_USER: db.user, DB_PASSWORD: db.pass };
   for (const [name, value] of Object.entries(values)) {
     const mentions = wpDefineMentions(content, name);
@@ -1415,9 +1443,9 @@ export function rewriteWpConfig(content: string, target: string | null, db: { na
   if (wpDefineMentions(content, "WP_HOME") > 0) {
     content = content
       .replace(wpDefine("WP_HOME"), () => `define( 'WP_HOME', '${url}' );`)
-      .replace(wpDefine("WP_SITEURL"), () => `define( 'WP_SITEURL', '${url}' );`);
+      .replace(wpDefine("WP_SITEURL"), () => `define( 'WP_SITEURL', '${url}${corePath}' );`);
   } else {
-    content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}' );`);
+    content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}${corePath}' );`);
   }
   if (content.includes("DOMAIN_CURRENT_SITE")) {
     content = content.replace(wpDefine("DOMAIN_CURRENT_SITE"), () => `define( 'DOMAIN_CURRENT_SITE', '${target}' );`);
@@ -1459,26 +1487,29 @@ function rewriteDotenv(file: string, ctx: RunContext): void {
   if (problem) failJob(ctx, `${problem}, so the clone was removed before it could reach ${ctx.source}'s database`);
   const content = rewriteDotenvContent(original, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass });
   if (!writeAsSiteUser(ctx.stgUser, file, content)) failJob(ctx, `could not write the clone's .env`);
-  // `php artisan config:cache` keeps the live credentials here, and Laravel then never reads the .env.
-  const cached = join(dirname(file), LARAVEL_CACHED_CONFIG);
+}
+
+/** `php artisan config:cache` keeps the live credentials in a file, and Laravel then never reads the `.env`. */
+function dropCachedConfig(ctx: RunContext, folder: string): void {
+  const cached = join(folder, LARAVEL_CACHED_CONFIG);
   if (!existsForSite(ctx.stgUser, cached)) return;
-  if (!asSiteUser(ctx.stgUser, "rm", ["-f", "--", cached]).ok) failJob(ctx, "could not remove the clone's cached Laravel configuration, which names the live database, so the clone was removed");
-  ctx.notes.push("the clone's cached Laravel configuration named the live database, so it was removed; run php artisan config:cache on the clone if you want it cached");
+  if (!asSiteUser(ctx.stgUser, "rm", ["-f", "--", cached]).ok) failJob(ctx, "could not remove the clone's cached Laravel configuration, which holds the live site's credentials, so the clone was removed");
+  ctx.notes.push("the clone's cached Laravel configuration held the live site's credentials, so it was removed; run php artisan config:cache on the clone if you want it cached");
 }
 
 /** Points the `wp-config.php` WordPress reads at the clone's database and URL, sees that PHP agrees, and returns what was written. */
-function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string): string {
+function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string, core: string): string {
   const own = { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass };
   let rewritten: string;
   try {
     const original = readAsSiteUser(ctx.stgUser, file);
     if (original === null) failAction("could not read the clone's wp-config.php");
-    rewritten = rewriteWpConfig(original, ctx.target, own);
+    rewritten = rewriteWpConfig(original, ctx.target, own, core.slice(webRoot.length));
   } catch (error) {
     failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
   }
   if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
-  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, file, webRoot, ctx.target, own.pass), own);
+  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, core, webRoot, ctx.target, own.pass), own);
   if (problem) failJob(ctx, `${problem}. The clone was removed before it could change ${ctx.source}'s database`);
   return rewritten;
 }
@@ -1519,23 +1550,26 @@ function rewriteOtherConfig(name: "wp-config.php" | ".env", file: string, folder
  */
 export function repointClone(ctx: RunContext, destination: string): void {
   setStep(ctx, "rewriting the application's database credentials");
-  // WordPress also reads wp-config.php from one level above a `public` root.
-  const folders = configFolders(destination, ctx.srcRoot, ctx.source);
-  const webRoot = folders[0]!;
-  const found = (["wp-config.php", ".env"] as const).flatMap((name) => folders.map((dir) => ({ name, dir, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
+  const folders = configFolders(destination, ctx.srcRoot, ctx.source, ctx.stgUser);
+  const { webRoot } = folders;
+  const core = folders.core ?? webRoot;
+  for (const folder of folders[".env"]) dropCachedConfig(ctx, folder);
+  // Without a WordPress to read it, a wp-config.php is only a leftover beside a .env.
+  const names = folders.core ? ["wp-config.php", ".env"] as const : [".env", "wp-config.php"] as const;
+  const found = names.flatMap((name) => folders[name].map((dir) => ({ name, dir, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
   const main = found[0];
   if (!main) failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
   // The application reads the first.
   for (const { name, file, dir } of found.slice(1)) rewriteOtherConfig(name, file, dir, ctx);
   if (main.name === ".env") return rewriteDotenv(main.file, ctx);
 
-  const rewritten = rewriteClonedWpConfig(main.file, ctx, webRoot);
+  const rewritten = rewriteClonedWpConfig(main.file, ctx, webRoot, core);
   if (!Bun.which("wp", { PATH: process.env.PATH ?? "" })) {
     ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
     return;
   }
   setStep(ctx, "rewriting URLs with wp-cli");
-  const connected = connectedDatabase(ctx.stgUser, webRoot);
+  const connected = connectedDatabase(ctx.stgUser, core);
   if (!connected.ok) {
     ctx.notes.push(`wp-cli could not load the clone (${connected.reason}), so URLs inside the database still name ${ctx.source}`);
     return;
@@ -1545,7 +1579,7 @@ export function repointClone(ctx: RunContext, destination: string): void {
   }
   const network = rewritten.includes("DOMAIN_CURRENT_SITE");
   const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(ctx.paths, domain));
-  const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
+  const { ok, replaced } = runWpSearchReplace(ctx.stgUser, core, urls, network);
   if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
   else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
 }
@@ -2425,6 +2459,20 @@ export function rollbackPromote(ctx: PromoteContext): void {
 }
 
 /**
+ * The directories of a release whose configuration and uploads are the live
+ * site's own: those a clone rewrites, which are every one from the site's own
+ * to its root directory, such as `public`, and a WordPress below that.
+ */
+export function liveOwnedRoots(ctx: PromoteContext, root: string): string[] {
+  const levels = rootLevels(root, ctx.target);
+  const cores = [ctx.dstRoot, ctx.stageRoot].flatMap((base) => {
+    const core = wordpressCore(ctx.dstUser, join(base, levels[0]!))?.slice(base.length + 1);
+    return core && existsForSite(ctx.dstUser, join(ctx.stageRoot, core)) ? [core] : [];
+  });
+  return [...new Set([...levels.toReversed(), ...cores])];
+}
+
+/**
  * Keeps Laravel's cached configuration out of a new release: the staging copy's
  * names the staging database, and the live site's was made from the code being
  * replaced. Laravel reads the live `.env` without one.
@@ -2472,10 +2520,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser);
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
-  // A clone rewrites the configuration in its site directory or in its root
-  // directory, such as `public`, so both are the live site's own.
-  const sub = removePathPrefix(siteRow(ctx.paths, ctx.target)?.root ?? "", ctx.target).replace(/^\/+/, "");
-  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  const roots = liveOwnedRoots(ctx, siteRow(ctx.paths, ctx.target)?.root ?? "");
   const copied = roots.flatMap((root) => PRESERVED_COPIED.map((name) => join(root, name)));
   const moved = roots.flatMap((root) => PRESERVED_MOVED.map((name) => join(root, name)));
 

@@ -5,74 +5,59 @@ import { commandOutput, runCommand } from "../../lib/command";
 
 const CHECK_TIMEOUT_MS = 60_000;
 
+/** Answers instead of `wp-settings.php`, and only the check: a visitor of the copy gets nothing meanwhile. */
+const STAND_IN = `<?php if (function_exists("clp_addons_answer")) clp_addons_answer(); exit;`;
+
 /**
- * Runs a `wp-config.php` as `wp-load.php` would, in the global scope and with
- * its `ABSPATH`, and prints the credentials it has set where it loads
- * WordPress, which is replaced by that answer. Nothing is connected to.
- * `__FILE__` and `__DIR__` are the file's own, as WP-CLI does it. The copy's
- * password comes on stdin and is compared here, so no answer holds one.
+ * Has WordPress's own `wp-load.php` find and run the configuration as for a
+ * visitor, and prints the credentials it has set once it loads
+ * `wp-settings.php`, where the stand-in is. Nothing is connected to. The
+ * copy's password comes on stdin and is compared here, so no answer holds one.
  */
 const CONFIG_CHECK_PHP = `
 function clp_addons_answer() {
   global $argv;
   static $mark = null, $own = null;
-  if ($mark === null) { $mark = $argv[4]; $own = file_get_contents("php://stdin"); return 0; }
+  if ($mark === null) { $mark = $argv[4]; $own = file_get_contents("php://stdin"); return; }
   while (ob_get_level() > 0 && @ob_end_clean());
   $value = static function ($name) { return defined($name) ? constant($name) : null; };
   echo "\\n", $mark, json_encode([$value("DB_NAME"), $value("DB_USER"), $value("DB_PASSWORD") === $own]), "\\n";
-  return 0;
 }
-function clp_addons_config() {
+function clp_addons_visit() {
   global $argv;
-  [, $file, $root, $host] = $argv;
-  $_SERVER["HTTP_HOST"] = $_SERVER["SERVER_NAME"] = $host;
+  $_SERVER["HTTP_HOST"] = $_SERVER["SERVER_NAME"] = $argv[3];
   $_SERVER["HTTPS"] = "on";
   $_SERVER["REQUEST_URI"] = "/";
   $_SERVER["REQUEST_METHOD"] = "GET";
-  $_SERVER["DOCUMENT_ROOT"] = $root;
-  $_SERVER["SCRIPT_FILENAME"] = $root . "/index.php";
-  chdir($root);
-  set_include_path("." . PATH_SEPARATOR . dirname($file));
-  if (is_file($root . "/wp-load.php")) define("ABSPATH", $root . "/");
-  $code = "?>";
-  $include = null;
-  $named = "";
-  $depth = 0;
-  $before = 0;
-  foreach (token_get_all(file_get_contents($file)) as $index => $token) {
-    [$id, $text] = is_array($token) ? $token : [0, $token];
-    // A strict_types declaration has to stay the first statement.
-    if ($index === 0 && $id === T_OPEN_TAG) { $code = ""; continue; }
-    if ($id === T_FILE) $text = var_export($file, true);
-    if ($id === T_DIR) $text = var_export(dirname($file), true);
-    if ($include === null) {
-      // A method may be called include too.
-      if (in_array($id, [T_REQUIRE, T_REQUIRE_ONCE, T_INCLUDE, T_INCLUDE_ONCE], true)
-        && !in_array($before, [T_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, defined("T_NULLSAFE_OBJECT_OPERATOR") ? T_NULLSAFE_OBJECT_OPERATOR : -1], true)) {
-        [$include, $named, $depth] = [$text, "", 0];
-        continue;
-      }
-      if (!in_array($id, [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) $before = $id;
-      $code .= $text;
-      continue;
-    }
-    if ($text === "(") $depth++;
-    if ($text === ")") $depth--;
-    if ($text !== ";" && $id !== T_CLOSE_TAG && $depth >= 0) {
-      $include .= $text;
-      if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) $named .= $text;
-      continue;
-    }
-    $code .= (strpos($named, "wp-settings.php") === false ? $include : "exit(clp_addons_answer())") . $text;
-    $include = null;
-    $before = 0;
-  }
-  return $code . $include;
+  $_SERVER["DOCUMENT_ROOT"] = $argv[2];
+  $_SERVER["SCRIPT_FILENAME"] = $argv[2] . "/index.php";
+  chdir($argv[2]);
 }
 clp_addons_answer();
-eval(clp_addons_config());
-fwrite(STDERR, "it does not load wp-settings.php itself");
+clp_addons_visit();
+require $argv[1] . "/wp-load.php";
+fwrite(STDERR, "it does not load wp-settings.php");
 exit(1);
+`;
+
+/**
+ * Puts the stand-in at `wp-settings.php` while the rest of the arguments run,
+ * then puts WordPress's own back. The limit is inside, so that running into it
+ * does not leave the stand-in there.
+ */
+const WITH_STAND_IN = `
+cd -- "$1" || exit 1
+aside=$2 stand_in=$3 locked=
+shift 3
+[ -f wp-load.php ] || { echo "there is no WordPress in its root directory" >&2; exit 1; }
+[ -w . ] || { chmod u+w . && locked=1; }
+mv -- wp-settings.php "$aside" || exit 1
+printf %s "$stand_in" > wp-settings.php
+timeout -k 5 ${CHECK_TIMEOUT_MS / 1000 - 10} "$@"
+code=$?
+mv -f -- "$aside" wp-settings.php || exit 1
+[ -z "$locked" ] || chmod u-w .
+exit $code
 `;
 
 /** `wp eval` takes no arguments of its own, so the mark, which is hex, is in the code. */
@@ -82,13 +67,14 @@ export type DatabaseCheck = { ok: true; name: string | null; user: string | null
 
 /**
  * One line of what a failed command said, for a job that people who may only
- * read the site can open too. Quoted text is left out: PHP quotes the piece of
- * the configuration it stumbled on, which can be a password.
+ * read the site can open too. What lies between its first and last quote is
+ * left out: PHP quotes the piece of the configuration it stumbled on, which can
+ * be a password with quotes of its own.
  */
 function failureReason(result: ReturnType<typeof runCommand>): string {
   const lines = commandOutput(result).split("\n").map((line) => line.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim()).filter(Boolean);
   const said = lines.find((line) => /error/i.test(line)) ?? lines.at(-1) ?? "";
-  return said.replace(/"[^"]*"?|'[^']*'?/g, "…").slice(0, 300) || `exit ${result.exitCode ?? "unknown"}`;
+  return said.replace(/["'](?:.*["']|.*$)/, "…").slice(0, 300) || `exit ${result.exitCode ?? "unknown"}`;
 }
 
 function reply(result: ReturnType<typeof runCommand>, mark: string): DatabaseCheck {
@@ -108,13 +94,18 @@ export function runForSite(user: string, args: string[], timeoutMs?: number, inp
 }
 
 /**
- * The database a `wp-config.php` gives a visitor of `host` whose site is served
- * from `root`, and whether its password is `password`, by running it as the site's user. This is PHP's command line, so
- * a file that asks for `PHP_SAPI` can still answer a web request differently.
+ * The database the WordPress in `core` gives a visitor of `host`, whose site is
+ * served from `root`, and whether its password is `password`. This is PHP's
+ * command line, run as the site's user: a file that asks for `PHP_SAPI`, or
+ * settings only PHP-FPM gets from the vhost or a `.user.ini`, can still answer
+ * a web request differently.
  */
-export function evaluatedDatabase(user: string, php: string, file: string, root: string, host: string, password: string): DatabaseCheck {
+export function evaluatedDatabase(user: string, php: string, core: string, root: string, host: string, password: string): DatabaseCheck {
   const mark = randomBytes(12).toString("hex");
-  return reply(runForSite(user, [php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", file, root, host, mark], CHECK_TIMEOUT_MS, password), mark);
+  return reply(runForSite(user, [
+    "sh", "-c", WITH_STAND_IN, "sh", core, `wp-settings.${mark}.php`, STAND_IN,
+    php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", core, root, host, mark,
+  ], CHECK_TIMEOUT_MS, password), mark);
 }
 
 /** The database WP-CLI's own connection is on, with the flags `runWpSearchReplace` uses. A drop-in can pick another than `wp-config.php` does. */
