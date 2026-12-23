@@ -30,9 +30,12 @@ the clone fails unless `DB_NAME` and `DB_USER` are then the copy's own. WP-CLI
 is asked the same of its open connection before any URL is rewritten, because a
 `wp-content/db.php` can choose another database; when WP-CLI cannot load the
 copy, the URLs are left as they are and a note says so. A second `wp-config.php`
-or `.env` that names the live database is rewritten too. Laravel's
+or `.env` that names the live database is rewritten too, and checked only
+through the first, which may include it. The job shows one line of a failed
+check without its quoted text, which can be a credential. Laravel's
 `bootstrap/cache/config.php` beside a rewritten `.env` is removed, because
-Laravel reads that instead of the `.env` and it holds the live credentials.
+Laravel reads that instead of the `.env` and it holds the live credentials. A
+promote leaves it out of the new release for the same reason.
 
 The site's database is the one its `wp-config.php` or `.env` names. When neither
 names one, a site's only database is used. A clone or promote is refused when

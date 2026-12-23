@@ -704,6 +704,36 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(other).toMatchObject({ error: "", replaced: true, left: { ".env": "API_KEY=1\n" } });
   });
 
+  test("a wp-config.php the first one includes is rewritten and not judged on its own", () => {
+    withStubs((root) => {
+      const site = join(root, "site");
+      mkdirSync(join(site, "public"), { recursive: true });
+      writeFileSync(join(site, "wp-config.php"), LIVE);
+      writeFileSync(join(site, "public", "wp-config.php"), LIVE + SETTINGS);
+      const dir = join(root, "job");
+      writeJob(dir, { state: "running" });
+      const ctx = Object.assign(newRunContext("20260910T120000Z-abcdef", dir, testPaths(root)), {
+        source: "shop.test", target: "stg.shop.test", srcRoot: "shop.test/public", srcDb: "live", stgUser: "stg", phpVersion: "8.3",
+        stgDbName: "stg_db", stgDbUser: "stg_u", stgDbPass: "secret",
+      });
+      repointClone(ctx, site);
+      const parent = readFileSync(join(site, "wp-config.php"), "utf8");
+      expect(parent).toContain("'stg_db'");
+      expect(parent).not.toContain("WP_HOME");
+      expect(readFileSync(join(site, "public", "wp-config.php"), "utf8")).toContain("WP_HOME");
+      expect(readFileSync(join(root, "bin", "asked"), "utf8").trim().split("\n")).toEqual([join(site, "public", "wp-config.php")]);
+    }, { "php8.3": `echo "$6" >> "$(dirname "$0")/asked"; ${php("stg_db")}`, wp: wp("stg_db") });
+  });
+
+  test("a check that fails is not believed, and what it says keeps quoted text to itself", () => {
+    const files = { "wp-config.php": LIVE + SETTINGS };
+    const late = repoint(files, { "php8.3": `${php("stg_db")}; exit 255`, wp: wp("stg_db") });
+    expect(late.error).toContain("could not tell which database");
+    const said = repoint(files, { "php8.3": `echo "PHP Parse error: unexpected identifier \\"hunter2\\" in x on line 4" >&2; echo "#0 connect('hunter2')" >&2; exit 255`, wp: wp("stg_db") });
+    expect(said.error).toContain("unexpected identifier … in x on line 4");
+    expect(said.error).not.toContain("hunter2");
+  });
+
   test("Laravel's cached configuration, which would override the .env, is removed", () => {
     const done = repoint({ ".env": "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n", "bootstrap/cache/config.php": "<?php return ['database' => 'live'];" }, {});
     expect(done.error).toBe("");

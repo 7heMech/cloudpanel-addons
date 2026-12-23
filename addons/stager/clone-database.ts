@@ -44,32 +44,43 @@ const connectionCheckPhp = (mark: string) => `global $wpdb; echo "\\n${mark}", j
 
 export type DatabaseCheck = { ok: true; name: string | null; user: string | null } | { ok: false; reason: string };
 
+/**
+ * One line of what a failed command said, for a job that people who may only
+ * read the site can open too. Quoted text is left out: PHP quotes the piece of
+ * the configuration it stumbled on, which can be a password.
+ */
+function failureReason(result: ReturnType<typeof runCommand>): string {
+  const lines = commandOutput(result).split("\n").map((line) => line.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim()).filter(Boolean);
+  const said = lines.find((line) => /error/i.test(line)) ?? lines.at(-1) ?? "";
+  return said.replace(/"[^"]*"?|'[^']*'?/g, "…").slice(0, 300) || `exit ${result.exitCode ?? "unknown"}`;
+}
+
 function reply(result: ReturnType<typeof runCommand>, mark: string): DatabaseCheck {
+  if (!result.ok) return { ok: false, reason: failureReason(result) };
   const line = result.stdout.split("\n").findLast((text) => text.startsWith(mark));
   try {
     const [name, user] = JSON.parse(line!.slice(mark.length)) as unknown[];
     return { ok: true, name: typeof name === "string" ? name : null, user: typeof user === "string" ? user : null };
   } catch {
-    // The site wrote this text, so only a short piece of it, on one line.
-    const said = commandOutput(result).replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").trim().slice(0, 300);
-    return { ok: false, reason: said || `exit ${result.exitCode ?? "unknown"}` };
+    return { ok: false, reason: "it ended without an answer" };
   }
 }
 
-function runForSite(user: string, args: string[]): ReturnType<typeof runCommand> {
-  return runCommand("runuser", ["-u", user, "--", "env", "-i", `PATH=${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, `HOME=/home/${user}`, ...args], CHECK_TIMEOUT_MS);
+/** Runs a command as the site's user with nothing of root's environment. The checks and the rewrite share it, so they see the same configuration. */
+export function runForSite(user: string, args: string[], timeoutMs?: number): ReturnType<typeof runCommand> {
+  return runCommand("runuser", ["-u", user, "--", "env", "-i", `PATH=${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, `HOME=/home/${user}`, ...args], timeoutMs);
 }
 
 /** The database and user a `wp-config.php` gives a visitor of `host`, by running it as the site's user. */
 export function evaluatedDatabase(user: string, php: string, file: string, host: string): DatabaseCheck {
   const mark = randomBytes(12).toString("hex");
-  return reply(runForSite(user, [php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", file, host, mark]), mark);
+  return reply(runForSite(user, [php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", file, host, mark], CHECK_TIMEOUT_MS), mark);
 }
 
 /** The database WP-CLI's own connection is on, with the flags `runWpSearchReplace` uses. A drop-in can pick another than `wp-config.php` does. */
 export function connectedDatabase(user: string, path: string): DatabaseCheck {
   const mark = randomBytes(12).toString("hex");
-  return reply(runForSite(user, ["wp", `--path=${path}`, "--skip-plugins", "--skip-themes", "eval", connectionCheckPhp(mark)]), mark);
+  return reply(runForSite(user, ["wp", `--path=${path}`, "--skip-plugins", "--skip-themes", "eval", connectionCheckPhp(mark)], CHECK_TIMEOUT_MS), mark);
 }
 
 /** Why a copy may not go on, unless its configuration was seen to use the copy's own database. */

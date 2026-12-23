@@ -14,7 +14,7 @@ import {
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  dropExpiredPromoteRoots, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
+  dropExpiredPromoteRoots, leaveCachedConfig, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
@@ -128,6 +128,29 @@ test("the switch moves the live site's uploads onto the release, in its root dir
       expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
       expect(readFileSync(join(ctx.prevRoot, "index.php"), "utf8")).toBe("old");
       expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a release goes live without Laravel's cached configuration, which would override the live .env", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-cached-"));
+  try {
+    withRunuser(root, () => {
+      const ctx = Object.assign(newPromoteContext("20260910T120000Z-abcdef", join(root, "job"), {} as StagerActionPaths), {
+        target: "shop.test", dstUser: "shop", stageRoot: join(root, "release"), dstRoot: join(root, "live"),
+      });
+      const cached = join(ctx.stageRoot, "bootstrap/cache/config.php");
+      mkdirSync(join(ctx.stageRoot, "bootstrap/cache"), { recursive: true });
+      writeFileSync(cached, "<?php return ['database' => 'staging'];");
+      writeFileSync(join(ctx.stageRoot, "bootstrap/cache/packages.php"), "<?php");
+      leaveCachedConfig(ctx, ["", "public"]);
+      expect(existsSync(cached)).toBe(false);
+      expect(existsSync(join(ctx.stageRoot, "bootstrap/cache/packages.php"))).toBe(true);
+      expect(ctx.notes).toHaveLength(1);
+      leaveCachedConfig(ctx, ["", "public"]);
+      expect(ctx.notes).toHaveLength(1);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
