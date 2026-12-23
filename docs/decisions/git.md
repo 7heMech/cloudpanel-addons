@@ -49,8 +49,10 @@ have before it reaches a `runuser -u` argument.
 Every one of them starts `runuser` in `/`, never in the site's directory. Root would
 enter that directory before `runuser` drops its privileges, and the site user
 could have put a link there to one they may not enter. Commands that need the
-directory change to it themselves, as the site user: `git -C`, and a `cd` in
-front of the post-deploy command.
+directory change to it themselves, as the site user: `git -C`, and a `cd` before
+the post-deploy command. That one runs in a login shell, whose profile can change
+directory, so the shell enters the directory before the profile and again after
+it. When either `cd` fails, no part of the command runs and the job fails.
 
 The deploy key is generated as the site user, into that account's own `.ssh`
 directory, and only its public half is ever reported. A key is never accepted

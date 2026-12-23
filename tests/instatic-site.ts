@@ -1,7 +1,8 @@
 /**
  * An Instatic site in a temporary home, and stand-ins for the commands its
  * action runs. The stand-in Docker looks bound paths up when a container
- * starts, as Docker does; the stand-in systemctl only records what is enabled.
+ * starts, as Docker does; the stand-in systemctl only records what is enabled
+ * and what was stopped.
  */
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
@@ -105,7 +106,11 @@ if (command === 'systemctl') {
   const wants = join(process.env.TEST_SYSTEMD, 'multi-user.target.wants');
   if (unit && !existsSync(join(process.env.TEST_SYSTEMD, 'clp-instatic@.service'))) { console.error('Unit ' + unit + ' not found.'); process.exit(5); }
   if (unit && args[0] === 'enable') { mkdirSync(wants, { recursive: true }); rmSync(join(wants, unit), { force: true }); symlinkSync('../clp-instatic@.service', join(wants, unit)); }
-  if (unit && args[0] === 'disable') rmSync(join(wants, unit), { force: true });
+  if (args[0] === 'disable') for (const name of args.filter((arg) => arg.startsWith('clp-instatic@'))) rmSync(join(wants, name), { force: true });
+  const stopped = join(process.env.TEST_SYSTEMD, 'stopped');
+  if (unit && args[0] === 'stop') writeFileSync(stopped, '');
+  if (unit && args[0] === 'enable') rmSync(stopped, { force: true });
+  if (args[0] === 'is-active') { const up = existsSync(join(wants, unit)) && !existsSync(stopped); console.log(up ? 'active' : 'inactive'); process.exit(up ? 0 : 3); }
   process.exit(0);
 }
 if (command === 'clpctl') {
@@ -183,6 +188,7 @@ if (command === 'docker') {
     state[args[2]] = state[args[1]]; delete state[args[1]];
   }
   if (args[0] === 'rm') {
+    if (process.env.FAIL_RM) { console.error('container is in use'); process.exit(1); }
     if (!(args.at(-1) in state)) { console.error('Error response from daemon: No such container'); process.exit(1); }
     delete state[args.at(-1)];
     delete detail[args.at(-1)];
@@ -275,7 +281,7 @@ export function supervised(f: ReturnType<typeof fixture>): boolean {
 
 /** What the calls did to the site's unit and its containers, in order. */
 export function transitions(calls: string[][]): string[] {
-  return calls.filter((call) => call[1] !== "network" && call[1] !== "exec" && (call[0] === "docker" ? !["ps", "inspect", "pull", "logs"].includes(call[1]!) : call.includes(unit)))
+  return calls.filter((call) => !["network", "exec", "is-active"].includes(call[1]!) && (call[0] === "docker" ? !["ps", "inspect", "pull", "logs"].includes(call[1]!) : call.includes(unit)))
     .map((call) => call[0] === "systemctl" ? `unit ${call[1]}` : call[1] === "create" ? "create" : call.slice(1).join(" ").replaceAll(`instatic-${domain}`, "site"));
 }
 

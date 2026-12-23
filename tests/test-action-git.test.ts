@@ -281,7 +281,7 @@ test("runuser never starts in the site's directory, which the commands enter the
   const fx = fixture();
   try {
     const cwds = join(fx.root, "cwds");
-    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\nprintf '%s|%s\\n' "$(pwd -P)" "$*" >> '${cwds}'\nshift 3\nexec "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\nprintf '%s\\t%s\\n' "$(pwd -P)" "$*" >> '${cwds}'\nshift 3\nexec "$@"\n`, { mode: 0o755 });
     await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({
       remote: fx.bare, branch: "main", directory: "public", postDeploy: "pwd -P > where.txt",
     }));
@@ -289,7 +289,7 @@ test("runuser never starts in the site's directory, which the commands enter the
     expect(await runGitAction(["run", "--job=20260918T124500Z-abcdef"], { ...fx.options, emitReply: false })).toBe(0);
     expect(field(dir, "state")).toBe("done");
 
-    const started = readFileSync(cwds, "utf8").trim().split("\n").map((line) => line.split("|"));
+    const started = readFileSync(cwds, "utf8").trim().split("\n").map((line) => line.split("\t"));
     const postDeploy = started.filter(([, command]) => command!.includes("bash -lc"));
     expect(postDeploy).toHaveLength(1);
     // Every way the action has of running a command: its output streamed, captured, or read with a time limit.
@@ -465,6 +465,37 @@ test("a branch the remote does not have fails the job and says so", async () => 
     expect(await runGitAction(["run", "--job=20260918T150000Z-dddddd"], { ...fx.options, emitReply: false })).toBe(1);
     expect(field(dir, "state")).toBe("failed");
     expect(field(dir, "error")).toContain("could not fetch");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("no part of a post-deploy command runs outside its directory, whatever follows in it", async () => {
+  const fx = fixture();
+  try {
+    const profile = join(fx.root, "home", USER, ".profile");
+    const target = join(fx.siteDir, "public");
+    const ran = join(fx.root, "ran");
+    const deploy = async (id: string, postDeploy: string) => {
+      rmSync(ran, { force: true });
+      expect((await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "public", postDeploy }))).ok).toBe(true);
+      const dir = queueJob(fx, id);
+      const code = await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false });
+      return { code, state: field(dir, "state"), ran: existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n") : [] };
+    };
+    const both = `pwd -P >> ${ran}; pwd -P >> ${ran}`;
+
+    writeFileSync(profile, "cd /tmp\n");
+    expect(await deploy("20260918T161000Z-aaaaaa", both)).toEqual({ code: 0, state: "done", ran: [target, target] });
+    // The profile takes the directory away, after the shell has entered it.
+    writeFileSync(profile, `mv '${target}' '${target}.gone'\ncd /\n`);
+    expect(await deploy("20260918T161100Z-bbbbbb", both)).toEqual({ code: 1, state: "failed", ran: [] });
+    expect(await deploy("20260918T161200Z-cccccc", "true; true")).toMatchObject({ code: 1, state: "failed" });
+
+    // It is gone before the shell starts: the profile does not run either.
+    writeFileSync(profile, `pwd -P >> '${ran}'\n`);
+    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\ncase "$*" in *'bash -lc'*) rm -rf '${target}' ;; esac\nshift 3\nexec "$@"\n`, { mode: 0o755 });
+    expect(await deploy("20260918T161300Z-dddddd", "true; true")).toEqual({ code: 1, state: "failed", ran: [] });
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

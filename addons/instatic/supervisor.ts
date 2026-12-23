@@ -7,7 +7,9 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { failAction } from "../../lib/action";
 import { commandOutput, runCommand } from "../../lib/command";
-import { CLI_BIN, SYSTEMD_DIR } from "../../lib/paths";
+import { isFileLockHeldSync } from "../../lib/file-lock";
+import { jobGet } from "../../lib/job-store";
+import { addonStateDir, CLI_BIN, LOCK_DIR, SYSTEMD_DIR } from "../../lib/paths";
 import { writeUnit } from "./mail-bridge";
 
 const TEMPLATE = "clp-instatic@.service";
@@ -70,14 +72,28 @@ export function endSupervision(domain: string, dir = SYSTEMD_DIR): void {
   if (installed(dir)) systemctl("disable", "--now", supervisorUnit(domain));
 }
 
+function entries(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** The sites an operation is working on, which would put their units back when it ends. */
+export function busySites(stateDir = addonStateDir("instatic"), lockDir = LOCK_DIR): string[] {
+  const jobs = join(stateDir, "jobs");
+  // A site being created may have only its job yet.
+  const domains = new Set([...entries(stateDir), ...entries(jobs).map((id) => jobGet(join(jobs, id), "domain"))]);
+  return [...domains].filter((domain) => isFileLockHeldSync(join(lockDir, `${domain}.lock`))).sort();
+}
+
 /** Takes every unit out and leaves the containers running. Returns the sites that had one. */
 export function withdrawSupervisor(dir = SYSTEMD_DIR): string[] {
   if (!installed(dir)) return [];
-  let units: string[] = [];
-  try {
-    units = readdirSync(join(dir, WANTED)).filter((name) => name.startsWith("clp-instatic@") && name !== TEMPLATE);
-  } catch {}
-  if (units.length) runCommand("systemctl", ["disable", "--now", ...units]);
+  const units = entries(join(dir, WANTED)).filter((name) => name.startsWith("clp-instatic@") && name !== TEMPLATE);
+  if (units.length) systemctl("disable", "--now", ...units);
   rmSync(join(dir, TEMPLATE), { force: true });
   runCommand("systemctl", ["daemon-reload"]);
   return units.map((unit) => unit.slice("clp-instatic@".length, -".service".length));

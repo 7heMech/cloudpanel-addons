@@ -1176,9 +1176,11 @@ async function cmdRun(
       logLine(`$ ${config.postDeploy}`);
       // A login shell loads the site's configured PATH, which is where user
       // installs such as Bun, Composer or custom toolchains are normally
-      // exposed.
-      const postDeployScript = `cd -- ${shellQuote(target)} && ${config.postDeploy}`;
-      if (!await streamAsSiteUser(paths, site.user, "bash", ["-lc", postDeployScript])) {
+      // exposed. The profile can change directory, so the command enters its own
+      // again, and nothing in it runs when either cd fails.
+      const postDeployScript = `cd -- ${shellQuote(target)} || exit; ${config.postDeploy}`;
+      if (!await streamAsSiteUser(paths, site.user, "bash",
+        ["-c", 'cd -- "$1" || exit; exec bash -lc "$2"', "bash", target, postDeployScript])) {
         failJob(dir, "the post-deploy command failed; the files are deployed and the command did not finish");
       }
       postDeployRan = true;

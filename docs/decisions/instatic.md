@@ -125,8 +125,10 @@ connection does not carry, so the addon bridges the two
   has the same name and which keeps containers from reaching each other, with `--add-host smtp-relay:<gateway>` and
   `MAIL_ALLOW_PRIVATE_HOSTS=1`, which lets Instatic use a private address,
   without a login or STARTTLS. Instatic still refuses an IP literal without
-  it. Containers made before the network existed join it when they are made
-  again, by an update, a recreate or their next start; the dashboard names them.
+  it. A container made before the network existed joins it when it is made
+  again. An update or a recreate does that, and so does the next start of one
+  that binds its paths in the site home. One still on the old layout in the
+  state directory needs the update or recreate. The dashboard names them.
 - `clp-addons-instatic-mail.socket` listens on the gateway's port 2525 (Postfix
   holds 25 on every address) with `Accept=yes`, and each connection runs
   `clp-addons instatic-mail` as root, for at most ten minutes. The listener knows the container by its
@@ -230,14 +232,19 @@ Docker's `exited` is reported as `restarting` while the unit is enabled. Stop
 and delete disable the unit before they touch the container. Start, restart,
 update, recreate and restore stop it first, so it cannot start a container being
 replaced, and enable it once the site serves or its previous container is back.
-After a rollback that did not finish the unit is disabled, so nothing starts the
-site on data in an unknown state.
+When the unit cannot be stopped, the operation leaves the container alone. After
+a rollback that did not finish the unit is disabled, so nothing starts the site
+on data in an unknown state.
 
 Repair and enabling the addon take Docker's restart policy from containers of an
 earlier release and enable the units of those that run, without stopping them.
+They also start an enabled unit that an interrupted operation left stopped. A
+site whose lock is held is left to the operation holding it.
 The command does not need the addon enabled, so its sites survive a reboot while
-it is off. `self-uninstall` removes the units, leaves the containers running and
-names the sites that nothing starts again.
+it is off. `self-uninstall` refuses while an operation holds a site's lock, since
+that operation would enable the unit again at its end. It then removes the units,
+leaves the containers running and names the sites that nothing starts again. If
+the units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 

@@ -1,11 +1,12 @@
 import { enabledAddons } from "../addons/catalog";
-import { withdrawSupervisor } from "../addons/instatic/supervisor";
+import { busySites, withdrawSupervisor } from "../addons/instatic/supervisor";
 import { purgeTwigCache } from "./inject";
 import { withOperationLockSync } from "../lib/operation-lock";
 import { CLI_BIN, LIBEXEC_DIR, PANEL_TUNNEL_UNIT, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { reconcilePanelIdentity, stopUnits } from "./provision";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
+import { errorMessage } from "../lib/errors";
 import { fatal, log, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";
 import { existsSync, rmSync } from "node:fs";
@@ -31,14 +32,21 @@ export function cmdSelfUninstall(argv: string[]): void {
         "Re-run with --yes to proceed.",
       );
     }
+    const busy = busySites();
+    if (busy.length > 0) fatal(`Instatic is still working on ${busy.join(", ")}; try again when it has finished`);
     // Undone while the units still run, so a failure leaves an installation
     // repair can keep whole and this can be re-run.
     if (!reconcileAnchors(true, undefined, false) || !reconcilePanelBlocks(true, () => false) || !reconcileNginx(true, false)) {
       fatal("could not undo the CloudPanel changes; clp-addons is still installed, so fix the error above and re-run");
     }
+    let unsupervised: string[];
+    try {
+      unsupervised = withdrawSupervisor();
+    } catch (error) {
+      fatal(`could not remove the units of the Instatic sites; clp-addons is still installed, so fix this and re-run: ${errorMessage(error)}`);
+    }
     purgeTwigCache();
     stopUnits();
-    const unsupervised = withdrawSupervisor();
     if (unsupervised.length) log.warn(`nothing starts these Instatic sites again after a crash or a reboot now: ${unsupervised.join(", ")}`);
     if (tunnelKept) log.warn(`${PANEL_TUNNEL_UNIT} was left running because the panel may still be reached through it`);
     reconcilePanelIdentity(true, []);

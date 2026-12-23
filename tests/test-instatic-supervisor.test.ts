@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { superviseInstance, SUPERVISOR_UNIT, supervisorUnit, withdrawSupervisor } from "../addons/instatic/supervisor";
+import { busySites, superviseInstance, SUPERVISOR_UNIT, supervisorUnit, withdrawSupervisor } from "../addons/instatic/supervisor";
 import { acquireFileLockSync } from "../lib/file-lock";
 import { action, domain, fixture, installCommands, place, runIn, supervised, transitions, unit } from "./instatic-site";
 
@@ -70,8 +70,10 @@ test("a container that ended is checked, started and waited for, and its end fai
   const order = result.calls.map((call) => call.slice(0, 2).join(" "));
   // Docker's record of the binds, ownership, the start, then the directories it mounted.
   const start = order.indexOf("docker start");
-  expect(order.indexOf("chown -hR")).toBeLessThan(start);
-  expect(result.calls.findIndex((call) => call.includes("{{json .Mounts}}"))).toBeLessThan(start);
+  for (const before of [order.indexOf("chown -hR"), result.calls.findIndex((call) => call.includes("{{json .Mounts}}"))]) {
+    expect(before).toBeGreaterThanOrEqual(0);
+    expect(before).toBeLessThan(start);
+  }
   expect(result.calls.findIndex((call) => call.includes("{{.State.Pid}}"))).toBeGreaterThan(start);
 }));
 
@@ -204,15 +206,54 @@ test("an update keeps the unit away from the container until the new one serves,
       "unit stop", "stop site", "rename site site-prev", "create", "start site", "rm -f site", "rename site-prev site", "start site", "unit enable",
     ]);
   });
-  withFixture((f) => {
-    enabled(f, "running");
-    const result = action(f, update, { FAIL_SYSTEMCTL: "stop" });
-    expect(result.reply.ok).toBe(false);
-    expect(result.reply.error).toContain("previous instance preserved");
-    expect(result.containers).toEqual({ [site]: "running" });
-    expect(transitions(result.calls)).not.toContain("stop site");
-  });
 });
+
+/** An update, and a restore of a recovery archive made just before. Each returns what it did to the unit and the containers. */
+const REPLACEMENTS = {
+  update: (f: Fixture, env: Record<string, string>) => {
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], env);
+    return { ...result, done: transitions(result.calls) };
+  },
+  restore: (f: Fixture, env: Record<string, string>) => {
+    const before = action(f, ["backup", "--domain", domain]);
+    expect(before.reply, before.stderr).toMatchObject({ ok: true });
+    const result = action(f, ["recreate", "--domain", domain, "--from-backup"], env);
+    return { ...result, done: transitions(result.calls.slice(before.calls.length)) };
+  },
+};
+
+for (const [what, replace] of Object.entries(REPLACEMENTS)) {
+  test(`${what}: a unit that cannot be stopped leaves the container as it is`, () => {
+    for (const policy of ["no", "unless-stopped"]) withFixture((f) => {
+      enabled(f, "running", policy);
+      const result = replace(f, { FAIL_SYSTEMCTL: "stop" });
+      expect(result.reply.ok).toBe(false);
+      expect(result.reply.error).toContain("systemd says no");
+      expect(result.done, policy).toEqual(["unit stop"]);
+      expect(result.containers).toEqual({ [site]: "running" });
+      expect(supervised(f)).toBe(true);
+    });
+  });
+
+  test(`${what}: a container that cannot be stopped is given back to its unit, not started`, () => {
+    for (const policy of ["no", "unless-stopped"]) withFixture((f) => {
+      enabled(f, "running", policy);
+      const result = replace(f, { FAIL_STOP: "1" });
+      expect(result.reply.ok).toBe(false);
+      expect(result.done, policy).toEqual(["unit stop", "stop site", "unit enable"]);
+      expect(result.containers).toEqual({ [site]: "running" });
+    });
+  });
+
+  test(`${what}: a new container that cannot be removed leaves the unit disabled`, () => withFixture((f) => {
+    enabled(f, "running");
+    const result = replace(f, { FAIL_RUN: "1", FAIL_RM: "1" });
+    expect(result.reply.ok).toBe(false);
+    expect(result.reply.error).toMatch(/could not be removed|could not remove candidate container/);
+    expect(result.done).toEqual(["unit stop", "stop site", "rename site site-prev", "create", "start site", "rm -f site", "unit disable"]);
+    expect(supervised(f)).toBe(false);
+  }));
+}
 
 test("deleting a site takes its unit out first, and leaves it when the container stays", () => {
   withFixture((f) => {
@@ -247,9 +288,24 @@ test("repair moves a container Docker restarts under a unit without stopping it,
     const before = result.calls.length;
     const again = repair(f);
     expect(again.stdout).toBe("0");
-    if (state !== "restarting") expect(again.calls.slice(before).map((call) => call.slice(0, 2).join(" "))).toEqual(["docker inspect"]);
+    if (state !== "restarting") expect(again.calls.slice(before).map((call) => call.slice(0, 2).join(" "))).toEqual(["docker inspect", ...(wanted ? ["systemctl is-active"] : [])]);
   });
 });
+
+// What an operation killed between stopping the unit and giving it back leaves.
+test("repair starts the enabled unit of a running container again, unless an operation stopped it for now", () => withFixture((f) => {
+  enabled(f, "running");
+  writeFileSync(join(f.paths.systemdDir, "stopped"), "");
+  const held = acquireFileLockSync(join(f.paths.lockDir, `${domain}.lock`), 1, "held");
+  try {
+    expect(transitions(repair(f).calls)).toEqual([]);
+  } finally { held.release(); }
+  const result = repair(f);
+  expect(result.stdout, result.stderr).toBe("0");
+  expect(transitions(result.calls)).toEqual(["unit enable"]);
+  expect(transitions(repair(f).calls)).toEqual(["unit enable"]);
+  expect(result.containers).toEqual({ [site]: "running" });
+}));
 
 test("repair leaves a site another operation holds, and does nothing without instances", () => {
   withFixture((f) => {
@@ -276,20 +332,50 @@ test("a site its unit is starting again is not shown as stopped", () => withFixt
   expect(shown()).toEqual(["exited", "exited"]);
 }));
 
-test("withdrawing the supervisor takes out every unit and names the sites", () => withFixture((f) => {
+test("withdrawing the supervisor takes out every unit and names the sites, or says why it cannot and stays", () => withFixture((f) => {
   const { bin } = installCommands(f);
+  const dir = f.paths.systemdDir;
+  const wants = join(dir, "multi-user.target.wants");
   const path = process.env.PATH;
-  const env = { TEST_CALLS: join(f.root, "calls.jsonl"), TEST_SYSTEMD: f.paths.systemdDir, PATH: `${bin}:${path}` };
-  Object.assign(process.env, env);
+  Object.assign(process.env, { TEST_CALLS: join(f.root, "calls.jsonl"), TEST_SYSTEMD: dir, PATH: `${bin}:${path}` });
   try {
-    expect(withdrawSupervisor(f.paths.systemdDir)).toEqual([]);
-    superviseInstance("a.example.com", f.paths.systemdDir);
-    superviseInstance("b-c.example.com", f.paths.systemdDir);
-    expect(withdrawSupervisor(f.paths.systemdDir).sort()).toEqual(["a.example.com", "b-c.example.com"]);
-    expect(readdirSync(f.paths.systemdDir)).toEqual(["multi-user.target.wants"]);
+    expect(withdrawSupervisor(dir)).toEqual([]);
+    superviseInstance("a.example.com", dir);
+    superviseInstance("b-c.example.com", dir);
+    process.env.FAIL_SYSTEMCTL = "disable";
+    expect(() => withdrawSupervisor(dir)).toThrow("systemd says no");
+    delete process.env.FAIL_SYSTEMCTL;
+    expect(readdirSync(dir).sort()).toEqual(["clp-instatic@.service", "multi-user.target.wants"]);
+    expect(withdrawSupervisor(dir).sort()).toEqual(["a.example.com", "b-c.example.com"]);
+    expect(readdirSync(dir)).toEqual(["multi-user.target.wants"]);
+    expect(readdirSync(wants)).toEqual([]);
+
+    // No site is enabled, and then a directory that cannot be read, which is not the same.
+    rmSync(wants, { recursive: true });
+    writeFileSync(join(dir, "clp-instatic@.service"), SUPERVISOR_UNIT);
+    expect(withdrawSupervisor(dir)).toEqual([]);
+    writeFileSync(join(dir, "clp-instatic@.service"), SUPERVISOR_UNIT);
+    writeFileSync(wants, "");
+    expect(() => withdrawSupervisor(dir)).toThrow("ENOTDIR");
+    expect(existsSync(join(dir, "clp-instatic@.service"))).toBe(true);
   } finally {
     process.env.PATH = path;
     delete process.env.TEST_CALLS;
     delete process.env.TEST_SYSTEMD;
+    delete process.env.FAIL_SYSTEMCTL;
   }
+}));
+
+test("the sites an operation works on are known from their locks, one still being created from its job", () => withFixture((f) => {
+  const busy = () => busySites(f.paths.dataBaseDir, f.paths.lockDir);
+  const job = join(f.paths.dataBaseDir, "jobs", "20261223T120000Z-abcdef");
+  mkdirSync(job, { recursive: true });
+  writeFileSync(join(job, "domain"), "new.example.com\n");
+  expect(busy()).toEqual([]);
+  const held = [domain, "new.example.com", "other-addon.example.com"].map((name) => acquireFileLockSync(join(f.paths.lockDir, `${name}.lock`), 1, "held"));
+  try {
+    expect(busy()).toEqual([domain, "new.example.com"]);
+  } finally { for (const lock of held) lock.release(); }
+  expect(busy()).toEqual([]);
+  expect(busySites(join(f.root, "missing"), f.paths.lockDir)).toEqual([]);
 }));

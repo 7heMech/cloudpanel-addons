@@ -49,7 +49,14 @@ mock.module("./cli/reconcile.ts", () => ({
   reconcilePanelBlocks: (_quiet, enabled) => { event("maintenance " + enabled()); return true; },
   reconcileNginx: (_quiet, enabled) => { event("nginx " + enabled); return process.env.CLP_TEST_NGINX_FAILS !== "1"; },
 }));
-mock.module("./addons/instatic/supervisor.ts", () => ({ withdrawSupervisor: () => { event("supervisor"); return process.env.CLP_TEST_INSTATIC ? ["a.example.com"] : []; } }));
+mock.module("./addons/instatic/supervisor.ts", () => ({
+  busySites: () => process.env.CLP_TEST_INSTATIC === "busy" ? ["a.example.com"] : [],
+  withdrawSupervisor: () => {
+    event("supervisor");
+    if (process.env.CLP_TEST_INSTATIC === "stuck") throw new Error("systemd says no");
+    return process.env.CLP_TEST_INSTATIC ? ["a.example.com"] : [];
+  },
+}));
 mock.module("./lib/php-guard.ts", () => ({ reconcilePhpGuard: (wanted) => event("phpGuard " + wanted) }));
 mock.module("./cli/inject.ts", () => ({ purgeTwigCache: () => event("purgeTwigCache") }));
 mock.module("./lib/operation-lock.ts", () => ({ withOperationLockSync: (_name, fn) => fn() }));
@@ -121,7 +128,7 @@ test("with every addon disabled it removes the installation and keeps addon data
   const result = uninstall(["--yes"]);
   expect(result).toEqual({
     ok: true,
-    events: ["anchors nav=false", "maintenance false", "nginx false", "purgeTwigCache", "stopUnits", "supervisor", "phpGuard false"],
+    events: ["anchors nav=false", "maintenance false", "nginx false", "supervisor", "purgeTwigCache", "stopUnits", "phpGuard false"],
   });
   for (const path of [binary, libexec, identityPath]) expect(existsSync(path)).toBe(false);
   expect(existsSync(join(stateDir, "settings.json"))).toBe(true);
@@ -132,6 +139,24 @@ test("a CloudPanel change it cannot undo stops it before the units or the binary
   expect(result.ok).toBe(false);
   expect(result.error).toContain("still installed");
   expect(result.events).toEqual(["anchors nav=false", "maintenance false", "nginx false"]);
+  expect(existsSync(binary)).toBe(true);
+  expect(existsSync(identityPath)).toBe(true);
+});
+
+test("refuses while an Instatic operation runs, which would put its site's unit back afterwards", () => {
+  const result = uninstall(["--yes"], false, { CLP_TEST_INSTATIC: "busy" });
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("a.example.com; try again");
+  expect(result.events).toEqual([]);
+  expect(existsSync(binary)).toBe(true);
+});
+
+test("Instatic units it cannot remove stop it before its own units or the binary go", () => {
+  const result = uninstall(["--yes"], false, { CLP_TEST_INSTATIC: "stuck" });
+  expect(result.ok).toBe(false);
+  expect(result.error).toContain("still installed");
+  expect(result.error).toContain("systemd says no");
+  expect(result.events).toEqual(["anchors nav=false", "maintenance false", "nginx false", "supervisor"]);
   expect(existsSync(binary)).toBe(true);
   expect(existsSync(identityPath)).toBe(true);
 });

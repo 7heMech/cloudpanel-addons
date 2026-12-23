@@ -23,6 +23,7 @@ import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../..
 import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { validateFlag, validatePort, validateTag } from "../../lib/validate";
 import { tryAcquireFileLockSync, withFileLock } from "../../lib/file-lock";
+import { unitActive } from "../../lib/systemd";
 import {
   diagnostic, emitJob, forwardCommandOutput, jobCommonFields, jobGet, jobSet, jobTimestamp,
   jobViews, markJobDone, markJobRunning, pruneJobs, queueJob, recordJobFailure, requireJobDir,
@@ -33,7 +34,7 @@ import { INSTATIC_VERBS } from "./verbs";
 import { tagArchRefusal } from "./app/tags";
 import { authorizeDelegatedAction } from "../../lib/delegated-access";
 import { ensureMailBridge, ensureMailNetwork, MAIL_HOST, MAIL_NETWORK, seedRelayConnector } from "./mail-bridge";
-import { endSupervision, installSupervisor, isSupervised, pauseSupervision, superviseInstance } from "./supervisor";
+import { endSupervision, installSupervisor, isSupervised, pauseSupervision, superviseInstance, supervisorUnit } from "./supervisor";
 
 const REGISTRY_IMAGE = "ghcr.io/corebunch/instatic";
 const CONTAINER_PORT = 3001;
@@ -1341,11 +1342,15 @@ async function replaceInstance(
   let renamed = false;
   let candidate = false;
   let copied = false;
+  let paused = false;
+  let stopped = false;
   try {
     pauseSupervision(domain, paths.systemdDir);
+    paused = true;
     if (present) {
-      const stopped = runCommand("docker", ["stop", name]);
-      if (!stopped.ok) throw commandFailure("docker stop", stopped);
+      const result = runCommand("docker", ["stop", name]);
+      if (!result.ok) throw commandFailure("docker stop", result);
+      stopped = true;
     }
     if (updating || storage.legacy) {
       step("snapshotting the stopped instance");
@@ -1376,6 +1381,7 @@ async function replaceInstance(
   } catch (error) {
     const logs = candidate ? commandCombinedOutput("docker", ["logs", "--tail", "200", name]) : "";
     if (candidate && !removeContainer(name)) {
+      endFailedSupervision(domain, paths);
       failAction(`replacement failed and the new container could not be removed; data and ${snapshot || "the previous container"} preserved`, { logs });
     }
     if (copied) discardStorage(destination);
@@ -1387,12 +1393,12 @@ async function replaceInstance(
       }),
     ]);
     // On data that did not come back, the old version could do more harm than a stopped site.
-    if (!problems.length && wasRunning) problems.push(...rollback([() => startInstance(name, domain, storage, paths)]));
+    if (!problems.length && stopped && wasRunning) problems.push(...rollback([() => startInstance(name, domain, storage, paths)]));
     if (problems.length) {
       endFailedSupervision(domain, paths);
       failAction(`${errorMessage(error)}; recovery failed: ${problems.join("; ")}; snapshot: ${snapshot || "none"}`, { logs });
     }
-    if (wasRunning || wasSupervised) keepRunning(domain, paths);
+    if (paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
     failAction(`${errorMessage(error)}; previous instance preserved`, { failedTag: tag, restoredTag: previousTag, logs });
   }
 
@@ -1556,7 +1562,7 @@ interface UnsettledInstance {
   dockerRestarts: boolean;
 }
 
-/** The instances Docker still restarts, that run with no unit, or whose unit is enabled and are not running. */
+/** The instances Docker still restarts, that run with no active unit, or whose unit is enabled and are not running. */
 function unsettledInstances(domains: string[], paths: InstaticActionPaths): UnsettledInstance[] {
   const format = "{{.Name}} {{.State.Status}} {{.HostConfig.RestartPolicy.Name}}";
   // Docker prints the containers it has and fails for the rest.
@@ -1568,7 +1574,8 @@ function unsettledInstances(domains: string[], paths: InstaticActionPaths): Unse
     const live = ["running", "restarting", "paused"].includes(state);
     const supervised = isSupervised(domain, paths.systemdDir);
     const dockerRestarts = policy !== "no";
-    return dockerRestarts || live !== supervised ? [{ domain, live, supervised, dockerRestarts }] : [];
+    const settled = live === supervised && (!live || unitActive(supervisorUnit(domain)) === "active");
+    return dockerRestarts || !settled ? [{ domain, live, supervised, dockerRestarts }] : [];
   });
 }
 
@@ -1863,9 +1870,15 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
     let renamed = false;
     let changed = false;
     let candidate = false;
+    let paused = false;
+    let stopped = false;
     try {
       pauseSupervision(domain, paths.systemdDir);
-      if (present && !runDiagnostic("docker", ["stop", name])) failAction("could not stop container; current data preserved");
+      paused = true;
+      if (present) {
+        if (!runDiagnostic("docker", ["stop", name])) failAction("could not stop container; current data preserved");
+        stopped = true;
+      }
       // Restores replace only the private database and key. Uploads remain in
       // htdocs and are already covered by CloudPanel's site-home archive.
       copyStorage(storage, previous, false);
@@ -1889,6 +1902,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
     } catch (error) {
       if (candidate && !removeContainer(name)) {
         recovery = stage;
+        endFailedSupervision(domain, paths);
         failAction(`restore failed; could not remove candidate container. Previous data retained at ${stage}/previous`);
       }
       const problems = rollback([
@@ -1901,13 +1915,13 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
         }),
         changed && (() => { enforceOwnership(storage, owner); }),
       ]);
-      if (!problems.length && wasRunning) problems.push(...rollback([() => startInstance(name, domain, storage, paths)]));
+      if (!problems.length && stopped && wasRunning) problems.push(...rollback([() => startInstance(name, domain, storage, paths)]));
       if (problems.length) {
         recovery = stage;
         endFailedSupervision(domain, paths);
         failAction(`${errorMessage(error)}; rollback failed: ${problems.join("; ")}. Previous data retained at ${stage}/previous`);
       }
-      if (wasRunning || wasSupervised) keepRunning(domain, paths);
+      if (paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
       throw error;
     }
     keepRunning(domain, paths);
