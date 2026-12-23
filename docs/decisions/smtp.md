@@ -40,6 +40,14 @@ Unix login, so a site's identity does not depend on PHP.
   interfaces and relays anything from 127.0.0.0/8, which would let any site
   process send through any profile by naming its domain. While any site is
   routed, `smtpd_relay_restrictions` loses `permit_mynetworks`.
+- For the same reason `smtpd_sender_restrictions` refuses, over SMTP, every
+  envelope sender that is routed, and every routed login at `$myorigin`: mail for
+  a local mailbox can be forwarded on, and would then leave through that sender's
+  relay. The logins are a `hash:` table because Postfix finds `login+extension`
+  in one, as it does in `sender_canonical_maps`. An operator's own restrictions
+  follow ours. The cost is that this server no longer accepts SMTP mail from a
+  routed domain for one of its own mailboxes; an app that writes to a local user
+  has to use sendmail.
 
 A site whose envelope senders overlap another profile's, counting literal
 template addresses and granted domains, is blocked: it is not relayed and its
@@ -94,7 +102,7 @@ receives relay host, port and username, never the password. A blank password
 keeps the saved one only while the host and username stay the same. Before changing
 Postfix, the action records the operator's value of every key it manages and
 restores them once no site is routed or the addon is disabled. Its maps go ahead
-of the operator's existing `smtp_sasl_password_maps`, `smtp_tls_policy_maps`,
+of the operator's existing `smtpd_sender_restrictions`, `smtp_sasl_password_maps`, `smtp_tls_policy_maps`,
 `sender_dependent_default_transport_maps` and `sender_canonical_maps`; an
 operator `transport_maps` is refused, because it overrides sender routing.
 
