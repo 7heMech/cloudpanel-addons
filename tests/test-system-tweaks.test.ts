@@ -24,6 +24,7 @@ import { isSwitchVerb } from "../addons/system-tweaks/app/service";
 import { releaseRealIp } from "../addons/system-tweaks/real-ip";
 import WRAPPER_SCRIPT from "../addons/system-tweaks/clpctl-wrapper.sh" with { type: "text" };
 import { DEFAULT_BACKUP_COMPRESSION } from "../addons/system-tweaks/backup-compression";
+import { panelCodeFingerprint } from "../addons/system-tweaks/panel-code";
 import { MOTD_SCRIPT, applyMotd } from "../addons/system-tweaks/motd";
 import { DATABASE_FILE } from "../addons/system-tweaks/database";
 import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
@@ -603,7 +604,7 @@ function box(options: { installed?: boolean; timers?: Record<string, string>; fa
           rulesFile: join(dir, "php-pools.nft"), bin: "/usr/local/bin/clp-addons",
         },
       },
-      clpctlGuard: { version: null, paths: { wrapper: join(dir, "clpctlWrapper"), backup: join(dir, "clpctlWrapper.orig"), rootUid: uid } },
+      clpctlGuard: { paths: { wrapper: join(dir, "clpctlWrapper"), backup: join(dir, "clpctlWrapper.orig"), rootUid: uid } },
       telemetry: { run: agentRun, paths: { dropIn: agentDropIn } },
       motd: { paths: { banner: motdBanner, script: motdScript, marker: join(dir, "state", "motd-banner-off") } },
       tmpCleanup: { paths: { tmpDir: join(tmpRoot, "tmp"), procDir: join(tmpRoot, "proc"), passwd: join(tmpRoot, "passwd") }, panelDb },
@@ -1401,7 +1402,7 @@ test("a withdrawal that fails after the File Manager guard is gone starts repair
 test("repair still re-applies later guards when MySQL cannot be inspected", () => {
   const b = box();
   const guardPaths = { wrapper: join(tempDir(), "clpctlWrapper"), backup: join(tempDir(), "clpctlWrapper.orig"), rootUid: process.getuid!() };
-  b.options.clpctlGuard = { version: "2.5.4-3", paths: guardPaths };
+  b.options.clpctlGuard = { paths: guardPaths };
   writeFileSync(guardPaths.wrapper, CLPCTL_ORIGINAL, { mode: 0o700 });
   mkdirSync(b.options.database!.paths!.confDirs![0]!, { recursive: true });
   mkdirSync(dirname(b.settingsFile), { recursive: true, mode: 0o700 });
@@ -1415,7 +1416,7 @@ test("a withdrawal that fails after restoring the wrapper puts the hardened wrap
   const b = box();
   const uid = process.getuid!();
   const guardPaths = { wrapper: join(tempDir(), "clpctlWrapper"), backup: join(tempDir(), "clpctlWrapper.orig"), rootUid: uid };
-  b.options.clpctlGuard = { version: "2.5.4-3", paths: guardPaths };
+  b.options.clpctlGuard = { paths: guardPaths };
   // Start with our hardened wrapper installed over a saved known original.
   writeFileSync(guardPaths.wrapper, WRAPPER_SCRIPT, { mode: 0o700 });
   writeFileSync(guardPaths.backup, CLPCTL_ORIGINAL, { mode: 0o700 });
@@ -1432,7 +1433,7 @@ test("a withdrawal that fails after restoring the wrapper puts the hardened wrap
 test("a withdrawal that fails at PHP pool isolation queues the guards back and puts the hardened wrapper back", async () => {
   const b = box();
   const guardPaths = { wrapper: join(tempDir(), "clpctlWrapper"), backup: join(tempDir(), "clpctlWrapper.orig"), rootUid: process.getuid!() };
-  b.options.clpctlGuard = { version: "2.5.4-3", paths: guardPaths };
+  b.options.clpctlGuard = { paths: guardPaths };
   writeFileSync(guardPaths.wrapper, WRAPPER_SCRIPT, { mode: 0o700 });
   writeFileSync(guardPaths.backup, CLPCTL_ORIGINAL, { mode: 0o700 });
   await act(b, ["set-vhost-guard"], { enabled: true });
@@ -2516,21 +2517,28 @@ test("remote backup compression saves only after validation, survives repair, an
   const tarCommand = join(dir, "TarCreateCommand.php");
   const original = "<?php $tarCreator->create($sources, $destinationFile, $excludes);";
   writeFileSync(remoteCommand, original);
-  writeFileSync(tarCommand, "tar fixture");
+  writeFileSync(tarCommand, "<?php tar();");
+  const tarSource = "<?php tar();";
+  const helper = panelCodeFingerprint(tarSource);
   b.options.backupCompression = {
-    paths: { remoteCommand, tarCommand }, version: "2.5.4-3",
-    fingerprints: { remote: Bun.CryptoHasher.hash("sha256", original, "hex"), tar: Bun.CryptoHasher.hash("sha256", "tar fixture", "hex") },
+    paths: { remoteCommand, tarCommand, command: tarCommand, commandExecutor: tarCommand, process: tarCommand },
+    checkedCode: { remoteCommand: panelCodeFingerprint(original), tarCommand: helper, command: helper, commandExecutor: helper, process: helper },
     run: () => ({ ok: true, stdout: "", stderr: "" }),
   };
   const on = { enabled: true, level: 3, threads: 1 };
-  b.options.backupCompression.version = "next";
-  await expect(act(b, ["set-backup-compression"], on)).rejects.toThrow("has not been checked");
+  writeFileSync(tarCommand, "<?php other();");
+  await expect(act(b, ["set-backup-compression"], on)).rejects.toThrow("running tar has changed");
   expect(JSON.parse(readFileSync(b.settingsFile, "utf8")).backupCompression).toEqual(DEFAULT_BACKUP_COMPRESSION);
   expect(readFileSync(remoteCommand, "utf8")).toBe(original);
-  b.options.backupCompression.version = "2.5.4-3";
+  writeFileSync(tarCommand, tarSource);
   const state = await act(b, ["set-backup-compression"], on);
   expect(state.backupCompression).toMatchObject({ ...on, active: true });
   const html = dashboardView(state);
+  const tabWarns = (backupCompression: Partial<typeof state.backupCompression>) =>
+    /data-section-tab="backups">[^<]*<span class="section-dot/.test(dashboardView({ ...state, backupCompression: { ...state.backupCompression, ...backupCompression } }));
+  const unsupported = { active: false, supported: false, problem: "not a version this tweak supports" };
+  expect(tabWarns({ ...unsupported, enabled: true })).toBe(true);
+  expect(tabWarns({ ...unsupported, enabled: false })).toBe(false);
   expect(html).toContain("Compress remote backups with Zstandard");
   expect(html).toContain("Worker threads");
   expect(html).toContain("Restore .tar.zst archives over SSH");
@@ -2545,15 +2553,15 @@ test("remote backup compression saves only after validation, survives repair, an
   await systemTweaksMaintenance(b.options);
   expect(readFileSync(remoteCommand, "utf8")).toBe(original);
 
-  // A CloudPanel past the supported version gets the stock command back, and repair still finishes.
+  // A CloudPanel whose tar code changed gets the stock command back, and repair still finishes.
   await act(b, ["set-backup-compression"], on);
-  b.options.backupCompression.version = "next";
+  writeFileSync(tarCommand, "<?php other();");
   restoreSystemTweaks(b.options);
   expect(readFileSync(remoteCommand, "utf8")).toBe(original);
   // An edited command stops withdrawal before any other protection comes off.
-  b.options.backupCompression.version = "2.5.4-3";
+  writeFileSync(tarCommand, tarSource);
   restoreSystemTweaks(b.options);
-  writeFileSync(remoteCommand, `${readFileSync(remoteCommand, "utf8")}\n// edited`);
+  writeFileSync(remoteCommand, `${readFileSync(remoteCommand, "utf8")}\nedited();`);
   expect(existsSync(b.fileManagerGuardPaths.pool)).toBe(true);
   expect(() => withdrawSystemTweaks(b.options)).toThrow();
   expect(existsSync(b.fileManagerGuardPaths.pool)).toBe(true);

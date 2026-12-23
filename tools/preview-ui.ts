@@ -1288,10 +1288,10 @@ function systemTweaksPreviewState(url: URL): SystemTweaksState {
     phpPools: { enabled: url.searchParams.get("pools") !== "off", active: url.searchParams.get("pools") !== "off", problem: "" },
     fileManagerGuard: { enabled: url.searchParams.get("fm") !== "off", active: url.searchParams.get("fm") !== "off" },
     clpctlGuard: url.searchParams.get("clpctl") === "off"
-      ? { enabled: false, active: false, applicable: true, wrapper: "known-original", version: "2.5.4-3" }
+      ? { enabled: false, active: false, applicable: true, wrapper: "known-original" }
       : url.searchParams.get("clpctl") === "paused"
-        ? { enabled: true, active: false, applicable: false, wrapper: "unknown", version: "2.6.0-1", reason: "/usr/bin/clpctlWrapper is not a CloudPanel wrapper this version was built against, so it is left in place" }
-        : { enabled: true, active: true, applicable: true, wrapper: "ours", version: "2.5.4-3" },
+        ? { enabled: true, active: false, applicable: false, wrapper: "unknown", reason: "/usr/bin/clpctlWrapper is not a CloudPanel wrapper this version was built against, so it is left in place" }
+        : { enabled: true, active: true, applicable: true, wrapper: "ours" },
     telemetry: { enabled: url.searchParams.get("telemetry") !== "off", agent: true, blocked: url.searchParams.get("telemetry") !== "off", problem: "" },
     motd: { enabled: url.searchParams.get("motd") !== "off", script: url.searchParams.get("motd") !== "off", banner: url.searchParams.get("motd") === "off" },
     uploadProgress: {
@@ -1347,8 +1347,8 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
     state.backupCompression = { ...state.backupCompression, enabled: body.enabled === true, active: body.enabled === true, level: body.level, threads: body.threads };
   } else if (path.endsWith("/clpctl-guard")) {
     state.clpctlGuard = body.enabled === true
-      ? { enabled: true, active: true, applicable: true, wrapper: "ours", version: "2.5.4-3" }
-      : { enabled: false, active: false, applicable: true, wrapper: "known-original", version: "2.5.4-3" };
+      ? { enabled: true, active: true, applicable: true, wrapper: "ours" }
+      : { enabled: false, active: false, applicable: true, wrapper: "known-original" };
   } else if (path.endsWith("/telemetry")) {
     state.telemetry = { enabled: body.enabled === true, agent: true, blocked: body.enabled === true, problem: "" };
   } else if (path.endsWith("/motd")) {
