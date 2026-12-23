@@ -55,7 +55,7 @@ import { tokenTemplate as dnsTokenTemplate, tokenTemplates as cloudflareTokenTem
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
-import { headerTarget, siteLayoutTarget } from "../lib/panel-nav";
+import { headerTarget, panelUpdateParts, siteLayoutTarget } from "../lib/panel-nav";
 import { sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
@@ -3012,7 +3012,7 @@ const server = Bun.serve({
     }
     if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"))));
     if (path === "/addons/api/update") {
-      return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true } : null });
+      return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true, panel: panelUpdateParts() } : null });
     }
     if (path === "/admin/settings") return htmlReply(withPanelGuide(panelSettingsStub(url.searchParams.has("dark"))));
     if (path === "/site/new/wordpress" || path === "/site/new/wordpress/installed") {

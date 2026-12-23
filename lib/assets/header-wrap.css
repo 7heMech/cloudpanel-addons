@@ -1,0 +1,8 @@
+.HEADER_SCOPE { height: auto; min-height: 75px; flex-wrap: wrap; align-items: stretch; }
+.HEADER_SCOPE .navbar-right-container { display: contents !important; }
+.HEADER_SCOPE .nav-link-container,
+.HEADER_SCOPE .header-instance-information-container { flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.HEADER_SCOPE .header-instance-information-container { overflow-x: auto; }
+.HEADER_SCOPE .header-instance-information-container > ul { float: none; width: max-content; min-width: 100%;
+  padding: 26px 20px; }
+.HEADER_SCOPE .navbar-right { flex: 0 0 auto; padding-left: 0; margin-left: auto; }

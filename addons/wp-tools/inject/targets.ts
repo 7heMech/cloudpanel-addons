@@ -77,6 +77,7 @@ export function siteInfoSnippet(url: string, signIn: boolean): string {
 }
 
 import NEW_SITE_STYLE from "./new-site.css" with { type: "text" };
+import NEW_SITE_DONE_STYLE from "./new-site-done.css" with { type: "text" };
 import NEW_SITE_SCRIPT from "./new-site.client.js" with { type: "text" };
 import NEW_SITE_DONE_SCRIPT from "./new-site-done.client.js" with { type: "text" };
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
@@ -150,7 +151,7 @@ export function newSiteDoneSnippet(url: string, settings: WpNewSiteAccess): stri
         <div class="alert alert-info" role="status" hidden></div>
         <div class="card clp-wp-sign-in" hidden></div>
       </div>
-      <style>${NEW_SITE_STYLE}</style>
+      <style>${NEW_SITE_DONE_STYLE}</style>
       <script>${NEW_SITE_DONE_SCRIPT}</script>
       {% endif %}`;
 }

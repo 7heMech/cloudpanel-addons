@@ -1,5 +1,6 @@
 import { guardMutation, jsonResponse, newCsrfToken, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
 import { callGatewayAction, streamGatewayAction, type ActionResult } from "../lib/gateway-client";
+import { panelUpdateParts } from "../lib/panel-nav";
 import { panelSessionId } from "../lib/sso-auth";
 import { isTerminalJobState, jobEventStream, type JobWatcher } from "../lib/job-stream";
 import { ADDON_NAMES } from "../addons/catalog";
@@ -258,7 +259,8 @@ export async function handleManagerRoute(
   }
 
   if (path === "/api/update" && req.method === "GET") {
-    return jsonResponse({ ok: true, data: update });
+    const panel = update?.hasUpdate && new URL(req.url).searchParams.has("panel") ? { panel: panelUpdateParts() } : {};
+    return jsonResponse({ ok: true, data: update && { ...update, ...panel } });
   }
 
   const addonRoute = path.match(/^\/api\/addons\/([^/]+)\/(enable|disable)$/);

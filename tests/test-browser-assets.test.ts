@@ -26,7 +26,7 @@ test("the build finds the browser assets", () => {
 });
 
 test("the code swaps placeholders into assets", async () => {
-  expect(await placeholders()).toEqual(expect.arrayContaining(["ADDON_URL", "NOTICE_HTML", "EMBED_MARKER", "ROW_MENU_CLASS"]));
+  expect(await placeholders()).toEqual(expect.arrayContaining(["ADDON_URL", "STATUS_URL", "EMBED_MARKER", "ROW_MENU_CLASS"]));
 });
 
 test("minified scripts keep their top-level names and stay valid Twig text", async () => {
@@ -36,7 +36,10 @@ test("minified scripts keep their top-level names and stay valid Twig text", asy
     const minified = minifyScript(source);
     expect(() => minifyScript(minified)).not.toThrow();
     const names = [...source.matchAll(/^(?:async )?function (\w+)|^(?:const|let|var|class) (\w+)/gm)].map((m) => m[1] ?? m[2]);
-    for (const name of names) expect({ path, declared: new RegExp(`(function|const|let|var|class) ${name}\\b`).test(minified) }).toEqual({ path, declared: true });
+    expect(() => new Function(minified)).not.toThrow();
+    // Declaring a name again is a syntax error only where the script still declares it itself.
+    const kept = names.filter((name) => { try { new Function(`${minified}\nlet ${name};`); return false; } catch { return true; } });
+    expect({ path, kept }).toEqual({ path, kept: names });
     expect({ path, ...counts(minified, words) }).toEqual({ path, ...counts(source, words) });
     expect({ path, twig: TWIG_OPENER.test(minified) }).toEqual({ path, twig: false });
     expect(minified.length).toBeLessThanOrEqual(source.length);
