@@ -14,7 +14,7 @@ import { commandHtml, commandsHtml, RUN_REPAIR, taskNotice } from "../../../lib/
 import type { LockState } from "../../../lib/root-locks";
 import type { FirewallPageState } from "./service";
 import type { EdgeLogEntry, EdgePageView, EdgeZoneStatus } from "../edge";
-import { SITES_SWITCH, type CloudConnectedView } from "../cloud-firewall";
+import { SITES_SWITCH, type CloudConnectedView, type CloudPendingView } from "../cloud-firewall";
 import { NETCUP_HOST } from "../netcup-api";
 import type { PanelGateView } from "../panel-gate";
 import type { PanelTunnelView } from "../panel-tunnel";
@@ -203,17 +203,18 @@ const HETZNER_CONSOLE = "https://console.hetzner.com/projects";
 
 type ConnectedView = CloudConnectedView;
 type Provider = "hetzner" | "netcup";
+type ProviderView = FirewallPageState[Provider];
 
 /** How a provider's card speaks, where the two differ. */
-const CARD: Record<Provider, { title: string; intro: string; noun: string; on: string; sshFix: string }> = {
+const CARD: Record<Provider, { name: string; title: string; intro: string; noun: string; on: string; sshFix: string }> = {
   hetzner: {
-    title: "Hetzner Cloud Firewall",
+    name: "Hetzner", title: "Hetzner Cloud Firewall",
     intro: "Hetzner drops what these firewalls do not allow before it reaches this server.",
     noun: "firewall", on: "is attached too",
     sshFix: "Allow it in another firewall in Hetzner Console.",
   },
   netcup: {
-    title: "netcup firewall",
+    name: "netcup", title: "netcup firewall",
     intro: "netcup drops what these policies do not allow before it reaches this server.",
     noun: "policy", on: "is on this server too",
     sshFix: "Allow it in a policy in SCP.",
@@ -306,6 +307,8 @@ function problems(provider: Provider, view: ConnectedView): string {
   return all ? `<div class="pv-notices">${all}</div>` : "";
 }
 
+const SITES_SWITCH_HINT = "Ports 80 and 443 answer only Cloudflare, so a site must be proxied through it.";
+
 /** The sites switch, then one line on this server: what else is on it, CloudPanel's own rules, and port 8443, which follows Panel access. */
 function connectedBody(provider: Provider, view: ConnectedView, where: string): string {
   const words = CARD[provider];
@@ -327,10 +330,20 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
   ]);
   return `${problems(provider, view)}
       <div class="pv-row">
-        <div><h3>${SITES_SWITCH}</h3><p class="hint">Ports 80 and 443 answer only Cloudflare, so a site must be proxied through it.</p>${attached ? `<p class="hint hz-fw-name">${attached}</p>` : ""}${notes}</div>
+        <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p>${attached ? `<p class="hint hz-fw-name">${attached}</p>` : ""}${notes}</div>
         <label class="switch"><input id="${provider}-web" type="checkbox" aria-label="${SITES_SWITCH}" ${info.on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloud(this, '${provider}')"><span></span></label>
       </div>
       <div class="pv-status"><p class="hint">${where}${others}${rules}${panel}</p>${drift}</div>`;
+}
+
+/** A connected provider's card until it answers: the switch as last seen, which cannot be changed yet. */
+function pendingBody(provider: Provider, view: CloudPendingView): string {
+  return `
+      <div class="pv-row">
+        <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p></div>
+        <label class="switch"><input type="checkbox" aria-label="${SITES_SWITCH}" ${view.web ? "checked" : ""} disabled><span></span></label>
+      </div>
+      <div class="pv-status"><p class="hint" role="status" data-pending>Reading ${CARD[provider].name}…</p></div>`;
 }
 
 /** A provider's card: title, what it does and its sign-in on one row, then the switch and one line on this server. */
@@ -354,6 +367,7 @@ function hetznerCard(view: FirewallPageState["hetzner"]): string {
   if (view.state === "error") {
     return providerCard("hetzner", "", view.connected ? tokenButtons : "", `<div class="alert pv-alert" role="alert">${esc(view.error)}</div>`, view.connected ? connectDialog(null, true) : "");
   }
+  if (view.state === "pending") return providerCard("hetzner", "", tokenButtons, pendingBody("hetzner", view), connectDialog(null, true));
   return providerCard("hetzner", "", tokenButtons, connectedBody("hetzner", view, `This server is ${esc(view.serverName)} in its Hetzner project.`), connectDialog(view.serverName, true));
 }
 
@@ -367,6 +381,7 @@ function netcupCard(view: FirewallPageState["netcup"]): string {
       `<button class="btn btn-primary" type="button" onclick="startNetcupConnect()">Connect netcup</button>`, "", NETCUP_DIALOG);
   }
   if (view.state === "error") return providerCard("netcup", "", view.connected ? signInButtons : "", `<div class="alert pv-alert" role="alert">${esc(view.error)}</div>`, NETCUP_DIALOG);
+  if (view.state === "pending") return providerCard("netcup", "", signInButtons, pendingBody("netcup", view), NETCUP_DIALOG);
   return providerCard("netcup", "", signInButtons, connectedBody("netcup", view, `This server is ${esc(view.serverName)} at netcup.`), NETCUP_DIALOG);
 }
 
@@ -386,7 +401,7 @@ function edgeAttention(view: FirewallPageState["cloudflareEdge"]): "bad" | "warn
   return undefined;
 }
 
-function cloudProviderAttention(view: FirewallPageState["hetzner"] | FirewallPageState["netcup"]): "bad" | "warn" | undefined {
+function cloudProviderAttention(view: ProviderView): "bad" | "warn" | undefined {
   if (view.state === "error") return "bad";
   if (view.state !== "connected") return undefined;
   if (
@@ -644,21 +659,24 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   return `${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
 }
 
-/**
- * One line per provider whose firewall already holds every site's 80 and 443
- * to Cloudflare, as last read against a list that could be read; the switches
- * below stay as they are.
- */
-function providerSitesNote(state: FirewallPageState): string {
-  const holds = (view: FirewallPageState["hetzner"] | FirewallPageState["netcup"]) => view.state === "connected" && !view.blocked && !view.rangesProblem
+/** What a provider's firewall already holds for every site, as last read against a list that could be read; the switches below stay as they are. */
+function providerNote(provider: Provider, view: ProviderView): string {
+  if (view.state === "absent" || view.state === "disconnected") return "";
+  const holds = view.state === "connected" && !view.blocked && !view.rangesProblem
     && view.roles.web.on && view.roles.web.current && !view.roles.web.open && !view.roles.web.stillOpen.length;
-  const lines = ([["netcup", state.netcup, "netcup-card"], ["Hetzner", state.hetzner, "hetzner-card"]] as const)
-    .filter(([, view]) => holds(view))
-    .map(([name, , card]) => `<p class="hint"><a href="#${card}">${name}'s firewall</a> already admits only Cloudflare on ports 80 and 443 for every site.</p>`);
-  return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
+  const link = `<a href="#${provider}-card">${CARD[provider].name}'s firewall</a>`;
+  const line = holds ? `${link} already admits only Cloudflare on ports 80 and 443 for every site.`
+    : view.state === "pending" && view.web ? `Reading ${link}…` : "";
+  return `<p class="hint cf-provider-note" id="${provider}-note"${line ? "" : " hidden"}>${line}</p>`;
 }
 
-/** The inside of the sites card, which a change repaints alone: the rest of the page takes live reads from Hetzner and netcup. */
+/** What a provider's answer adds to a page drawn before it: its note, card and dialog, and the mark on the Sites tab. */
+export function providerReply(provider: Provider, view: Exclude<ProviderView, CloudPendingView>): { html: string; attention?: "bad" | "warn" } {
+  const card = provider === "hetzner" ? hetznerCard(view as FirewallPageState["hetzner"]) : netcupCard(view as FirewallPageState["netcup"]);
+  return { html: `${providerNote(provider, view)}${card}`, attention: cloudProviderAttention(view) };
+}
+
+/** The inside of the sites card, which a change repaints alone: the rest of the page stays as it is. */
 export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "forgeable">): string {
   const enabled = state.sites.filter((site) => site.enabled).length;
   const total = state.sites.length;
@@ -699,7 +717,7 @@ export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "fo
 
 export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
   const total = state.sites.length;
-  const sitesPanel = `${providerSitesNote(state)}
+  const sitesPanel = `${providerNote("netcup", state.netcup)}${providerNote("hetzner", state.hetzner)}
     <div class="card card-table" id="cf-sites-card">
       ${cloudflareSitesCard(state)}
     </div>

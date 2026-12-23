@@ -34,10 +34,12 @@ firewall:edge-confirm              admin step-up lower
 firewall:edge-review-zone          admin
 firewall:edge-save                 admin step-up lower
 firewall:edge-zone-choice          admin
+firewall:hetzner                   admin
 firewall:hetzner-connect           admin
 firewall:hetzner-disconnect        admin
 firewall:hetzner-switch            admin step-up enabled-no
 firewall:list                      admin
+firewall:netcup                    admin
 firewall:netcup-connect            admin
 firewall:netcup-disconnect         admin
 firewall:netcup-poll               admin

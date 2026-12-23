@@ -661,6 +661,11 @@ safeguards, card views, and Setup state. Each provider maps firewalls to a
 where client connections span 1024 to 65535 and port 0 matches nothing, and
 address intervals, erring safe on unreadable rules.
 
+The page never waits for either. With a saved credential, `list` returns only
+the switch as last seen, and the browser reads the card through the `hetzner`
+or `netcup` action, reusing the answer for a minute until a change to a
+provider, Panel access, or the protocols.
+
 ### Port 8443 at the provider
 
 Port 8443 has no switch; `planFor` derives it from Panel access. At either

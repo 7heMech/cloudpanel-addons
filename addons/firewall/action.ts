@@ -16,9 +16,10 @@ import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/
 import { SITE_LOG_DIR } from "../../lib/site-vhost";
 import { FIREWALL_VERBS } from "./verbs";
 import { firewallStatus, setProtocolsEnabled, setRuleProtocol, type FirewallOptions, type FirewallStatus } from "./protocols";
-import { connectHetzner, disconnectHetzner, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
+import type { CloudPendingView, CloudSetupState } from "./cloud-firewall";
+import { connectHetzner, disconnectHetzner, hetznerSetupState, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
 import {
-  connectNetcup, disconnectNetcup, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
+  connectNetcup, disconnectNetcup, netcupSetupState, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
 } from "./netcup";
 import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView } from "./panel-gate";
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
@@ -367,13 +368,31 @@ function forgeable(options: FirewallActionOptions): boolean {
   return realIpStatus({ paths: { ...options.realIp?.paths, panelConf: null } }).trustsAnyAddress;
 }
 
+const pendingView = ({ seen }: CloudSetupState): CloudPendingView => ({ state: "pending", web: Boolean(seen.web) });
+
+/** `later` leaves a provider with a saved credential unasked. */
+function readHetzner({ hetzner, gate }: FirewallActionOptions, later = false): Promise<HetznerView | CloudPendingView> {
+  return tryOrAsync(async () => {
+    const setup = later ? hetznerSetupState(hetzner) : null;
+    return setup?.token ? pendingView(setup) : hetznerView({ ...hetzner, gate });
+  }, (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
+}
+
+function readNetcup({ netcup, gate }: FirewallActionOptions, later = false): Promise<NetcupView | CloudPendingView> {
+  return tryOrAsync(async () => {
+    const setup = later ? netcupSetupState(netcup) : null;
+    return setup?.token ? pendingView(setup) : netcupView({ ...netcup, gate });
+  }, (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+}
+
 async function listState(paths: CloudflareActionPaths, options: FirewallActionOptions): Promise<{
-  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
-  netcup: NetcupView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
+  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView | CloudPendingView;
+  netcup: NetcupView | CloudPendingView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
 }> {
-  const { protocols, hetzner, gate } = options;
-  const hetznerState = tryOrAsync(() => hetznerView({ ...hetzner, gate }), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
-  const netcupState = tryOrAsync(() => netcupView({ ...options.netcup, gate }), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+  const { protocols, gate } = options;
+  // A connected provider can take many seconds to answer, so the page asks for its card once it is drawn.
+  const hetznerState = readHetzner(options, true);
+  const netcupState = readNetcup(options, true);
   const gateState = tryOr<PanelGateView | { error: string }>(() => ({ ...panelGateSummary(gate), tunnel: panelTunnelSummary({ ...options.tunnel, gate }) }), (error) => ({ error: `Panel access could not be read: ${error}` }));
   const edgeState = tryOr<EdgePageView | { error: string }>(() => edgePageView(options.edge), (error) => ({ error: `Cloudflare edge defaults could not be read: ${error}` }));
   const visitorIp = tryOr<VisitorIpState>(() => visitorIpState(options.visitorIp), (problem) => ({ enabled: true, applied: false, problem }));
@@ -506,12 +525,14 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       case "set-protocols":
         setProtocolsEnabled(action.enabled!, protocols);
         return firewallStatus(protocols);
+      case "hetzner": return readHetzner(options);
       case "hetzner-connect": return connectHetzner(readInputObject("hetzner-connect", options.input), options.hetzner);
       case "hetzner-disconnect": return disconnectHetzner(options.hetzner);
       case "hetzner-switch": {
         const { confirm, typed } = readSwitchInput("hetzner-switch", options.input);
         return setHetznerSites(action.enabled!, confirm, { ...options.hetzner, gate: options.gate }, typed);
       }
+      case "netcup": return readNetcup(options);
       case "netcup-connect": return connectNetcup(options.netcup);
       case "netcup-poll": return pollNetcup(options.netcup);
       case "netcup-disconnect": return disconnectNetcup(options.netcup);

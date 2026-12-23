@@ -1886,6 +1886,40 @@ describe("the page's script", () => {
     expect(domainNotice.textContent).toBe("This page came in through a Cloudflare Tunnel at panel.example.com instead.");
   });
 
+  test("a provider's card is read once a minute, again after a change to it, and never painted from a read older than the change", async () => {
+    const reads: ((value: unknown) => void)[] = [];
+    let pending: { textContent: string } | null = { textContent: "Reading Hetzner…" };
+    const painted: string[] = [];
+    const card = { id: "hetzner-card", querySelector: () => pending, replaceWith: (node: { text: string }) => { painted.push(node.text); pending = null; } };
+    const client = new Function(
+      "call", "CLP_ROOT", "document", "notify", "busy", "clearNotice", "repaintView",
+      `function paintFleetSelection() {}\n${source}\nreturn { loadProvider, fwPost };`,
+    )(
+      (path: string, init?: { method?: string }) => init?.method === "POST" ? Promise.resolve({}) : new Promise((resolve) => { if (path === "/api/hetzner") reads.push(resolve); }),
+      { getElementById: (id: string) => id === "hetzner-card" ? card : null },
+      {
+        readyState: "loading", addEventListener() {},
+        createElement: () => { const node = { innerHTML: "", content: { get children() { return [{ id: "hetzner-card", text: node.innerHTML }]; } } }; return node; },
+      },
+      () => {}, () => {}, () => {}, () => {},
+    ) as { loadProvider: (provider: string) => Promise<void>; fwPost: (path: string) => Promise<void> };
+
+    const first = client.loadProvider("hetzner");
+    await client.fwPost("/api/hetzner/switch");
+    reads[0]!({ html: "before the change" });
+    await Bun.sleep(0);
+    expect(painted).toEqual([]);
+    reads[1]!({ html: "after it" });
+    await first;
+    expect(painted).toEqual(["after it"]);
+
+    pending = { textContent: "Reading Hetzner…" };
+    await client.fwPost("/api/policy");
+    await client.loadProvider("hetzner");
+    expect(reads).toHaveLength(2);
+    expect(painted).toEqual(["after it", "after it"]);
+  });
+
   test("a second choice while one is being reviewed is refused, so one confirmation cannot carry both", async () => {
     let answer: (value: unknown) => void = () => {};
     const posts: string[] = [];
