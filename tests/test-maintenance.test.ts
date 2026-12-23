@@ -348,6 +348,34 @@ test("global-settings reconciliation is idempotent, drift-gated, and reversible"
   }
 });
 
+test("a global_settings another user owns is refused and left as it is", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-maintenance-owner-"));
+  const uid = process.getuid?.() ?? 0;
+  const paths = {
+    settingsPath: join(root, "global_settings"), stateDir: join(root, "state"), panelDb: null,
+    geoPath: join(root, "sites-enabled", "00-clp-addons-maintenance-client-ip.conf"),
+    cloudflareIpsPath: join(root, "cloudflare", "ips"), includePath: join(root, "maintenance.conf"), vhostUid: uid,
+  };
+  const original = "client_max_body_size 128m;";
+  writeFileSync(paths.settingsPath, original, { mode: 0o644 });
+  mkdirSync(join(root, "cloudflare"));
+  writeFileSync(paths.cloudflareIpsPath, "allow 173.245.48.0/20;\ndeny all;\n");
+  // The file belongs to the test's user, who is not the owner Nginx's files must have.
+  const foreign = { ...paths, vhostUid: uid + 1 };
+  try {
+    expect(inspectNginxMaintenance(foreign).state).toBe("validation-failed");
+    expect(reconcileNginxMaintenance({ ...foreign, reload: false })).toMatchObject({ state: "validation-failed", changed: false });
+    expect(readFileSync(paths.settingsPath, "utf8")).toBe(original);
+
+    expect(reconcileNginxMaintenance({ ...paths, reload: false }).state).toBe("ok");
+    const installed = readFileSync(paths.settingsPath, "utf8");
+    expect(() => releaseMaintenanceSettings(foreign)).toThrow();
+    expect(readFileSync(paths.settingsPath, "utf8")).toBe(installed);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("global-settings reconciliation never adopts an unverified marked block", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-maintenance-unowned-"));
   const settingsPath = join(root, "global_settings");
@@ -1052,22 +1080,27 @@ test("leaving the editor asks only about unsaved edits and never removes the sav
 });
 
 test("the addon serves the Ace mode the panel does not ship", async () => {
-  const res = await handleMaintenance(
-    new Request("https://panel.example.test:8443/addons/maintenance/ace/mode-html.js"),
-    "/ace/mode-html.js",
-  );
-  expect(res.status).toBe(200);
-  expect(res.headers.get("Content-Type")).toContain("text/javascript");
-  const body = await res.text();
-  // Pinned to the 1.4.2 core CloudPanel serves, and self-contained: it brings
-  // the css and javascript modes the HTML mode needs, so nothing else is
-  // fetched from a path the panel does not have.
-  expect(body).toContain('ace.define("ace/mode/html"');
-  expect(body).toContain('ace.define("ace/mode/css"');
-  expect(body).toContain('ace.define("ace/mode/javascript"');
-  // Vendored third-party code keeps its licence.
-  expect(body).toContain("BEGIN LICENSE BLOCK");
-  expect(body).toContain("Copyright (c) 2010, Ajax.org B.V.");
+  for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
+    const res = await handleMaintenance(
+      new Request("https://panel.example.test:8443/addons/maintenance/ace/mode-html.js", { headers }),
+      "/ace/mode-html.js",
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toContain("text/javascript");
+    expect(res.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    expect(res.headers.get("Vary")).toBe("Accept-Encoding");
+    expect(res.headers.get("Content-Encoding")).toBeNull();
+    const body = await res.text();
+    // Pinned to the 1.4.2 core CloudPanel serves, and self-contained: it brings
+    // the css and javascript modes the HTML mode needs, so nothing else is
+    // fetched from a path the panel does not have.
+    expect(body).toContain('ace.define("ace/mode/html"');
+    expect(body).toContain('ace.define("ace/mode/css"');
+    expect(body).toContain('ace.define("ace/mode/javascript"');
+    // Vendored third-party code keeps its licence.
+    expect(body).toContain("BEGIN LICENSE BLOCK");
+    expect(body).toContain("Copyright (c) 2010, Ajax.org B.V.");
+  }
 });
 
 // WordPress Tools adds one address at a time; it must keep the rest, add an

@@ -1,7 +1,7 @@
 import { guardMutation, jsonResponse, newCsrfToken, readBody, readMutation, safeDecodePathSegment } from "../lib/app-http";
 import { callGatewayAction, streamGatewayAction, type ActionResult } from "../lib/gateway-client";
 import { panelSessionId } from "../lib/sso-auth";
-import { jobEventStream, type JobWatcher } from "../lib/job-stream";
+import { isTerminalJobState, jobEventStream, type JobWatcher } from "../lib/job-stream";
 import { ADDON_NAMES } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
 import type { ManagerJobView } from "./action";
@@ -10,18 +10,65 @@ import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
-import { applyRequestOrigin, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, type SetupView } from "./setup";
+import { applyRequestOrigin, CACHE_MS, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, updateEntries, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
 import { firstRunHtml, returnBarHtml } from "./first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import { CLI_VERSION } from "../lib/version";
 import { CLOUDFLARE_ACTION_MS } from "../lib/cloudflare/store";
 
+interface HeaderState { show: boolean; attention: boolean; badge: ViewerBadge }
+
 /**
- * Administrators with no pop-up due, so CloudPanel's pages can ask on every
- * load without a root call each time. A new release restarts this server.
+ * Administrators with no pop-up due, and what their headers showed then, so
+ * every page can ask on every load without a root call each time. Kept as long
+ * as root keeps its checks, and renewed by every answer from root. Per proxy
+ * hostname too, which decides whether Panel hostname is done. A new release
+ * restarts this server.
  */
-const quietUntil = new Map<string, number>();
-const QUIET_MS = 5 * 60_000;
+const quiet = new Map<string, HeaderState & { until: number }>();
+const QUIET_MS = CACHE_MS;
+let quietEpoch = 0;
+
+export function currentQuietEpoch(): number {
+  return quietEpoch;
+}
+
+function quietKey(user: string, req: Request): string {
+  return `${user}\0${proxyHostFromRequest(req) ?? ""}`;
+}
+
+/** Also stops answers root is still working on from being kept. */
+function clearQuiet(user?: string): void {
+  quietEpoch++;
+  if (user === undefined) quiet.clear();
+  else for (const key of quiet.keys()) if (key.startsWith(`${user}\0`)) quiet.delete(key);
+}
+
+function headerState(user: string, view: SetupView): HeaderState {
+  return { show: setupShows(view), attention: view.actions.length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
+}
+
+function quietState(user: string, req: Request, now = Date.now()): HeaderState | null {
+  const key = quietKey(user, req);
+  const kept = quiet.get(key);
+  if (!kept) return null;
+  if (kept.until <= now) {
+    quiet.delete(key);
+    return null;
+  }
+  return { show: kept.show, attention: kept.attention, badge: kept.badge };
+}
+
+function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): void {
+  if (epoch !== undefined && epoch !== quietEpoch) return;
+  const key = quietKey(user, req);
+  const until = typeof view.checkedAt === "number" ? Math.min(now + QUIET_MS, view.checkedAt + CACHE_MS) : now + QUIET_MS;
+  if (view.jobActive || until <= now) {
+    quiet.delete(key);
+    return;
+  }
+  quiet.set(key, { until, ...headerState(user, view) });
+}
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
 function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Request): string[] {
@@ -30,17 +77,26 @@ function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Reques
 }
 
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
-function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now()): boolean {
+function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): boolean {
   const due = firstRunPending(view, CLI_VERSION, now);
-  if (due) quietUntil.delete(user);
-  else quietUntil.set(user, now + QUIET_MS);
+  if (due) quiet.delete(quietKey(user, req));
+  else keepQuiet(user, view, req, epoch, now);
   if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
   return due;
 }
 
-/** Opening Setup, or showing its suggestions there, deals with the release's pop-up, which never shows while they are hidden. */
-export function setupOpened(user: string, view: SetupView, req: Request): void {
-  quietUntil.set(user, Date.now() + QUIET_MS);
+/**
+ * Opening Setup, or showing its suggestions there, deals with the release's
+ * pop-up, which never shows while they are hidden. Setup asks about usage
+ * sharing itself but does not list what an update changed, so an update
+ * summary stays due.
+ */
+export function setupOpened(user: string, view: SetupView, req: Request, epoch?: number): void {
+  if (!view.off && !view.hidden && updateEntries(view, CLI_VERSION).length) {
+    clearQuiet(user);
+    return;
+  }
+  keepQuiet(user, view, req, epoch);
   if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
     void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   }
@@ -69,59 +125,75 @@ export async function handleManagerRoute(
   auth: { user: string; roles: string[] } | null = null,
 ): Promise<Response | null> {
   if (path === "/api/setup" && (req.method === "GET" || req.method === "POST")) {
-    if (req.method === "POST") {
-      const denied = guardMutation(req);
-      if (denied) return denied;
-    }
+    const body = req.method === "POST" ? await readMutation(req, 4096) : null;
+    if (body instanceof Response) return body;
     const user = auth?.user ?? "";
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
     let change: string[] = [];
-    if (req.method === "POST") {
-      const body = await req.json().catch(() => null) as Record<string, unknown> | null;
-      change = typeof body?.skip === "string" ? [`--skip=${body.skip}`]
-        : typeof body?.unskip === "string" ? [`--unskip=${body.unskip}`]
-        : typeof body?.hidden === "boolean" ? [`--hidden=${body.hidden}`]
-        : body?.firstRun === "seen" || body?.firstRun === "later" || body?.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
+    if (body) {
+      change = typeof body.skip === "string" ? [`--skip=${body.skip}`]
+        : typeof body.unskip === "string" ? [`--unskip=${body.unskip}`]
+        : typeof body.hidden === "boolean" ? [`--hidden=${body.hidden}`]
+        : body.firstRun === "seen" || body.firstRun === "later" || body.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
         : [];
       if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
-      const stale = body?.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
+      const stale = body.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
       if (stale) return stale;
     }
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
-    const result = await setupAction(user, change, req.method === "GET" && url.searchParams.get("fresh") === "1");
-    if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
+    const fresh = req.method === "GET" && url.searchParams.get("fresh") === "1";
+    const kept = headerOnly && !fresh ? quietState(user, req) : null;
+    if (kept) return jsonResponse({ ok: true, data: { ...kept, firstRun: false } });
+    const epoch = currentQuietEpoch();
+    const result = await setupAction(user, change, fresh);
+    if (!result.ok || !result.data) {
+      // Root may have saved the change before it failed.
+      if (change.length) clearQuiet(user);
+      return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
+    }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    if (change[0] === "--first-run=reset") quietUntil.delete(user);
-    else if (change[0]?.startsWith("--first-run=")) quietUntil.set(user, Date.now() + QUIET_MS);
-    else if (change[0] === "--hidden=false") setupOpened(user, view, req);
+    const wasQuiet = quietState(user, req) !== null;
+    let current = epoch;
+    if (change.length) {
+      // A change outdates every answer root began before it, this one too when another change got in first.
+      const superseded = epoch !== quietEpoch;
+      clearQuiet(user);
+      if (!superseded) current = quietEpoch;
+    }
+    if (change[0] === "--hidden=false") setupOpened(user, view, req, current);
+    else if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
+    else if (wasQuiet || change[0]?.startsWith("--first-run=")) keepQuiet(user, view, req, current);
     return jsonResponse({
       ok: true,
       data: {
-        show: setupShows(view),
-        attention: view.actions.length > 0,
-        ...(headerOnly ? { firstRun: firstRunDue(user, view, req) } : { html: setupPanelHtml(view) }),
+        ...headerState(user, view),
+        ...(headerOnly ? { firstRun: firstRunDue(user, view, req, epoch) } : { html: setupPanelHtml(view, CLI_VERSION, user) }),
       },
     });
   }
 
   // The Setup guide for any page, CloudPanel's own included: the release's
-  // pop-up when it is due, and the bar back to Setup when `bar` names the
-  // step a Setup link came from. Its buttons post with the CSRF cookie this
-  // sets, which an administrator who has opened only CloudPanel's pages lacks.
+  // pop-up when it is due, the bar back to Setup when `bar` names the step a
+  // Setup link came from, and always the header badge. The guide's buttons
+  // post with the CSRF cookie this sets, which an administrator who has opened
+  // only CloudPanel's pages lacks.
   if (path === "/api/setup/guide" && req.method === "GET") {
     const user = auth?.user ?? "";
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
     const asked = new URL(req.url).searchParams.get("bar") ?? "";
     const bar = RETURN_ID_RE.test(asked) ? asked : "";
-    if (!bar && (quietUntil.get(user) ?? 0) > Date.now()) return jsonResponse({ ok: true });
+    const kept = bar ? null : quietState(user, req);
+    if (kept) return jsonResponse({ ok: true, badge: kept.badge });
+    const epoch = currentQuietEpoch();
     const result = await setupAction(user);
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION, user) : "";
+    const popup = firstRunDue(user, view, req, epoch) ? firstRunHtml(view, CLI_VERSION, user) : "";
     const back = bar && !view.off ? returnBarHtml(view, bar) : "";
-    if (!popup && !back) return jsonResponse({ ok: true });
-    return jsonResponse({ ok: true, ...SETUP_GUIDE, popup, bar: back }, { csrf: newCsrfToken() });
+    const badge = viewerBadge(view, CLI_VERSION, user);
+    if (!popup && !back) return jsonResponse({ ok: true, badge });
+    return jsonResponse({ ok: true, badge, ...SETUP_GUIDE, popup, bar: back }, { csrf: newCsrfToken() });
   }
 
   // The step-up prompt any page opens when a change it asked for needs a fresh second factor.
@@ -181,6 +253,7 @@ export async function handleManagerRoute(
     const stale = "release" in body ? staleGuide(body, auth?.user ?? "") : null;
     if (stale) return stale;
     const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -196,6 +269,7 @@ export async function handleManagerRoute(
     if (!name) return jsonResponse({ ok: false, error: "invalid addon name" }, 400);
     if (!ADDON_NAMES.includes(name)) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
     const result = await managerAction(addonRoute[2] === "enable" ? "enable" : "disable", [`--addon=${name}`]);
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -206,6 +280,8 @@ export async function handleManagerRoute(
     const name = newsRoute[1] === undefined ? "" : safeDecodePathSegment(newsRoute[1]);
     if (name !== "" && (!name || !ADDON_NAMES.includes(name))) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
     const result = await managerAction("mark-news-seen", name ? [`--addon=${name}`] : []);
+    // Read for every administrator, so nobody's kept badge still counts it.
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -220,7 +296,15 @@ export async function handleManagerRoute(
   if (jobRoute && req.method === "GET") {
     const id = safeDecodePathSegment(jobRoute[1]!);
     if (!id || !JOB_ID_RE.test(id)) return jsonResponse({ ok: false, error: "not a valid job id" }, 400);
-    const getJob = (jobId: string) => managerAction<{ job: ManagerJobView; log: string }>("job", [`--id=${jobId}`]);
+    // A finished job may have turned an addon on or off since its request dropped what was kept.
+    const settle = (reply: ActionResult<{ job: ManagerJobView; log: string }>) => {
+      if (reply.ok && reply.data && isTerminalJobState(reply.data.job.state)) clearQuiet();
+    };
+    const getJob = async (jobId: string) => {
+      const reply = await managerAction<{ job: ManagerJobView; log: string }>("job", [`--id=${jobId}`]);
+      settle(reply);
+      return reply;
+    };
     const watchJob = (jobId: string, handlers: Parameters<JobWatcher<ManagerJobView>>[1]) => {
       let ended = false;
       const close = (error?: string) => {
@@ -233,6 +317,7 @@ export async function handleManagerRoute(
         verb: "watch-job",
         args: [`--id=${jobId}`],
         onReply(reply: ActionResult<{ job: ManagerJobView; log: string }>) {
+          settle(reply);
           if (reply.ok && reply.data) handlers.onSnapshot(reply.data);
           else if (!reply.ok) close(reply.error);
           else close("gateway returned an empty job snapshot");

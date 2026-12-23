@@ -30,6 +30,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
 import { MailcowApi } from "./mailcow";
@@ -56,7 +57,7 @@ import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate,
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
-import { panelIdentityGuardForIdentity, readPanelIdentity } from "../../lib/panel-identity";
+import { normalizeIdentityHostname, panelIdentityGuardForIdentity, readPanelIdentity } from "../../lib/panel-identity";
 
 type DnsVerb = keyof typeof DNS_VERBS;
 
@@ -466,6 +467,9 @@ export function panelSites(panelDb: string): PanelSite[] {
 // One action invocation
 // ---------------------------------------------------------------------------
 
+/** Told to a delegated caller, who must not learn which other site it is. */
+const ENDS_WILDCARD = "That would end the wildcard DNS record another site here relies on; ask an administrator to do it";
+
 class Action {
   readonly files: Files;
   readonly cfPaths: CloudflareStorePaths;
@@ -510,9 +514,11 @@ class Action {
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid);
     const edge = readEdgeSources({ statusFile: this.paths.redirectsStatusFile, rootUid: this.paths.rootUid });
     const sources = marks ? null : new Set(this.redirects().map((redirect) => redirect.source));
+    // One moved to this server is DNS's to point here, though its rule stays in Cloudflare until then.
+    const moved = new Set(this.redirects().filter((redirect) => redirect.mode === "local").map((redirect) => redirect.source));
     const hidden = new Set(panel
       .filter((site) => (marks ? isStandInSite(marks[site.domain], site, this.now) : sources!.has(site.domain))
-        && (edge === null || edge.has(site.domain)))
+        && !moved.has(site.domain) && (edge === null || edge.has(site.domain)))
       .map((site) => site.domain));
     this.cachedEdge = { panel, hidden };
     return hidden;
@@ -663,7 +669,7 @@ class Action {
   private withEarlier(run: DnsRun, earlier: ConnectionReport[], domains: string[] | "all"): ConnectionReport[] {
     return run.reports().map((report) => {
       const before = earlier.find((entry) => entry.id === report.id);
-      const { token: fresh, refused: seen, ...rest } = report;
+      const { token: fresh, refused: seen, allowed: _allowed, ...rest } = report;
       const stale = !fresh || (!fresh.readable && fresh.transient);
       const token = !report.active ? undefined : stale && before?.token ? before.token : fresh;
       const refused = [...new Set([...domains === "all" ? [] : before?.refused ?? [], ...seen ?? []])];
@@ -938,7 +944,8 @@ class Action {
   /**
    * Puts sites CloudPanel created since the last look into the default
    * HTTP/Mail roles. A site at a DNS-only domain takes it over, keeping its
-   * roles and taking the default HTTP role if it has none.
+   * roles and taking the default HTTP role if it has none. A site at one of
+   * the panel's own names is given no role.
    */
   adoptNewSites(policy: Policy): Policy {
     const panel = this.panelSites();
@@ -949,11 +956,13 @@ class Action {
     const hidden = this.edgeStandIns();
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid) ?? {};
     const known = new Set(policy.knownSiteIds);
+    const servesPanel = this.panelNameTest(policy);
     const next = structuredClone(policy);
     for (const site of sites) {
       const listed = next.domains.includes(site.domain);
       if (known.has(site.id) && !listed) continue;
       next.domains = next.domains.filter((domain) => domain !== site.domain);
+      if (servesPanel(site.domain)) continue;
       const existing = next.assignments[site.domain] ?? (listed ? { http: null, mail: null } : null);
       // A redirect's stand-in takes the default HTTP role only; mail for it is added in DNS by hand.
       const mail = isStandInSite(marks[site.domain], site, this.now) ? null : next.defaultMailProfileId;
@@ -973,10 +982,29 @@ class Action {
     return next;
   }
 
-  /** The sites `adoptNewSites` put in a role. */
+  /** Tells the panel's own hostname and aliases, which no site action may act on, from site domains. */
+  panelNameTest(policy: Policy): (domain: string) => boolean {
+    const identity = readPanelIdentity(this.paths.panelIdentityFile ?? PANEL_IDENTITY_PATH, this.paths.rootUid);
+    return (domain) => {
+      if (domain === policy.panelHost) return true;
+      if (!identity || normalizeIdentityHostname(domain) === null) return false;
+      try {
+        panelIdentityGuardForIdentity(domain, identity);
+        return false;
+      } catch {
+        return true;
+      }
+    };
+  }
+
+  /** The sites `adoptNewSites` put in a role they lacked. */
   private joined(before: Policy, after: Policy): PanelSite[] {
     const known = new Set(before.knownSiteIds);
-    return this.sites().filter((site) => !known.has(site.id) && after.assignments[site.domain] && !before.assignments[site.domain]);
+    return this.sites().filter((site) => {
+      const had = before.assignments[site.domain];
+      const has = after.assignments[site.domain];
+      return !known.has(site.id) && Boolean((has?.http && !had?.http) || (has?.mail && !had?.mail));
+    });
   }
 
   /**
@@ -1424,7 +1452,12 @@ class Action {
     }
   }
 
-  /** Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings and other sites untouched. */
+  /**
+   * Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings
+   * and other sites untouched. When its new records would end the wildcard that
+   * gives another site its address, an administrator's sync gives that site one
+   * of its own, and a delegated one is refused.
+   */
   async siteSync(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
     const site = this.site(domain);
     const policy = this.files.policy();
@@ -1441,20 +1474,28 @@ class Action {
       await run.load([domain]);
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
+      const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
+      const delta = before && !before.problems.length ? run.plannedDelta(domain, allowRecordName) : { added: [] };
+      // A Mail role alone ends its own site's wildcard address by design, and its plan says so.
+      const ended = await this.wildcardEnds(run, domain, delta, policy, delegated, !assigned?.http ? [domain] : []);
+      if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
+      const beforeLog = run.log.length;
       await run.enforce([domain], allowRecordName ? {
         allowRecordName,
         onSkippedRecord: () => { skippedOutside++; },
       } : undefined);
-      if (skippedOutside > 0 && run.log.length === 0) {
+      if (skippedOutside > 0 && run.log.length === beforeLog) {
         failAction("Pending DNS changes affect records outside this site; ask an administrator to sync DNS");
       }
-      const plans = run.planAll([domain], true);
-      await this.record(run, plans, [domain]);
+      const touched = [...new Set([domain, ...ended.owners])];
+      const plans = run.planAll(touched, true);
+      await this.record(run, plans, touched);
       await run.loadSiteZone(domain);
       const plan = plans.find((candidate) => candidate.domain === domain);
       const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
-      const notice = run.log.length
-        ? `Synced DNS for ${domain} (${run.log.length} ${run.log.length === 1 ? "change" : "changes"}).${skippedOutside > 0 ? " Pending changes outside this site require an administrator." : ""}`
+      const changes = run.log.filter((entry) => entry.sites.includes(domain)).length;
+      const notice = changes
+        ? `Synced DNS for ${domain} (${changes} ${changes === 1 ? "change" : "changes"}).${skippedOutside > 0 ? " Pending changes outside this site require an administrator." : ""}`
         : `DNS for ${domain} is already in sync.`;
       return { detail, notice };
     });
@@ -1543,17 +1584,21 @@ class Action {
     const run = this.run(policy);
     await run.discover(false);
     const zone = run.zoneNameOf(domain);
-    const inZone = zone
-      ? this.domainsOf(policy).filter((candidate) => candidate === zone || candidate.endsWith(`.${zone}`))
-      : [domain];
-    await run.load([...new Set([domain, ...inZone])]);
+    const zoneKey = run.zoneKeyOf(domain);
+    const inZone = this.domainsUnder(zone, policy).filter((candidate) => {
+      const candidateKey = run.zoneKeyOf(candidate);
+      return !zoneKey || candidateKey === null || candidateKey === zoneKey;
+    });
+    // Load only `domain` plus its zone: DKIM labels and values are already blocked
+    // as verification TXT records, so sibling Mailcow state is not needed here.
+    await run.load([domain]);
     await run.loadSiteZone(domain);
     const plans = run.planAll([domain], true);
     for (const candidate of new Set([domain, ...inZone])) {
       const candidateAssigned = policy.assignments[candidate];
       if (!candidateAssigned?.http && !candidateAssigned?.mail) continue;
-      const candidateZone = run.zoneNameOf(candidate);
-      if (zone && candidateZone !== null && candidateZone !== zone) continue;
+      const candidateKey = run.zoneKeyOf(candidate);
+      if (zoneKey && candidateKey !== null && candidateKey !== zoneKey) continue;
       if (!run.diffFor(candidate)) {
         failAction(candidate === domain
           ? "This site's DNS roles could not be checked; ask an administrator to review DNS settings"
@@ -1561,6 +1606,76 @@ class Action {
       }
     }
     return { run, plan: plans.find((candidate) => candidate.domain === domain) };
+  }
+
+  private domainsUnder(zone: string | null, policy: Policy): string[] {
+    return zone ? this.domainsOf(policy).filter((candidate) => candidate === zone || candidate.endsWith(`.${zone}`)) : [];
+  }
+
+  /** The names the panel itself is reached at. */
+  private panelNames(policy: Policy): string[] {
+    const identity = readPanelIdentity(this.paths.panelIdentityFile ?? PANEL_IDENTITY_PATH, this.paths.rootUid);
+    return [policy.panelHost, this.customDomain()?.name, identity?.primary, ...identity?.aliases ?? []].filter((name) => name != null);
+  }
+
+  /**
+   * The names whose wildcard address ends once `delta` is applied in `domain`'s
+   * zone, and the domains whose roles then give them one of their own. Refuses
+   * when no role does, except at `expected` when no other domain or panel name
+   * relies on that name, and for a delegated caller when it is not `domain`'s own.
+   */
+  private async wildcardEnds(
+    run: DnsRun,
+    domain: string,
+    delta: ZoneDelta,
+    policy: Policy,
+    delegated: boolean,
+    expected: string[] = [],
+  ): Promise<{ names: string[]; owners: string[] }> {
+    const zoneKey = run.zoneKeyOf(domain);
+    if (!zoneKey || (!delta.added.length && !delta.removedIds?.size)) return { names: [], owners: [] };
+    const sameZone = run.entries.map((entry) => entry.domain).filter((candidate) => run.zoneKeyOf(candidate) === zoneKey);
+    const webByDomain = new Map(sameZone.map((candidate) => [candidate, run.webNames(candidate)]));
+    const panel = new Set(this.panelNames(policy));
+    const candidates = [...new Set([
+      ...this.panelSites().map((site) => site.domain),
+      ...this.dnsOnlyDomains(policy),
+      ...panel,
+      ...[...webByDomain.values()].flat(),
+    ])];
+    const names = run.uncoveredBy(domain, delta, candidates);
+    if (!names.length) return { names: [], owners: [] };
+
+    const claimedByOther = (name: string) => panel.has(name)
+      || sameZone.some((other) => other !== domain && webByDomain.get(other)!.includes(name));
+    const exempt = new Set(expected.filter((name) => !claimedByOther(name)));
+    const needed = names.filter((name) => !exempt.has(name));
+    if (!needed.length) return { names: [], owners: [] };
+
+    const neededSet = new Set(needed);
+    const potentialGivers = delegated
+      ? (webByDomain.get(domain)?.some((name) => neededSet.has(name)) ? [domain] : [])
+      : sameZone.filter((candidate) => webByDomain.get(candidate)!.some((name) => neededSet.has(name)));
+    if (!delegated && potentialGivers.length) await run.load(potentialGivers);
+
+    const plans = run.planAll(potentialGivers.length ? potentialGivers : [domain], true);
+    const own = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : null;
+    const giverSet = new Set(potentialGivers);
+    const givers = plans.filter((plan) =>
+      giverSet.has(plan.domain)
+      && plan.mode === "enforce"
+      && !plan.problems.length
+      && plan.zone !== null
+      && zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id) === zoneKey
+      && (!own || plan.domain === domain));
+    const given = (plan: SitePlan) => run.addressNames(plan.domain).filter((name) => neededSet.has(name) && (!own || own(name)));
+    const kept = new Set(givers.flatMap(given));
+    const lost = needed.filter((name) => !kept.has(name));
+    if (lost.length) {
+      failAction(delegated ? ENDS_WILDCARD
+        : `That would end the wildcard DNS record that serves ${lost.join(", ")}; give ${lost.length === 1 ? "it an address" : "them addresses"} in DNS first`);
+    }
+    return { names: [...kept], owners: givers.filter((plan) => given(plan).length).map((plan) => plan.domain) };
   }
 
   /** Adds a safe verification TXT record under `domain` and logs the change. */
@@ -1574,8 +1689,19 @@ class Action {
       if (profileTxt.has(`${input.name}|${input.content}`)) {
         failAction("That TXT record is already managed by a DNS role");
       }
+      await run.checkVerificationTxt(domain, input, profileTxt);
+      // A record under a name a wildcard answers for ends that answer, so each such site gets its own address first.
+      const ended = await this.wildcardEnds(run, domain, { added: [{ type: "TXT", name: input.name }] }, policy, delegated);
+      if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       await run.addVerificationTxt(domain, input, profileTxt);
-      const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
+      let now = plan;
+      if (ended.names.length) {
+        const touched = [...new Set([domain, ...ended.owners])];
+        const fresh = run.planAll(touched, true);
+        await this.record(run, fresh, touched);
+        now = fresh.find((candidate) => candidate.domain === domain);
+      }
+      const detail = this.buildSiteDetail(site, policy, now, run, delegated, true);
       return { detail, notice: `Added verification TXT record at ${input.name}.` };
     });
   }
@@ -2437,7 +2563,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
 
   if (provision?.previewUser && verb !== "site-detail") failAction("--preview-user is only for site-detail");
   if (provision?.cached && verb !== "site-detail") failAction("--cached is only for site-detail");
-  if (provision && DELEGATED_SITE_VERBS.has(verb)) refusePanelHost(action, paths, provision.domain);
+  if (provision) refusePanelHost(action, paths, provision.domain);
   const delegatedUser = provision?.asUser || provision?.previewUser || "";
   if (delegatedUser && provision) {
     const isPreview = Boolean(provision.previewUser);

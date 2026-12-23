@@ -10,12 +10,13 @@ import { dirname, join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import { actionItems, setupView } from "../manager/setup";
 import { ADDON_VERBS } from "../lib/gateway-protocol";
+import { acquireFileLockSync } from "../lib/file-lock";
 import { ACCESS_STEP_UP_WORDING, lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
 import { passkeyPin } from "../addons/security-keys/sign-ins";
 import {
   NEW_FACTOR_MS, observeFactors, personalStepUpNotice, resetStepUp, rootCommandFor, seedLedger, seedsTrusted, STEP_UP_TTL_MS, stepUpAuth,
-  stepUpListing, stepUpNotices, stepUpRefusal, trustStepUp, type StepUpPaths,
+  stepUpListing, stepUpNotices, stepUpRefusal, stepUpRefusalAsync, trustStepUp, type StepUpPaths,
 } from "../manager/step-up";
 
 const uid = process.getuid?.() ?? 0;
@@ -39,8 +40,8 @@ beforeEach(() => {
     .split(/\r?\n/).filter((line) => line.length > 0 && !line.startsWith("#")).join("");
   for (const id of ["live", "other"]) writeFileSync(`${base}/box/sessions/sess_${id}`, session);
   const db = new Database(`${base}/box/panel.sqlite`);
-  db.run("CREATE TABLE user (id INTEGER, user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT)");
-  db.query("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)").run(1, USER, "ROLE_ADMIN", 1, 1, SECRET);
+  db.run("CREATE TABLE user (id INTEGER, user_name TEXT, role TEXT, status INTEGER, mfa INTEGER, mfa_secret TEXT, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+  db.query("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)").run(1, USER, "ROLE_ADMIN", 1, 1, SECRET);
   db.close();
   paths = {
     panelDb: `${base}/box/panel.sqlite`,
@@ -194,7 +195,7 @@ test("switching on never asks, with or without a session", async () => {
   // Only root knows whether a level raises Panel access, so the gateway runs it and hands on the refusal for a lowering.
   const panelAccess = await ask({ kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "access"], input: "{}" });
   expect(panelAccess.argv).not.toBeNull();
-  expect(stepUpHeld(panelAccess.env)?.message).toBe("Switching this off needs the panel session that asks for it.");
+  expect(stepUpHeld(panelAccess.env)?.message).toBe("Lowering this protection needs the panel session that asks for it.");
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns"] })).argv).not.toBeNull();
   // A session on any other admin verb is still refused rather than ignored.
   expect((await ask({ kind: "action", addon: "system-tweaks", verb: "state", sessionId: "live" })).reply).toEqual({ ok: false, error: "invalid verb" });
@@ -210,6 +211,30 @@ test("a step-up holds for five minutes, for the session that passed it only", as
   const now = Date.now();
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + STEP_UP_TTL_MS - 1_000)).toBeNull();
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + STEP_UP_TTL_MS + 1_000)?.data).toEqual({ stepUp: true });
+});
+
+for (const [label, act] of [
+  ["root resets the ledger", (now: number) => resetStepUp(paths, now)],
+  ["the ledger is gone", () => rmSync(paths.ledger)],
+  ["2FA is switched off", () => change("UPDATE user SET mfa = 0")],
+  ["2FA is set up again", () => change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'")],
+  ["the account is deleted and created again", () => change("UPDATE user SET id = 9")],
+] as const) {
+  test(`a step-up stops holding once ${label}`, () => {
+    const now = Date.now();
+    confirm("live", now);
+    expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
+    act(now);
+    expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).not.toBeNull();
+  });
+}
+
+test("root trusting an account after a reset does not bring back a step-up from before it", () => {
+  const now = Date.now();
+  confirm("live", now);
+  resetStepUp(paths, now);
+  trustStepUp(USER, paths, now);
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 
 test("a code that was used already does not pass again", () => {
@@ -259,7 +284,7 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
 test("a new administrator's 2FA does not count for a day, unless root trusts it", async () => {
   const now = Date.now();
   stepUpRefusal(USER, hold("live"), "x", paths, now);
-  change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   expect(stepUpRefusal("intruder", hold("x"), "x", paths, now)?.error).toContain("intruder became an administrator less than 24 hours ago");
   expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New admin intruder"]);
   // A name deleted and created again is someone new.
@@ -374,7 +399,7 @@ test("a root lock still wins over a fresh step-up", async () => {
 
 test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {
   const request = { kind: "action", addon: "firewall", verb: "panel-gate-switch", args: ["--level", "open"], input: "{}", sessionId: "live" };
-  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: STEP_UP_PROMPT, data: { stepUp: true } });
+  expect(JSON.parse((await ask(request)).env.CLP_ADDONS_STEP_UP!)).toEqual({ error: "Confirm with your 2FA code or a passkey to lower this protection.", data: { stepUp: true } });
   confirm();
   expect((await ask(request)).env.CLP_ADDONS_STEP_UP).toBe("1");
 });
@@ -450,14 +475,14 @@ test("a missing ledger counts nothing until root rebuilds it; only install and u
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 
-test("root trusting an account gives back its guess budget, not its last code", () => {
+test("root trusting an account gives back its guess budget, not its last code or the step-ups it passed", () => {
   const now = Date.now();
   confirm("live", now);
   trustStepUp(USER, paths, now);
   const { challenge } = stepUpAuth("options", USER, { ...hold("other"), seen: 1 }, {}, paths, now) as { challenge: string };
   expect(() => stepUpAuth("verify", USER, { ...hold("other"), seen: 1 }, { challenge, code: totp(SECRET, Math.floor(now / 30_000)) }, paths, now))
     .toThrow("This code was used already");
-  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)).toBeNull();
+  expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
 
 test("verification state that is not an object refuses until root clears it", () => {
@@ -511,6 +536,24 @@ test("update carries the root terminal's last used step and failed attempts into
   migrateLegacyFactorState(legacy, paths.factors, uid);
 });
 
+test("the gateway's check waits for the ledger's lock without holding up its other requests", async () => {
+  confirm();
+  const held = acquireFileLockSync(paths.lock, 1, "busy");
+  let answered = false;
+  const check = stepUpRefusalAsync(USER, hold("live"), "x", paths).finally(() => { answered = true; });
+  try {
+    await Bun.sleep(30);
+    expect(answered).toBe(false);
+  } finally {
+    held.release();
+  }
+  expect(await check).toBeNull();
+  const now = Date.now();
+  expect(await stepUpRefusalAsync(USER, hold("other"), "x", paths, now)).toEqual(stepUpRefusal(USER, hold("other"), "x", paths, now));
+  writeFileSync(paths.ledger, "{");
+  expect(await stepUpRefusalAsync(USER, hold("live"), "x", paths, now)).toEqual(stepUpRefusal(USER, hold("live"), "x", paths, now));
+});
+
 test("two workers sending the same code at once: one passes, and only its session holds", async () => {
   const now = Date.now();
   const code = totp(SECRET, Math.floor(now / 30_000));
@@ -545,7 +588,7 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   expect(personalStepUpNotice(USER, paths)).toBeNull();
   change("UPDATE user SET mfa = 0");
   expect(personalStepUpNotice(USER, paths)).toMatchObject({ title: "Set up 2FA", href: "/security" });
-  change("INSERT INTO user VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "intruder", "ROLE_ADMIN", 1, 1, SECRET);
   const items = await actionItems({ addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] });
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
 });

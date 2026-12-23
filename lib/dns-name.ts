@@ -52,10 +52,23 @@ export function unquoteTxt(value: string): string {
   return chunks.map((chunk) => chunk[1]!.replace(/\\(["\\])/g, "$1")).join("");
 }
 
-/** Every TXT value quoted, in strings of at most 255 characters, as DNS carries them. */
+/** A TXT value quoted, in strings of at most 255 UTF-8 octets as DNS carries them, never splitting a character. */
 export function quoteTxt(value: string): string {
-  const chunks = value.match(/[\s\S]{1,255}/g) ?? [""];
-  return chunks.map((chunk) => `"${chunk.replace(/(["\\])/g, "\\$1")}"`).join(" ");
+  const chunks: string[] = [];
+  let current = "";
+  let bytes = 0;
+  for (const char of value) {
+    const charBytes = Buffer.byteLength(char, "utf8");
+    if (bytes + charBytes > 255) {
+      chunks.push(`"${current}"`);
+      current = "";
+      bytes = 0;
+    }
+    current += char === '"' || char === "\\" ? `\\${char}` : char;
+    bytes += charBytes;
+  }
+  chunks.push(`"${current}"`);
+  return chunks.join(" ");
 }
 
 function strictAncestors(name: string, zone: string): string[] {

@@ -1,13 +1,11 @@
 // What a plugin zip has to be before it goes anywhere near a site.
 //
 // A zip is read here, as root, without extracting anything: the central
-// directory says what is in it, and only the plugin's own header is inflated,
-// into memory. WordPress extracts it later as the site's user. So nothing here
+// directory says what is in it, and only the first 8 KiB of the plugin's own
+// file, where its header is, are inflated, into memory. WordPress extracts it later as the site's user. So nothing here
 // writes a file named by the zip, and a name that climbs out of its folder is
 // refused rather than cleaned, because WordPress and WP-CLI would read the same
 // zip and might clean it differently.
-
-import { inflateRawSync } from "node:zlib";
 
 /** An upload, as the browser sent it. */
 export const MAX_UPLOAD_BYTES = 32 * 1024 * 1024;
@@ -54,6 +52,11 @@ function refuse(message: string): never {
 const EOCD = 0x06054b50;
 const CENTRAL = 0x02014b50;
 const LOCAL = 0x04034b50;
+
+/** As much of a plugin file as WordPress's `get_file_data` reads. */
+const HEADER_BYTES = 8192;
+/** Compressed bytes fed at a time: Deflate grows at most about a thousandfold, so a bomb gets a megabyte at a time. */
+const INFLATE_CHUNK_BYTES = 1024;
 
 interface Entry {
   name: string;
@@ -155,7 +158,7 @@ function readEntries(bytes: Uint8Array): Entry[] {
 
 /** WordPress's own `_cleanup_header_comment`, on the first 8 KiB as `get_file_data` reads them. */
 function header(text: string, field: string): string {
-  const match = new RegExp(`^(?:[ \\t]*<\\?php)?[ \\t/*#@]*${field}:(.*)$`, "mi").exec(text.slice(0, 8192).replaceAll("\r", "\n"));
+  const match = new RegExp(`^(?:[ \\t]*<\\?php)?[ \\t/*#@]*${field}:(.*)$`, "mi").exec(text.slice(0, HEADER_BYTES).replaceAll("\r", "\n"));
   return (match?.[1] ?? "").replace(/\s*(?:\*\/|\?>).*/, "").trim();
 }
 
@@ -164,10 +167,36 @@ export function cleanLabel(value: string): string {
   return value.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
-function entryText(bytes: Uint8Array, entry: Entry): string {
+/** The first `HEADER_BYTES` of raw Deflate data, throwing when it is damaged before them or holds more than `size`. */
+async function inflateStart(data: Uint8Array, size: number): Promise<Uint8Array> {
+  let at = 0;
+  const input = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      if (at >= data.byteLength) return controller.close();
+      controller.enqueue(new Uint8Array(data.subarray(at, at + INFLATE_CHUNK_BYTES)));
+      at += INFLATE_CHUNK_BYTES;
+    },
+  }, { highWaterMark: 0 });
+  const reader = input.pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const out = new Uint8Array(HEADER_BYTES);
+  let length = 0;
+  try {
+    while (length < HEADER_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > size) throw new Error("the entry is larger than it says");
+      out.set(value.subarray(0, HEADER_BYTES - length), length);
+      length = Math.min(HEADER_BYTES, length + value.byteLength);
+    }
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+  return out.subarray(0, length);
+}
+
+async function entryText(bytes: Uint8Array, entry: Entry): Promise<string> {
   const data = bytes.subarray(entry.dataStart, entry.dataStart + entry.compressed);
-  const plain = entry.method === 0 ? data : inflateRawSync(data, { maxOutputLength: entry.size });
-  return new TextDecoder().decode(plain.subarray(0, 8192));
+  return new TextDecoder().decode(entry.method === 0 ? data.subarray(0, HEADER_BYTES) : await inflateStart(data, entry.size));
 }
 
 /**
@@ -175,7 +204,7 @@ function entryText(bytes: Uint8Array, entry: Entry): string {
  * name inside it, and a PHP file directly in it carrying a `Plugin Name:`
  * header. Throws a `PluginZipError` saying what is wrong.
  */
-export function inspectPluginZip(bytes: Uint8Array, maxBytes = MAX_UPLOAD_BYTES): PluginZip {
+export async function inspectPluginZip(bytes: Uint8Array, maxBytes = MAX_UPLOAD_BYTES): Promise<PluginZip> {
   if (bytes.byteLength > maxBytes) refuse(`the zip is larger than ${maxBytes / 1024 / 1024} MB`);
   const entries = readEntries(bytes);
   // macOS's resource forks travel beside the folder; WordPress skips them too.
@@ -190,13 +219,12 @@ export function inspectPluginZip(bytes: Uint8Array, maxBytes = MAX_UPLOAD_BYTES)
   // The main file is usually named after the folder; WordPress looks at every
   // PHP file directly inside it, and so does this, up to a point.
   const candidates = own
-    // An empty file has no header, and cannot be inflated into a zero-byte limit.
     .filter((entry) => /^[^/]+\/[^/]+\.php$/i.test(entry.name) && entry.size > 0 && entry.size <= 4 * 1024 * 1024)
     .sort((a, b) => Number(b.name === `${folder}/${folder}.php`) - Number(a.name === `${folder}/${folder}.php`))
     .slice(0, 50);
   for (const entry of candidates) {
     let text: string;
-    try { text = entryText(bytes, entry); } catch { refuse("the zip is damaged"); }
+    try { text = await entryText(bytes, entry); } catch { refuse("the zip is damaged"); }
     const name = cleanLabel(header(text, "Plugin Name"));
     if (name) return { slug: folder, name, version: cleanLabel(header(text, "Version")).slice(0, 40), size: bytes.byteLength };
   }

@@ -72,7 +72,9 @@ test("native header follows the manager's update state and clears a restored sta
     return responseFor(info);
   };
 
-  new Function("window", "document", "fetch", headerUpdateScript())(window, document, fetch);
+  let clock = 1_000_000;
+  const focusAfter = (ms: number) => { clock += ms; listeners.focus!(); };
+  new Function("window", "document", "fetch", "Date", headerUpdateScript())(window, document, fetch, { now: () => clock });
   await Bun.sleep(0);
   expect(fetchedUrl).toBe("/addons/api/update");
   expect(label.textContent).toBe("Addons · v1.1.0 available");
@@ -81,40 +83,46 @@ test("native header follows the manager's update state and clears a restored sta
   expect(classes.has("clp-addons-has-update")).toBe(true);
   expect(elementClasses.has("is-urgent")).toBe(false);
 
+  // Coming back to the tab within a minute of a check asks nothing.
+  focusAfter(59_000);
+  expect(fetchCount).toBe(1);
+  clock -= 59_000;
+
   info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true, urgent: true };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(label.textContent).toBe("Addons · v1.1.0 urgent");
   expect(badge.title).toBe("clp-addons v1.1.0 urgent update");
   expect(elementClasses.has("is-urgent")).toBe(true);
 
   info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(label.textContent).toBe("Addons · v1.1.0 available");
   expect(elementClasses.has("is-urgent")).toBe(false);
 
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
-  listeners.focus!();
+  focusAfter(60_000);
   await Bun.sleep(0);
   expect(notice).toBeNull();
   expect(classes.has("clp-addons-has-update")).toBe(false);
 
   for (const mode of ["http", "network"] as const) {
     info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
-    listeners.focus!();
+    focusAfter(60_000);
     await Bun.sleep(0);
     expect(notice).not.toBeNull();
 
     failure = mode;
-    listeners.focus!();
+    focusAfter(60_000);
     await Bun.sleep(0);
     expect(notice).toBeNull();
     expect(classes.has("clp-addons-has-update")).toBe(false);
     failure = null;
   }
 
-  listeners.focus!();
+  // A check that failed is asked again on the next return.
+  focusAfter(0);
   await Bun.sleep(0);
   expect(notice).not.toBeNull();
 
@@ -122,7 +130,7 @@ test("native header follows the manager's update state and clears a restored sta
   holdNext = true;
   listeners.pageshow!({ persisted: true });
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
-  listeners.focus!();
+  focusAfter(60_000);
   expect(releaseHeld).not.toBeNull();
   releaseHeld!(responseFor({ current: "1.0.0", latest: "1.1.0", hasUpdate: true }));
   await Bun.sleep(0);
@@ -202,6 +210,18 @@ describe("the snippet injected into CloudPanel's header", () => {
   test("links to the manager under the Addons label", () => {
     expect(snippet()).toInclude(">Addons</a>");
     expect(snippet()).toInclude('href="https://addons.example.com/addons/"');
+    expect(snippet()).toInclude(`class="clp-addon-nav" data-user="{{ app.user.userName|e('html_attr') }}"`);
+  });
+
+  test("adds a badge to that link and no link of its own, in text Twig leaves alone", () => {
+    const snip = snippet();
+    expect(snip.match(/class="clp-addon-nav"/g)).toHaveLength(1);
+    expect(snip).not.toInclude("/addons/setup\"");
+    const inner = snip.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "")
+      .replace(` data-user="{{ app.user.userName|e('html_attr') }}"`, "");
+    expect(inner).not.toMatch(/\{[{%#]/);
+    // Absolute, so the header is the same width with it and without.
+    expect(snip).toMatch(/\.clp-addons-badge\s*\{\s*position:\s*absolute/);
   });
 
   test("offers an update link beside the changelog", () => {
@@ -224,7 +244,7 @@ describe("the snippet injected into CloudPanel's header", () => {
     const end = snip.indexOf("{% endif %}");
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit", "clpGuide.start(true)"]) {
+    for (const needle of ["<style>", 'class="clp-addon-nav"', "window.__clpAddonsUpdateInit", ".clp-addons-badge", "clpGuide.start(true)"]) {
       const at = snip.indexOf(needle);
       expect(at > start && at < end, needle).toBe(true);
     }

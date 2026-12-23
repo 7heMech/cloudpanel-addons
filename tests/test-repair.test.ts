@@ -143,6 +143,13 @@ const PROBE = String.raw`
   const repairWithoutSession = await repairResult();
 
   calls.length = 0;
+  await cmdRepair(["stager"]);
+  const namedRepair = [...calls];
+  hasInstalledAddon = false;
+  let disabledRepair;
+  try { await cmdRepair(["stager"]); } catch (error) { disabledRepair = error.message; }
+
+  calls.length = 0;
   hasInstalledAddon = false;
   let installError;
   try {
@@ -165,6 +172,8 @@ const PROBE = String.raw`
 
   process.stdout.write(JSON.stringify({
     repairWithoutSession,
+    namedRepair,
+    disabledRepair,
     installWithoutSession,
     guardFailure,
     failedRepairCalls,
@@ -173,6 +182,8 @@ const PROBE = String.raw`
 
 function runProbe(): {
   repairWithoutSession: { threw: boolean; calls: string[] };
+  namedRepair: string[];
+  disabledRepair: string;
   installWithoutSession: { error?: string; calls: string[] };
   guardFailure: string;
   failedRepairCalls: string[];
@@ -197,6 +208,19 @@ test("repair completes reconciliation even when no panel session exists", () => 
   for (const name of ["reconcilePanelIdentity", "installUnits", "reconcileNginxProxy"]) {
     expect(result.repairWithoutSession.calls).toContain(name);
   }
+});
+
+test("repair makes the directories once, after the legacy units that can remove one are gone", () => {
+  const { calls } = result.repairWithoutSession;
+  expect(calls.filter((call) => call === "ensureDirs")).toHaveLength(1);
+  expect(calls.indexOf("ensureDirs")).toBeGreaterThan(calls.indexOf("removeLegacyUnits"));
+});
+
+test("repair of a named addon rewrites only its config and names only it", () => {
+  expect(result.namedRepair.filter((call) => call.startsWith("writeConfig:"))).toEqual(["writeConfig:stager"]);
+  expect(result.namedRepair).toContain("installUnits");
+  expect(result.namedRepair).toContain("ok:repair complete (stager)");
+  expect(result.disabledRepair).toBe("stager is not enabled; run clp-addons enable stager");
 });
 
 test("repair checks persistent enablement for every installed timer", () => {

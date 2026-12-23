@@ -56,20 +56,59 @@ fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
 `tools/build.ts` compiles `cli/index.ts` ahead of time (`aot: true`) into one
-trimmed binary for the host. Trim removes ICU/Intl (`"intl"`) and the other
-unused runtime features in `TRIM_OPTIONS`; server code uses `lib/compare.ts`
-and `lib/timezone.ts` instead of `localeCompare` and `Intl.DateTimeFormat`, and
-`noopDebugPlugin` stubs `tuf-js`'s `debug` dependency so it does not block
-trimming. The binary omits function source text and disables `.env` and
-`bunfig.toml` autoloading.
+trimmed binary for the host. Trim removes ICU/Intl (`"intl"`), the dev-only
+`/bun:info` handler (`"bun-info"`), and the other unused runtime features in
+`TRIM_OPTIONS`; `Bun.serve` runs with `development: false`, server code uses
+`lib/compare.ts` and `lib/timezone.ts` instead of `localeCompare` and
+`Intl.DateTimeFormat`, and `lib/semver.ts`, `lib/glob.ts`, `lib/cookies.ts`,
+`node:crypto` and `addons/firewall/resolve.ts` stand in for `Bun.semver`,
+`Bun.Glob`, `Bun.CookieMap`, `Bun.CryptoHasher` and `node:dns`. The binary omits
+function source text and disables `.env` and `bunfig.toml` autoloading.
+
+What a program names decides what of the runtime is compiled in. One use of
+`process.stdin`, `process.stdout` or `process.stderr`, `node:fs/promises`,
+`node:child_process`, or `node:fs` as a whole object adds Node's streams, tty
+and readline, about 1 MiB, so output goes through `lib/stdio.ts` and commands
+run through `lib/command.ts`. `bun:ffi` (`flock`, `SO_PEERCRED`), Bun's bundled
+root certificates, SQLite and `HTMLRewriter` stay, whatever their size.
+
+`tools/dependency-plugins.ts` changes npm packages for the build only, and
+stops it when a package no longer has the text it replaces:
+
+- `tuf-js` and `@sigstore/tuf` download through synchronous `node:fs` calls
+  instead of streams, on the same temporary file, with the same length limit
+  and hash checks. `util.isDeepStrictEqual` becomes `Bun.deepEquals`, and
+  `debug`, which blocks trimming, a stub.
+- `matchesTargetSegment` replaces `minimatch` for the paths in TUF
+  delegations. It throws on braces, extglobs, negation and POSIX classes:
+  calling such a pattern unmatched would hand the target to a less trusted role.
+- `tldts`'s public suffix trie and Sigstore's starting root and trusted keys
+  are embedded compressed, without npm's registry keys, which nothing here asks
+  for.
+
+`tools/dependency-probe.ts` reports what those packages answer to a signed TUF
+repository, real and forged attestations and a set of hostnames. The report from
+the published packages and from a compiled binary must be equal: the test suite
+compares a plain build, the smoke check a trimmed one.
+
+Identifiers are minified, so a stack trace names positions only. The build
+writes the source map to `dist-maps/`, never `dist/`, whose every file is
+checksummed as a release asset. The tag workflow keeps it for 90 days as the
+`source-map-x64` and `source-map-arm64` artifacts. For a trace's
+`compiled.js:LINE:COLUMN`, `new SourceMap(map).findEntry(LINE - 1, COLUMN - 1)`
+from `node:module` gives the file, line and function.
 
 CI and releases run typecheck, tests, build, and `bun run smoke:binary`
 (`tools/smoke-binary.ts`) on both x64 and arm64 Linux runners (`ubuntu-24.04`
 and `ubuntu-24.04-arm`). The smoke check asserts that `bun:ffi.dlopen` is the
 only trim blocker, checks that no repo file uses a removed feature (including
-`intl`), enforces the 58 MiB size budget, exercises `bun:ffi` and intl-free
-timezone and sorting helpers in a trimmed probe under `de_DE.UTF-8` and
-`tr_TR.UTF-8`, and runs the binary from a directory with hostile `.env` and
+`intl`), enforces the 50 MiB size budget, and reads the source map's module list
+to refuse a binary that has Node's tty, readline, streams, `fs/promises` or
+`glob`, or `minimatch`. Trimmed probes under `de_DE.UTF-8` and `tr_TR.UTF-8`
+exercise `bun:ffi`, intl-free timezone and sorting helpers, `Bun.serve` without
+`bun-info`, fetching by hostname without c-ares, DNS over UDP and TCP, writes
+larger than a pipe, pre-gzipped `$bunfs` assets, every embedded text and the changed
+packages. The binary itself runs from a directory with hostile `.env` and
 `bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
 install a build whose architecture is not the box's. Script a page runs is
 shipped as its own `.client.js` text rather than read back from a server
@@ -204,6 +243,11 @@ the Addons page or in the `clp-addons` menu. It never asks, so it needs no
 terminal. The addon names and what each addon needs, such as Docker, live only
 in the binary.
 
+Over an installed binary it refuses to go to an older version: an older release
+cannot read all that a newer one saved, and `clp-addons update --version` checks
+that and keeps the replaced binary for a rollback. An installed binary that does
+not say its version is broken and is replaced.
+
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
 able to substitute the binary or the Worker could substitute the script and its
@@ -260,9 +304,10 @@ The commands that act on one addon are only `enable` and `disable`. Removing
 the installation is `self-uninstall`, named so that it cannot be mistaken for
 removing one addon. It refuses while any addon is enabled, so every addon's own
 withdrawal has already run through disable. It deletes no data and leaves every
-site serving: Instatic containers run under Docker's own restart policy behind
-CloudPanel reverse-proxy sites, and neither disable nor `self-uninstall` stops
-them. Their daily recovery archive stops with Instatic's backup cron.
+site serving: neither disable nor `self-uninstall` stops Instatic's containers.
+After `self-uninstall` nothing starts them again when they crash or the server
+reboots ([Restarts](instatic.md#restarts)), and it names those sites. Their daily
+recovery archive stops with Instatic's backup cron.
 `/var/lib/clp-addons` stays, since sites created before 1.1.3 keep their data
 there.
 
@@ -308,8 +353,8 @@ held-back release is still installed by an explicit `clp-addons update`.
 
 ## Opt-in addon usage sharing
 
-Nothing beyond the check is sent until root says yes, on the Setup page (Share usage
-or Don't share) or with `clp-addons share-usage on`. Saying yes writes a random
+Nothing beyond the check is sent until root says yes, on the Setup page or in its pop-up
+(Share usage or Don't share) or with `clp-addons share-usage on`. Saying yes writes a random
 128-bit install ID to `/var/lib/clp-addons/manager/usage-sharing.json`
 (root-owned `0600`), and the daily check then also carries:
 
@@ -390,7 +435,10 @@ the stable update command also preserves explicit downgrades to releases from
 before the handoff existed. A downgrade from 2.1 to an earlier release waits
 until Resource Limits is disabled: those releases know neither its config nor
 the MySQL, Redis and OOM drop-ins it leaves, so nothing could change or remove
-them. Merely moving the restart would not be sufficient:
+them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
+disabled: earlier releases cannot read DNS's saved policy and do not know the
+other two, whose rules and redirects would stay with nothing managing them.
+Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `restarting background services`
 immediately before the manager service is restarted. The browser treats the
@@ -523,7 +571,8 @@ from D1, or get a `200` with at least one usable release; only a D1 with no
 saved list starts from nothing. A new list is accepted, replacing the saved one
 and allowing pruning, only if it holds every release of the keep set computed
 from the saved list. The one exception is a yank: a list lacking only the saved
-newest stable is accepted, and the keep set moves back. The same D1
+newest stable, or only the saved newest pre-release while GitHub answers `404`
+for that tag, is accepted, and the keep set moves back. The same D1
 transaction that saves the list removes the release from `mirrored`, so it is
 never served from R2 again, and records it in `withdrawn`; each run deletes the
 R2 files of every `withdrawn` release outside the keep set and then its row, so
@@ -546,8 +595,10 @@ Worker only decides; servers download and verify as above.
 (`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
 the email that saved it and when. All three fields are optional (an empty `{}`
 is valid and defaults missing fields to empty values), and unknown top-level
-keys are rejected. `/check` reads it on every check; with D1 failing, no row,
-or a row that fails validation, it applies no policy. It is edited on `/stats`,
+keys are rejected. `/check` keeps it in the colo's cache for a minute, and a
+save clears it in the colo that took it, so every colo applies a change within
+a minute; with D1 failing, no row, or a row that fails validation, it applies no
+policy and caches nothing but the missing row. It is edited on `/stats`,
 not in a variable, because Workers Builds' `wrangler deploy` drops variables
 set in the dashboard. If `/stats` cannot load the saved row, it withholds the
 edit form so a save cannot overwrite unseen settings. The form posts to

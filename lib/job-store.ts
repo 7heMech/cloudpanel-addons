@@ -17,6 +17,7 @@ import { CLI_BIN } from "./paths";
 
 export { isActiveJobState, JOB_ID_RE, validateJobId } from "./job-id";
 import { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
+import { stdio } from "./stdio";
 
 // A field is a hostname, a state word or an error message. Anything longer is
 // either corruption or something that has no business being in the record, and
@@ -128,7 +129,7 @@ function writeTranscript(fd: number, text: string): void {
 
 export function diagnostic(text: string): void {
   if (activeTranscript !== null) writeTranscript(activeTranscript, text);
-  else process.stderr.write(text);
+  else stdio.err(text);
 }
 
 export function forwardCommandOutput(result: { stdout: string; stderr: string }): void {
@@ -515,8 +516,9 @@ export function pruneJobs(options: {
   stuckMessage: string;
   warnStuck?: boolean;
   onStuck?: (id: string, state: string) => void;
+  keep?: (dir: string) => boolean;
 }): PruneJobsResult {
-  const { addon, jobsDir, retentionDays, stuckMessage, warnStuck, onStuck } = options;
+  const { addon, jobsDir, retentionDays, stuckMessage, warnStuck, onStuck, keep } = options;
   let removed = 0;
   let stuck = 0;
   // Only job ids, so nothing else that has found its way into the directory is
@@ -532,6 +534,7 @@ export function pruneJobs(options: {
       jobSet(dir, "state", "failed");
       stuck++;
     }
+    if (keep?.(dir)) continue;
     if (findOlderThan(dir, 24 * 60 * 60 * 1000, retentionDays)) {
       rmSync(dir, { recursive: true, force: true });
       removed++;

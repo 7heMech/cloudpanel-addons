@@ -18,6 +18,8 @@ export interface FirewallPageState {
   sites: CloudflareSiteView[];
   autoEnableNewSites: boolean;
   visitorIp: VisitorIpState;
+  /** Whether Nginx takes any client's word for its address, which Cloudflare only then checks. */
+  forgeable: boolean;
   protocols: FirewallStatus | { error: string };
   hetzner: HetznerView;
   netcup: NetcupView;
@@ -26,6 +28,8 @@ export interface FirewallPageState {
   cloudflare: FirewallCloudflareView;
 }
 
+/** What the sites card shows after a change, without reading the rest of the page again. */
+export type SitesReply = { changed: number } & Pick<FirewallPageState, "sites" | "forgeable">;
 export type HetznerReply = { review: HetznerReview } | { notice: string };
 export type NetcupPoll = { pending: true; interval: number } | { notice: string };
 
@@ -45,8 +49,8 @@ export const firewallService = {
     return call<FirewallPageState>("list");
   },
 
-  async setSites(domains: string[], enabled: boolean): Promise<ActionResult<{ changed: number }>> {
-    return call<{ changed: number }>(
+  async setSites(domains: string[], enabled: boolean): Promise<ActionResult<SitesReply>> {
+    return call<SitesReply>(
       "set",
       ["--enabled", enabled ? "yes" : "no"],
       JSON.stringify({ domains }),

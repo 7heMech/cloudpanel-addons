@@ -20,6 +20,7 @@ import { TERMINAL_TARGETS } from "../addons/terminal/inject/targets";
 import { renderLayout } from "../lib/app-ui";
 import { ownerOf, TerminalSessions, type StreamOpener } from "../addons/terminal/app/sessions";
 import { dashboardView, popupPage } from "../addons/terminal/app/views";
+import { stdio } from "../lib/stdio";
 
 const uid = process.getuid?.() ?? 0;
 const base = realpathSync(mkdtempSync(`${tmpdir()}/terminal-root-`));
@@ -223,11 +224,11 @@ test("a revoked shell that ignores the hangup is killed", async () => {
 
 test("root-access, like every terminal verb, answers only root", async () => {
   allow("alice");
-  const write = process.stdout.write;
-  const errWrite = process.stderr.write;
+  const write = stdio.out;
+  const errWrite = stdio.err;
   let printed = "";
-  process.stdout.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stdout.write;
-  process.stderr.write = (() => true) as typeof process.stderr.write;
+  stdio.out = ((chunk: string) => { printed += chunk; }) as typeof stdio.out;
+  stdio.err = () => {};
   try {
     expect(await runTerminalAction(["root-access", "--panel-user=alice"], { paths, processUid: 1000 })).toBe(1);
     expect(JSON.parse(printed).error).toBe("terminal actions must run as root");
@@ -235,8 +236,8 @@ test("root-access, like every terminal verb, answers only root", async () => {
     expect(await runTerminalAction(["root-access", "--panel-user=alice"], { paths, processUid: 0, env: { CLP_ADDONS_SESSION_2FA: "1" } })).toBe(0);
     expect(JSON.parse(printed).data).toEqual({ granted: true, problem: null });
   } finally {
-    process.stdout.write = write;
-    process.stderr.write = errWrite;
+    stdio.out = write;
+    stdio.err = errWrite;
   }
 });
 
@@ -434,6 +435,17 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: [{ user: "alice", id: 1, mfa, keys: ["alice-key"] }, { user: "bob", id: 2, mfa, keys: [] }] }), { mode: 0o600 });
   storeKeys(["alice-key"]);
   const warnings: string[] = [];
+  const before = readFileSync(paths.rootAccess.grants, "utf8");
+  // An update that fails gives 2.1 its own file back.
+  migrateRootGrants(() => {}, paths.rootAccess, `${base}/locks/grants.lock`)!();
+  expect(readFileSync(paths.rootAccess.grants, "utf8")).toBe(before);
+  // Less anyone root denied while it ran.
+  const undo = migrateRootGrants(() => {}, paths.rootAccess, `${base}/locks/grants.lock`)!;
+  const migrated = JSON.parse(readFileSync(paths.rootAccess.grants, "utf8"));
+  writeFileSync(paths.rootAccess.grants, JSON.stringify({ users: migrated.users.filter((grant: { user: string }) => grant.user !== "bob") }), { mode: 0o600 });
+  undo();
+  expect(JSON.parse(readFileSync(paths.rootAccess.grants, "utf8")).users).toEqual(JSON.parse(before).users.filter((grant: { user: string }) => grant.user !== "bob"));
+  writeFileSync(paths.rootAccess.grants, before, { mode: 0o600 });
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
   expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [], legacyKeys: ["alice-key"] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
   expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
@@ -442,7 +454,7 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   expect(access("alice", "passkey:added-later").problem).toContain("added after root allowed you");
   expect(access("alice")).toEqual({ granted: true, problem: null });
   // Once migrated, a later update says nothing.
-  migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`);
+  expect(migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`)).toBeNull();
   expect(warnings).toHaveLength(1);
 });
 

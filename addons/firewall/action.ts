@@ -11,10 +11,9 @@ import { replyToAction, failAction, requireRoot } from "../../lib/action";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateFlag, HOSTNAME_RE } from "../../lib/validate";
 import { withFileLock } from "../../lib/file-lock";
-import { openPanelDatabase, withoutStandIns } from "../../lib/panel-db";
-import {
-  trustedVhost, withNginxTransaction, withRecoveryFailures,
-} from "../../lib/nginx-transaction";
+import { openPanelDatabase, tableColumns, withoutStandIns } from "../../lib/panel-db";
+import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
+import { SITE_LOG_DIR } from "../../lib/site-vhost";
 import { FIREWALL_VERBS } from "./verbs";
 import { firewallStatus, setProtocolsEnabled, setRuleProtocol, type FirewallOptions, type FirewallStatus } from "./protocols";
 import { connectHetzner, disconnectHetzner, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
@@ -29,6 +28,7 @@ import {
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
 import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
+import { realIpStatus, type RealIpOptions } from "../system-tweaks/real-ip";
 import { setVisitorIpEnabled, visitorIpState, type VisitorIpOptions, type VisitorIpState } from "./visitor-ip";
 
 const POLICY_VERSION = 1;
@@ -43,6 +43,7 @@ export interface CloudflareActionPaths {
   nginxVhostDir: string;
   policyFile: string;
   lockFile: string;
+  reloadLock?: string;
   nginx: string;
   systemctl: string;
   vhostUid: number;
@@ -58,6 +59,7 @@ interface FirewallActionOptions {
   tunnel?: TunnelOptions;
   edge?: EdgeOptions;
   visitorIp?: VisitorIpOptions;
+  realIp?: RealIpOptions;
   cloudflare?: CloudflareStoreOptions;
   input?: string;
   emitReply?: boolean;
@@ -184,6 +186,11 @@ function siteRows(db: Database): SiteRow[] {
   }
 }
 
+function readSiteRows(paths: CloudflareActionPaths): SiteRow[] {
+  const db = openPanelDatabase(paths.panelDb, true);
+  try { return siteRows(db); } finally { db.close(); }
+}
+
 function parseAction(argv: string[]): ParsedAction {
   const verb = argv[0] as FirewallVerb | undefined;
   if (!verb || !Object.hasOwn(FIREWALL_VERBS, verb)) {
@@ -235,12 +242,17 @@ function requestedDomains(input: string | undefined): string[] {
   return [...new Set(domains as string[])];
 }
 
-/** Applies the same two rendered-vhost changes as CloudPanel's own form. */
-export function transformVhost(content: string, siteUser: string, enabled: boolean): string {
-  const access = new RegExp(
-    `^([ \\t]*access_log[ \\t]+(?:/home/${RegExp.escape(siteUser)}/logs/nginx|/var/log/clp-addons-nginx/${RegExp.escape(siteUser)})/access\\.log[ \\t]+)(main|cloudflare)([ \\t]*;[ \\t]*)$`,
+/** The site's access-log line in CloudPanel's or System Tweaks' log directory. */
+function accessLogPattern(siteUser: string): RegExp {
+  return new RegExp(
+    `^([ \\t]*access_log[ \\t]+(?:/home/${RegExp.escape(siteUser)}/logs/nginx|${RegExp.escape(SITE_LOG_DIR)}/${RegExp.escape(siteUser)})/access\\.log[ \\t]+)(main|cloudflare)([ \\t]*;[ \\t]*)$`,
     "gm",
   );
+}
+
+/** Applies the same two rendered-vhost changes as CloudPanel's own form. */
+export function transformVhost(content: string, siteUser: string, enabled: boolean): string {
+  const access = accessLogPattern(siteUser);
   const matches = [...content.matchAll(access)];
   if (matches.length !== 1) failAction("the site's generated Nginx access-log marker is missing or ambiguous");
 
@@ -251,6 +263,25 @@ export function transformVhost(content: string, siteUser: string, enabled: boole
     result = result.replace(access, (line) => `${line}\n  ${CLOUDFLARE_INCLUDE}`);
   }
   return result;
+}
+
+/**
+ * The stored vhost with the same change, once System Tweaks has put the
+ * rendered log line in it; CloudPanel fills its own placeholder from the row.
+ */
+function transformStoredVhost(content: string, siteUser: string, enabled: boolean): string {
+  return [...content.matchAll(accessLogPattern(siteUser))].length === 1 ? transformVhost(content, siteUser, enabled) : content;
+}
+
+function stagedVhost(paths: CloudflareActionPaths, site: SiteRow, enabled: boolean): NginxChange {
+  const domain = normalizeDomain(site.domain_name);
+  if (!domain || domain !== site.domain_name) failAction(`CloudPanel returned an invalid site domain '${site.domain_name}'`);
+  try {
+    const backup = trustedVhost(join(paths.nginxVhostDir, `${domain}.conf`), paths.vhostUid);
+    return { backup, content: transformVhost(backup.content, site.user, enabled) };
+  } catch (error) {
+    failAction(`${domain}: ${errorMessage(error)}`);
+  }
 }
 
 async function updateSites(
@@ -269,19 +300,18 @@ async function updateSites(
       const missing = domains.filter((domain) => !found.has(domain));
       if (missing.length) failAction(`no CloudPanel site found for: ${missing.join(", ")}`);
 
-      const staged = selected.map((site) => {
-        const domain = normalizeDomain(site.domain_name);
-        if (!domain || domain !== site.domain_name) failAction(`CloudPanel returned an invalid site domain '${site.domain_name}'`);
-        try {
-          const backup = trustedVhost(join(paths.nginxVhostDir, `${domain}.conf`), paths.vhostUid);
-          return { backup, content: transformVhost(backup.content, site.user, enabled) };
-        } catch (error) {
-          failAction(`${domain}: ${errorMessage(error)}`);
-        }
-      });
-
+      const staged = selected.map((site) => stagedVhost(paths, site, enabled));
       const update = db.query("UPDATE site SET allow_traffic_from_cloudflare_only = ?, updated_at = CURRENT_TIMESTAMP WHERE domain_name = ?;");
       for (const site of selected) update.run(enabled ? 1 : 0, site.domain_name);
+      if (tableColumns(db, "site").has("vhost_template")) {
+        const stored = db.query<{ vhost_template: string | null }, [string]>("SELECT vhost_template FROM site WHERE domain_name = ?;");
+        const store = db.query("UPDATE site SET vhost_template = ? WHERE domain_name = ?;");
+        for (const site of selected) {
+          const template = stored.get(site.domain_name)?.vhost_template ?? "";
+          const next = transformStoredVhost(template, site.user, enabled);
+          if (next !== template) store.run(next, site.domain_name);
+        }
+      }
       changes.push(...staged);
 
       return {
@@ -328,8 +358,17 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   };
 }
 
+function siteViews(sites: SiteRow[]): CloudflareSiteView[] {
+  return sites.map((site) => ({ domain: site.domain_name, enabled: Boolean(site.allow_traffic_from_cloudflare_only) }));
+}
+
+/** Whether Nginx takes any client's word for its address, which Cloudflare only then checks. */
+function forgeable(options: FirewallActionOptions): boolean {
+  return realIpStatus({ paths: { ...options.realIp?.paths, panelConf: null } }).trustsAnyAddress;
+}
+
 async function listState(paths: CloudflareActionPaths, options: FirewallActionOptions): Promise<{
-  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
+  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
   netcup: NetcupView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
 }> {
   const { protocols, hetzner, gate } = options;
@@ -339,26 +378,19 @@ async function listState(paths: CloudflareActionPaths, options: FirewallActionOp
   const edgeState = tryOr<EdgePageView | { error: string }>(() => edgePageView(options.edge), (error) => ({ error: `Cloudflare edge defaults could not be read: ${error}` }));
   const visitorIp = tryOr<VisitorIpState>(() => visitorIpState(options.visitorIp), (problem) => ({ enabled: true, applied: false, problem }));
   const cloudflare = cloudflareForFirewall(options.cloudflare, options.edge);
-  const db = openPanelDatabase(paths.panelDb);
-  try {
-    const policy = readPolicy(paths.policyFile, paths.stateUid);
-    return {
-      sites: siteRows(db).map((site) => ({
-        domain: site.domain_name,
-        enabled: Boolean(site.allow_traffic_from_cloudflare_only),
-      })),
-      autoEnableNewSites: policy.autoEnableNewSites,
-      visitorIp,
-      protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus({ ...protocols, gate }), (error) => ({ error })),
-      hetzner: await hetznerState,
-      netcup: await netcupState,
-      panelGate: gateState,
-      cloudflareEdge: edgeState,
-      cloudflare,
-    };
-  } finally {
-    db.close();
-  }
+  const policy = readPolicy(paths.policyFile, paths.stateUid);
+  return {
+    sites: siteViews(readSiteRows(paths)),
+    autoEnableNewSites: policy.autoEnableNewSites,
+    visitorIp,
+    forgeable: forgeable(options),
+    protocols: tryOr<FirewallStatus | { error: string }>(() => firewallStatus({ ...protocols, gate }), (error) => ({ error })),
+    hetzner: await hetznerState,
+    netcup: await netcupState,
+    panelGate: gateState,
+    cloudflareEdge: edgeState,
+    cloudflare,
+  };
 }
 
 async function withPolicyLock<T>(paths: CloudflareActionPaths, body: () => Promise<T>): Promise<T> {
@@ -368,15 +400,10 @@ async function withPolicyLock<T>(paths: CloudflareActionPaths, body: () => Promi
 async function setPolicy(paths: CloudflareActionPaths, enabled: boolean): Promise<Policy> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.stateUid);
-    const db = openPanelDatabase(paths.panelDb);
-    try {
-      policy.autoEnableNewSites = enabled;
-      if (enabled) policy.knownSiteIds = siteRows(db).map((site) => site.id);
-      writePolicy(paths.policyFile, policy, paths.stateUid);
-      return stablePolicy(policy);
-    } finally {
-      db.close();
-    }
+    policy.autoEnableNewSites = enabled;
+    if (enabled) policy.knownSiteIds = readSiteRows(paths).map((site) => site.id);
+    writePolicy(paths.policyFile, policy, paths.stateUid);
+    return stablePolicy(policy);
   });
 }
 
@@ -385,39 +412,20 @@ async function setSelected(
   domains: string[],
   enabled: boolean,
   command: (command: string, args: string[]) => CommandResult,
-): Promise<{ changed: number }> {
+): Promise<{ changed: number; sites: SiteRow[] }> {
   return withPolicyLock(paths, async () => {
-    const before = existsSync(paths.policyFile) ? readFileSync(paths.policyFile, "utf8") : null;
     const policy = readPolicy(paths.policyFile, paths.stateUid);
+    const result = await updateSites(paths, domains, enabled, command);
     const excluded = new Set(policy.excludedDomains);
     for (const domain of domains) enabled ? excluded.delete(domain) : excluded.add(domain);
     policy.excludedDomains = [...excluded];
-
-    const db = openPanelDatabase(paths.panelDb);
+    policy.knownSiteIds.push(...result.sites.filter((site) => domains.includes(site.domain_name)).map((site) => site.id));
     try {
-      const selected = siteRows(db).filter((site) => domains.includes(site.domain_name));
-      policy.knownSiteIds.push(...selected.map((site) => site.id));
-    } finally {
-      db.close();
-    }
-
-    writePolicy(paths.policyFile, policy, paths.stateUid);
-    try {
-      const result = await updateSites(paths, domains, enabled, command);
-      return { changed: result.changed };
+      writePolicy(paths.policyFile, policy, paths.stateUid);
     } catch (error) {
-      const rollbackFailures: string[] = [];
-      try {
-        if (before === null) rmSync(paths.policyFile, { force: true });
-        else {
-          const stat = lstatSync(paths.policyFile);
-          writeFileAtomic(paths.policyFile, before, { mode: 0o600, owner: { uid: stat.uid, gid: stat.gid }, createParent: true });
-        }
-      } catch (rollbackError) {
-        rollbackFailures.push(errorMessage(rollbackError));
-      }
-      throw withRecoveryFailures(error, "policy rollback failed", rollbackFailures);
+      failAction(`the sites were changed, but the new-site policy could not record it: ${errorMessage(error)}`);
     }
+    return result;
   });
 }
 
@@ -429,27 +437,36 @@ export async function reconcileNewSites(
     const policy = readPolicy(paths.policyFile, paths.stateUid);
     if (!policy.autoEnableNewSites) return { discovered: 0, enabled: 0, failed: [] };
 
-    const db = openPanelDatabase(paths.panelDb);
-    let sites: SiteRow[];
-    try { sites = siteRows(db); } finally { db.close(); }
+    const sites = readSiteRows(paths);
     const currentIds = new Set(sites.map((site) => site.id));
     const known = new Set(policy.knownSiteIds.filter((id) => currentIds.has(id)));
     const discovered = sites.filter((site) => !known.has(site.id));
     const excluded = new Set(policy.excludedDomains);
     const enable = discovered.filter((site) => !excluded.has(site.domain_name) && !Boolean(site.allow_traffic_from_cloudflare_only));
 
-    // One site at a time, so a vhost edited by hand fails alone. It stays
-    // unknown and is tried again on the next pass; the rest are recorded.
+    // A vhost edited by hand fails alone: it stays unknown and is tried again
+    // on the next pass. The rest go in one reload, or one at a time when Nginx
+    // refuses them together.
     const failed: ReconcileResult["failed"] = [];
     const failedIds = new Set<number>();
-    for (const site of enable) {
+    const attempt = async (group: SiteRow[], change: () => unknown): Promise<boolean> => {
       try {
-        await updateSites(paths, [site.domain_name], true, command);
+        await change();
+        return true;
       } catch (error) {
+        if (group.length > 1) return false;
+        const { id, domain_name: domain } = group[0]!;
         const message = errorMessage(error);
-        failed.push({ domain: site.domain_name, error: message.includes(site.domain_name) ? message : `${site.domain_name}: ${message}` });
-        failedIds.add(site.id);
+        failed.push({ domain, error: message.includes(domain) ? message : `${domain}: ${message}` });
+        failedIds.add(id);
+        return false;
       }
+    };
+    const readable: SiteRow[] = [];
+    for (const site of enable) if (await attempt([site], () => stagedVhost(paths, site, true))) readable.push(site);
+    const apply = (group: SiteRow[]) => attempt(group, () => updateSites(paths, group.map((site) => site.domain_name), true, command));
+    if (readable.length && !await apply(readable) && readable.length > 1) {
+      for (const site of readable) await apply([site]);
     }
     const knownSiteIds = sites.filter((site) => !failedIds.has(site.id)).map((site) => site.id);
     if (JSON.stringify(stablePolicy({ ...policy, knownSiteIds })) !== JSON.stringify(stablePolicy(policy))) {
@@ -477,7 +494,10 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         }
         return setVisitorIpEnabled((body as { enabled: boolean }).enabled, options.visitorIp);
       }
-      case "set": return setSelected(paths, requestedDomains(options.input), action.enabled!, command);
+      case "set": {
+        const { changed, sites } = await setSelected(paths, requestedDomains(options.input), action.enabled!, command);
+        return { changed, sites: siteViews(sites), forgeable: forgeable(options) };
+      }
       case "reconcile": return reconcileNewSites(paths, command);
       case "protocols": return firewallStatus(protocols);
       case "set-protocol":

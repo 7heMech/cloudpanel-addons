@@ -75,8 +75,11 @@ The custom template is edited with CloudPanel's own Ace build, the editor the
 panel uses for a vhost, loaded from the panel at `/assets/js/ace.min.js`. That
 copy is the 1.4.2 core with no modes and only the light theme, so the addon
 serves `ace/mode/html` itself from `ace/mode-html.js`, vendored unmodified from
-the same 1.4.2 release and self-contained, and recolours the theme for dark mode
-rather than fetch one the panel does not have. The editor is put in text mode
+the same 1.4.2 release and self-contained. The build pre-gzips it at level 9
+into `$bunfs`, and the route serves it through `staticAssetResponse` with
+`Content-Encoding: gzip` when accepted or decompressed on demand otherwise. The
+stylesheet recolours the theme for dark mode rather than fetch one the panel
+does not have. The editor is put in text mode
 before the HTML mode is requested, so a mode that will not load leaves a working
 editor. The textarea underneath stays the value every other path reads, and
 stays the editor if a panel release stops serving Ace.

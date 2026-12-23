@@ -112,6 +112,16 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      - name: Keep the source map
+        # Turns a crash report's positions back into source lines. Not a release
+        # asset, and not named dist-*, which the release job downloads.
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: source-map-${{ matrix.arch }}
+          path: dist-maps/
+          retention-days: 90
+          if-no-files-found: error
+
   release:
     needs: build
     runs-on: ubuntu-24.04

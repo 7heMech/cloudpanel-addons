@@ -99,6 +99,11 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
     enabledOnly: true,
     load: () => import("../addons/instatic/mail").then((m) => m.runInstaticMail),
   },
+  "instatic-supervise": {
+    addon: "instatic",
+    root: true,
+    load: () => import("../addons/instatic/action").then((m) => m.runInstaticSupervisor),
+  },
   terminal: {
     addon: "terminal",
     usage: "terminal root [allow|deny <user>]",

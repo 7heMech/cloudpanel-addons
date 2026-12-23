@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import {
   applicationOk, dotenvProblem, holdCloneMail, newRunContext, panelUpdateSite, rewriteDotenvContent,
-  rewriteWpConfig, rollbackRun, runTarCopy, vhostTemplateExists, type StagerActionPaths,
+  chooseDatabase, configuredDatabase, rewriteWpConfig, rollbackRun, runTarCopy, runWpSearchReplace, urlReplacements, vhostTemplateExists, type StagerActionPaths,
 } from "../addons/stager/action";
 import { expandTarget, stagerService } from "../addons/stager/app/service";
 import { handle as stagerHandle } from "../addons/stager/app";
@@ -481,6 +481,110 @@ describe("a site the job adopted is not a site the job created", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+for (const kind of ["clone", "promote"]) test(`a ${kind} whose record no longer validates ends as failed, not queued`, () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-action-test-"));
+  try {
+    const paths = testPaths(root);
+    const id = "20260910T120000Z-abcdef";
+    const dir = join(paths.jobsDir, id);
+    writeJob(dir, { kind, source: "not a domain", target: "stg.example.test", state: "queued", step: "queued" });
+    expect(() => runAction(paths, ["run", "--job", id], IDENTITY_STUB)).toThrow();
+    expect(readFileSync(join(dir, "state"), "utf8").trim()).toBe("failed");
+    expect(readFileSync(join(dir, "error"), "utf8")).toContain("invalid domain");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** Runs `body` with a `runuser` that stays the test's own user, and stand-ins for `commands`. */
+function withStubs(body: (root: string) => void, commands: Record<string, string> = {}): void {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-stubs-"));
+  const oldPath = process.env.PATH;
+  try {
+    mkdirSync(join(root, "bin"));
+    for (const [name, script] of Object.entries({ runuser: 'shift 3\nexec "$@"', ...commands })) {
+      writeFileSync(join(root, "bin", name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    }
+    process.env.PATH = `${join(root, "bin")}:${oldPath ?? ""}`;
+    body(root);
+  } finally {
+    process.env.PATH = oldPath;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("the database an application's configuration names is read from one literal value", () => {
+  const wp = (code: string) => configuredDatabase("wp-config.php", `<?php\n${code}`);
+  expect(wp("define( 'DB_NAME', 'shop' );")).toBe("shop");
+  expect(wp("// define('DB_NAME', 'old');\n/* define('DB_NAME', 'older'); */\ndefine(\"DB_NAME\",\"shop\");")).toBe("shop");
+  expect(wp("define('DB_NAME', getenv('DB'));")).toBeNull();
+  expect(wp("define('DB_NAME', 'a');\ndefine('DB_NAME', 'b');")).toBeNull();
+  const env = (text: string) => configuredDatabase(".env", text);
+  expect(env("DB_CONNECTION=mysql\nexport DB_DATABASE=\"shop\" # live\n")).toBe("shop");
+  expect(env("DB_NAME='shop'\n#DB_DATABASE=old\n")).toBe("shop");
+  expect(env("DB_DATABASE=shop # the live one")).toBe("shop");
+  for (const text of ["DB_CONNECTION=sqlite\nDB_DATABASE=app", "DB_DATABASE=/srv/app.sqlite", "DB_DATABASE=${NAME}", "DB_DATABASE=", "DB_URL=mysql://x/y\nDB_DATABASE=shop", "APP=1"]) {
+    expect(env(text), text).toBeNull();
+  }
+});
+
+test("a site's database is the one its application uses, and a doubtful one is refused", () => {
+  withStubs((root) => {
+    const base = join(root, "site");
+    const folders = [join(base, "public"), base];
+    mkdirSync(folders[0]!, { recursive: true });
+    const choose = (databases: string[]) => chooseDatabase("shop.example.test", databases, "shop", folders);
+    // One database needs no configuration to name it; several do.
+    expect(choose([])).toBe("");
+    expect(choose(["shop"])).toBe("shop");
+    expect(() => choose(["old", "shop"])).toThrow("shop.example.test has 2 databases in CloudPanel (old, shop), and no wp-config.php or .env names the one it uses");
+    writeFileSync(join(base, ".env"), "DB_DATABASE=shop\n");
+    expect(choose(["old", "shop"])).toBe("shop");
+    // The root directory's wp-config.php comes first, and one this cannot read leaves it to the .env.
+    writeFileSync(join(folders[0]!, "wp-config.php"), "<?php define('DB_NAME', env('DB_NAME'));");
+    expect(choose(["old", "shop"])).toBe("shop");
+    writeFileSync(join(folders[0]!, "wp-config.php"), "<?php define('DB_NAME', 'old');");
+    expect(choose(["old", "shop"])).toBe("old");
+    expect(() => choose(["shop"])).toThrow("shop.example.test's wp-config.php uses the database old, which is not one of the site's databases in CloudPanel (shop)");
+  });
+});
+
+test("a clone's URLs are rewritten from either scheme and with or without www, and none found is told", () => {
+  const nowhere = () => false;
+  expect(urlReplacements("shop.test", "stg.shop.test", false, nowhere)).toEqual([
+    ["https://shop.test", "https://stg.shop.test"], ["http://shop.test", "https://stg.shop.test"],
+    ["https://www.shop.test", "https://stg.shop.test"], ["http://www.shop.test", "https://stg.shop.test"],
+  ]);
+  expect(urlReplacements("www.shop.test", "stg.shop.test", false, nowhere).map(([from]) => from)).toContain("http://shop.test");
+  expect(urlReplacements("shop.test", "stg.shop.test", false, (domain) => domain === "www.shop.test")).toHaveLength(2);
+  expect(urlReplacements("shop.test", "www.shop.test", false, nowhere)).toHaveLength(2);
+  expect(urlReplacements("shop.test", "stg.shop.test", true, nowhere)).toEqual([["shop.test", "stg.shop.test"]]);
+
+  const applySeq = (input: string, pairs: [string, string][]) =>
+    pairs.reduce((text, [from, to]) => text.replaceAll(from, to), input);
+  for (const [from, to] of [
+    ["www.example.com", "example.com.staging.test"],
+    ["example.com", "www.example.com.staging.test"],
+  ] as const) {
+    const pairs = urlReplacements(from, to, false, nowhere);
+    expect(applySeq(`https://${from}/about`, pairs)).toBe(`https://${to}/about`);
+    expect(applySeq(`http://${from}/about`, pairs)).toBe(`https://${to}/about`);
+  }
+
+  withStubs((root) => {
+    const urls = urlReplacements("shop.test", "stg.shop.test", false, nowhere);
+    expect(runWpSearchReplace("stg", "/srv/site", urls, false)).toEqual({ ok: true, replaced: 7 });
+    const calls = readFileSync(join(root, "bin", "calls"), "utf8").trim().split("\n");
+    expect(calls).toHaveLength(4);
+    expect(calls[1]).toEndWith("search-replace http://shop.test https://stg.shop.test");
+    expect(runWpSearchReplace("stg", "/srv/site", [["none", "x"]], true)).toEqual({ ok: true, replaced: 0 });
+    expect(runWpSearchReplace("stg", "/srv/site", [["broken", "x"]], false).ok).toBe(false);
+  }, {
+    wp: `echo "$*" >> "$(dirname "$0")/calls"
+case "$*" in *broken*) exit 1;; *"search-replace http://shop.test"*) echo "Success: Made 7 replacements.";; *) echo "Success: Made 0 replacements.";; esac`,
   });
 });
 

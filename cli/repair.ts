@@ -5,7 +5,8 @@ import { cloudflareEdgeMigrationPending } from "../addons/firewall/migration";
 import { redirectsMigrationPending } from "../addons/redirects/migration";
 import { legacyDnsCloudflarePending } from "../lib/cloudflare/store";
 import { resolveAddon, migrateOldAddonNames } from "./addons";
-import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork } from "./reconcile";
+import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork, versionReaderFrom } from "./reconcile";
+import { panelVersion } from "../lib/cloudpanel-version";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { observeFactors } from "../manager/step-up";
 import { runAddonRepairs } from "./addon-hooks";
@@ -85,17 +86,23 @@ async function repairAll(
   quiet: boolean,
   migrationFailed = false,
 ): Promise<void> {
-  const specs = positional[0] ? [resolveAddon(positional[0])] : enabledAddons();
   const all = enabledAddons();
+  const named = positional[0] ? resolveAddon(positional[0]) : null;
+  if (named && !all.includes(named)) fatal(`${named.name} is not enabled; run clp-addons enable ${named.name}`);
+  // The accounts, units, templates and Nginx files are shared, so naming an
+  // addon limits only the work that is one addon's own.
+  const specs = named ? [named] : all;
   // An installation with every addon disabled still needs its timer, its Nginx
   // proxy and the panel's Addons entry reconciled -- that is the state the page
   // offering them back is served from. Only a box with no manager at all has
   // nothing to repair.
-  if (specs.length === 0 && !existsSync(`${SYSTEMD_DIR}/${MANAGER_UNIT}`)) {
+  if (all.length === 0 && !existsSync(`${SYSTEMD_DIR}/${MANAGER_UNIT}`)) {
     fatal("clp-addons is not installed; run install first");
   }
 
   ensureServiceUser(quiet);
+  // Before the directories: stopping a legacy unit can take /run/clp-addons with it.
+  removeLegacyUnits(quiet);
   ensureDirs(all);
   // Unattended (timer-driven) reconciliation must not abort just because nobody is
   // currently logged into the panel; unlike install, warn and keep repairing.
@@ -105,14 +112,12 @@ async function repairAll(
   } catch (error) {
     log.warn(`panel auth helper check failed, continuing without it: ${errorMessage(error)}`);
   }
-  for (const spec of all) {
+  for (const spec of specs) {
     writeConfig(spec, true);
     hardenBackups(spec, quiet);
   }
-  removeLegacyUnits(quiet);
   reconcilePanelIdentity(quiet);
   const unitChanges = installUnits(all);
-  ensureDirs(all);
   if (unitChanges.systemd || unitActive(MANAGER_UNIT) !== "active" || managerSocketProblem() !== null) startUnits();
   else {
     ensureTimerArmed("clp-addons-reconcile.timer", quiet);
@@ -123,16 +128,17 @@ async function repairAll(
   // --rebaseline: the operator has looked at a file CloudPanel's own upgrade
   // does not explain and vouches for it. It still has to fit.
   const accept = flags.rebaseline === true;
-  reconcileAnchors(quiet, undefined, true, accept);
+  const version = panelVersion();
+  reconcileAnchors(quiet, undefined, true, accept, versionReaderFrom(version));
   if (!reconcilePanelBlocks(quiet, undefined, accept)) log.err(PANEL_BLOCKS_NOT_READY);
-  if (!reconcileNginx(quiet, true, accept)) log.err("Nginx proxy is not ready; run repair after checking the master vhost");
+  if (!reconcileNginx(quiet, true, accept, versionReaderFrom(version))) log.err("Nginx proxy is not ready; run repair after checking the master vhost");
   reconcilePhpGuard(true, quiet, { optedOut: phpGuardOptedOut() });
   observeFactors(log.err);
   // After the master-vhost reconciliation: recovering a carried-over vhost does
   // its own `nginx -t` and skips the reload if that fails, so running this
   // while the master vhost might still be broken would leave a just-restored
   // site vhost on disk but unloaded until the next 15-minute cycle.
-  await runAddonRepairs(repairTargets(all, migrationFailed));
+  await runAddonRepairs(repairTargets(specs, migrationFailed));
   await runManagerRepair();
   if (!quiet) log.ok(`repair complete (${specs.map((spec) => spec.name).join(", ") || "no addon enabled"})`);
 }

@@ -9,7 +9,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -19,6 +19,7 @@ import {
 import { ActionFailure } from "../lib/action";
 import { acquireFileLock } from "../lib/file-lock";
 import { isTerminalJobState } from "../lib/job-id";
+import { stdio } from "../lib/stdio";
 
 const DOMAIN = "app.example.test";
 const USER = userInfo().username;
@@ -114,15 +115,15 @@ async function action(
   fx: Fixture, argv: string[], input?: string,
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
   const chunks: string[] = [];
-  const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string) => { chunks.push(String(chunk)); return true; }) as never;
-  const errorWrite = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (() => true) as never;
+  const write = stdio.out;
+  stdio.out = ((chunk: string) => { chunks.push(String(chunk)); return true; }) as never;
+  const errorWrite = stdio.err;
+  stdio.err = () => {};
   try {
     await runGitAction(argv, { ...fx.options, ...(input === undefined ? {} : { input }) });
   } finally {
-    process.stdout.write = write;
-    process.stderr.write = errorWrite;
+    stdio.out = write;
+    stdio.err = errorWrite;
   }
   return JSON.parse(chunks.join("").trim().split("\n").at(-1)!);
 }
@@ -275,6 +276,32 @@ test("a post-deploy command can use the site's configured login PATH", async () 
   }
 });
 
+// Root would enter the directory before runuser drops its privileges, and the
+// site user can put a link to any directory there.
+test("runuser never starts in the site's directory, which the commands enter themselves", async () => {
+  const fx = fixture();
+  try {
+    const cwds = join(fx.root, "cwds");
+    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\nprintf '%s\\t%s\\n' "$(pwd -P)" "$*" >> '${cwds}'\nshift 3\nexec "$@"\n`, { mode: 0o755 });
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({
+      remote: fx.bare, branch: "main", directory: "public", postDeploy: "pwd -P > where.txt",
+    }));
+    const dir = queueJob(fx, "20260918T124500Z-abcdef");
+    expect(await runGitAction(["run", "--job=20260918T124500Z-abcdef"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(field(dir, "state")).toBe("done");
+
+    const started = readFileSync(cwds, "utf8").trim().split("\n").map((line) => line.split("\t"));
+    const postDeploy = started.filter(([, command]) => command!.includes("bash -lc"));
+    expect(postDeploy).toHaveLength(1);
+    // Every way the action has of running a command: its output streamed, captured, or read with a time limit.
+    for (const command of ["fetch", "ssh-keygen", "timeout --signal=KILL"]) expect(started.some(([, line]) => line!.includes(command)), command).toBe(true);
+    expect(started.filter(([cwd]) => cwd !== "/")).toEqual([]);
+    expect(readFileSync(join(fx.siteDir, "public", "where.txt"), "utf8").trim()).toBe(join(fx.siteDir, "public"));
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 // The lock is how a runner claims its job, not how it holds the site: a second
 // deploy must meet the duplicate-job guard and be told the site is deploying,
 // rather than wait on a lock until its caller's gateway gives up.
@@ -324,6 +351,112 @@ test("a deployment into a subdirectory creates it and stays inside the site", as
   }
 });
 
+/** What Nginx could hand a visitor out of `.git`: the text of the file there, or null for a directory. */
+const servedGit = (dir: string): string | null => lstatSync(join(dir, ".git")).isDirectory() ? null : readFileSync(join(dir, ".git"), "utf8");
+const storeOf = (fx: Fixture, name = `${DOMAIN}.git`) => join(fx.root, "home", USER, ".clp-addons-git", name);
+function makeStatic(fx: Fixture): void {
+  const db = new Database(fx.options!.paths!.panelDb!);
+  db.run("UPDATE site SET type = 'static'");
+  db.close();
+}
+
+test("a static site's repository stays outside its document root, and git works in the directory as before", async () => {
+  const fx = fixture();
+  try {
+    makeStatic(fx);
+    const store = storeOf(fx);
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({
+      remote: fx.bare, branch: "main", directory: "", postDeploy: "git log -1 --format=%s > built.txt",
+    }));
+    for (const id of ["20260918T140000Z-aaaaaa", "20260918T140000Z-bbbbbb"]) {
+      const dir = queueJob(fx, id);
+      expect(await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false })).toBe(0);
+      expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).commit.subject).toBe("first commit");
+      expect(servedGit(fx.siteDir)).toBe(`gitdir: ${store}\n`);
+      expect(readFileSync(join(fx.siteDir, "built.txt"), "utf8")).toBe("first commit\n");
+      expect(statSync(join(store, "..")).mode & 0o777).toBe(0o700);
+    }
+    expect((await action(fx, ["sites"])).data.sites[0].commit.subject).toBe("first commit");
+
+    // A copy of another site's files, as a staging copy has, names that site's store.
+    writeFileSync(join(fx.siteDir, ".git"), "gitdir: /home/other/.clp-addons-git/other.example.test.git\n");
+    queueJob(fx, "20260918T140000Z-cccccc");
+    expect(await runGitAction(["run", "--job=20260918T140000Z-cccccc"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(servedGit(fx.siteDir)).toBe(`gitdir: ${store}\n`);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("repair moves a static site's repository out of the document root with its submodules, and leaves a running deployment and other sites alone", async () => {
+  const fx = fixture();
+  try {
+    const module = join(fx.root, "module");
+    mkdirSync(module);
+    writeFileSync(join(module, "lib.js"), "1\n");
+    git(module, "init", "-q", "-b", "main");
+    git(module, "add", ".");
+    git(module, "commit", "-q", "-m", "module commit");
+    const local = ["-c", "protocol.file.allow=always"];
+    git(fx.work, ...local, "submodule", "--quiet", "add", module, "vendor/lib");
+    git(fx.work, "commit", "-qam", "with a module");
+    git(fx.siteDir, "init", "-q");
+    git(fx.siteDir, "fetch", "-q", fx.work, "main");
+    git(fx.siteDir, "reset", "-q", "--hard", "FETCH_HEAD");
+    git(fx.siteDir, ...local, "submodule", "--quiet", "update", "--init");
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "" }));
+
+    await action(fx, ["prune"]);
+    expect(servedGit(fx.siteDir)).toBeNull();
+    makeStatic(fx);
+    const job = queueJob(fx, "20260918T140000Z-dddddd");
+    writeFileSync(join(job, "state"), "running\n");
+    await action(fx, ["prune"]);
+    expect(field(job, "state")).toBe("running");
+    expect(servedGit(fx.siteDir)).toBeNull();
+    writeFileSync(join(job, "state"), "done\n");
+
+    mkdirSync(storeOf(fx), { recursive: true });
+    writeFileSync(join(storeOf(fx), "stale"), "");
+    await action(fx, ["prune"]);
+    expect(servedGit(fx.siteDir)).toBe(`gitdir: ${storeOf(fx)}\n`);
+    expect(existsSync(join(storeOf(fx), "stale"))).toBe(false);
+    expect(git(fx.siteDir, "status", "--porcelain")).toBe("");
+    expect(git(fx.siteDir, "log", "-1", "--format=%s").trim()).toBe("with a module");
+    expect(git(join(fx.siteDir, "vendor/lib"), "log", "-1", "--format=%s").trim()).toBe("module commit");
+    expect(servedGit(join(fx.siteDir, "vendor/lib"))).toBe(`gitdir: ${storeOf(fx)}/modules/vendor/lib\n`);
+    const before = git(fx.siteDir, "rev-parse", "HEAD");
+    await action(fx, ["prune"]);
+    expect(git(fx.siteDir, "rev-parse", "HEAD")).toBe(before);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("the fleet reads many sites, one of them hung, in one short pass and in order", async () => {
+  const fx = fixture();
+  try {
+    const db = new Database(fx.options!.paths!.panelDb!);
+    const domains = Array.from({ length: 12 }, (_, index) => `s${String(index).padStart(2, "0")}.example.test`);
+    for (const [index, domain] of domains.entries()) {
+      db.query("INSERT INTO site (id, domain_name, type, user) VALUES (?, ?, ?, ?)").run(index + 10, domain.toUpperCase(), "php", USER);
+      mkdirSync(join(fx.siteDir, "..", domain));
+    }
+    db.close();
+    for (const domain of domains) {
+      expect((await action(fx, ["configure", `--domain=${domain}`], JSON.stringify({ remote: fx.bare, branch: "main" }))).ok).toBe(true);
+      git(join(fx.siteDir, "..", domain), "clone", "-q", fx.bare, ".");
+    }
+    rmSync(join(fx.siteDir, "..", domains[0]!, ".git", "HEAD"));
+    execFileSync("mkfifo", [join(fx.siteDir, "..", domains[0]!, ".git", "HEAD")]);
+    const { sites } = (await action(fx, ["sites"])).data;
+    expect(sites.map((site: { domain: string }) => site.domain)).toEqual(domains);
+    expect(sites.map((site: { commit: { subject: string } | null }) => site.commit?.subject ?? null)).toEqual([null, ...Array(11).fill("first commit")]);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}, 15_000);
+
 test("a branch the remote does not have fails the job and says so", async () => {
   const fx = fixture();
   try {
@@ -333,6 +466,37 @@ test("a branch the remote does not have fails the job and says so", async () => 
     expect(await runGitAction(["run", "--job=20260918T150000Z-dddddd"], { ...fx.options, emitReply: false })).toBe(1);
     expect(field(dir, "state")).toBe("failed");
     expect(field(dir, "error")).toContain("could not fetch");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("no part of a post-deploy command runs outside its directory, whatever follows in it", async () => {
+  const fx = fixture();
+  try {
+    const profile = join(fx.root, "home", USER, ".profile");
+    const target = join(fx.siteDir, "public");
+    const ran = join(fx.root, "ran");
+    const deploy = async (id: string, postDeploy: string) => {
+      rmSync(ran, { force: true });
+      expect((await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "public", postDeploy }))).ok).toBe(true);
+      const dir = queueJob(fx, id);
+      const code = await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false });
+      return { code, state: field(dir, "state"), ran: existsSync(ran) ? readFileSync(ran, "utf8").trim().split("\n") : [] };
+    };
+    const both = `pwd -P >> ${ran}; pwd -P >> ${ran}`;
+
+    writeFileSync(profile, "cd /tmp\n");
+    expect(await deploy("20260918T161000Z-aaaaaa", both)).toEqual({ code: 0, state: "done", ran: [target, target] });
+    // The profile takes the directory away, after the shell has entered it.
+    writeFileSync(profile, `mv '${target}' '${target}.gone'\ncd /\n`);
+    expect(await deploy("20260918T161100Z-bbbbbb", both)).toEqual({ code: 1, state: "failed", ran: [] });
+    expect(await deploy("20260918T161200Z-cccccc", "true; true")).toMatchObject({ code: 1, state: "failed" });
+
+    // It is gone before the shell starts: the profile does not run either.
+    writeFileSync(profile, `pwd -P >> '${ran}'\n`);
+    writeFileSync(join(fx.root, "bin", "runuser"), `#!/bin/sh\ncase "$*" in *'bash -lc'*) rm -rf '${target}' ;; esac\nshift 3\nexec "$@"\n`, { mode: 0o755 });
+    expect(await deploy("20260918T161300Z-dddddd", "true; true")).toEqual({ code: 1, state: "failed", ran: [] });
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }
@@ -352,6 +516,24 @@ test("a failing post-deploy command fails the job with the files already deploye
     rmSync(fx.root, { recursive: true, force: true });
   }
 });
+
+test("a FIFO a site user puts in place of HEAD or the public key does not hold the fleet page", async () => {
+  const fx = fixture();
+  try {
+    expect((await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: "git@example.test:a/b.git", branch: "main" }))).ok).toBe(true);
+    git(fx.siteDir, "init", "-q");
+    rmSync(join(fx.siteDir, ".git", "HEAD"));
+    const ssh = join(fx.root, "home", USER, ".ssh");
+    rmSync(join(ssh, "clp-addons-deploy.pub"));
+    execFileSync("mkfifo", [join(fx.siteDir, ".git", "HEAD"), join(ssh, "clp-addons-deploy.pub")]);
+    const started = performance.now();
+    const reply = await action(fx, ["sites"]);
+    expect(performance.now() - started).toBeLessThan(6_000);
+    expect(reply.data.sites).toMatchObject([{ domain: DOMAIN, publicKey: "", commit: null }]);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("the deploy key is generated as the site user and only its public half is reported", async () => {
   const fx = fixture();

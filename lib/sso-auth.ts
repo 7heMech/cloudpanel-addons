@@ -7,6 +7,7 @@ import { panelUserGid, panelUserUid } from "./unix-ids";
 import { effectiveAddonAccess, primaryDelegatedRole, readAccessPolicy } from "./delegated-access";
 import type { DelegatableAddon } from "./delegated-addons";
 import { jsonResponse } from "./app-http";
+import { requestCookie } from "./cookies";
 import { callGatewayAuth } from "./gateway-client";
 
 export { panelUserGid, panelUserUid };
@@ -89,10 +90,6 @@ export function panelSessionLifetime(iniPath = PANEL_PHP_INI): number {
 interface AuthenticatedRequest {
   user: string;
   roles: string[];
-}
-
-function readCookie(req: Request, name: string): string | null {
-  return new Bun.CookieMap(req.headers.get("cookie") ?? "").get(name) || null;
 }
 
 /**
@@ -464,6 +461,7 @@ interface TokenIdentity {
   user: string;
   roles: string[];
   mfa: boolean;
+  account: PanelAccount;
 }
 
 function identityFromToken(token: PhpNode): TokenIdentity | null {
@@ -486,13 +484,17 @@ function identityFromToken(token: PhpNode): TokenIdentity | null {
   if (roles === null) return null;
   if (user?.type !== "object" || user.className !== USER_CLASS) return null;
 
+  const idNode = uniqueUserProperty(user, "id");
+  const passwordNode = uniqueUserProperty(user, "password");
   const usernameNode = uniqueUserProperty(user, "userName");
   const mfaNode = uniqueUserProperty(user, "mfa");
   const statusNode = uniqueUserProperty(user, "status");
   if (usernameNode?.type !== "string" || mfaNode?.type !== "boolean" || statusNode?.type !== "boolean" || !statusNode.value) return null;
+  if (idNode?.type !== "integer" || passwordNode?.type !== "string") return null;
   const username = decodeUtf8(usernameNode.value);
-  return username !== null && USER_RE.test(username)
-    ? { user: username, roles, mfa: mfaNode.value }
+  const passwordHash = decodeUtf8(passwordNode.value);
+  return username !== null && USER_RE.test(username) && passwordHash
+    ? { user: username, roles, mfa: mfaNode.value, account: { id: idNode.value, passwordHash } }
     : null;
 }
 
@@ -507,6 +509,9 @@ function parseSerializedValue(bytes: Uint8Array): PhpNode | null {
   }
 }
 
+/** The account as it signed in: CloudPanel ends a session once either differs from its database. */
+export interface PanelAccount { id: number; passwordHash: string }
+
 interface PanelSession {
   user: string;
   roles: string[];
@@ -514,6 +519,7 @@ interface PanelSession {
 }
 
 export interface ParsedPanelSession extends PanelSession {
+  account: PanelAccount;
   /** It passed CloudPanel's two-factor step, rather than having none to pass. */
   twoFactor: boolean;
   /** Unix seconds when CloudPanel created it, which it stamps again at every sign-in; null when unrecorded. */
@@ -574,7 +580,7 @@ export function parsePanelSession(data: Uint8Array | string, options: { unmarked
       return null;
     }
 
-    return { user: identity.user, roles: identity.roles, expiresAt, twoFactor: mfaEntries.length === 1, createdAt: created?.type === "integer" ? created.value : null };
+    return { user: identity.user, roles: identity.roles, account: identity.account, expiresAt, twoFactor: mfaEntries.length === 1, createdAt: created?.type === "integer" ? created.value : null };
   } catch {
     return null;
   }
@@ -586,7 +592,7 @@ export function adminGate(auth: AuthenticatedRequest | null): Response | null {
 }
 
 export function panelSessionId(req: Request): string | null {
-  const sessionId = readCookie(req, SESSION_COOKIE);
+  const sessionId = requestCookie(req, SESSION_COOKIE);
   if (!sessionId || sessionId.length > MAX_SESSION_ID_LENGTH || !SESSION_ID_RE.test(sessionId)) return null;
   return sessionId;
 }

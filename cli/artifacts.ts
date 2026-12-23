@@ -2,7 +2,7 @@ import { writeFileAtomic } from "../lib/atomic-write";
 import { sha256 } from "../lib/baseline";
 import {
   ARTIFACT_MANIFEST_PATH, AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_ARTIFACT, CLI_BIN, LIBEXEC_DIR,
-  MANAGER_UNIT,
+  MANAGER_UNIT, RECONCILE_SERVICE,
 } from "../lib/paths";
 import { type FetchedArtifact } from "./release";
 import { fatal, log } from "../lib/log";
@@ -165,6 +165,10 @@ export function installArtifacts(artifacts: FetchedArtifact[], tag: string): voi
  */
 export function rollbackUpdate(previousVersion: string, reason: string): never {
   log.err(`the updated binary failed: ${reason}`);
+  // Started by the update or its timer, a repair of the new version waits for
+  // this process's lock and would move state forward again under the old one.
+  const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
+  if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
   if (!restorePreviousArtifacts()) {
     fatal(
       `no usable earlier binary was kept, so the box is still running the update; ` +

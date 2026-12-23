@@ -21,10 +21,11 @@ import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
+import { isFileLockHeldSync } from "../../lib/file-lock";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
-import { CLI_BIN, DISTRO_NGINX_SITES_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
-import { learnVhostMapContent, renderVhostBodyResult } from "../../lib/site-vhost";
+import { CLI_BIN, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
+import { learnVhostMapContent, renderVhostBodyResult, SITE_LOG_DIR, SITE_VARNISH_DIR } from "../../lib/site-vhost";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedDirectory, present, regularText, trustedText } from "../../lib/trusted-file";
@@ -35,6 +36,8 @@ const ACCESS_LOG_PLACEHOLDER = "{{nginx_access_log}}";
 const ERROR_LOG_PLACEHOLDER = "{{nginx_error_log}}";
 /** What CloudPanel renders when Varnish is off for a site. */
 const NO_VARNISH = "proxy_pass http://127.0.0.1:8080;";
+/** What CloudPanel renders under the access log of a site that takes only Cloudflare's traffic. */
+const CLOUDFLARE_INCLUDE = "include /etc/nginx/cloudflare/ips;";
 const MAX_LOG_MIGRATE_BYTES = 64 * 1024 * 1024;
 
 const DEFAULT_VARNISH_BACKEND_PATHS = {
@@ -42,10 +45,11 @@ const DEFAULT_VARNISH_BACKEND_PATHS = {
   homeRoot: "/home",
   passwdFile: "/etc/passwd",
   vhostDir: DISTRO_NGINX_SITES_DIR,
-  includeDir: "/etc/nginx/clp-addons-varnish",
-  logDir: "/var/log/clp-addons-nginx",
+  includeDir: SITE_VARNISH_DIR,
+  logDir: SITE_LOG_DIR,
   logrotateDir: "/etc/logrotate.d",
   dropIn: `${SYSTEMD_DIR}/nginx.service.d/zz-clp-addons-varnish.conf`,
+  reloadLock: join(LOCK_DIR, "nginx-reload.lock"),
   unit: "nginx.service",
   bin: CLI_BIN,
   vhostUid: ROOT_UID,
@@ -102,12 +106,13 @@ function varnishIncludeLine(includeDir: string, domain: string): string {
   return `include ${includeDir}/${domain}.conf;`;
 }
 
-function siteAccessLogLine(logDir: string, user: string, cloudflare: boolean): string {
-  return `access_log ${logDir}/${user}/access.log ${cloudflare ? "cloudflare" : "main"};`;
+/** With the Cloudflare-only include, as CloudPanel's {{nginx_access_log}} renders both. */
+function accessLogLine(dir: string, cloudflare: boolean): string {
+  return `access_log ${dir}/access.log ${cloudflare ? `cloudflare;\n  ${CLOUDFLARE_INCLUDE}` : "main;"}`;
 }
 
-function siteErrorLogLine(logDir: string, user: string): string {
-  return `error_log ${logDir}/${user}/error.log;`;
+function errorLogLine(dir: string): string {
+  return `error_log ${dir}/error.log;`;
 }
 
 /** The line CloudPanel's VarnishProxyPass renders for these settings, and whether the server was refused. */
@@ -132,23 +137,21 @@ function isRootDir(path: string, rootUid: number): boolean {
 }
 
 /** Whether nginx loads this site's include: its stored or its rendered vhost names it. */
-function usesInclude(site: Site, paths: VarnishBackendPaths): boolean {
+function usesInclude(site: Site, paths: VarnishBackendPaths, rendered: string): boolean {
   const line = varnishIncludeLine(paths.includeDir, site.domain);
-  return site.template.includes(VARNISH_PLACEHOLDER) || site.template.includes(line)
-    || (regularText(join(paths.vhostDir, `${site.domain}.conf`))?.includes(line) ?? false);
+  return site.template.includes(VARNISH_PLACEHOLDER) || site.template.includes(line) || rendered.includes(line);
 }
 
 /** Whether nginx opens this site's logs: its stored or rendered vhost names them, or ~/logs/nginx exists. */
-function usesLogs(site: Site, paths: VarnishBackendPaths): boolean {
-  const homeLogs = `/home/${site.user}/logs/nginx/`;
-  const managedLogs = `${paths.logDir}/${site.user}/`;
-  const rendered = regularText(join(paths.vhostDir, `${site.domain}.conf`)) ?? "";
+function usesLogs(site: Site, paths: VarnishBackendPaths, rendered: string): boolean {
+  const hasLogLines = (text: string) => {
+    const { access, error } = logLinePatterns(site, paths, "both");
+    return access.test(text) || error.test(text);
+  };
   return site.template.includes(ACCESS_LOG_PLACEHOLDER)
     || site.template.includes(ERROR_LOG_PLACEHOLDER)
-    || site.template.includes(homeLogs)
-    || site.template.includes(managedLogs)
-    || rendered.includes(homeLogs)
-    || rendered.includes(managedLogs)
+    || hasLogLines(site.template)
+    || hasLogLines(rendered)
     || present(join(paths.homeRoot, site.user, "logs", "nginx"));
 }
 
@@ -380,9 +383,22 @@ function syncLogrotate(site: Site, paths: VarnishBackendPaths, enabled: boolean)
   if (next !== null) writeFileAtomic(join(paths.logrotateDir, site.user), next, { mode: 0o644 });
 }
 
-/** Keep the site's logs in root's directory, linked from `~/logs/nginx`, with the access-log format CloudPanel's Cloudflare setting asks for. */
-function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner): void {
-  ensureRootDir(paths.logDir, 0o711, paths.vhostUid, 0);
+/**
+ * Which Cloudflare setting the pre-reload sync gives a rendered vhost, or null
+ * to leave it as rendered. The row and the stored vhost change together in
+ * every addon's own transaction, which reloads nginx before it commits, so
+ * while they agree what is rendered may be newer than both. They disagree
+ * after CloudPanel's own form, which changes only the row.
+ */
+function renderedCloudflare(site: Site, paths: VarnishBackendPaths): boolean | null {
+  const stored = [...site.template.matchAll(logLinePatterns(site, paths, "both").access)];
+  const agrees = stored.every(([lines]) =>
+    /cloudflare[ \t]*;/.test(lines) === site.cloudflare && lines.includes(CLOUDFLARE_INCLUDE) === site.cloudflare);
+  return agrees ? null : site.cloudflare;
+}
+
+/** Keep the site's logs in root's directory, linked from `~/logs/nginx`, and the rendered vhost's log lines pointed there. */
+function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rendered: string, transactionActive = false): void {
   const siteLogDir = join(paths.logDir, site.user);
   ensureRootDir(siteLogDir, 0o750, paths.vhostUid, owner.gid);
   linkHomeLogs(site, paths, siteLogDir, owner);
@@ -391,12 +407,15 @@ function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner): voi
   }
 
   // Before nginx opens anything: CloudPanel renders a new site, or one whose
-  // stored vhost still has the placeholders, with paths in the user's home,
-  // and its Cloudflare form re-renders the stored log line with its old format.
+  // stored vhost still has the placeholders, with paths in the user's home.
+  // Skip Cloudflare rewriting while an addon's Nginx transaction holds the
+  // reload lock, or a stale DB/template mismatch would overwrite its staged vhost.
+  const cloudflare = transactionActive ? null : renderedCloudflare(site, paths);
+  if (pointLogsAtRoot(rendered, site, paths, cloudflare) === rendered) return;
   const vhostPath = join(paths.vhostDir, `${site.domain}.conf`);
   try {
     const vhost = trustedVhost(vhostPath, paths.vhostUid);
-    const next = pointLogsAtRoot(vhost.content, site, paths);
+    const next = pointLogsAtRoot(vhost.content, site, paths, cloudflare);
     if (next !== vhost.content) writeFileAtomic(vhostPath, next, { mode: vhost.mode, owner: { uid: vhost.uid, gid: vhost.gid } });
   } catch {}
 }
@@ -443,15 +462,17 @@ function keepUncopiedLogs(paths: VarnishBackendPaths, user: string, copied: Map<
  */
 function pruneSiteLogDirs(paths: VarnishBackendPaths, keep: Set<string>, copied?: CopiedLogs): void {
   if (!existsSync(paths.logDir)) return;
+  const orphans = readdirSync(paths.logDir).filter((user) => !keep.has(user));
+  if (!orphans.length) return;
   const vhosts = existsSync(paths.vhostDir)
     ? readdirSync(paths.vhostDir).filter((entry) => entry.endsWith(".conf")).map((name) => {
       // Read through a link: a vhost linked from sites-available still writes there.
       try { return readFileSync(join(paths.vhostDir, name), "utf8"); } catch { return ""; }
     })
     : [];
-  for (const user of readdirSync(paths.logDir)) {
+  for (const user of orphans) {
     const prefix = `${paths.logDir}/${user}/`;
-    if (keep.has(user) || vhosts.some((vhost) => vhost.includes(prefix))) continue;
+    if (vhosts.some((vhost) => vhost.includes(prefix))) continue;
     const dir = join(paths.logDir, user);
     if (copied && isRootDir(dir, paths.vhostUid)) keepUncopiedLogs(paths, user, copied.get(user) ?? new Map());
     else rmSync(dir, { recursive: true, force: true });
@@ -512,13 +533,20 @@ export function syncVarnishBackends(options: VarnishBackendOptions = {}): string
   mkdirSync(paths.includeDir, { recursive: true, mode: 0o755 });
   const kept = new Set<string>();
   const refused: string[] = [];
+  const transactionActive = isFileLockHeldSync(paths.reloadLock);
+  let logDirReady = false;
   for (const site of all) {
-    if (usesLogs(site, paths)) {
+    const rendered = regularText(join(paths.vhostDir, `${site.domain}.conf`)) ?? "";
+    if (usesLogs(site, paths, rendered)) {
       // One site's logs must not keep the other sites' includes from being written.
-      try { syncSiteLogs(site, paths, siteOwner(site, paths, passwd)); } catch {}
+      try {
+        if (!logDirReady) ensureRootDir(paths.logDir, 0o711, paths.vhostUid, 0);
+        logDirReady = true;
+        syncSiteLogs(site, paths, siteOwner(site, paths, passwd), rendered, transactionActive);
+      } catch {}
     }
     try { syncLogrotate(site, paths, true); } catch {}
-    if (!usesInclude(site, paths)) continue;
+    if (!usesInclude(site, paths, rendered)) continue;
     const backend = varnishBackend(site.varnish, readVarnishSettings(paths.homeRoot, site.user));
     if (backend.refused) refused.push(site.domain);
     const file = join(paths.includeDir, `${site.domain}.conf`);
@@ -570,35 +598,91 @@ function expectedDropIn(ctx: Context): string {
   return varnishDropIn(ctx.paths.bin, startPre, reload);
 }
 
-/** CloudPanel's access and error log lines for this site, in its home or root's directory. */
+/**
+ * CloudPanel's access and error log lines for this site, in its home or root's
+ * directory, the access log's with the Cloudflare-only include under it. Any
+ * folder in root's counts: earlier releases of Stager left a copy's logs in
+ * its source's.
+ */
 function logLinePatterns(site: Site, paths: VarnishBackendPaths, dirs: "both" | "root"): { access: RegExp; error: RegExp } {
-  const root = `${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}`;
+  const root = `${RegExp.escape(paths.logDir)}/[^/\\s;]+`;
   const dir = dirs === "both" ? `(?:/home/${RegExp.escape(site.user)}/logs/nginx|${root})` : root;
   return {
-    access: new RegExp(`^([ \\t]*)access_log[ \\t]+${dir}/access\\.log[ \\t]+(?:main|cloudflare)[ \\t]*;`, "gm"),
+    access: new RegExp(`^([ \\t]*)access_log[ \\t]+${dir}/access\\.log[ \\t]+(main|cloudflare)[ \\t]*;((?:[ \\t]*\\r?\\n[ \\t]*${RegExp.escape(CLOUDFLARE_INCLUDE)})*)`, "gm"),
     error: new RegExp(`^([ \\t]*)error_log[ \\t]+${dir}/error\\.log[ \\t]*;`, "gm"),
   };
 }
 
 /**
- * Point the site's log lines at root's directory, with the access-log format
- * its Cloudflare setting asks for. Exact lines only, so it is safe on a
- * rendered vhost whose placeholders cannot be read back.
+ * Move the site's log lines to `dir`, with the access-log format and include
+ * its Cloudflare setting asks for, or as they are when that is null. Exact
+ * lines only, so it is safe on a rendered vhost whose placeholders cannot be
+ * read back.
  */
-function pointLogsAtRoot(content: string, site: Site, paths: VarnishBackendPaths): string {
-  const { access, error } = logLinePatterns(site, paths, "both");
+function moveLogLines(content: string, site: Site, paths: VarnishBackendPaths, from: "both" | "root", dir: string, cloudflare: boolean | null): string {
+  const { access, error } = logLinePatterns(site, paths, from);
   return content
-    .replace(access, `$1${siteAccessLogLine(paths.logDir, site.user, site.cloudflare)}`)
-    .replace(error, `$1${siteErrorLogLine(paths.logDir, site.user)}`);
+    .replace(access, (_, indent: string, format: string, includes: string) => indent + (cloudflare === null
+      ? `access_log ${dir}/access.log ${format};${includes}`
+      : accessLogLine(dir, cloudflare)))
+    .replace(error, (_, indent: string) => indent + errorLogLine(dir));
+}
+
+function pointLogsAtRoot(content: string, site: Site, paths: VarnishBackendPaths, cloudflare: boolean | null = site.cloudflare): string {
+  return moveLogLines(content, site, paths, "both", join(paths.logDir, site.user), cloudflare);
+}
+
+/** Direct body of the Nginx block enclosing `before` / `after`, skipping nested `{ ... }` blocks. */
+function enclosingBlockBody(before: string, after: string): string {
+  let prefix = "";
+  let depth = 0;
+  for (let i = before.length - 1; i >= 0; i--) {
+    const ch = before[i]!;
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      prefix = ch + prefix;
+    }
+  }
+  let suffix = "";
+  depth = 0;
+  for (let i = 0; i < after.length; i++) {
+    const ch = after[i]!;
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      if (depth === 0) break;
+      depth--;
+    } else if (depth === 0) {
+      suffix += ch;
+    }
+  }
+  return `${prefix}\n${suffix}`;
+}
+
+/**
+ * Whether `token` (our Varnish include or CloudPanel's `{{varnish_proxy_pass}}`
+ * placeholder) is all a site has for a backend while CloudPanel says it has no
+ * Varnish, so the site answers 403. Earlier releases of Stager made copies like that.
+ */
+function lostBackend(site: Site, token: string): boolean {
+  if (site.varnish || !site.template.includes(token)) return false;
+  const sentinel = "\0VARNISH_TOKEN\0";
+  const parts = site.template.replaceAll(token, sentinel).replace(/\{\{\w+\}\}/g, "").split(sentinel);
+  return parts.slice(1).every((after, index) => !/^[ \t]*proxy_pass\s/m.test(enclosingBlockBody(parts[index]!, after)));
 }
 
 function rewriteTemplate(site: Site, paths: VarnishBackendPaths, enabled: boolean): string {
   const line = varnishIncludeLine(paths.includeDir, site.domain);
+  if (lostBackend(site, line)) site = { ...site, template: site.template.replaceAll(line, NO_VARNISH) };
+  if (lostBackend(site, VARNISH_PLACEHOLDER)) site = { ...site, template: site.template.replaceAll(VARNISH_PLACEHOLDER, NO_VARNISH) };
   if (enabled) {
+    const dir = join(paths.logDir, site.user);
     return pointLogsAtRoot(site.template
       .replaceAll(VARNISH_PLACEHOLDER, line)
-      .replaceAll(ACCESS_LOG_PLACEHOLDER, siteAccessLogLine(paths.logDir, site.user, site.cloudflare))
-      .replaceAll(ERROR_LOG_PLACEHOLDER, siteErrorLogLine(paths.logDir, site.user)), site, paths);
+      .replaceAll(ACCESS_LOG_PLACEHOLDER, accessLogLine(dir, site.cloudflare))
+      .replaceAll(ERROR_LOG_PLACEHOLDER, errorLogLine(dir)), site, paths);
   }
   const { access, error } = logLinePatterns(site, paths, "root");
   return site.template
@@ -615,45 +699,32 @@ function rewriteTemplate(site: Site, paths: VarnishBackendPaths, enabled: boolea
 function stageVhosts(db: Database, changes: NginxChange[], paths: VarnishBackendPaths, enabled: boolean): void {
   for (const site of sites(db)) {
     const line = varnishIncludeLine(paths.includeDir, site.domain);
-    const accessLine = siteAccessLogLine(paths.logDir, site.user, site.cloudflare);
     const template = rewriteTemplate(site, paths, enabled);
     const path = join(paths.vhostDir, `${site.domain}.conf`);
     if (enabled && existsSync(path)) {
       let backup: ReturnType<typeof trustedVhost> | null = null;
       try { backup = trustedVhost(path, paths.vhostUid); } catch { /* left for CloudPanel to render */ }
-      const learned = backup
-        ? (learnVhostMapContent(site.template, backup.content).map
-          ?? (site.template.includes(line) ? learnVhostMapContent(site.template.replaceAll(line, VARNISH_PLACEHOLDER), backup.content).map : null))
-        : null;
-      let rendered = learned ? renderVhostBodyResult(template, learned).value : null;
-      if (rendered !== null && learned?.get("nginx_access_log")?.includes("include /etc/nginx/cloudflare/ips;") && !rendered.includes("include /etc/nginx/cloudflare/ips;")) {
-        rendered = rendered.replace(accessLine, `${accessLine}\n  include /etc/nginx/cloudflare/ips;`);
-      }
       if (backup) {
+        // Both with the same log lines, so what CloudPanel's Cloudflare setting put under one does not hide the placeholders.
+        const stored = pointLogsAtRoot(site.template, site, paths);
+        const current = pointLogsAtRoot(backup.content, site, paths);
+        const learned = learnVhostMapContent(stored, current).map
+          ?? (stored.includes(line) ? learnVhostMapContent(stored.replaceAll(line, VARNISH_PLACEHOLDER), current).map : null);
+        const rendered = learned ? renderVhostBodyResult(template, learned).value : null;
         // A rendered vhost whose placeholders cannot be read back still gets root's log paths.
-        const next = pointLogsAtRoot(rendered !== null ? rendered + (backup.content.endsWith("\n") ? "\n" : "") : backup.content, site, paths);
+        const kept = lostBackend(site, line) ? current.replaceAll(line, NO_VARNISH) : current;
+        const next = rendered !== null ? rendered + (backup.content.endsWith("\n") ? "\n" : "") : kept;
         if (next !== backup.content) changes.push({ backup, content: next });
       }
     }
     if (!enabled) {
       const current = regularText(path);
-      const managedAccess = new RegExp(
-        `^([ \\t]*access_log[ \\t]+)${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}(/access\\.log[ \\t]+(?:main|cloudflare)[ \\t]*;)`,
-        "gm",
-      );
-      const managedError = new RegExp(
-        `^([ \\t]*error_log[ \\t]+)${RegExp.escape(paths.logDir)}/${RegExp.escape(site.user)}(/error\\.log[ \\t]*;)`,
-        "gm",
-      );
-      if (current !== null && (current.includes(line) || managedAccess.test(current) || managedError.test(current))) {
+      const home = (text: string) => moveLogLines(text, site, paths, "root", `/home/${site.user}/logs/nginx`, site.cloudflare);
+      if (current !== null && (current.includes(line) || home(current) !== current)) {
         // Refused when it is not root's alone, since the paths it names are about to go.
         const backup = trustedVhost(path, paths.vhostUid);
         const backend = varnishBackend(site.varnish, readVarnishSettings(paths.homeRoot, site.user));
-        const next = backup.content
-          .replaceAll(line, backend.line)
-          .replace(managedAccess, `$1/home/${site.user}/logs/nginx$2`)
-          .replace(managedError, `$1/home/${site.user}/logs/nginx$2`);
-        changes.push({ backup, content: next });
+        changes.push({ backup, content: home(backup.content.replaceAll(line, lostBackend(site, line) ? NO_VARNISH : backend.line)) });
       }
     }
     if (template !== site.template) {

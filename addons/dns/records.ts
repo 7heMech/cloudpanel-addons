@@ -307,7 +307,7 @@ export function recordsOwnedBy(
 }
 
 /** Whether a published record is one of the records `claims` speak for. */
-function claimedBy(record: Pick<DnsRecord, "name" | "type" | "content">, claims: Claim[]): boolean {
+export function claimedBy(record: Pick<DnsRecord, "name" | "type" | "content">, claims: Claim[]): boolean {
   return claims.some((claim) => {
     if (claim.name !== record.name) return false;
     if (claim.type === "CNAME" || record.type === "CNAME") return true;
@@ -361,6 +361,10 @@ export interface Diff {
   wanted: RecordWrite[];
   /** Every name the profile writes at or relies on, which no orphan removal may touch. */
   names: string[];
+  /** The records the profile speaks for, including those it wants gone. */
+  claims: Claim[];
+  /** DKIM names waiting for Mailcow's key, whose records are left alone until then. */
+  waitingDkim: string[];
   /** Subdomains whose address records are satisfied by an unobstructed wildcard, mapped to that wildcard. */
   covered: Record<string, string>;
   /** Subdomains where a matching wildcard exists in the zone but another record blocks it under RFC 4592. */
@@ -437,7 +441,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   }
 
   const diff: Diff = {
-    ops: [], matched: [], wanted: [], names: [...claimedNames],
+    ops: [], matched: [], wanted: [], names: [...claimedNames], claims: rendered.claims, waitingDkim: rendered.waitingDkim,
     covered: {}, blockedWildcard: {}, problems: [...rendered.problems],
   };
   let wantedHasWildcards = false;

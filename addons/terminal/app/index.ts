@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { errorMessage } from "../../../lib/errors";
 import { compareAscii } from "../../../lib/compare";
 import {
-  contentSecurityPolicy, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyResponse, policyHeaders, safeDecodePathSegment, validateDomain, readBody, readMutation,
+  contentSecurityPolicy, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyResponse, policyHeaders,
+  safeDecodePathSegment, staticAssetResponse, validateDomain, readBody, readMutation,
 } from "../../../lib/app-http";
 import { callGatewayAction, type ActionResult } from "../../../lib/gateway-client";
 import { fetchPanelInfo } from "../../../lib/snapshot-reader";
@@ -12,16 +13,16 @@ import { MAX_TERMINAL_SIZE } from "../action";
 import { ownerOf, TerminalSessions } from "./sessions";
 import { dashboardView, inventoryUnavailableView, layout, popupPage, XTERM_ASSETS } from "./views";
 
-import XTERM_JS from "./vendor/xterm.js" with { type: "text" };
+import XTERM_JS_PATH from "./vendor/xterm.js" with { type: "file" };
 import XTERM_CSS from "./vendor/xterm.css" with { type: "text" };
 import FIT_JS from "./vendor/addon-fit.js" with { type: "text" };
-import WEBGL_JS from "./vendor/addon-webgl.js" with { type: "text" };
+import WEBGL_JS_PATH from "./vendor/addon-webgl.js" with { type: "file" };
 
-const ASSET_BODIES: Record<keyof typeof XTERM_ASSETS, string> = {
-  "xterm-6.0.0/xterm.js": XTERM_JS,
-  "xterm-6.0.0/xterm.css": XTERM_CSS,
-  "addon-fit-0.11.0/addon-fit.js": FIT_JS,
-  "addon-webgl-0.19.0/addon-webgl.js": WEBGL_JS,
+const ASSETS: Record<keyof typeof XTERM_ASSETS, { kind: "file" | "text"; value: string }> = {
+  "xterm-6.0.0/xterm.js": { kind: "file", value: XTERM_JS_PATH },
+  "xterm-6.0.0/xterm.css": { kind: "text", value: XTERM_CSS },
+  "addon-fit-0.11.0/addon-fit.js": { kind: "text", value: FIT_JS },
+  "addon-webgl-0.19.0/addon-webgl.js": { kind: "file", value: WEBGL_JS_PATH },
 };
 
 // The popup is the one page that loads scripts and a stylesheet from this
@@ -99,9 +100,11 @@ export async function handle(
   if (asset !== null) {
     if (!Object.hasOwn(XTERM_ASSETS, asset)) return NOT_FOUND();
     const name = asset as keyof typeof XTERM_ASSETS;
-    return policyResponse(ASSET_BODIES[name], XTERM_ASSETS[name], {
-      headers: { "Cache-Control": "public, max-age=31536000, immutable" },
-    });
+    const entry = ASSETS[name];
+    const policy = { headers: { "Cache-Control": "public, max-age=31536000, immutable" } };
+    return entry.kind === "file"
+      ? staticAssetResponse(req, entry.value, XTERM_ASSETS[name], policy)
+      : policyResponse(entry.value, XTERM_ASSETS[name], policy);
   }
 
   const popup = path.match(/^\/sites\/([^/]+)$/);

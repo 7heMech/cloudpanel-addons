@@ -76,14 +76,16 @@ async function change(path, body, failedAs) {
     failure = error.message;
   }
   const seq = ++repaintSeq;
+  // A change to the sites answers with their card, so nothing else is read again.
+  const card = reply && reply.html && CLP_ROOT.getElementById('cf-sites-card');
   try {
-    state = await readState();
+    state = card ? { ok: true, html: reply.html } : await readState();
   } finally {
     busy(false);
   }
   if (state.ok && seq === repaintSeq) {
-    repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-    loadPanelGate();
+    repaintView(card || CLP_ROOT.getElementById('clp-content'), state.html);
+    if (!card) loadPanelGate();
   }
   if (failure) {
     notify(failedAs + failure, 'error', fwPageLink(failure));
@@ -162,7 +164,7 @@ async function setSelectedSites(enabled) {
   const accepted = await confirmAction({
     title: enabled ? 'Allow only Cloudflare to reach ' + subject + '?' : 'Let any address reach ' + subject + ' again?',
     text: enabled
-      ? 'A site not proxied through Cloudflare stops answering its visitors.'
+      ? 'A site not proxied through Cloudflare, or reached through a Cloudflare Tunnel, stops answering its visitors.'
       : 'These sites accept traffic from any address again.',
     confirmLabel: enabled ? 'Enable' : 'Disable',
     danger: enabled,

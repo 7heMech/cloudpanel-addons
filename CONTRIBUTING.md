@@ -14,7 +14,7 @@ bun run preview:ui                # every page, sample data, http://127.0.0.1:41
 bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; quote ?dark or ?setup where supported
 bun run build
 bun run build:dev                 # fast non-AOT binary in dist/dev/ for VM iteration
-bun run smoke:binary              # trim blockers, binary size, and FFI/runtime probe
+bun run smoke:binary              # trim blockers, binary size and modules, and runtime probes
 ```
 
 ## Testing on a CloudPanel VM

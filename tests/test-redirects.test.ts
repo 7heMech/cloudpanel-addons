@@ -15,6 +15,7 @@ import {
   CREATE_SITE_TARGETS, NATIVE_SITE_TYPES, createSiteRedirectSnippet,
 } from "../addons/redirects/inject/create-site";
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
+import { readEdgeSources } from "../lib/redirect-domains";
 import { upgradeSavedPolicy } from "../addons/dns/model";
 import { parsePolicy, parseRedirect, type Redirect } from "../addons/redirects/model";
 import {
@@ -322,6 +323,13 @@ describe("addon boundaries, model validation, and admin enforcement", () => {
     }
     expect(() => parseRedirect({ source: "old.example.com", target: "ftp://example.com" }))
       .toThrow("http or https URL");
+    // A bare "?" or "#", which 2.1 saved, would swallow the kept path.
+    for (const target of ["https://example.com/?", "https://example.com/#", "https://example.com/?#"]) {
+      expect(parseRedirect({ source: "old.example.com", target, keepPath: true }).target).toBe("https://example.com");
+    }
+    for (const target of ["https://example.com/?a=1", "https://example.com/#top"]) {
+      expect(() => parseRedirect({ source: "old.example.com", target, keepPath: true })).toThrow();
+    }
     expect(() => parseRedirect({ source: "old.example.com", target: "https://example.com", status: 303 }))
       .toThrow("301, 302, 307 or 308");
     expect(() => parseRedirect({ source: "old.example.com", target: "https://example.com", mode: "dns" }))
@@ -600,6 +608,33 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
   });
 });
 
+test("a pass over a zone's redirects reads each rule once, and finds what reading them all would", () => {
+  const redirect = (source: string): Redirect => ({ source, target: "https://example.net", status: 301, keepPath: true, keepQuery: true, mode: "auto" });
+  let reads = 0;
+  const expressions = [
+    ...Array.from({ length: 100 }, (_, at) => apexHosts(`site${at}.example`)),
+    'http.host in {"SHOP.example" "blog.example"}',
+    'http.host matches "^[a-z]+[.]any[.]example$"',
+    'http.host wildcard "*.wild.example"',
+  ];
+  const rules = expressions.map((expression) => {
+    const { expression: text, ...rest } = externalRule(expression, "https://example.net") as unknown as CfRule;
+    return Object.defineProperty(rest, "expression", { enumerable: true, get: () => { reads++; return text; } }) as CfRule;
+  });
+  const legacy = externalRule('http.request.uri.path eq "/x"', "https://example.net", legacyDnsRedirectRef("legacy.example")) as unknown as CfRule;
+  const ruleset = { id: hexId(), rules: [...rules, legacy] };
+  const state = (source: string) => redirectRuleState(ruleset, redirect(source), [source, `www.${source}`]);
+  for (let at = 0; at < 100; at++) expect(state(`site${at}.example`)).toMatchObject({ state: "update", rule: { id: rules[at]!.id } });
+  expect(reads).toBeLessThan(rules.length * 12);
+
+  expect(state("shop.example").state).toBe("problem");
+  expect(state("site1.example.org").state).toBe("create");
+  expect(state("legacy.example")).toMatchObject({ state: "update", rule: { id: legacy.id } });
+  expect(state("a.wild.example")).toMatchObject({ state: "problem", problem: expect.stringContaining("by pattern") });
+  // Another array of rules is another index.
+  expect(redirectRuleState({ ...ruleset, rules: [] }, redirect("site1.example"), ["site1.example"]).state).toBe("create");
+});
+
 describe("local stand-in sites, provider transitions, and leftover rule cleanup", () => {
   test("serves locally without Cloudflare or when mode is local, and transitions through review holds", async () => {
     const env = setup();
@@ -669,6 +704,94 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     await env.act("check");
     expect(env.standIns.current["later.example"]).toBeUndefined();
     expect((await env.act("list")).redirects[0]!.plan!.held).toBe(true);
+  });
+
+  test("a redirect moved to this server keeps its Cloudflare rule until its records point here, then loses it", async () => {
+    const env = setup();
+    const zone = env.cf.zone("moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("moved.example", "https://example.com")));
+    expect(env.redirectRules("moved.example")).toHaveLength(1);
+
+    const review = await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local" });
+    expect(review.review!.sites[0]!.changes).toContainEqual(expect.objectContaining({ action: "note", subject: "Cloudflare redirect rule" }));
+    await env.confirmed(review);
+    expect(env.standIns.current["moved.example"]).toBeDefined();
+    expect(env.redirectRules("moved.example")).toHaveLength(1);
+
+    // DNS points both names at this server.
+    const records = env.cf.records.get(zone.id)!;
+    for (const record of records) if (record.content === "100::") Object.assign(record, { type: "A", content: "46.225.220.253" });
+    await env.act("check");
+    expect(env.redirectRules("moved.example")).toEqual([]);
+    const plan = (await env.act("list")).redirects[0]!.plan!;
+    expect(plan.changes).toEqual([]);
+    expect(plan.problems).toEqual([]);
+  });
+
+  test("a www placeholder and its rule stay while the stand-in does not serve www", async () => {
+    const env = setup();
+    const zone = env.cf.zone("sub.moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("sub.moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("sub.moved.example", "https://example.com"), mode: "local" }));
+    Object.assign(env.cf.records.get(zone.id)!.find((record) => record.name === "sub.moved.example")!, { type: "A", content: "46.225.220.253" });
+    env.cf.record("sub.moved.example", { type: "A", name: "*.sub.moved.example", content: "46.225.220.253", proxied: true });
+    await env.act("check");
+    expect(env.redirectRules("sub.moved.example")).toHaveLength(1);
+    expect(env.cf.recordsOf("sub.moved.example").map((record) => record.name)).toContain("www.sub.moved.example");
+  });
+
+  test("a www placeholder that only hides the wildcard DNS made goes with the rule, and one hiding another server's stays", async () => {
+    const env = setup();
+    const zone = env.cf.zone("moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local" }));
+
+    // DNS's Web profile writes the domain and its wildcard, never www.
+    const records = env.cf.records.get(zone.id)!;
+    Object.assign(records.find((record) => record.name === "moved.example")!, { type: "A", content: "46.225.220.253" });
+    const wildcard = env.cf.record("moved.example", { type: "A", name: "*.moved.example", content: "198.51.100.9", proxied: true });
+    await env.act("check");
+    expect(env.redirectRules("moved.example")).toHaveLength(1);
+    expect((await env.act("list")).redirects[0]!.plan!.changes).toEqual([expect.objectContaining({
+      action: "note", detail: "Still answers in moved.example until www.moved.example points at this server there, then it is deleted",
+    })]);
+
+    wildcard.content = "46.225.220.253";
+    await env.act("check");
+    expect(env.redirectRules("moved.example")).toEqual([]);
+    expect(env.cf.recordsOf("moved.example").map((record) => record.name).sort()).toEqual(["*.moved.example", "moved.example"]);
+  });
+
+  test("reviewing a local redirect whose stand-in is about to gain www plans removing the spent www placeholder and rule in one pass", async () => {
+    const env = setup();
+    const zone = env.cf.zone("moved.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("save-redirect", found("moved.example", "https://example.com")));
+    await env.confirmed(await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local", hosts: ["moved.example"] }));
+    expect(env.standIns.current["moved.example"]?.hosts).toEqual(["moved.example"]);
+
+    const records = env.cf.records.get(zone.id)!;
+    Object.assign(records.find((record) => record.name === "moved.example")!, { type: "A", content: "46.225.220.253" });
+    env.cf.record("moved.example", { type: "A", name: "*.moved.example", content: "46.225.220.253", proxied: true });
+
+    const review = await env.act("save-redirect", { ...found("moved.example", "https://example.com"), mode: "local", hosts: ["moved.example", "www.moved.example"] });
+    expect(review.review!.blocked).toBe(false);
+    expect(review.review!.sites[0]!.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "update", subject: "Stand-in site" }),
+      expect.objectContaining({ action: "delete", subject: "AAAA www.moved.example" }),
+      expect.objectContaining({ action: "delete", subject: "Cloudflare redirect rule" }),
+    ]));
+    await env.confirmed(review);
+    expect(env.standIns.current["moved.example"]?.hosts).toEqual(["moved.example", "www.moved.example"]);
+    expect(env.redirectRules("moved.example")).toEqual([]);
+    expect(env.cf.recordsOf("moved.example").map((record) => record.name).sort()).toEqual(["*.moved.example", "moved.example"]);
   });
 
   test("fails closed when Cloudflare cannot be read and cleans up leftover Cloudflare rules when deleting local or held redirects", async () => {
@@ -1238,6 +1361,29 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(synced).toEqual({ replaced: ["first.example", "second.example"], waiting: [], blocked: [] });
   });
 
+  test("a redirect moved from DNS beside a site is removed only after its own review", async () => {
+    const env = setup();
+    seededZone(env.cf, env.account, "both.example", "https://example.com");
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    await env.confirmed(await env.act("take-over", { redirects: [found("both.example", "https://example.com")] }));
+    const file = join(env.paths.stateDir, "policy.json");
+    const policy = JSON.parse(readFileSync(file, "utf8"));
+    policy.redirects[0].besideSite = true;
+    writeFileSync(file, JSON.stringify(policy), { mode: 0o600 });
+    env.sites.push({ id: 48, domain: "both.example", user: "both", selfSigned: false });
+
+    // Neither another site's creation nor a scheduled check removes it.
+    expect(await env.act<unknown>("sync-sites")).toEqual({ replaced: [], waiting: [], blocked: [] });
+    const checked = await env.act("check");
+    expect(checked.redirects[0]!.plan).toMatchObject({ replacedBy: "both.example", held: true, problems: [] });
+    expect(env.redirectRules("both.example")).toHaveLength(1);
+
+    const applied = await env.confirmed(await env.act("review-redirect", { source: "both.example" }));
+    expect(applied.redirects).toEqual([]);
+    expect(env.redirectRules("both.example")).toEqual([]);
+  });
+
   test("in Ask first, the removal waits as a pending change until Automatic is turned on", async () => {
     const env = setup();
     seededZone(env.cf, env.account, "ask.example", "https://example.com");
@@ -1601,7 +1747,8 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
     expect(migratedPolicy.zoneChoices).toEqual({ "cf-old.example": { connectionId: "cf-1", zoneId: "1".repeat(32) } });
     expect(migratedPolicy.held).toEqual(["cf-old.example"]);
 
-    expect(existsSync(join(redirectsDir, "status.json"))).toBe(false);
+    // What DNS last saw comes along, so the first check notices a redirect that would move.
+    expect(JSON.parse(readFileSync(join(redirectsDir, "status.json"), "utf8"))).toMatchObject({ checkedAt: null, plans: { "cf-old.example": { domain: "cf-old.example", zone: null } } });
     expect(readFileSync(join(redirectsDir, "standins.json"), "utf8")).toBe(standInsText);
 
     // DNS state cleaned while keeping sites, profiles, and PowerDNS intact.
@@ -1623,6 +1770,97 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
     expect(readFileSync(join(dnsDir, "standins.json"), "utf8")).toBe(standInsText);
     expect(existsSync(redirectsConfig)).toBe(false);
     expect(existsSync(join(redirectsDir, "policy.json"))).toBe(false);
+    expect(existsSync(join(redirectsDir, "status.json"))).toBe(false);
+  });
+
+  test("migration carries which Cloudflare zone serves a redirect, so DNS leaves its stand-in alone", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-status-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    const cloudflareStateDir = join(dir, "cloudflare");
+    mkdirSync(dnsDir, { recursive: true });
+    mkdirSync(cloudflareStateDir, { recursive: true });
+    writeFileSync(join(cloudflareStateDir, "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "cf-1111aaaa", label: "Agency" }] }), { mode: 0o600 });
+    const legacy = (source: string) => ({ source, target: "https://example.net", status: 301, keepPath: true, keepQuery: true, profileId: null });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({ version: 1, automatic: true, redirects: [legacy("edge.example"), legacy("local.example")] }), { mode: 0o600 });
+    writeFileSync(join(dnsDir, "status.json"), JSON.stringify({ plans: {
+      "edge.example": {
+        domain: "edge.example", profileId: null, mode: "enforce", redirect: true, changes: [], problems: [], zoneChoices: [], certificateNames: [],
+        zone: { id: "b".repeat(32), name: "edge.example", status: "active", nameServers: [], account: "Agency", connection: "Agency" },
+      },
+      "local.example": { domain: "local.example", profileId: null, mode: "enforce", redirect: true, zone: null, changes: [], problems: [], zoneChoices: [], certificateNames: [] },
+    } }), { mode: 0o600 });
+    const redirectsDir = join(dir, "redirects");
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir, cloudflareStateDir, dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"), rootUid: process.getuid!(),
+    });
+    const status = JSON.parse(readFileSync(join(redirectsDir, "status.json"), "utf8"));
+    expect(status.connectionIds).toEqual(["cf-1111aaaa"]);
+    expect(status.plans["edge.example"].zone).toMatchObject({ name: "edge.example", connectionId: "cf-1111aaaa" });
+    expect([...readEdgeSources({ statusFile: join(redirectsDir, "status.json"), rootUid: process.getuid!() })!]).toEqual(["edge.example"]);
+  });
+
+  test("a redirect's mail at a CloudPanel site stays that site's, so DNS never takes the site for a new one", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-site-mail-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    mkdirSync(dnsDir, { recursive: true });
+    const mx = { type: "MX", name: "{domain}", content: "mail.example.net", proxied: false, ttl: 1, priority: 10, apexOnly: false };
+    const redirect = (source: string) => ({ source, target: "https://example.com", status: 301, keepPath: true, keepQuery: true, profileId: "mail" });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({
+      version: 1, automatic: true, createIn: null, connections: [], defaultProfileId: null, knownSiteIds: [7],
+      held: [], zoneChoices: {}, server: { ipv4: "", ipv6: "" }, panelHost: null,
+      mailcow: { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "" },
+      profiles: [{ id: "mail", name: "Mail", mailcow: false, records: [mx] }],
+      assignments: {}, redirects: [redirect("shared.example"), redirect("free.example")],
+    }), { mode: 0o600 });
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir: join(dir, "redirects"), dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"),
+      rootUid: process.getuid!(), upgradeDnsPolicy: upgradeSavedPolicy, siteDomains: () => ["shared.example"],
+    });
+    const saved = JSON.parse(readFileSync(join(dnsDir, "policy.json"), "utf8"));
+    expect(saved.domains).toEqual(["free.example"]);
+    expect(saved.assignments["shared.example"]).toEqual({ http: null, mail: "mail" });
+  });
+
+  test("a held redirect's mail stays held in DNS, whose migrated Mail role waits with it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-held-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    mkdirSync(dnsDir, { recursive: true });
+    const mx = { type: "MX", name: "{domain}", content: "mail.example.net", proxied: false, ttl: 1, priority: 10, apexOnly: false };
+    const redirect = (source: string, profileId: string | null) => ({ source, target: "https://example.com", status: 301, keepPath: true, keepQuery: true, profileId });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({
+      version: 1, automatic: true, createIn: null, connections: [], defaultProfileId: null, knownSiteIds: [],
+      held: ["mail.example.org", "plain.example.org"], zoneChoices: {}, server: { ipv4: "", ipv6: "" }, panelHost: null,
+      mailcow: { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "" },
+      profiles: [{ id: "mail", name: "Mail", mailcow: false, records: [mx] }],
+      assignments: {},
+      redirects: [redirect("mail.example.org", "mail"), redirect("plain.example.org", null)],
+    }), { mode: 0o600 });
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir: join(dir, "redirects"), dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"),
+      rootUid: process.getuid!(), upgradeDnsPolicy: upgradeSavedPolicy,
+    });
+    expect(JSON.parse(readFileSync(join(dnsDir, "policy.json"), "utf8")).held).toEqual(["mail.example.org"]);
+    expect(JSON.parse(readFileSync(join(dir, "redirects", "policy.json"), "utf8")).held).toEqual(["mail.example.org", "plain.example.org"]);
+  });
+
+  test("migration marks a redirect that shares its domain with a site, or its www", () => {
+    const dir = mkdtempSync(join(tmpdir(), "redirects-mig-site-"));
+    dirs.push(dir);
+    const dnsDir = join(dir, "dns");
+    mkdirSync(dnsDir, { recursive: true });
+    const legacy = (source: string) => ({ source, target: "https://example.net", status: 301, keepPath: true, keepQuery: true, profileId: null });
+    writeFileSync(join(dnsDir, "policy.json"), JSON.stringify({
+      version: 1, automatic: true, redirects: [legacy("free.example"), legacy("shared.example"), legacy("www-shared.example")],
+    }), { mode: 0o600 });
+    migrateRedirectsFromDns(() => {}, {
+      dnsDir, redirectsDir: join(dir, "redirects"), dnsConfigFile: join(dir, "dns.conf"), redirectsConfigFile: join(dir, "redirects.conf"),
+      rootUid: process.getuid!(), siteDomains: () => ["shared.example", "www.www-shared.example", "other.example"],
+    });
+    const saved = parsePolicy(JSON.parse(readFileSync(join(dir, "redirects", "policy.json"), "utf8")));
+    expect(saved.redirects.filter((redirect) => redirect.besideSite).map((redirect) => redirect.source)).toEqual(["shared.example", "www-shared.example"]);
   });
 
   test("migration takes a redirect's mode from the zone its legacy plan resolved before any ancestor zone choice", () => {
@@ -1691,7 +1929,7 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
       checkedAt: null, plans: {}, redirectRules: { "old.example": { connectionId: "cf-1", zoneId: "z", zoneName: "old.example" } },
     }), { mode: 0o600 });
 
-    const reply = await executeDnsAction(["list"], {
+    const options = {
       paths: {
         configFile: join(dir, "dns.conf"),
         stateDir: join(dir, "dns"),
@@ -1708,8 +1946,15 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
         { id: 1, domain: "real.example", type: "php", createdAt: 0, selfSigned: false, cloudflareOnly: false },
         { id: 99, domain: "old.example", type: "static", user: "old-1a2b3c4d", createdAt: 0, selfSigned: true, cloudflareOnly: false },
       ],
-    }) as DnsReply;
+    };
+    const reply = await executeDnsAction(["list"], options) as DnsReply;
     expect(reply.sites.map((site) => site.domain)).toEqual(["real.example"]);
+
+    // Moved to this server, it is DNS's to point here while its rule still answers in Cloudflare.
+    const moved = join(dir, "redirects", "policy.json");
+    writeFileSync(moved, JSON.stringify({ version: 1, redirects: [{ source: "old.example", target: "https://example.com", mode: "local" }] }), { mode: 0o600 });
+    const after = await executeDnsAction(["list"], { ...options, paths: { ...options.paths, redirectsPolicyFile: moved } }) as DnsReply;
+    expect(after.sites.map((site) => site.domain).sort()).toEqual(["old.example", "real.example"]);
     expect(standInDomains(standInsFile, process.getuid!()).has("old.example")).toBe(true);
   });
 });

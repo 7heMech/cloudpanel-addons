@@ -2,9 +2,15 @@
 // authentication runs before any route, the liveness probe included.
 import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runManagerJob, type ManagerOps } from "../manager/action";
+import * as managerServer from "../manager/server";
 import { serveOptions } from "../manager/server";
+import { cachedChecks, changeSetupPrefs, clearSetupChecksCache, setupView } from "../manager/setup";
+import { accessPreviewPage } from "../manager/views";
 import { CLI_VERSION } from "../lib/version";
 
 const repo = join(import.meta.dir, "..");
@@ -24,6 +30,7 @@ function probe(
   dispatchMounts = false,
   // What the root gateway answers, by `addon:verb`; anything else fails.
   gateway: Record<string, unknown> = {},
+  version?: string,
 ): Array<Record<string, unknown>> {
   const script = `
 import { mock } from "bun:test";
@@ -73,12 +80,14 @@ for (const { path, method, headers, body: requestBody } of ${JSON.stringify(requ
   reached.length = 0;
   const res = await handleRequest(new Request("https://panel.example" + path, { method: method || "GET", headers, body: requestBody }), {});
   let body = null;
-  try { body = JSON.parse(await res.text()); } catch (e) { /* the page is HTML */ }
-  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, reached: [...reached] });
+  const text = await res.text();
+  try { body = JSON.parse(text); } catch (e) { /* the page is HTML */ }
+  const chip = /<a [^>]*id="clp-setup-chip"[^>]*>/.exec(text)?.[0] ?? null;
+  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, chip, html: text.startsWith("<!doctype html>"), reached: [...reached] });
 }
 console.log(JSON.stringify(out));
 `;
-  const run = spawnSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf-8" });
+  const run = spawnSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf-8", env: { ...process.env, ...(version ? { CLP_ADDONS_VERSION: version } : {}) } });
   if (run.status !== 0) throw new Error(run.stderr || "gate probe failed");
   return JSON.parse(run.stdout.trim().split("\n").at(-1)!);
 }
@@ -291,6 +300,21 @@ test("an administrator reaches the probe and the routes behind it", () => {
   expect(index.reached).toContain("update-check");
 });
 
+test("only a request that draws a page asks for the logos and the update notice", () => {
+  const { drawsPage } = managerServer;
+  for (const path of ["/", "/setup", "/access/preview", "/update", "/stager", "/stager/new", "/stager/jobs/abc", "/git", "/terminal/root"]) {
+    expect(drawsPage("GET", path), path).toBe(true);
+  }
+  for (const path of ["/health", "/api/setup/guide", "/api/jobs/1/events", "/git/api/sites", "/terminal/assets/app.js", "/panel-tweaks/branding/a.png", "/dns/fragment"]) {
+    expect(drawsPage("GET", path), path).toBe(false);
+  }
+  expect(drawsPage("POST", "/")).toBe(false);
+
+  const [update, api] = probe({ user: "admin", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/update" }, { path: "/addons/git/api/sites" }], true);
+  expect(update!.reached).toEqual(["update-check"]);
+  expect(api!.reached).not.toContain("update-check");
+});
+
 // Recorded from a CloudPanel 2.5.4-3+clp-bookworm staging box:
 //   curl -sk https://<panel>:8443/notloggedin
 // A refusal under /addons has to be this response and no other, or the route is
@@ -490,7 +514,7 @@ test("passkey sign-in does not exist while the addon is not installed", () => {
 // Bun answers a handler fault with its own error page, which would put a stack
 // trace in front of whoever tripped it.
 test("a handler fault cannot answer with Bun's error page", async () => {
-  const options = serveOptions("/run/test.sock") as ReturnType<typeof serveOptions> & { idleTimeout?: number };
+  const options = managerServer.serveOptions("/run/test.sock") as ReturnType<typeof managerServer.serveOptions> & { idleTimeout?: number };
   expect(options.development).toBe(false);
   const logged = spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -503,7 +527,7 @@ test("a handler fault cannot answer with Bun's error page", async () => {
 });
 
 test("a slow gateway call is not cut off by Bun's idle timeout", () => {
-  const options = serveOptions("/run/test.sock") as ReturnType<typeof serveOptions> & { idleTimeout?: number };
+  const options = managerServer.serveOptions("/run/test.sock") as ReturnType<typeof managerServer.serveOptions> & { idleTimeout?: number };
   expect(options.idleTimeout).toBe(0);
 });
 
@@ -578,13 +602,14 @@ test("the Setup guide answers administrators only, and asks root only when it ma
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide?bar=%3Cb%3E" },
   ], false, { "manager:setup": quiet, "manager:setup-pref": quiet });
-  expect(first!.body).toEqual({ ok: true });
+  const none = { ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } };
+  expect(first!.body).toEqual(none);
   expect(first!.reached).toContain("gateway manager setup --user=ops");
   expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=close");
   expect(first!.setCookie).toBeNull();
-  expect(second!.body).toEqual({ ok: true });
+  expect(second!.body).toEqual(none);
   expect(second!.reached).not.toContain("gateway");
-  expect(bar!.body).toEqual({ ok: true });
+  expect(bar!.body).toEqual(none);
   expect(bar!.reached).not.toContain("gateway");
 
   const due = { ok: true, data: { ...quiet.data, usageSharing: { ...quiet.data.usageSharing, answered: false } } };
@@ -592,7 +617,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide?bar=panel-gate" },
   ], false, { "manager:setup": due });
-  expect(popup!.body).toMatchObject({ ok: true, bar: "" });
+  expect(popup!.body).toMatchObject({ ...none, bar: "" });
   expect((popup!.body as { popup: string }).popup).toInclude('data-guide-page="consent"');
   expect((popup!.body as { script: string }).script).toInclude("__clpGuide");
   expect(popup!.setCookie).toInclude("clp_addons_csrf=");
@@ -600,11 +625,82 @@ test("the Setup guide answers administrators only, and asks root only when it ma
 
   const off = { ok: true, data: { ...quiet.data, off: true } };
   const [noBar] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/setup/guide?bar=panel-gate" }], false, { "manager:setup": off });
-  expect(noBar!.body).toEqual({ ok: true });
+  expect(noBar!.body).toEqual(none);
 
   const [denied] = probe({ user: "someone", roles: ["ROLE_USER"] }, [{ path: "/addons/api/setup/guide" }]);
   expect(denied!.status).toBe(403);
   expect(denied!.reached).toEqual([]);
+});
+
+test("a quiet answer keeps the header badge, and what changes it is asked again", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
+  const open = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
+  const guide = { path: "/addons/api/setup/guide" };
+  const [first, kept, skip, after, read, asked] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    guide, guide,
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ skip: "updates" }) }, guide,
+    { path: "/addons/api/addons/news-seen", method: "POST", headers: csrf }, guide,
+  ], false, {
+    "manager:setup": { ok: true, data: open },
+    "manager:setup-pref": { ok: true, data: { ...open, actions: [], steps: [{ ...step, state: "skipped" }] } },
+    "manager:mark-news-seen": { ok: true, data: [] },
+  });
+  expect(first!.body).toEqual({ ok: true, badge: { actions: 1, setup: true, news: false, user: "ops" } });
+  expect(kept!.body).toEqual(first!.body);
+  expect(kept!.reached).not.toContain("gateway");
+  expect((skip!.body as { data: { badge: unknown } }).data.badge).toEqual({ actions: 0, setup: false, news: false, user: "ops" });
+  expect(after!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
+  expect(after!.reached).not.toContain("gateway");
+  expect(read!.status).toBe(200);
+  expect(asked!.reached).toContain("gateway manager setup --user=ops");
+});
+
+test("a quiet administrator's header check needs no root call until something changes it", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const view = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
+  const job = "20261222T090000Z-abcdef";
+  const header = { path: "/addons/api/setup?header=1" };
+  const post = (path: string, body = "{}") => ({ path, method: "POST", headers: csrf, body });
+  const results = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    header, header, { path: "/addons/api/setup?header=1&fresh=1" }, { path: "/addons/api/setup" }, header,
+    post("/addons/api/addons/dns/enable"), header, { path: `/addons/api/jobs/${job}` }, header,
+    post("/addons/api/addons/dns/disable"), header, post("/addons/api/usage-sharing", JSON.stringify({ enabled: true })), header,
+  ], false, {
+    "manager:setup": { ok: true, data: view }, "manager:setup-pref": { ok: true, data: view }, "manager:usage-sharing": { ok: true, data: {} },
+    "manager:enable": { ok: true, data: { jobId: job } }, "manager:disable": { ok: true, data: { jobId: job } },
+    "manager:job": { ok: true, data: { job: { id: job, state: "done" }, log: "" } },
+  });
+  const asked = results.filter((result) => String(result.path).startsWith("/addons/api/setup"))
+    .map((result) => (result.reached as string[]).some((call) => call.startsWith("gateway manager setup --user=ops")));
+  expect(asked).toEqual([true, false, true, true, false, true, true, true, true]);
+  const data = { show: true, attention: true, badge: { actions: 1, setup: false, news: false, user: "ops" }, firstRun: false };
+  expect(results[0]!.body).toEqual({ ok: true, data });
+  expect(results[1]!.body).toEqual({ ok: true, data });
+  expect((results[3]!.body as { data: { html: string } }).data.html).toInclude("clp-setup-state");
+});
+
+test("a Setup change is read only up to its size limit", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const [large, junk] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ skip: "x".repeat(4096) }) },
+    { path: "/addons/api/setup", method: "POST", headers: csrf, body: "not json" },
+  ]);
+  expect(large!.status).toBe(413);
+  expect(junk!.status).toBe(400);
+  for (const refused of [large, junk]) expect(refused!.reached).not.toContain("gateway");
+});
+
+test("opening Setup leaves an update summary due, which it does not show", () => {
+  const view = { off: false, hidden: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
+    usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } };
+  const requests = [{ path: "/addons/setup" }, { path: "/addons/api/setup/guide" }];
+  const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.2.0");
+  expect(page!.reached).not.toContain("gateway manager setup-pref --user=ops --first-run=seen");
+  expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, setup: false, news: true, user: "ops" } });
+  expect((guide!.body as { popup: string }).popup).toInclude("What&#x27;s new in v2.2.0");
+  const [, fresh] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: { ...view, news: { since: "2.2.0", seen: [] } } } }, "2.2.0");
+  expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
 });
 
 test("the pop-up's answer reaches root with the tunnel or proxy the administrator came through", () => {
@@ -666,4 +762,373 @@ test("a prompt's usage-sharing answer asks root to keep one already given", () =
   expect(first!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
   expect(change!.reached).toContain("gateway manager usage-sharing --enabled=true");
   expect(change!.reached).not.toContain("gateway manager usage-sharing --enabled=true --first=true");
+});
+
+test("enable and disable jobs clear root's setup-checks cache on completion", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-checks-clear-"));
+  const noop: ManagerOps = { enable() {}, disable() {}, update: async () => {}, reconcile() {}, holds: () => [] };
+  try {
+    const cacheFile = join(dir, "setup-checks.json");
+    for (const kind of ["enable", "disable"] as const) {
+      const id = `20261223T090000Z-${kind === "enable" ? "aaaaaa" : "bbbbbb"}`;
+      const job = join(dir, id);
+      mkdirSync(job, { recursive: true });
+      writeFileSync(join(job, "kind"), `${kind}\n`);
+      writeFileSync(join(job, "addon"), "dns\n");
+      writeFileSync(cacheFile, '{"v":3,"at":1,"actions":[],"steps":[]}\n');
+      expect(await runManagerJob(id, noop, dir, undefined, cacheFile)).toBe(0);
+      expect(existsSync(cacheFile)).toBe(false);
+    }
+    const failId = "20261223T090000Z-cccccc";
+    const failJob = join(dir, failId);
+    mkdirSync(failJob, { recursive: true });
+    writeFileSync(join(failJob, "kind"), "enable\n");
+    writeFileSync(join(failJob, "addon"), "dns\n");
+    writeFileSync(cacheFile, '{"v":3,"at":1,"actions":[],"steps":[]}\n');
+    expect(await runManagerJob(failId, { ...noop, enable() { throw new Error("boom"); } }, dir, undefined, cacheFile)).toBe(1);
+    expect(existsSync(cacheFile)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every administrator page names its account on the Setup link, and no one else's page has the link", async () => {
+  const access = { ok: true, data: { policy: {}, damaged: false, enabled: [], sites: [], users: [] } };
+  const [addon] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/dns/" }], true);
+  const [preview] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/access/preview?user=someone&addon=dns&domain=example.com" },
+  ], false, { "manager:access-get": access });
+  expect(addon!.chip).toInclude('data-user="ops"');
+  expect(preview!.status).toBe(404);
+  expect(preview!.chip).toInclude('data-user="ops"');
+  expect(await accessPreviewPage("Preview", "", "", null, { user: "ops" }).text()).toInclude('id="clp-setup-chip" href="/addons/setup" data-user="ops"');
+  const [scoped] = probe({ user: "manager", roles: ["ROLE_SITE_MANAGER"] }, [{ path: "/addons/instatic/new" }], true);
+  expect(scoped!.status).not.toBe(403);
+  expect(scoped!.html).toBe(true);
+  expect(scoped!.chip).toBeNull();
+});
+
+test("a Setup change saved while the checks run is in their answer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-prefs-race-"));
+  try {
+    const file = join(dir, "setup.json");
+    const off = join(dir, "setup-off");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const source = { addons: [], core: [{ id: "one", level: "secure" as const, title: "One", href: "/one", check: async () => {
+      started.resolve();
+      await release.promise;
+      return { state: "todo" as const, reason: "r" };
+    } }] };
+    const slow = setupView("ops", file, source, {}, off);
+    await started.promise;
+    changeSetupPrefs("ops", { skip: "one" }, file);
+    changeSetupPrefs("ops", { hidden: true }, file);
+    release.resolve();
+    expect(await slow).toMatchObject({ hidden: true, skippedIds: ["one"], steps: [{ id: "one", state: "skipped" }] });
+    writeFileSync(off, "");
+    expect(await setupView("ops", file, source, {}, off)).toEqual({ off: true, hidden: true, actions: [], steps: [] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("checks still running when the cache is cleared do not bring the old answer back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-checks-race-"));
+  try {
+    const file = join(dir, "setup-checks.json");
+    const answer = (name: string) => ({ actions: [], steps: [], enabledAddons: [name] });
+    const release = Promise.withResolvers<void>();
+    const slow = cachedChecks(async () => { await release.promise; return answer("before"); }, { file });
+    clearSetupChecksCache(file);
+    release.resolve();
+    expect((await slow).enabledAddons).toEqual(["before"]);
+    expect(existsSync(file)).toBe(false);
+    expect(statSync(`${file}.gen`).mode & 0o777).toBe(0o600);
+    expect((await cachedChecks(async () => answer("after"), { file })).enabledAddons).toEqual(["after"]);
+    expect((await cachedChecks(async () => answer("again"), { file })).enabledAddons).toEqual(["after"]);
+
+    // Nor does a write that lands just after the clear: it names the generation it began in.
+    clearSetupChecksCache(file);
+    writeFileSync(file, JSON.stringify({ v: 3, gen: 1, at: Date.now(), ...answer("late") }));
+    expect((await cachedChecks(async () => answer("fresh"), { file })).enabledAddons).toEqual(["fresh"]);
+
+    clearSetupChecksCache(file);
+    await cachedChecks(async () => answer("switching"), { file, jobActive: true });
+    expect(existsSync(file)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** Runs `body` against the manager's routes, with `setupImpl` answering for root and `now` as the clock. */
+function quietProbe(body: string, version = CLI_VERSION): void {
+  const script = `
+import { mock } from "bun:test";
+let now = 1_000_000;
+Date.now = () => now;
+let setupCalls = 0;
+let setupImpl = async () => ({ ok: true, data: baseView() });
+const baseView = (over = {}) => ({
+  off: false, hidden: false, actions: [], steps: [],
+  usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} },
+  firstRun: { release: "${version}", closed: true },
+  news: { since: "${version}", seen: [] },
+  checkedAt: now,
+  ...over,
+});
+mock.module("./manager/service.ts", () => ({
+  accessGet: async () => ({ ok: true, data: {} }),
+  accessSave: async () => ({ ok: true, data: {} }),
+  managerAction: async () => ({ ok: true, data: [] }),
+  setupAction: async (...args) => { setupCalls++; return setupImpl(...args); },
+}));
+const { handleManagerRoute, setupOpened } = await import("./manager/index.ts");
+const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=t", "X-CLP-Addons-CSRF": "t" };
+const auth = { user: "ops", roles: ["ROLE_ADMIN"] };
+const call = (path, init = {}) => handleManagerRoute(new Request("https://panel.example/addons" + path, init), path.split("?")[0], null, null, auth);
+const post = (body) => call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify(body) });
+const header = async (headers = {}) => (await (await call("/api/setup?header=1", { headers })).json()).data;
+const step = (id, state = "todo") => ({ id, level: "secure", title: id, href: "/" + id, addon: null, state, reason: "r" });
+const answer = (over = {}) => ({ ok: true, data: baseView(over) });
+const same = (got, want, what) => {
+  if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": expected " + JSON.stringify(want) + ", got " + JSON.stringify(got));
+};
+// Starts a request and holds root's answer to it until the returned function gives one.
+const hold = async (start) => {
+  const began = Promise.withResolvers();
+  const reply = Promise.withResolvers();
+  setupImpl = () => { began.resolve(); return reply.promise; };
+  const request = start();
+  await began.promise;
+  return async (value) => { reply.resolve(value); return request; };
+};
+${body}
+console.log("QUIET_OK");
+`;
+  const run = spawnSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf8", env: { ...process.env, CLP_ADDONS_VERSION: version } });
+  expect(run.stderr).toBe("");
+  expect(run.status).toBe(0);
+  expect(run.stdout.trim()).toBe("QUIET_OK");
+}
+
+test("quiet cache caps TTL to root's checkedAt, evicts expired entries, and rejects stale in-flight replies", () => {
+  quietProbe(`
+// 1. TTL is capped to checkedAt + 60_000 rather than now + 60_000.
+const checkedAt = now;
+setupImpl = async () => ({ ok: true, data: baseView({ checkedAt, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }] }) });
+now = checkedAt + 55_000;
+const r1 = await call("/api/setup?header=1");
+if ((await r1.json()).data.badge.actions !== 1) throw new Error("expected 1 action");
+const callsBefore = setupCalls;
+now = checkedAt + 59_000;
+await call("/api/setup?header=1");
+if (setupCalls !== callsBefore) throw new Error("expected cache hit before checkedAt + 60s");
+now = checkedAt + 60_000;
+setupImpl = async () => ({ ok: true, data: baseView({ checkedAt: now, actions: [] }) });
+const r2 = await call("/api/setup?header=1");
+if (setupCalls !== callsBefore + 1 || (await r2.json()).data.badge.actions !== 0) {
+  throw new Error("expected quiet entry to expire at checkedAt + 60s");
+}
+
+// 2. Expired quiet entry is evicted and not resurrected when a pop-up becomes due again.
+const snooze = await call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release: "${CLI_VERSION}", user: "ops" }) });
+if (snooze.status !== 200) throw new Error("snooze failed");
+now += 24 * 60 * 60 * 1000 + 1000;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined, usageSharing: { answered: false, enabled: false, lastSentAt: null, payload: {} } }) });
+const freshSetup = await call("/api/setup?fresh=1");
+if (freshSetup.status !== 200) throw new Error("fresh setup failed");
+const afterFreshCalls = setupCalls;
+const guideAfter = await call("/api/setup/guide");
+const guideJson = await guideAfter.json();
+if (setupCalls !== afterFreshCalls + 1 || !guideJson.popup) {
+  throw new Error("expired quiet entry was resurrected instead of serving due pop-up");
+}
+
+// 3. In-flight GET /api/setup?header=1 cannot repopulate quiet after POST /api/addons/news-seen.
+let releaseHeader;
+let headerStarted;
+const headerReady = new Promise((resolve) => { headerStarted = resolve; });
+setupImpl = async () => {
+  headerStarted();
+  return new Promise((resolve) => { releaseHeader = resolve; });
+};
+const inflightHeader = call("/api/setup?header=1");
+await headerReady;
+await call("/api/addons/news-seen", { method: "POST", headers: csrf });
+releaseHeader({ ok: true, data: baseView({ news: { since: "2.1.3", seen: [] } }) });
+await inflightHeader;
+const callsAfterHeader = setupCalls;
+setupImpl = async () => ({ ok: true, data: baseView({ news: { since: "${CLI_VERSION}", seen: [] } }) });
+const afterNews = await call("/api/setup/guide");
+const afterNewsJson = await afterNews.json();
+if (setupCalls !== callsAfterHeader + 1 || afterNewsJson.badge.news !== false) {
+  throw new Error("in-flight header check repopulated quiet after news-seen");
+}
+
+// 4. In-flight GET /api/setup/guide cannot repopulate quiet after firstRun: "reset".
+now += 61_000;
+let releaseGuide;
+let guideStarted;
+const guideReady = new Promise((resolve) => { guideStarted = resolve; });
+setupImpl = async () => {
+  guideStarted();
+  return new Promise((resolve) => { releaseGuide = resolve; });
+};
+const inflightGuide = call("/api/setup/guide");
+await guideReady;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined }) });
+await call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "reset" }) });
+releaseGuide({ ok: true, data: baseView({ firstRun: { release: "${CLI_VERSION}", closed: true } }) });
+await inflightGuide;
+const callsAfterReset = setupCalls;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined, usageSharing: { answered: false, enabled: false, lastSentAt: null, payload: {} } }) });
+const guideAfterReset = await call("/api/setup/guide");
+const guideAfterResetJson = await guideAfterReset.json();
+if (setupCalls !== callsAfterReset + 1 || !guideAfterResetJson.popup) {
+  throw new Error("in-flight guide check repopulated quiet after reset");
+}
+`);
+});
+
+test("a Setup change wins over a slower answer root began before it", () => {
+  quietProbe(`
+for (const [change, after] of [
+  [{ hidden: true }, { hidden: true, steps: [step("updates")] }],
+  [{ skip: "updates" }, { steps: [step("updates", "skipped")] }],
+]) {
+  now += 61_000;
+  setupImpl = async () => answer({ steps: [step("updates")] });
+  same((await header()).show, true, "before the change");
+  const finish = await hold(() => call("/api/setup?fresh=1"));
+  setupImpl = async () => answer(after);
+  same((await post(change)).status, 200, "the change");
+  await finish(answer({ steps: [step("updates")] }));
+  same((await header()).show, false, "after " + JSON.stringify(change));
+}
+
+// Two changes at once: the slower answer may lack the other change, so neither is kept.
+now += 61_000;
+setupImpl = async () => answer({ steps: [step("a"), step("b")] });
+await header();
+const slower = await hold(() => post({ skip: "a" }));
+setupImpl = async () => answer({ steps: [step("a", "skipped"), step("b", "skipped")] });
+await post({ skip: "b" });
+await slower(answer({ steps: [step("a", "skipped"), step("b")] }));
+const before = setupCalls;
+same((await header()).show, false, "after both changes");
+same(setupCalls, before + 1, "root is asked after overlapping changes");
+
+// Root may have saved a change whose answer never came.
+now += 61_000;
+setupImpl = async () => answer({ steps: [step("updates")] });
+await header();
+setupImpl = async () => ({ ok: false, error: "timed out" });
+same((await post({ skip: "updates" })).status, 502, "the failed change");
+setupImpl = async () => answer({ steps: [step("updates", "skipped")] });
+same((await header()).show, false, "after the failed change");
+`);
+});
+
+test("a guide check begun before Setup opened does not hide the update summary it left due", () => {
+  quietProbe(`
+const due = () => answer({ firstRun: undefined, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } });
+for (const open of [
+  () => post({ hidden: false }),
+  () => setupOpened("ops", due().data, new Request("https://panel.example/addons/setup")),
+]) {
+  now += 61_000;
+  const finish = await hold(() => call("/api/setup/guide"));
+  setupImpl = async () => due();
+  await open();
+  await finish(answer({ hidden: true }));
+  const before = setupCalls;
+  const reply = await (await call("/api/setup/guide")).json();
+  same(setupCalls, before + 1, "root is asked again");
+  same(Boolean(reply.popup), true, "the summary is due");
+}
+`, "2.2.0");
+});
+
+test("each origin keeps its own header state, and a change drops them all", () => {
+  quietProbe(`
+const proxied = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
+const direct = { Host: "203.0.113.10:8443" };
+setupImpl = async () => answer({ steps: [step("panel-hostname")] });
+same((await header(proxied)).show, false, "through the proxy");
+same((await header(direct)).show, true, "on the direct port");
+let before = setupCalls;
+same((await header(proxied)).show, false, "through the proxy again");
+same((await header(direct)).show, true, "on the direct port again");
+same(setupCalls, before, "both are kept");
+
+setupImpl = async () => answer({ steps: [step("panel-hostname", "skipped")] });
+await post({ skip: "panel-hostname" });
+before = setupCalls;
+await header(proxied);
+same(setupCalls, before + 1, "a change drops the proxy's");
+`);
+});
+
+test("nothing is kept while an addon is being switched, and what follows is, with nobody watching the job", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-toggle-quiet-"));
+  try {
+    quietProbe(`
+const { existsSync, readdirSync, rmSync } = await import("node:fs");
+const { createJob, runManagerAction, runManagerJob } = await import("./manager/action.ts");
+const { changeSetupPrefs } = await import("./manager/setup.ts");
+const { stdio } = await import("./lib/stdio.ts");
+const dir = ${JSON.stringify(dir)};
+now = new Date().getTime();
+process.getuid = () => 0;
+const checksFile = dir + "/setup-checks.json";
+const options = { jobsDir: dir + "/jobs", lockDir: dir + "/lock", setupFile: dir + "/setup.json", newsFile: dir + "/news.json", sinceFile: dir + "/since", checksFile };
+changeSetupPrefs("ops", { firstRun: "seen", ids: [], release: "${CLI_VERSION}" }, options.setupFile);
+let on = false;
+const flags = [];
+setupImpl = async (user) => {
+  const write = stdio.out;
+  let reply = "";
+  stdio.out = (text) => { reply = text; };
+  try { await runManagerAction(["setup", "--user=" + user], {}, options); }
+  finally { stdio.out = write; }
+  const { data } = JSON.parse(reply);
+  flags.push(data.jobActive === true);
+  return { ok: true, data: { ...data, usageSharing: { answered: true }, actions: on ? [] : [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }] } };
+};
+const asked = async () => { const before = setupCalls; const { badge } = await header(); return [setupCalls - before, badge.actions]; };
+const enable = () => createJob("enable", "dns", { ...options, emitReply: false, startUnit: () => ({ ok: true, stdout: "", stderr: "" }) });
+
+for (const [state, code] of [["done", 0], ["failed", 1]]) {
+  on = false;
+  await enable();
+  same(await asked(), [1, 1], "queued");
+  same(await asked(), [1, 1], "queued again");
+  same(existsSync(checksFile), false, "root's cache while queued");
+  const id = readdirSync(options.jobsDir).find((job) => !existsSync(options.jobsDir + "/" + job + "/finishedAt"));
+  const ops = { enable: async () => {
+    same(await asked(), [1, 1], "running");
+    same(existsSync(checksFile), false, "root's cache while running");
+    on = true;
+    if (code) throw new Error("boom");
+  } };
+  same(await runManagerJob(id, ops, options.jobsDir, undefined, checksFile), code, "the job");
+  same(await asked(), [1, 0], state);
+  same(await asked(), [0, 0], state + ", kept");
+  same(existsSync(checksFile), true, "root's cache once " + state);
+  same(flags.splice(0), [true, true, true, false], "root's answers");
+  // The route that starts the next job would drop the header state; here it expires.
+  now += 61_000;
+  rmSync(checksFile);
+}
+
+// A job whose runner died stops counting after a few minutes.
+await enable();
+now = new Date().getTime() + 7 * 60_000;
+await asked();
+same((await asked())[0], 0, "an orphaned job");
+`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

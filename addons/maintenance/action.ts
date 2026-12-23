@@ -8,6 +8,7 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { MAINTENANCE_VERBS, type MaintenanceVerbResults } from "./verbs";
 import { Database } from "bun:sqlite";
 import { withPanelDb, withoutStandIns, deletedSites } from "../../lib/panel-db";
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
@@ -319,7 +320,7 @@ function writeBypasses(
   next: (current: string[]) => string[],
 ): Promise<string[]> {
   const dir = siteDir(paths, domain, true);
-  const lockKey = Bun.CryptoHasher.hash("sha256", domain, "hex");
+  const lockKey = createHash("sha256").update(domain).digest("hex");
   return withFileLock(
     join(paths.lockDir, `maintenance-${lockKey}.lock`),
     10,

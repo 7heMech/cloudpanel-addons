@@ -69,13 +69,13 @@ only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
 keeps the display name, moves the requested address to `Reply-To` whenever the
 address changes and the message has none, and replaces `-f` with the result. A
-PHP site in no profile, or a blocked one, has a rule with no From: the wrapper
+site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
-Postfix would refuse, so the mail still goes out under its login.
-When it cannot apply a rule (no rule file, an untrusted one, unknown flags, or a
-message it cannot parse), it passes the message to `/usr/sbin/sendmail` with the
-original arguments, and Postfix still enforces the envelope. The panel's own
-PHP-FPM reads its version's conf.d and passes through this way. Laravel and Symfony
+Postfix would refuse, so the mail still goes out under its login. When it cannot
+apply a rule (no rule file, an untrusted one, unknown flags, or a message it
+cannot parse), it passes the message to `/usr/sbin/sendmail` with the original
+arguments, and Postfix still enforces the envelope. The panel's own PHP-FPM
+reads its version's conf.d and passes through this way. Laravel and Symfony
 sendmail transports run `sendmail -bs` themselves and never reach the wrapper.
 
 Instatic sites send through Instatic's SMTP connector, which a bridge hands
@@ -104,9 +104,10 @@ here can fill DNS's Mailcow settings (see [DNS](dns.md#mailcow)). Nothing flows
 back: SMTP Relay never reads DNS's settings, since it needs the mailbox password
 DNS does not have.
 
-A save applies the new policy (`postfix check`, a Postfix reload, `php-fpm -t`
-and a reload of each changed PHP version) and only then writes it. If any step
-fails, the previous policy is applied again. Disabling withdraws everything and
+A save applies the new policy and only then writes it: `postfix check`, a
+Postfix reload, then `php-fpm -t` for every changed PHP version before any of
+them reloads. If any step fails, the previous policy is applied again, and a
+step that fails there does not stop the rest. Disabling withdraws everything and
 keeps the policy; enabling applies it again.
 
 ## The page

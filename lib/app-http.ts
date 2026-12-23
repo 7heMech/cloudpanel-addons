@@ -3,6 +3,7 @@
 // browser requests.
 
 import { HOSTNAME_RE } from "./validate";
+import { requestCookie } from "./cookies";
 import { errorMessage } from "./errors";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
@@ -92,10 +93,6 @@ export function newCsrfToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-function readCookie(req: Request, name: string): string | null {
-  return new Bun.CookieMap(req.headers.get("cookie") ?? "").get(name);
-}
-
 export function withCsrfCookie(headers: Record<string, string>, token: string): Headers {
   const out = new Headers(headers);
   out.append("Set-Cookie", csrfCookieHeader(token));
@@ -116,7 +113,7 @@ export function csrfCookieHeader(token: string): string {
   return `${CSRF_COOKIE}=${token}; Path=/; SameSite=Strict; Secure`;
 }
 
-interface ResponsePolicy {
+export interface ResponsePolicy {
   status?: number;
   headers?: Headers | Record<string, string> | [string, string][];
   csrf?: string;
@@ -152,9 +149,73 @@ function buildHeaders(contentType: string | null, policy: ResponsePolicy): Heade
   return headers;
 }
 
-export function policyResponse(body: string | null, contentType: string, policy: ResponsePolicy | number = {}): Response {
+export function policyResponse(body: string | Uint8Array | null, contentType: string, policy: ResponsePolicy | number = {}): Response {
   const options = typeof policy === "number" ? { status: policy } : policy;
   return new Response(body, { status: options.status ?? 200, headers: buildHeaders(contentType, options) });
+}
+
+const GZIP_MAGIC_0 = 0x1f;
+const GZIP_MAGIC_1 = 0x8b;
+const staticAssetBytes = new Map<string, Uint8Array<ArrayBuffer>>();
+
+export function acceptsGzip(req: Request): boolean {
+  const header = req.headers.get("accept-encoding");
+  if (!header) return false;
+  for (const entry of header.split(",")) {
+    const parts = entry.split(";");
+    const coding = parts[0]?.trim().toLowerCase();
+    if (coding !== "gzip" && coding !== "x-gzip") continue;
+    let q = 1;
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i]!.trim();
+      const eq = param.indexOf("=");
+      if (eq === -1) continue;
+      if (param.slice(0, eq).trim().toLowerCase() !== "q") continue;
+      const raw = param.slice(eq + 1).trim();
+      const parsed = Number(raw);
+      if (raw !== "" && Number.isFinite(parsed)) q = parsed;
+      break;
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+async function readStaticAssetBytes(assetPath: string): Promise<Uint8Array<ArrayBuffer>> {
+  const cached = staticAssetBytes.get(assetPath);
+  if (cached !== undefined) return cached;
+  const bytes = await Bun.file(assetPath).bytes();
+  staticAssetBytes.set(assetPath, bytes);
+  return bytes;
+}
+
+/**
+ * Serves a `with { type: "file" }` asset, caching only its raw embedded bytes.
+ * Release builds pre-gzip large vendor scripts into `$bunfs`, so gzip-capable
+ * clients get the compressed bytes directly while others trigger on-the-fly
+ * decompression; dev and test runs serve uncompressed files as-is.
+ */
+export async function staticAssetResponse(
+  req: Request,
+  assetPath: string,
+  contentType: string,
+  policy: ResponsePolicy = {},
+): Promise<Response> {
+  const bytes = await readStaticAssetBytes(assetPath);
+  const gzipped = bytes.byteLength >= 2 && bytes[0] === GZIP_MAGIC_0 && bytes[1] === GZIP_MAGIC_1;
+  const headers = new Headers(policy.headers);
+  const vary = headers.get("vary");
+  if (!vary) {
+    headers.set("Vary", "Accept-Encoding");
+  } else if (!vary.split(",").some((token) => token.trim().toLowerCase() === "accept-encoding")) {
+    headers.set("Vary", `${vary}, Accept-Encoding`);
+  }
+  if (gzipped && acceptsGzip(req)) {
+    headers.set("Content-Encoding", "gzip");
+    return policyResponse(bytes, contentType, { ...policy, headers });
+  }
+  headers.delete("Content-Encoding");
+  return policyResponse(gzipped ? Bun.gunzipSync(bytes) : bytes, contentType, { ...policy, headers });
 }
 
 export function htmlResponse(body: string, policy: ResponsePolicy | number = {}): Response {
@@ -279,7 +340,7 @@ export function guardMutation(req: Request): Response | null {
   if (denied) return denied;
 
   const sent = req.headers.get(CSRF_HEADER);
-  const cookie = readCookie(req, CSRF_COOKIE);
+  const cookie = requestCookie(req, CSRF_COOKIE);
   if (!sent || !cookie || !secretEquals(sent, cookie)) {
     // The cookie is set Secure, so a browser on plain http never stores it.
     return jsonResponse({

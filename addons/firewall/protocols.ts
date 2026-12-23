@@ -336,13 +336,26 @@ function rulesMtime(paths: FirewallPaths): string {
   }).join(" ");
 }
 
-/** Waits until ufw's files have stopped changing, which CloudPanel's rebuild does several times in a row. */
+/** When ufw's files last changed, by their own times; `now` while one is missing, as it is mid-reset. */
+function rulesChangedAt(paths: FirewallPaths, now: number): number {
+  return Math.min(now, Math.max(...[paths.userRules, paths.user6Rules].map((path) => {
+    try {
+      const { mtimeMs, ctimeMs } = statSync(path);
+      return Math.max(mtimeMs, ctimeMs);
+    } catch { return now; }
+  })));
+}
+
+/**
+ * Waits until ufw's files have stopped changing, which CloudPanel's rebuild
+ * does several times in a row. Files already left alone that long cost no wait.
+ */
 function waitForQuiet(paths: FirewallPaths, now: () => number, sleep: (ms: number) => void, deadline = Infinity): void {
   const start = now();
   const limit = Math.min(start + QUIET_LIMIT_MS, deadline - UFW_MIN_MS);
   if (now() >= limit) return;
   let seen = rulesMtime(paths);
-  let since = now();
+  let since = rulesChangedAt(paths, now());
   while (now() - since < QUIET_MS && now() < limit) {
     sleep(250);
     const current = rulesMtime(paths);
@@ -503,7 +516,7 @@ export function setRuleProtocol(body: Record<string, unknown>, options: Firewall
   const protocol = body.protocol as FirewallProtocol;
   const key = typeof body.portRange === "string" && typeof body.source === "string" ? ruleKey(body.portRange, body.source) : null;
   if (!key) failAction("Port Range must be a port or a range such as 8000-8100, and Source an address or a CIDR");
-  if (protocol === "udp" && key.startsWith(`${PANEL_PORT} `)) {
+  if (protocol === "udp" && ufwPort(key.split(" ")[0]!) === PANEL_PORT) {
     failAction(`CloudPanel itself is on port ${PANEL_PORT}, which UDP alone would close to TCP; choose TCP and UDP`);
   }
   const now = (options.now ?? Date.now)();

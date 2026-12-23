@@ -190,5 +190,11 @@ function readAllNews(button) {
       row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
     });
     button.remove();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null');
+      if (saved && window.clpGuide && typeof window.clpGuide.badge === 'function') {
+        window.clpGuide.badge({ actions: saved.actions, setup: saved.setup, news: false, user: saved.user });
+      }
+    } catch (e) {}
   }).catch(() => { button.disabled = false; });
 }

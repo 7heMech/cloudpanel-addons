@@ -28,8 +28,8 @@ function panelDb(role: string, status: number): string {
   const path = `${sessionDir}/panel.sqlite`;
   rmSync(path, { force: true });
   const db = new Database(path);
-  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-  db.query("INSERT INTO user VALUES (?, ?, ?)").run("redacted_user", role, status);
+  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+  db.query("INSERT INTO user (user_name, role, status) VALUES (?, ?, ?)").run("redacted_user", role, status);
   db.close();
   return path;
 }
@@ -54,6 +54,7 @@ test("the action's output contains no serialized session fields", async () => {
   const reply = await runAuthAction("live\n", { sessionDir, ownerUid });
   expect(reply).not.toInclude("_sf2_attributes");
   expect(reply).not.toInclude("mfaSecret");
+  expect(reply).not.toInclude("REDACTED_PASSWORD");
 });
 
 for (const [label, input] of [
@@ -96,6 +97,20 @@ test("the action rejects a user missing from the panel database", async () => {
   db.close();
   expect(await runAuthAction("live\n", { sessionDir, ownerUid, panelDb: path })).toBe(DENIED);
 });
+
+for (const [label, change] of [
+  ["deleted and created again under the same name", "UPDATE user SET id = 2"],
+  ["whose password has changed", "UPDATE user SET password = 'another hash'"],
+] as const) {
+  test(`the action rejects the session of an account ${label}`, async () => {
+    const path = panelDb("ROLE_ADMIN", 1);
+    expect(JSON.parse(await runAuthAction("live\n", { sessionDir, ownerUid, panelDb: path })).valid).toBe(true);
+    const db = new Database(path);
+    db.run(change);
+    db.close();
+    expect(await runAuthAction("live\n", { sessionDir, ownerUid, panelDb: path })).toBe(DENIED);
+  });
+}
 
 test("the action's daemon answers the same contract over a unix socket", async () => {
   const sockPath = `${sessionDir}/test.sock`;

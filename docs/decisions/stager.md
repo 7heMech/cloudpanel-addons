@@ -6,22 +6,53 @@ Stager clones CloudPanel PHP and static sites. It also clones reverse proxy
 sites when the backend is an Instatic instance managed by this installation.
 Node.js, Python, and other reverse proxy backends are excluded.
 
-For PHP sites, Stager copies the document root, exports and imports the first
+For PHP sites, Stager copies the document root, exports and imports the site's
 CloudPanel database, carries the source Nginx configuration when it can be
-validated, and writes the new database credentials into supported application
-configuration: a `wp-config.php` or `.env` in the copy or in its root directory,
-such as `public`; `export` in front of a `.env` key is kept. Until that is rewritten the copy names the live database, and
-the WP-CLI step that follows would rewrite the live site's URLs. So a source
-with a database fails the clone, which is then removed, when neither file is
-found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD` as
-anything but one quoted value, or when a `.env` sets `DATABASE_URL` or `DB_URL`
-or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`. WordPress URLs are rewritten when WP-CLI is available. Other
-applications may retain absolute source URLs in their database.
+validated (turning System Tweaks' root-owned Varnish and log lines back into
+CloudPanel placeholders, leaving the source's Cloudflare-only include behind,
+and writing CloudPanel's `#{"rootDirectory",...}` template header so copies keep
+their source's subdirectory root and Varnish flag, failing the clone before
+copying files if the target root cannot match), and writes the new database
+credentials into supported application configuration: a `wp-config.php` or
+`.env` in the copy or in its root directory, such as `public`; `export` in front
+of a `.env` key is kept. Until that is rewritten the copy names the live
+database, and the WP-CLI step that follows would rewrite the live site's URLs.
+So a source with a database fails the clone, which is then removed, when neither
+file is found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD`
+as anything but one quoted value, or when a `.env` sets `DATABASE_URL` or
+`DB_URL` or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`.
+
+The site's database is the one its `wp-config.php` or `.env` names. When neither
+names one, a site's only database is used. A clone or promote is refused when
+the named database is not among the site's in CloudPanel, or when there are
+several and none is named: the first in the list may belong to something else.
+
+WordPress URLs are rewritten when WP-CLI is available: `https` and `http`, for
+the source's domain and its `www` counterpart, unless that name is another
+CloudPanel site. A multisite is rewritten by bare hostname instead. A job whose
+rewrite replaced nothing says so in its notes. Other applications may retain
+absolute source URLs in their database.
 
 For Instatic sites, Stager creates a separate container, key, owner, and port,
 then transfers pages and media through Instatic's export and import APIs. The
 operator must publish the clone once to build its runtime assets. Exported
 content is limited to what the supplied Instatic account can access.
+
+`clpctl` takes passwords as arguments, which any local account can read in
+`/proc` while it runs. The copy's site user is therefore given another password
+through `chpasswd` on stdin as soon as its site exists, which is also how
+CloudPanel changes one; CloudPanel stores no copy of it, and nobody is shown it.
+When that password cannot be replaced the clone fails and CloudPanel is asked to
+delete the copy, as after any other failure; the job's error says when it could
+not. For an Instatic site the Instatic addon does the same.
+
+The copy's database password stays the one `clpctl db:add` was given, and this
+exposure is accepted. CloudPanel keeps its own encrypted copy, which the
+phpMyAdmin link on the Databases page signs in with, so changing it in MySQL
+alone would break that link, and `clpctl` has no command that changes both. An
+account that watches the process list while a clone runs can read it. It opens
+only the staging database, which holds a copy of the live site's data. Changing
+it on CloudPanel's Databases page and in the copy's configuration ends that.
 
 ## Promote
 
@@ -105,7 +136,7 @@ addon's.
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-and the `wp-config.php` and `.env` in its root directory, such as `public`:
+in its site directory and in its root directory, such as `public`:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
@@ -114,6 +145,9 @@ one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
 gigabytes, so it is moved onto the new root after the switch instead: the cost
 is a rename rather than a second copy, and a moment without it costs images.
+Uploads that cannot be moved, such as ones root owns, fail the promote and put
+the live root back; a rollback that cannot move them back keeps the release
+that holds them.
 The retained copy therefore holds the replaced code and the site's
 configuration, but not its uploads. The live database is dumped first even
 though it is not written to, because promoted code can migrate it on its first
@@ -124,8 +158,9 @@ through Instatic's export and import APIs. The live instance's own content is
 exported first and kept with the job. It keeps its container, port, key, users
 and integration secrets; the operator must publish it once afterwards.
 
-Every read, write, removal and move inside a site's document root runs as that
-site's user: both trees belong to site users, and root acting by path there
+Every read, write, removal and move inside a site's document root, and every
+rename of the root itself, runs as that site's user; a retired root is removed
+through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's
@@ -160,8 +195,11 @@ rollback.
 On failure, a clone removes the site, database, temporary vhost template, and
 Instatic instance it created, and a promote puts the live document root back.
 The repair pass marks interrupted jobs as failed, restores an interrupted
-vhost change or an interrupted promote, and removes expired records and the
-document roots a promote replaced.
+vhost change, repairs PHP copies made by earlier releases that were served from
+their site directory or lacked a Varnish backend, and removes expired records
+and the document roots a promote replaced. A promote interrupted before the release was live is undone; one
+interrupted after it gets the live site's uploads moved across, with any added
+since kept. Until then the replaced root, which holds them, is not removed.
 
 Stager does not delete completed staging sites. Delete them from CloudPanel's
 site settings when they are no longer needed.

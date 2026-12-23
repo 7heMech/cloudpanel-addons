@@ -2,7 +2,7 @@
 // now, each enabled addon's steps checked against the server, a disabled
 // addon's steps offered with Enable, and what each administrator skipped or hid.
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog";
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
@@ -86,16 +86,22 @@ export interface SetupView {
   usageSharing?: { answered: boolean; enabled: boolean; lastSentAt: string | null; payload: CheckRequest };
   /** Where this administrator left the pop-up a release opens with. */
   firstRun?: FirstRunState;
+  /** The release notices' record: the release they count from, and the ones read on the Addons page. */
+  news?: { since: string; seen: string[] };
+  /** When root computed `actions` and `steps` (Unix ms), so the manager's quiet cache never outlives root's. */
+  checkedAt?: number;
+  /** An addon was being switched on or off, so this answer may not be kept. */
+  jobActive?: true;
 }
 
 /** The pop-up after an install or update, per administrator. */
 export interface FirstRunState {
   release: string;
-  /** What it listed when they last dealt with it, so a later release pops up only for something new. */
+  /** The release notices it had when they last dealt with it, so a later release shows only newer ones. */
   seen?: string[];
-  /** Dealt with for this release: they went to Setup, or there was nothing new. */
+  /** Dealt with for this release, or there was nothing to show in it. */
   closed?: true;
-  /** Ask me later: not before this, and not again in this release after the second time. */
+  /** Ask later: not before this, and not again in this release after the second time. */
   laterUntil?: number;
   snoozes?: number;
 }
@@ -352,23 +358,50 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
 }
 
 const CACHE_VERSION = 3;
-interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
+interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
+
+const generationFile = (file: string): string => `${file}.gen`;
+
+function checksGeneration(file: string): number {
+  try {
+    const generation = Number(readFileSync(generationFile(file), "utf-8"));
+    return Number.isSafeInteger(generation) && generation > 0 ? generation : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The generation goes first, so checks still running in another process never bring the old answer back. */
+export function clearSetupChecksCache(file = CACHE_FILE): void {
+  try { writeFileAtomic(generationFile(file), `${checksGeneration(file) + 1}\n`, { mode: 0o600, createParent: true }); } catch {}
+  try { rmSync(file, { force: true }); } catch {}
+}
+
+interface SetupCacheOptions {
+  file?: string;
+  now?: number;
+  fresh?: boolean;
+  /** An addon is being switched on or off: what the checks find is not kept. */
+  jobActive?: boolean;
+}
 
 /**
  * The checks' answer, from the cache while it is under a minute old unless
  * `fresh`: opening Setup asks fresh, so what it lists then is current.
  */
 export async function cachedChecks(
-  compute: () => Promise<Omit<Checked, "at" | "v">>,
-  cache: { file?: string; now?: number; fresh?: boolean } = {},
-): Promise<Omit<Checked, "at" | "v">> {
+  compute: () => Promise<Omit<Checked, "at" | "v" | "gen">>,
+  cache: SetupCacheOptions = {},
+): Promise<Omit<Checked, "v" | "gen">> {
   const file = cache.file ?? CACHE_FILE;
   const now = cache.now ?? Date.now();
+  const gen = checksGeneration(file);
   if (!cache.fresh) {
     try {
       const stored = JSON.parse(readFileSync(file, "utf-8")) as Checked;
-      if (stored.v === CACHE_VERSION && now - stored.at >= 0 && now - stored.at < CACHE_MS && Array.isArray(stored.actions) && Array.isArray(stored.steps)) {
+      if (stored.v === CACHE_VERSION && stored.gen === gen && now - stored.at >= 0 && now - stored.at < CACHE_MS && Array.isArray(stored.actions) && Array.isArray(stored.steps)) {
         return {
+          at: stored.at,
           actions: stored.actions,
           steps: stored.steps,
           ...(stored.context ? { context: stored.context } : {}),
@@ -378,10 +411,12 @@ export async function cachedChecks(
     } catch { /* none yet, or unreadable: check again */ }
   }
   const checked = await compute();
-  try {
-    writeFileAtomic(file, `${JSON.stringify({ v: CACHE_VERSION, at: now, ...checked })}\n`, { mode: 0o600, createParent: true });
-  } catch { /* the answer stands without a cache */ }
-  return checked;
+  if (!cache.jobActive && checksGeneration(file) === gen) {
+    try {
+      writeFileAtomic(file, `${JSON.stringify({ v: CACHE_VERSION, gen, at: now, ...checked })}\n`, { mode: 0o600, createParent: true });
+    } catch { /* the answer stands without a cache */ }
+  }
+  return { at: now, ...checked };
 }
 
 export async function setupView(
@@ -390,11 +425,10 @@ export async function setupView(
   source?: SetupSource,
   options?: Record<string, unknown>,
   offFile = SETUP_OFF_FILE,
-  cache: { file?: string; now?: number; fresh?: boolean } = {},
+  cache: SetupCacheOptions = {},
 ): Promise<SetupView> {
-  const prefs = readSetupPrefs(file)[user] ?? {};
-  const hidden = prefs.hidden === true;
-  if (setupOff(offFile)) return { off: true, hidden, actions: [], steps: [] };
+  const jobActive = cache.jobActive ? { jobActive: true as const } : {};
+  if (setupOff(offFile)) return { off: true, hidden: readSetupPrefs(file)[user]?.hidden === true, actions: [], steps: [], ...jobActive };
   const compute = async () => {
     const [actions, steps] = await Promise.all([actionItems(source, options), setupSteps({}, source, options)]);
     const enabled = source
@@ -408,46 +442,72 @@ export async function setupView(
     };
   };
   // A source given in place of the catalog is a test's, which the shared cache must not answer for.
-  const checked = source ? await compute() : await cachedChecks(compute, cache);
+  const checked = source ? { at: cache.now ?? Date.now(), ...await compute() } : await cachedChecks(compute, cache);
+  // After the checks, which can take seconds: a change saved meanwhile counts.
+  const prefs = readSetupPrefs(file)[user] ?? {};
   const skipped = new Set(prefs.skipped ?? []);
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
   const actions = checked.actions.map((item) => forViewer(item, user));
   return {
-    off: false, hidden, actions: personal ? [personal, ...actions] : actions, steps,
+    off: false, hidden: prefs.hidden === true, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
     ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
+    checkedAt: checked.at,
+    ...jobActive,
   };
 }
 
 /** An Action needed item's id where it sits beside step ids, which some share. */
 export const actionKey = (id: string): string => `action:${id}`;
 
-/** What the pop-up lists: Action needed, then the open steps. */
-export function firstRunIds(view: SetupView): string[] {
-  return [...view.actions.map((item) => actionKey(item.id)), ...view.steps.filter((step) => step.state === "todo").map((step) => step.id)];
+/** One addon in the update summary: what changed in it, or that it is new. */
+export interface UpdateEntry { name: string; title: string; description: string; enabled: boolean; kind: "new" | "changed"; notes: string[]; keys: string[] }
+
+/**
+ * What the update summary lists: the enabled addons' unread notices, then the
+ * addons added since. `all` keeps those this administrator dealt with in an
+ * earlier release. A fresh install has none, since its notices start after
+ * the release it installed.
+ */
+export function updateEntries(view: SetupView, release: string, all = false): UpdateEntry[] {
+  const news = view.news;
+  if (!news) return [];
+  const seen = all ? news.seen : [...news.seen, ...view.firstRun?.seen ?? []];
+  const on = new Set(view.enabledAddons ?? []);
+  const entries = ADDON_NAMES.flatMap((name): UpdateEntry[] => {
+    const found = addonNews(name, release.replace(/^v/, ""), news.since, seen);
+    if (!found || (!on.has(name) && found.kind !== "new")) return [];
+    const { title, description } = ADDONS[name]!;
+    return [{ name, title, description, enabled: on.has(name), ...found }];
+  });
+  return [...entries.filter((entry) => entry.enabled), ...entries.filter((entry) => !entry.enabled)];
 }
 
-/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask me later. */
+/** The notices the pop-up covers, kept as seen once it is dealt with. */
+export function firstRunIds(view: SetupView, release: string): string[] {
+  return updateEntries(view, release, true).flatMap((entry) => entry.keys);
+}
+
+/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask later. */
 function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
   return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
 }
 
-/** Whether a release's pop-up is due: unanswered usage sharing, or something open it has not listed before. */
+/** Whether a release's pop-up is due: unanswered usage sharing, or notices of an update this administrator has not dealt with. */
 export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
   if (view.off || view.hidden || firstRunSettled(view.firstRun, release, now)) return false;
   if (view.usageSharing && !view.usageSharing.answered) return true;
-  const seen = new Set(view.firstRun?.seen ?? []);
-  return firstRunIds(view).some((id) => !seen.has(id));
+  return updateEntries(view, release).length > 0;
 }
 
-/** Whether the pop-up would list anything if it opened now, whatever this administrator answered before. */
-export function firstRunHasItems(view: SetupView): boolean {
-  return !view.off && !view.hidden && (view.usageSharing?.answered === false || firstRunIds(view).length > 0);
+/** Whether there is an update summary to show again, dealt with or not. Usage sharing alone is not one: Setup asks about it itself. */
+export function firstRunHasItems(view: SetupView, release: string): boolean {
+  return !view.off && !view.hidden && updateEntries(view, release, true).length > 0;
 }
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
@@ -455,13 +515,31 @@ export function firstRunNeedsClosing(view: SetupView, release: string, now = Dat
   return !view.off && !view.hidden && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
 }
 
-/** `ids`: what the pop-up lists now, kept as seen. */
+/** `ids`: the notices the pop-up covers now, kept as seen. */
 export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
-  if (outcome === "seen") return { release, seen: ids, closed: true };
+  if (outcome === "seen") return { release, seen: [...new Set([...state?.seen ?? [], ...ids])], closed: true };
   const same = state?.release === release;
-  // Another tab's Ask me later, after this release was dealt with or while it waits, changes nothing.
+  // Another tab's Ask later, after this release was dealt with or while it waits, changes nothing.
   if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
   return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
+}
+
+/** What the badge on CloudPanel's own Addons link stands for: Action needed items, else open Setup steps or unread release notices. */
+export interface HeaderBadge { actions: number; setup: boolean; news: boolean }
+export interface ViewerBadge extends HeaderBadge { user: string }
+
+export function headerBadge(view: SetupView, release: string): HeaderBadge {
+  const news = view.news;
+  return {
+    actions: view.actions.length,
+    setup: !view.off && !view.hidden && view.steps.some((step) => step.state === "todo"),
+    news: news !== undefined && ADDON_NAMES.some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
+  };
+}
+
+/** The badge as a page gets it: named for its administrator, so the tab never draws it for another one. */
+export function viewerBadge(view: SetupView, release: string, user: string): ViewerBadge {
+  return { ...headerBadge(view, release), user };
 }
 
 /** A notice about the viewer's own account in their words; anyone else's without them. */

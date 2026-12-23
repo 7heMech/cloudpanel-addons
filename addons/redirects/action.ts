@@ -741,11 +741,11 @@ class Action {
     return this.reply({ notice: `Deleted the redirect for ${source}.` });
   }
 
-  /** Redirects whose source, `www`, or stand-in hosts a real site now uses; a superset of those a site replaces. */
+  /** Redirects whose source, `www`, or stand-in hosts a real site now uses; a superset of those a new site replaces. */
   siteCandidates(policy = this.files.policy()): string[] {
     const sites = new Set(this.sites(true).map((site) => site.domain));
     return policy.redirects
-      .filter((redirect) => [redirect.source, `www.${redirect.source}`, ...redirect.hosts ?? []].some((host) => sites.has(host)))
+      .filter((redirect) => !redirect.besideSite && [redirect.source, `www.${redirect.source}`, ...redirect.hosts ?? []].some((host) => sites.has(host)))
       .map((redirect) => redirect.source);
   }
 
@@ -832,6 +832,7 @@ class Action {
     if (!policy.redirects.some((redirect) => redirect.source === source)) failAction("That redirect no longer exists");
     const next = structuredClone(policy);
     next.held = next.held.filter((domain) => domain !== source);
+    for (const redirect of next.redirects) if (redirect.source === source) delete redirect.besideSite;
     return this.change(next, `${source} is ready.`, [source]);
   }
 

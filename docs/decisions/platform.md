@@ -130,12 +130,21 @@ action on demand so `--version`, `help`, and gateway `action` calls avoid
 evaluating the catalog and manager. `tests/test-addon-catalog.test.ts` checks
 dispatch tables against `ADDONS`.
 
-`paint` in `lib/log.ts` colors per stream only when `stream.isTTY &&
-stream.hasColors(16)`, honoring `NO_COLOR`, `TERM=dumb`, missing `TERM`, and
-plain output in pipes, journald, and job logs even under `FORCE_COLOR`.
-`Bun.color` is avoided because it ignores the target stream. Log helpers write
-via `console.*` so pipe output flushes before exit, unlike
-`process.stdout.write`. The menu clips lines with `Bun.sliceAnsi`.
+Replies and diagnostics are written by `lib/stdio.ts`, straight to the file
+descriptor and in full: it goes on after a short write, waits for a full
+non-blocking pipe, and ignores a reader or terminal that has gone, as
+`console.*` does.
+`process.stdout.write` would lose what a slow reader had not taken when the
+process exits, and naming a standard stream at all costs the binary
+[Node's tty modules](releases.md#toolchain). Whether a descriptor is a terminal
+comes from `isatty` and its width from `ioctl`, through `bun:ffi`, asked only of
+a character device.
+
+`paint` in `lib/log.ts` colors only text for a terminal, honoring `NO_COLOR`,
+`TERM=dumb` and a missing `TERM`, so pipes, journald and job logs stay plain
+even under `FORCE_COLOR`. The menu reads one key at a time with the terminal in
+raw mode through `stty`, and gives it back, as it was, before each command it
+runs and when it ends.
 
 ## Enable and disable apply a delta
 
@@ -152,6 +161,15 @@ as root. `systemctl daemon-reload` runs only when a managed definition changed.
 Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
+
+A first enable that fails before the addon's `activate` is taken back, so the
+addon is not left enabled by its config file alone. One whose `activate` fails
+stays enabled, so what it changed on the server is still shown, repaired and
+withdrawn by a disable. A disable that cannot remove the addon's CloudPanel
+Nginx block finishes everything else, then fails and names `repair`.
+`clp-addons repair <addon>` limits only the addon's own config, backup and
+repair work, since accounts, units, templates and Nginx files are shared, and
+refuses an addon that is not enabled.
 
 The manager reads enabled config files per request, so toggling needs no
 manager restart; `daemon-reload` updates the manager unit's dependencies and
@@ -428,8 +446,9 @@ one scrollable row.
 
 Administrators see a Setup link in the header, replacing the root shell
 shortcut on phones until Setup is finished or hidden. `/addons/setup` renders
-one card with three goal paths, Panel domain & sign-in, Secure this server, and
-Automate & run sites, showing per-step status segments and legend totals
+one card with three goal paths, Secure this server, Panel domain & sign-in, and
+Automate & run sites, in that order because hardening needs no domain or
+account elsewhere, showing per-step status segments and legend totals
 without fraction counts, an inline active step, and a hairline Guides directory
 in `manager/setup-guides.ts` below. The Addons page hides its own Setup button
 whenever the header link is visible.
@@ -473,7 +492,7 @@ local services only, never external networks or DNS, with a 10-second limit per
 check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. `clp-addons setup off` writes `/etc/clp-addons/setup-off` to disable
 checks and hide Setup everywhere; `setup on` removes it. CloudPanel's own pages
-show no Setup link, only the guide below.
+show no Setup link, only the badge and the guide below.
 
 The Setup guide is a shadow root mounted on addon pages and, through the header
 snippets, on CloudPanel's own pages. Its loader, inline in both, asks
@@ -484,29 +503,22 @@ stylesheet reaches the other and normal loads carry only the loader. That reply
 sets the CSRF cookie, which an administrator who has opened only CloudPanel's
 pages lacks.
 
-- **After an install or update** it pops up once per administrator while usage
-  sharing is unanswered or Action needed or an open step is new since they last
-  dealt with it: consent first, then the open items, each opening Setup at it.
-  Its answers, consent included, name the release and administrator they were
-  shown for, and one from before an update or another account's sign-in is
-  refused with a reload hint; it closes only once root has kept the answer. "Show the update pop-up again" at the bottom of Setup, shown while
-  the pop-up would list something, clears the record and opens it on Setup.
-  There its links jump to the step instead of reloading, once the pop-up has
-  closed: the page first refreshes if usage sharing was answered in it, then
-  scrolls to the step and focuses it. Modified clicks open a new tab as usual.
-  Opening Setup with its suggestions showing, showing them there, a row or
-  "I'll check it out in Setup" closes the release; Ask me later, the close
-  button or Esc waits a day, and a second time waits for the next release,
-  which still lists what was snoozed. A release with nothing due is closed at
-  once, or when its first wait ends, so what turns up later in it waits; root
-  checks that again before keeping it, so a reset made meanwhile stays.
-  Never while Setup is hidden or off. The record is
-  `firstRun` in `setup.json`, updated under its lock so a second tab cannot
-  reopen or snooze it again, with Action needed ids kept as `action:<id>` since
-  some match a step's. Root records what was listed through the same tunnel or
-  proxy the request came through. The web server remembers for five minutes who
-  has nothing due, so CloudPanel's pages ask without running Setup's checks each
-  load.
+- **After a fresh install** it asks each administrator about usage sharing
+  while root has not answered, and nothing else: Setup and the header badge
+  carry the rest. Share usage, Don't share and Ask later sit in one row. Once
+  answered, there or in Setup, that release never pops up again.
+- **After an update** it shows **What's new in vX.Y.Z** from the unread
+  [release notices](#release-notices): any Action needed first, then the
+  enabled addons that changed, then enabled new ones, then new ones that are
+  off. A new addon opens its row on the Addons page. An addon that is off and only changed stays on the Addons page. A
+  changed addon shows its newest note in one line and all of them when opened;
+  six addons fit, two rows of them kept for new ones that are off. A fresh install's notices
+  start after its own release line, so it has no summary, and neither has an
+  update without notices, whose Action needed shows in the badge. Got it, the
+  close button and Esc deal with the release for this administrator but leave
+  the notices unread on the Addons page. Open Setup is there only while Setup
+  has an open step or Action needed. While usage sharing is also unanswered,
+  that page comes first and says it is step 1 of 2 and what follows.
 - **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. On
@@ -515,6 +527,62 @@ pages lacks.
   card; a missing target leaves only the bar. Back to Setup or close clears it.
   While Setup is off the guide shows no bar. The loader holds the bar's height
   as page padding from the first paint and the bar fades in, so nothing jumps.
+
+The pop-up's answers and links, consent included, name the release and
+administrator it was shown for; one from before an update or another account's
+sign-in is refused with a reload hint. It closes, and a link in it goes on, only
+once root has kept the answer. Modified clicks open a new tab as usual. Ask
+later, the close button or Esc on the usage question waits a day, and a second
+time waits for the next release. Opening Setup, or showing its suggestions
+there, closes the release unless an update summary is due, which Setup does not
+show. A release with nothing due is closed at once, or when its first wait ends,
+so enabling an addon later in it pops up nothing; root checks that again before
+keeping it, so a reset made meanwhile stays. It never shows while Setup is
+hidden or off. The record is `firstRun` in `setup.json`, updated under its lock
+so a second tab cannot reopen or snooze it again, and keeps the notices' keys so
+a later release shows only newer ones. "Show the update pop-up again" at the
+bottom of Setup, there only while an update summary has notices left unread on
+the Addons page, clears the record and opens it. A fresh install has none, and
+Setup asks about usage sharing itself. If usage sharing was answered in it, Setup refreshes before a link
+in it jumps to its step.
+
+**The Addons badge.** The loader also draws a badge on the Addons link in
+CloudPanel's main header, inside the same `ROLE_ADMIN` block: amber while
+Action needed has items, even with suggestions hidden, else a dot while Setup
+has open steps, unless hidden or off, or a release notice is unread. Its title
+and accessible name say which. It is absolutely placed in the link's own side
+padding, so the header keeps its width and never wraps for it. The Admin Area's
+header has no Addons link, so it shows none. Each guide reply carries the badge
+state, as do Setup's own replies, and the tab keeps the last one in
+`sessionStorage`, drawn as the header is parsed. The state names its
+administrator and the link carries CloudPanel's own `app.user.userName` in
+`data-user`, as the Setup link on every administrator page, the manager's and
+the addons' alike, carries the signed-in account. So a second administrator
+signing in on the same tab never sees the first one's badge, nor a cached Setup
+link that is not known to be their own; a refused reply clears both.
+
+The web server remembers who has no pop-up due, with their badge and Setup
+link, up to the age of root's checks cache (at most one minute), so most page
+loads, `?header=1` included, need no root call; `?fresh=1` and replies with the
+checklist always ask root. It keeps one entry per administrator and proxy
+hostname, since `applyRequestOrigin` can finish Panel hostname through a tunnel
+but not on port 8443. Every non-pending Setup answer renews an existing entry up
+to root's cache expiry, and expired entries are evicted on read. A Setup change,
+even one whose answer fails, drops all of that administrator's entries before
+its own answer may be kept; opening Setup while an update summary is due drops
+them too. Marking notices read, a usage-sharing answer, switching an addon on or
+off and reading that job's end drop everyone's. Each of these advances an epoch,
+so a root answer begun before it is never kept; of two changes at once, the
+later answer is not kept either.
+
+While an enable or disable job is queued or running with a live runner, root
+marks its Setup answers `jobActive` and neither root nor the web server keeps
+them. The job clears root's `setup-checks.json` before it reads as ended, so the
+next request keeps the new state even when no page watched the job. Clearing
+also advances `setup-checks.json.gen`: checks begun under an older generation
+are not written, and a cached answer from one is not read. Root reads the
+administrator's skips and Hide after the checks, so a change saved meanwhile
+counts.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server
@@ -533,11 +601,23 @@ identifier-mangled because HTML inline handlers call top-level functions by
 name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
 scripts and bundles and minifies CSS so `@import` works across shared
 stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. `tools/dev-assets.ts`,
-preloaded via `bunfig.toml`, bundles CSS unminified for preview and tests and
-emits `?watch` imports for `bun --watch`. Dynamic values use bare identifiers
-or string tokens substituted at import time; only function-body fragments and
-Twig-indented `<script>` blocks remain in TypeScript.
+parses minified assets as tags, and strips all comments. The binary holds every
+text import (`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22`
+file, unpacked when the first of them is imported and dropped once they are
+read; source runs and tests import the files themselves. Three large vendored
+scripts (`addons/terminal/app/vendor/xterm.js`,
+`addons/terminal/app/vendor/addon-webgl.js`, and
+`addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
+`tools/browser-assets.ts` gzip-compresses them with libdeflate's level 12 into
+`$bunfs`.
+`staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
+serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
+decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.
+`tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles CSS unminified for
+preview and tests and emits `?watch` imports for `bun --watch`. Dynamic values
+use bare identifiers or string tokens substituted at import time; only
+function-body fragments and Twig-indented `<script>` blocks remain in
+TypeScript.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.
@@ -555,6 +635,15 @@ Root code reads CloudPanel's SQLite database through `lib/panel-db.ts`:
 `withPanelDb` opens it read-only with a busy timeout and closes it, while
 `openPanelDatabase` holds it open for multi-step reads or writes. Each caller
 defines what an unreadable database means.
+
+## Public DNS lookups
+
+The binary has no c-ares, so `resolveAddresses` in `addons/firewall/resolve.ts`
+asks the server's nameservers itself: over UDP, then over TCP when the answer is
+truncated (`TC=1`) or none comes. It returns nothing only for a name DNS says
+has no addresses and throws when a lookup fails, so a caller cannot take a dead
+resolver for a hostname that answers no one. [Firewall](firewall.md) is its only
+caller.
 
 ## Live panel data
 

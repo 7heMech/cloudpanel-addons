@@ -292,6 +292,7 @@ function setupShowTarget(id, moved) {
 
 function setupInitPage(before, moved) {
   const state = setupReadState();
+  if (state && state.badge) clpGuide.badge(state.badge);
   if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
   let fromHash = '';
   if (!before) {
@@ -373,8 +374,9 @@ async function setupRefresh(body, fresh) {
   if (ticket !== clpSetupRefreshTicket) return data;
   const before = setupSnapshotDom();
   repaintView(root, data.html);
-  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
+  // The badge first: for another administrator it drops the link state kept for the last one.
   setupInitPage(before);
+  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
   return data;
 }
 

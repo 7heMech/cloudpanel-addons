@@ -5,7 +5,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deflateRawSync } from "node:zlib";
 import { executeWpToolsAction, type WpToolsActionOptions } from "../addons/wp-tools/action";
 import { handle } from "../addons/wp-tools/app/index";
 import { searchDirectory } from "../addons/wp-tools/app/plugin-search";
@@ -43,7 +42,7 @@ function zip(files: ZipFile[]): Uint8Array {
   let offset = 0;
   for (const file of files) {
     const plain = Buffer.from(file.data ?? "");
-    const body = file.stored || file.name.endsWith("/") ? plain : deflateRawSync(plain);
+    const body = file.stored || file.name.endsWith("/") ? plain : Buffer.from(Bun.deflateSync(plain));
     const method = file.stored || file.name.endsWith("/") ? 0 : 8;
     const name = Buffer.from(file.name);
     const localName = Buffer.from(file.localName ?? file.name);
@@ -77,18 +76,18 @@ const plugin = (slug = "acme-payments", name = "Acme Payments") => zip([
   { name: `${slug}/includes/class.php`, data: "<?php // nothing" },
 ]);
 
-test("a plugin zip names its folder, its plugin and its version", () => {
-  expect(inspectPluginZip(plugin())).toMatchObject({ slug: "acme-payments", name: "Acme Payments", version: "1.2.3" });
+test("a plugin zip names its folder, its plugin and its version", async () => {
+  expect(await inspectPluginZip(plugin())).toMatchObject({ slug: "acme-payments", name: "Acme Payments", version: "1.2.3" });
   // Stored rather than deflated, a header WordPress would find after other comments, and macOS's resource forks.
   const other = zip([
     { name: "js_composer/" },
     { name: "js_composer/js_composer.php", data: `<?php\n// WPBakery\n/*\nPlugin Name: WPBakery Page Builder */\n`, stored: true },
     { name: "__MACOSX/js_composer/._js_composer.php", data: "x" },
   ]);
-  expect(inspectPluginZip(other)).toMatchObject({ slug: "js_composer", name: "WPBakery Page Builder" });
+  expect(await inspectPluginZip(other)).toMatchObject({ slug: "js_composer", name: "WPBakery Page Builder" });
 });
 
-test("a zip that would write outside its folder, or is not a plain plugin, is refused", () => {
+test("a zip that would write outside its folder, or is not a plain plugin, is refused", async () => {
   const refused: [string, Uint8Array][] = [
     ["leaves its folder", zip([{ name: "acme/acme.php", data: HEADER("A") }, { name: "acme/../../evil.php", data: "<?php" }])],
     ["leaves its folder", zip([{ name: "acme/acme.php", data: HEADER("A") }, { name: "acme/./x.php", data: "" }])],
@@ -107,10 +106,30 @@ test("a zip that would write outside its folder, or is not a plain plugin, is re
     ["not a plain name", zip([{ name: "-rf/-rf.php", data: HEADER("A") }])],
     ["not a zip file", new TextEncoder().encode("<?php /* Plugin Name: not a zip */")],
   ];
-  for (const [reason, bytes] of refused) expect(() => inspectPluginZip(bytes), reason).toThrow(reason);
+  for (const [reason, bytes] of refused) await expect(inspectPluginZip(bytes), reason).rejects.toThrow(reason);
   // An empty PHP file beside the main one is skipped, not taken for damage.
-  expect(inspectPluginZip(zip([{ name: "acme/" }, { name: "acme/a-empty.php", data: "" }, { name: "acme/plugin.php", data: HEADER("Acme") }])).name).toBe("Acme");
-  expect(() => inspectPluginZip(plugin(), 100)).toThrow("larger than");
+  expect(await inspectPluginZip(zip([{ name: "acme/" }, { name: "acme/a-empty.php", data: "" }, { name: "acme/plugin.php", data: HEADER("Acme") }]))).toMatchObject({ name: "Acme" });
+  await expect(inspectPluginZip(plugin(), 100)).rejects.toThrow("larger than");
+});
+
+test("only the start of a plugin file is inflated, damage before it is refused, and no node:zlib is left", async () => {
+  const long = plugin("acme", `Acme */\n${"// filler\n".repeat(200_000)}`);
+  expect(await inspectPluginZip(long)).toMatchObject({ slug: "acme", name: "Acme" });
+
+  // Past the header's 8 KiB, and a name only there, is never read.
+  const late = zip([{ name: "acme/acme.php", data: `<?php\n${"// filler\n".repeat(1_000)}${HEADER("Late")}` }]);
+  await expect(inspectPluginZip(late)).rejects.toThrow("no WordPress plugin");
+
+  const broken = zip([{ name: "acme/acme.php", data: HEADER("Acme") }]);
+  broken.fill(0xff, 30 + "acme/acme.php".length, 30 + "acme/acme.php".length + 8);
+  await expect(inspectPluginZip(broken)).rejects.toThrow("the zip is damaged");
+
+  // An entry that inflates past the size the directory gives it.
+  const lying = zip([{ name: "acme/acme.php", data: HEADER("Acme") }]);
+  const central = Buffer.from(lying).indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  new DataView(lying.buffer).setUint32(central + 24, 10, true);
+  await expect(inspectPluginZip(lying)).rejects.toThrow("the zip is damaged");
+  expect(readFileSync(join(import.meta.dir, "../addons/wp-tools/plugin-zip.ts"), "utf8")).not.toContain("zlib");
 });
 
 // --- staging uploads -----------------------------------------------------
@@ -122,53 +141,54 @@ function base64(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("base64");
 }
 
-test("an upload is staged part by part, in order, and only a plugin is kept", () => {
+test("an upload is staged part by part, in order, and only a plugin is kept", async () => {
   root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
     const bytes = plugin();
     const half = Math.ceil(bytes.byteLength / 2);
-    const first = stageUploadPart(uploads(), { part: 0, last: false }, base64(bytes.subarray(0, half)));
+    const first = await stageUploadPart(uploads(), { part: 0, last: false }, base64(bytes.subarray(0, half)));
     expect(first.id).toMatch(/^[a-f0-9]{32}$/);
-    expect(() => stageUploadPart(uploads(), { id: first.id, part: 2, last: true }, base64(bytes.subarray(half)))).toThrow("out of order");
-    const done = stageUploadPart(uploads(), { id: first.id, part: 1, last: true }, base64(bytes.subarray(half)));
+    await expect(stageUploadPart(uploads(), { id: first.id, part: 2, last: true }, base64(bytes.subarray(half)))).rejects.toThrow("out of order");
+    const done = await stageUploadPart(uploads(), { id: first.id, part: 1, last: true }, base64(bytes.subarray(half)));
     expect(done.upload).toMatchObject({ id: first.id, slug: "acme-payments", name: "Acme Payments" });
     // A finished upload takes no more parts.
-    expect(() => stageUploadPart(uploads(), { id: first.id, part: 2, last: true }, base64(bytes))).toThrow("not in progress");
+    await expect(stageUploadPart(uploads(), { id: first.id, part: 2, last: true }, base64(bytes))).rejects.toThrow("not in progress");
 
     // Not a plugin: refused, and nothing of it stays.
     const bad = zip([{ name: "evil/../../x.php", data: "<?php" }]);
-    expect(() => stageUploadPart(uploads(), { part: 0, last: true }, base64(bad))).toThrow("leaves its folder");
+    await expect(stageUploadPart(uploads(), { part: 0, last: true }, base64(bad))).rejects.toThrow("leaves its folder");
     expect(readdirSync(uploads())).toEqual([first.id]);
 
-    expect(() => stageUploadPart(uploads(), { part: 0, last: true }, "not base64!")).toThrow("not base64");
-    expect(() => stageUploadPart(uploads(), { part: 0, last: true }, base64(new Uint8Array(UPLOAD_PART_BYTES + 1)))).toThrow("wrong size");
-    expect(() => stageUploadPart(uploads(), { part: 1, last: true }, base64(bytes))).toThrow("starts with part 0");
-    expect(() => stageUploadPart(uploads(), { id: "../../etc", part: 1, last: true }, base64(bytes))).toThrow("not an upload id");
+    await expect(stageUploadPart(uploads(), { part: 0, last: true }, "not base64!")).rejects.toThrow("not base64");
+    await expect(stageUploadPart(uploads(), { part: 0, last: true }, base64(new Uint8Array(UPLOAD_PART_BYTES + 1)))).rejects.toThrow("wrong size");
+    await expect(stageUploadPart(uploads(), { part: 1, last: true }, base64(bytes))).rejects.toThrow("starts with part 0");
+    await expect(stageUploadPart(uploads(), { id: "../../etc", part: 1, last: true }, base64(bytes))).rejects.toThrow("not an upload id");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("an upload past 32 MB is dropped part-way", () => {
+test("an upload past 32 MB is dropped part-way", async () => {
   root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
     const part = base64(new Uint8Array(UPLOAD_PART_BYTES));
-    let id = stageUploadPart(uploads(), { part: 0, last: false }, part).id;
+    let { id } = await stageUploadPart(uploads(), { part: 0, last: false }, part);
     let index = 1;
-    expect(() => {
-      for (; index < 100; index++) id = stageUploadPart(uploads(), { id, part: index, last: false }, part).id;
-    }).toThrow("at most 32 MB");
+    await expect((async () => {
+      for (; index < 100; index++) ({ id } = await stageUploadPart(uploads(), { id, part: index, last: false }, part));
+    })()).rejects.toThrow("at most 32 MB");
     expect(readdirSync(uploads())).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test("waiting uploads are bounded, expire, and a claimed one belongs to its job", () => {
+test("waiting uploads are bounded, expire, and a claimed one belongs to its job", async () => {
   root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
-    const ids = Array.from({ length: MAX_STAGED_UPLOADS }, () => stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin())).id);
-    expect(() => stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin()))).toThrow("too many plugin uploads");
+    const ids: string[] = [];
+    while (ids.length < MAX_STAGED_UPLOADS) ids.push((await stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin()))).id);
+    await expect(stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin()))).rejects.toThrow("too many plugin uploads");
     expect(claimUploads(uploads(), [ids[0]!])).toMatchObject([{ id: ids[0], slug: "acme-payments" }]);
     expect(() => claimUploads(uploads(), [ids[0]!])).toThrow("no longer waiting");
     expect(discardUpload(uploads(), ids[0]!)).toBe(false);
@@ -345,8 +365,8 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function upload(slug = "acme-payments", name = "Acme Payments"): string {
-  return stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin(slug, name))).upload!.id;
+async function upload(slug = "acme-payments", name = "Acme Payments"): Promise<string> {
+  return (await stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin(slug, name)))).upload!.id;
 }
 
 test("the gateway admits the plugin verbs and still no runner", () => {
@@ -379,11 +399,11 @@ test("plugins are chosen only for a site that does not exist yet, by strict slug
   }
   await expect(act(["new-site", "--domain=new.example.com", `--plugins=${Array.from({ length: 21 }, (_, i) => `p${i}:1`).join(",")}`])).rejects.toThrow("at most 20");
   await expect(act(["new-site", "--domain=new.example.com", `--uploads=${"0".repeat(32)}:1`])).rejects.toThrow("no longer waiting");
-  await expect(act(["new-site", "--domain=new.example.com", "--plugins=acme-payments:1", `--uploads=${upload()}:1`])).rejects.toThrow("chosen twice");
+  await expect(act(["new-site", "--domain=new.example.com", "--plugins=acme-payments:1", `--uploads=${await upload()}:1`])).rejects.toThrow("chosen twice");
   await expect(act(["start", "--task=new-site-plugins", "--domains=new.example.com"])).rejects.toThrow("choose a job");
   expect(started).toEqual([]);
 
-  const id = upload();
+  const id = await upload();
   const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=New.Example.com", "--plugins=woocommerce:1,contact-form-7:0", `--uploads=${id}:0`]);
   expect(job).toMatchObject({ task: "new-site-plugins", policy: "plugins", domains: ["new.example.com"], state: "queued" });
   // Directory plugins first, so an uploaded add-on finds what it extends.
@@ -418,7 +438,7 @@ async function runJob(id: string, extra: Partial<WpToolsActionOptions> = {}): Pr
 }
 
 test("the job waits for the site and for WordPress, then installs each plugin as the site's user", async () => {
-  const id = upload();
+  const id = await upload();
   const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1,akismet:1", `--uploads=${id}:0`]);
   // CloudPanel creates the site a little after the form is submitted, and WordPress a little after that.
   onSleep = () => {
@@ -450,7 +470,7 @@ test("the job waits for the site and for WordPress, then installs each plugin as
   // The zip goes to the site's user on stdin, into a directory it makes, and that directory goes after.
   const staged = commands.filter((command) => command.argv.includes("/bin/sh"));
   expect(staged).toHaveLength(2);
-  expect(staged.every((command) => command.stdinBytes && inspectPluginZip(command.stdinBytes).slug)).toBe(true);
+  for (const command of staged) expect((await inspectPluginZip(command.stdinBytes!)).slug).not.toBe("");
   const install = commands.filter((command) => command.argv.includes("install")).map((command) => command.argv.slice(command.argv.indexOf("plugin")));
   expect(install).toEqual([
     ["plugin", "install", "/tmp/tmp.AbCdEf1234/woocommerce.zip", "--activate"],
@@ -483,7 +503,7 @@ test("a site that existed before the plugins were chosen is left alone", async (
 });
 
 test("a form CloudPanel sent back ends its job quietly, and a resubmission takes over its uploads", async () => {
-  const id = upload();
+  const id = await upload();
   const first = (await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", `--uploads=${id}:1`])).job;
   // Another domain's waiting job is never touched: it may be a site CloudPanel is still creating.
   const elsewhere = (await act<{ job: WpJobView }>(["new-site", "--domain=other.example.com", "--plugins=woocommerce:1"])).job;
@@ -504,7 +524,7 @@ test("a form CloudPanel sent back ends its job quietly, and a resubmission takes
 });
 
 test("a resubmission that is refused leaves the earlier choice waiting, uploads and all", async () => {
-  const id = upload();
+  const id = await upload();
   const first = (await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", `--uploads=${id}:1`, "--plugins=mainwp-child:1"])).job;
   // Automation comes on between the two submissions, so the retained choice is now refused.
   writeFileSync(join(root, "mainwp.json"), JSON.stringify({ ...emptyMainwpState(), enabled: true, dashboard: "dashboard.example.com" }));
@@ -525,7 +545,7 @@ test("a job that found its site is not replaced", async () => {
 });
 
 test("submitted again with every plugin removed, the earlier choice is cleared and its uploads deleted", async () => {
-  const id = upload();
+  const id = await upload();
   const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1", `--uploads=${id}:1`]);
   expect(await act<{ job: WpJobView | null }>(["new-site", "--domain=new.example.com"])).toEqual({ job: null });
   expect(jobGet(jobDir(join(root, "jobs"), job.id), "superseded")).toBe("1");
@@ -574,7 +594,7 @@ test("the WordPress Tools page lists what new sites' jobs did, and not the forms
 });
 
 test("repair's upkeep drops uploads no form claimed", async () => {
-  const id = upload();
+  const id = await upload();
   const old = new Date(Date.now() - 7 * 3_600_000);
   writeFileSync(join(uploads(), id, "meta.json"), JSON.stringify({ createdAt: old.toISOString(), parts: 1, received: 1, plugin: { slug: "a", name: "A", version: "", size: 1 } }));
   utimesSync(join(uploads(), id), old, old);
@@ -697,7 +717,7 @@ test("a site manager chooses only while an administrator allows it, and only as 
 
 test("a site manager cannot upload, and cannot reach a site that exists", async () => {
   await allowSiteManagers(true);
-  const id = upload();
+  const id = await upload();
   await expect(act(["new-site", "--domain=new.example.com", `--uploads=${id}:1`, "--as-user=mgr"])).rejects.toThrow("only an administrator can upload");
   await expect(act(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1", `--uploads=${id}:1`, "--as-user=mgr"])).rejects.toThrow("only an administrator can upload");
   // The upload is still the administrator's to use.
@@ -722,7 +742,7 @@ test("a site manager replaces and clears only their own choices", async () => {
 
 test("a site manager is told the status of their own choice and of nothing else", async () => {
   await allowSiteManagers(true);
-  const id = upload();
+  const id = await upload();
   const admins = (await act<{ job: WpJobView }>(["new-site", "--domain=a.example.com", `--uploads=${id}:1`])).job;
   const others = (await act<{ job: WpJobView }>(["new-site", "--domain=b.example.com", "--plugins=akismet:1", "--as-user=other-mgr"])).job;
   const mine = (await act<{ job: WpJobView }>(["new-site", "--domain=c.example.com", "--plugins=akismet:1", "--as-user=mgr"])).job;

@@ -2,7 +2,7 @@
 // account a shell runs as, the helper that owns the PTY as that account, and
 // the manager's session table that treats everything the helper says as
 // hostile.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,9 +12,11 @@ import {
   parseTerminalRequest, resolveTerminalTarget, runTerminalAction, type TerminalActionPaths,
 } from "../addons/terminal/action";
 import { MAX_INPUT_LINE_BYTES, parsePtyMessage, parsePtySize, shellEnvironment } from "../addons/terminal/pty";
+import { handle as handleTerminal } from "../addons/terminal/app/index";
 import {
   ownerOf, parseHelperLine, RING_BYTES, TerminalSessions, type OpenRequest, type StreamOpener,
 } from "../addons/terminal/app/sessions";
+import { stdio } from "../lib/stdio";
 
 const REPO = join(import.meta.dir, "..");
 let root = "";
@@ -205,11 +207,11 @@ describe("the root worker", () => {
   test("starts nothing unless the gateway's checked stream started it", async () => {
     fixture([{ domain: "www.example.test", user: "example", uid: 2001 }]);
     let spawned = false;
-    const write = process.stdout.write;
-    const errWrite = process.stderr.write;
+    const write = stdio.out;
+    const errWrite = stdio.err;
     let printed = "";
-    process.stdout.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stdout.write;
-    process.stderr.write = (() => true) as typeof process.stderr.write;
+    stdio.out = ((chunk: string) => { printed += chunk; }) as typeof stdio.out;
+    stdio.err = () => {};
     try {
       const code = await runTerminalAction(
         ["session", "--domain=www.example.test", "--panel-user=admin", "--cols=80", "--rows=24"],
@@ -217,8 +219,8 @@ describe("the root worker", () => {
       );
       expect(code).toBe(1);
     } finally {
-      process.stdout.write = write;
-      process.stderr.write = errWrite;
+      stdio.out = write;
+      stdio.err = errWrite;
     }
     expect(spawned).toBe(false);
     expect(JSON.parse(printed).error).toBe("terminal sessions start only through the gateway's stream");
@@ -473,6 +475,33 @@ describe("the manager's sessions", () => {
     expect(stream.closed).toBe(false);
   });
 
+  test("a window gone before it has the scrollback does not keep the session or its timers", async () => {
+    const { opener, streams } = fakeOpener();
+    let checks = 0;
+    const store = new TerminalSessions({
+      opener, detachedGraceMs: 40, authRecheckMs: 5, authConfirmMs: 5, authorize: async () => { checks++; return true; },
+    });
+    const { id, stream } = await opened(store, streams);
+    stream.lines(out("hello"));
+    const enqueue = spyOn(ReadableStreamDefaultController.prototype, "enqueue").mockImplementation(() => { throw new TypeError("the stream is closed"); });
+    try { expect(store.attach(id, owner, attachRequest())!.status).toBe(200); }
+    finally { enqueue.mockRestore(); }
+    // A window that comes back within the grace still gets the session.
+    const back = await events(store.attach(id, owner, attachRequest())!, (seen) => seen.length >= 2);
+    expect(Buffer.from(back[1]!.data, "base64").toString()).toBe("hello");
+
+    const checksBefore = checks;
+    const failing = spyOn(ReadableStreamDefaultController.prototype, "enqueue").mockImplementation(() => { throw new TypeError("the stream is closed"); });
+    try { store.attach(id, owner, attachRequest()); }
+    finally { failing.mockRestore(); }
+    await Bun.sleep(100);
+    expect(checks).toBe(checksBefore);
+    expect(stream.closed).toBe(true);
+    // The ended session goes too once nobody has come back for it.
+    await Bun.sleep(60);
+    expect(store.size).toBe(0);
+  });
+
   test("a batch sent again after a network error is typed once", async () => {
     const { opener, streams } = fakeOpener();
     const store = new TerminalSessions({ opener });
@@ -495,5 +524,48 @@ describe("the manager's sessions", () => {
     expect(seen.map((item) => item.event)).toEqual(["session", "reset", "ended"]);
     expect(JSON.parse(seen[2]!.data)).toEqual({ reason: "exit", code: 2 });
     expect(store.size).toBe(0);
+  });
+
+  test("serves vendored xterm and WebGL scripts with immutable cache and Vary headers", async () => {
+    for (const [assetPath, marker] of [
+      ["/assets/xterm-6.0.0/xterm.js", "xterm.js"],
+      ["/assets/addon-webgl-0.19.0/addon-webgl.js", "WebglAddon"],
+    ] as const) {
+      for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
+        const res = await handleTerminal(
+          new Request(`https://panel.example.test:8443/addons/terminal${assetPath}`, { headers }),
+          assetPath,
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Type")).toContain("text/javascript");
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(res.headers.get("Vary")).toBe("Accept-Encoding");
+        expect(res.headers.get("Content-Encoding")).toBeNull();
+        const body = await res.text();
+        expect(body).toContain(marker);
+      }
+    }
+
+    const fit = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/addon-fit-0.11.0/addon-fit.js"),
+      "/assets/addon-fit-0.11.0/addon-fit.js",
+    );
+    expect(fit.status).toBe(200);
+    expect(fit.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    expect(await fit.text()).toContain("FitAddon");
+
+    const css = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/xterm-6.0.0/xterm.css"),
+      "/assets/xterm-6.0.0/xterm.css",
+    );
+    expect(css.status).toBe(200);
+    expect(css.headers.get("Content-Type")).toContain("text/css");
+    expect(css.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+
+    const missing = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/missing.js"),
+      "/assets/missing.js",
+    );
+    expect(missing.status).toBe(404);
   });
 });

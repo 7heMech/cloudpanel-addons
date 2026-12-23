@@ -9,10 +9,11 @@ import { join } from "node:path";
 import { ActionFailure, DELEGATED_FLAG_NAMES, parseActionFlags, parseDelegatedFlags } from "../lib/action";
 import { runStagerAction } from "../addons/stager/action";
 import { readFlatJsonField } from "../lib/files";
-import { tableColumns } from "../lib/panel-db";
+import { readPanelSiteDomains, tableColumns } from "../lib/panel-db";
 import {
   availableSiteUser, dbNameFor, dbUserFor, panelSiteUserFor, siteUserFor, siteUserTaken,
 } from "../lib/site-user";
+import { stdio } from "../lib/stdio";
 
 const DOMAINS = [
   "demo.clp-stg.local",
@@ -202,9 +203,9 @@ describe("parseActionFlags", () => {
       expect(() => parseActionFlags(args, spec)).toThrow(/--email needs a value/);
     }
     // End-to-end through stager's action parser: fails closed and never runs as admin.
-    const stderr = process.stderr.write;
+    const stderr = stdio.err;
     const logged: string[] = [];
-    process.stderr.write = ((chunk: string | Uint8Array) => { logged.push(String(chunk)); return true; }) as typeof process.stderr.write;
+    stdio.err = ((chunk: string | Uint8Array) => { logged.push(String(chunk)); }) as typeof stdio.err;
     try {
       for (const argv of [
         ["sites", "--email", "--as-user=bob", "--access-level=write"],
@@ -213,7 +214,7 @@ describe("parseActionFlags", () => {
         expect(await runStagerAction(argv, { rootUid: 0, paths: { emitReply: false } })).toBe(1);
       }
     } finally {
-      process.stderr.write = stderr;
+      stdio.err = stderr;
     }
     expect(logged.join("")).toContain("--email needs a value");
   });
@@ -282,4 +283,24 @@ describe("tableColumns", () => {
       db.close();
     }
   });
+});
+
+test("a panel database that cannot be queried is unreadable, not a panel with no sites", () => {
+  const dir = mkdtempSync(join(tmpdir(), "panel-sites-"));
+  try {
+    const file = join(dir, "db.sq3");
+    expect(readPanelSiteDomains(file)).toEqual({ readable: false, domains: new Set() });
+    writeFileSync(file, "not a database, and long enough for SQLite to look at its header".repeat(20));
+    expect(readPanelSiteDomains(file)).toEqual({ readable: false, domains: new Set() });
+    rmSync(file);
+    const db = new Database(file);
+    db.run("CREATE TABLE other (id INTEGER)");
+    expect(readPanelSiteDomains(file).readable).toBe(false);
+    db.run("CREATE TABLE site (domain_name TEXT)");
+    db.run("INSERT INTO site VALUES ('www.example.com')");
+    db.close();
+    expect(readPanelSiteDomains(file)).toEqual({ readable: true, domains: new Set(["www.example.com"]) });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

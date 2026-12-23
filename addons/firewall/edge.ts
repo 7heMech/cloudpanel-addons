@@ -31,6 +31,7 @@ import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
 import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../../lib/paths";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
+import { LOWER_STEP_UP_WORDING, stepUpHeld } from "../../lib/root-locks";
 import { readState, writeState } from "../../lib/root-state";
 
 const REVIEW_TTL_MS = 15 * 60_000;
@@ -58,6 +59,8 @@ export interface EdgeOptions {
   paths?: Partial<EdgePaths>;
   fetch?: ApiFetch;
   now?: () => number;
+  /** Where the gateway says whether the session passed step-up. */
+  env?: Record<string, string | undefined>;
 }
 
 export interface EdgeZoneChoice {
@@ -384,6 +387,19 @@ function isApprovedActive(config: EdgeConfig): boolean {
   return config.approved && config.approvedDigest === edgeDefaultsDigest(config.defaults);
 }
 
+/**
+ * Refuses what protects a zone less without step-up. An address new to the
+ * skip list counts even where no zone changes now, since new zones take it
+ * unasked; a downgrade of theirs waits for its own review, which asks here.
+ * A zone with an error or a conflict is not written, so it does not count.
+ */
+function refuseLoweringWithoutStepUp(config: EdgeConfig, next: EdgeDefaults, evaluated: readonly EvaluatedZone[], options: EdgeOptions): void {
+  const inForce = isApprovedActive(config) ? config.defaults.skipFirewallIps : [];
+  if (next.skipFirewallIps.every((ip) => inForce.includes(ip)) && !evaluated.some((entry) => !entry.error && !entry.conflicts.length && entry.changes.some((change) => change.lowers))) return;
+  const held = stepUpHeld(options.env ?? process.env, LOWER_STEP_UP_WORDING.prompt);
+  if (held) throw held;
+}
+
 function toChangeView(change: PlannedEdgeChange): EdgeChangeView {
   return {
     action: change.action,
@@ -501,6 +517,12 @@ async function discoverZones(
   }
 
   return { zones: selected, ambiguous, connectionErrors, reports, checkedTokens, backoffUntil: backoff.until };
+}
+
+/** Approving covers every zone, so it needs every connection; a change to approved defaults needs one that answers. */
+function requireReadableConnections(discovery: DiscoveryResult, approving: boolean): void {
+  if (!discovery.connectionErrors.length || (!approving && discovery.zones.length > 0)) return;
+  failAction(`Cloudflare could not be read: ${discovery.connectionErrors.join("; ")}${approving && discovery.zones.length ? ". Fix or remove that connection first, so the review shows every zone" : ""}`);
 }
 
 interface EvaluatedZone {
@@ -738,16 +760,11 @@ async function mergeRefusedPermissions(
   discovery: DiscoveryResult,
   fullPass: boolean,
 ): Promise<void> {
-  const refusedByConn = new Map<string, Set<string>>();
-  for (const discovered of discovery.zones) {
-    if (!discovered.api.refused.size) continue;
-    const set = refusedByConn.get(discovered.connection.id) ?? new Set<string>();
-    for (const perm of discovered.api.refused) set.add(perm);
-    refusedByConn.set(discovered.connection.id, set);
-  }
+  // Every zone of a connection shares its client.
+  const apis = new Map(discovery.zones.map((discovered) => [discovered.connection.id, discovered.api]));
   const mergedReports = discovery.reports.map((report) => {
-    const refused = refusedByConn.get(report.id);
-    return refused?.size ? { ...report, refused: [...new Set([...(report.refused ?? []), ...refused])] } : report;
+    const api = apis.get(report.id);
+    return api ? { ...report, refused: [...api.refused], allowed: [...api.allowed] } : report;
   });
   await recordCloudflareReports(mergedReports, discovery.backoffUntil, fullPass, discovery.checkedTokens, cfPathsOf(paths));
 }
@@ -831,11 +848,11 @@ function buildReview(
     })) : []),
   ];
 
-  const allChanges = zones.flatMap((zone) => zone.changes);
+  const actionableZones = zones.filter((zone) => zone.changes.length > 0 && zone.conflicts.length === 0 && !zone.error);
+  const allChanges = actionableZones.flatMap((zone) => zone.changes);
   const destructiveCount = allChanges.filter((change) => change.destructive).length;
   const conflictChangeCount = allChanges.filter((change) => change.conflict).length;
   const blockingZones = zones.filter((zone) => zone.conflicts.length > 0 || zone.error !== null);
-  const actionableZones = zones.filter((zone) => zone.changes.length > 0 && zone.conflicts.length === 0 && !zone.error);
   const warnings: string[] = [];
   if (destructiveCount > 0) {
     warnings.push(`${destructiveCount} destructive change${destructiveCount === 1 ? "" : "s"} (such as an SSL downgrade, turning Always Use HTTPS off, or removing a rule or skip IP) require your confirmation.`);
@@ -848,12 +865,17 @@ function buildReview(
   }
 
   const danger = destructiveCount > 0 || conflictChangeCount > 0;
-  const blocked = kind === "zone" && actionableZones.length === 0;
+  const noneRead = evaluated.length > 0 && evaluated.every((entry) => entry.error !== null);
+  const blocked = kind === "zone" ? actionableZones.length === 0 : noneRead;
 
   let title: string;
   let text: string;
   let confirmLabel: string;
-  if (kind === "approve") {
+  if (kind !== "zone" && noneRead) {
+    title = "Cloudflare edge defaults cannot be reviewed";
+    text = "No zone could be read, so there is nothing to review yet.";
+    confirmLabel = "Approve and apply defaults";
+  } else if (kind === "approve") {
     title = "Approve Cloudflare edge defaults";
     text = actionableZones.length > 0
       ? `${allChanges.length} change${allChanges.length === 1 ? "" : "s"} will apply across ${actionableZones.length} zone${actionableZones.length === 1 ? "" : "s"} now. Once approved, new Cloudflare zones inherit these defaults automatically; destructive changes and rule conflicts will still ask first.`
@@ -912,7 +934,8 @@ export function edgePageView(options?: EdgeOptions): EdgePageView {
  * Checks all reachable Cloudflare zones against Firewall's edge defaults.
  * When approved, automatically applies safe (non-destructive, non-conflicting)
  * changes to new and drifted zones with no per-site review holds. Destructive
- * changes and conflicts are always held as `needs_review` or `conflict`.
+ * changes and conflicts are always held as `needs_review` or `conflict`. A new
+ * zone waits while any connection cannot be read.
  */
 export async function checkCloudflareEdge(
   options: EdgeOptions = {},
@@ -950,7 +973,11 @@ export async function checkCloudflareEdge(
       const zoneKey = entry.discovered.zoneKey;
       const isNewZone = !known.has(zoneKey);
       const hasGuarded = entry.changes.some((change) => change.destructive || change.conflict);
-      if (approved && !entry.error && entry.conflicts.length === 0 && entry.changes.length > 0 && !hasGuarded) {
+      // The connection that could not be read may hold a zone of the same name, which then needs a choice.
+      const unsure = isNewZone && discovery.connectionErrors.length > 0 && !config.zoneChoices[entry.discovered.zone.name];
+      if (unsure) {
+        finalEvaluated.push(entry);
+      } else if (approved && !entry.error && entry.conflicts.length === 0 && entry.changes.length > 0 && !hasGuarded) {
         const applied = await applyZoneChanges(
           entry,
           config.defaults,
@@ -1057,9 +1084,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     }
 
     const discovery = await discoverZones(paths, config, options, nextDefaults);
-    if (discovery.connectionErrors.length > 0 && discovery.zones.length === 0) {
-      failAction(`Cloudflare could not be read: ${discovery.connectionErrors.join("; ")}`);
-    }
+    requireReadableConnections(discovery, !currentlyApproved);
     const evaluated = await Promise.all(discovery.zones.map((discovered) =>
       evaluateZone(discovered, nextDefaults, config.defaults, prevManagedFor(status, discovered.zone.id)),
     ));
@@ -1071,6 +1096,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
 
     // When approving or updating defaults with zero zone changes and zero conflicts, approve directly.
     if (!hasAnyChangeOrConflict) {
+      refuseLoweringWithoutStepUp(config, nextDefaults, evaluated, options);
       clearPending(paths);
       const knownZones = [...new Set([...config.knownZones, ...evaluated.map((entry) => entry.discovered.zoneKey)])].sort();
       writeEdgeConfig(paths, {
@@ -1194,9 +1220,7 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
 
     const status = readEdgeStatus(paths);
     const discovery = await discoverZones(paths, config, options, pending.nextDefaults);
-    if (pending.kind !== "zone" && discovery.connectionErrors.length > 0 && discovery.zones.length === 0) {
-      failAction(`Cloudflare could not be read: ${discovery.connectionErrors.join("; ")}`);
-    }
+    if (pending.kind !== "zone") requireReadableConnections(discovery, pending.kind === "approve");
     const scopedZones = pending.kind === "zone"
       ? discovery.zones.filter((entry) => entry.zoneKey === pending.zoneKey)
       : discovery.zones;
@@ -1222,8 +1246,9 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
       return { review: fresh.review };
     }
     if (fresh.review.blocked) {
-      failAction("Resolve the conflicting rules in Cloudflare before applying");
+      failAction(pending.kind === "zone" ? "Resolve the conflicting rules in Cloudflare before applying" : "No Cloudflare zone could be read; try again once they can");
     }
+    refuseLoweringWithoutStepUp(config, pending.nextDefaults, evaluated, options);
 
     const nowIso = new Date(now()).toISOString();
     const cause = pending.kind === "approve" ? "Approved defaults"
@@ -1355,6 +1380,14 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
   const status = readEdgeStatus(paths);
   const items: ActionNeeded[] = [];
 
+  if (config.migrationNote) {
+    items.push({
+      title: "Cloudflare edge defaults need approval",
+      reason: "They moved here from your DNS profiles and are not applied until you approve them for every zone your tokens reach",
+      href: "/addons/firewall/#fw-edge-approval-banner",
+    });
+  }
+
   if (isApprovedActive(config)) {
     for (const connection of store.connections) {
       if (!store.tokens[connection.id]) continue;
@@ -1375,7 +1408,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
     }
   }
 
-  const guarded = status.zones.filter((zone) => zone.status === "needs_review" || zone.status === "conflict");
+  const guarded = isApprovedActive(config) ? status.zones.filter((zone) => zone.status === "needs_review" || zone.status === "conflict") : [];
   if (guarded.length > 0) {
     const names = guarded.slice(0, 3).map((zone) => zone.zoneName).join(", ");
     const more = guarded.length > 3 ? ` and ${guarded.length - 3} more` : "";

@@ -1,5 +1,5 @@
 // Offline Ed25519 signature check of SHA256SUMS against the pinned release keys.
-import { createPublicKey, verify as cryptoVerify } from "node:crypto";
+import { createHash, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import { RELEASE_KEYS } from "./release-keys";
 
 export const RELEASE_NAMESPACE = "clp-addons-release";
@@ -84,7 +84,7 @@ export function verifyReleaseSignature(
   const rawSignature = signature.string();
   signature.end();
 
-  const digest = new Bun.CryptoHasher(HASHES[hashName as keyof typeof HASHES]).update(message).digest();
+  const digest = createHash(HASHES[hashName as keyof typeof HASHES]).update(message).digest();
   const signed = Buffer.concat([MAGIC, sshString(namespace), sshString(""), sshString(hashName), sshString(digest)]);
   const publicKeyObject = createPublicKey({ key: Buffer.concat([SPKI_ED25519_PREFIX, raw]), format: "der", type: "spki" });
   if (!cryptoVerify(null, signed, publicKeyObject, rawSignature)) throw new Error("signature does not match");

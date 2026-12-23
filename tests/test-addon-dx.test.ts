@@ -17,6 +17,7 @@ import {
   delegatedAddonEntry, newAddonUsage, parseNewAddonArgs, planAddonFiles, scaffoldAddon, validateAddonName, wiringChecklist,
 } from "../tools/new-addon";
 import { appRequest } from "./app-request";
+import { stdio } from "../lib/stdio";
 
 const REPO = join(import.meta.dir, "..");
 
@@ -275,10 +276,7 @@ describe("typed verb contracts and zero-runtime-import verbs.ts", () => {
     expect(checked).toEqual({ deactivated: true });
 
     const writes: string[] = [];
-    const writeSpy = spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      writes.push(String(chunk));
-      return true;
-    });
+    const writeSpy = spyOn(stdio, "out").mockImplementation((text) => { writes.push(text); });
     try {
       expect(emitter.emit("sync-sites", { joined: 2 })).toBe(REPLIED);
       emitVerbOk<SmtpVerbResults, "reconcile">("reconcile", { repaired: 1, joined: 0 });

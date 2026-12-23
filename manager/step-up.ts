@@ -12,18 +12,19 @@ import { failAction } from "../lib/action";
 import type { ActionNeeded } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
-import { withFileLockSync } from "../lib/file-lock";
+import { withFileLock, withFileLockSync } from "../lib/file-lock";
 import { DEFAULT_STEP_UP_WORDING, type StepUpWording } from "../lib/root-locks";
 import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase, panelTime } from "../lib/panel-db";
 import { compareSemver } from "../lib/semver";
 import { addonStateDir, LOCK_DIR, PANEL_DB, STATE_DIR } from "../lib/paths";
 import {
-  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, migrateLegacyFactorState, openChallenge, stepUpHolds, withFactorState, type FactorStorage,
+  checkProof, clearFactorState, DEFAULT_FACTOR_STORAGE, migrateLegacyFactorState, openChallenge, stepUpHold, withFactorState, type FactorStorage,
 } from "../addons/security-keys/second-factor";
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../lib/trusted-file";
 import { accountPasskeys, type Passkey } from "../addons/security-keys/sign-ins";
 import { migrateRootGrants } from "../addons/terminal/root-access";
+import { stdio } from "../lib/stdio";
 
 export const STEP_UP_TTL_MS = 5 * 60_000;
 /** How long a factor or an administrator must have been seen before it counts. */
@@ -181,6 +182,9 @@ function storedLedger(paths: StepUpPaths, mode: LedgerMode): Ledger | null {
   }
 }
 
+const LOCK_WAIT_S = 15;
+const LOCK_BUSY = "another step-up change is still running";
+
 /**
  * Records what is new since the last look, under the ledger's lock; `edit`
  * may change the result before it is written. A name whose `user.id`
@@ -188,8 +192,12 @@ function storedLedger(paths: StepUpPaths, mode: LedgerMode): Ledger | null {
  * forgotten, so they count as new if they come back.
  */
 function updateLedger(paths: StepUpPaths, now: number, mode: LedgerMode = "look", edit?: (ledger: Ledger) => void): Ledger {
+  return withFileLockSync(paths.lock, LOCK_WAIT_S, LOCK_BUSY, ledgerUpdate(paths, now, mode, edit));
+}
+
+function ledgerUpdate(paths: StepUpPaths, now: number, mode: LedgerMode, edit?: (ledger: Ledger) => void): () => Ledger {
   const current = admins(paths);
-  return withFileLockSync(paths.lock, 15, "another step-up change is still running", () => {
+  return () => {
     const stored = storedLedger(paths, mode);
     // A seed trusts what is there, except what was created in the last day, which keeps its own time.
     const first = (created: number | null = null) => stored !== null || mode !== "seed" ? now
@@ -207,7 +215,7 @@ function updateLedger(paths: StepUpPaths, now: number, mode: LedgerMode = "look"
     edit?.(next);
     if (stored === null || JSON.stringify(next) !== JSON.stringify(stored)) writeLedger(paths, next);
     return next;
-  });
+  };
 }
 
 /** Whether install or update from `from` (null on a new box) may seed a missing ledger as trusted. */
@@ -219,12 +227,14 @@ export function seedsTrusted(from: string | null): boolean {
  * Install and update from `from`: the root terminal's state and grants from
  * 2.1 carried over, and the ledger seeded with today's factors as trusted
  * when there is none and none was before, on a new box or one from before
- * step-up. Failures are said, never fatal.
+ * step-up. Failures are said, never fatal. Returns what puts 2.1's grants back,
+ * for an update that fails.
  */
-export function prepareStepUp(warn: (line: string) => void, from: string | null): void {
+export function prepareStepUp(warn: (line: string) => void, from: string | null): (() => void) | null {
+  let undo: (() => void) | null = null;
   const steps: [string, () => void][] = [
     ["carry over the root terminal's verification state", () => migrateLegacyFactorState()],
-    ["carry over the root terminal's grants", () => migrateRootGrants(warn)],
+    ["carry over the root terminal's grants", () => { undo = migrateRootGrants(warn); }],
     ["record administrators' 2FA", () => seedsTrusted(from) ? seedLedger() : updateLedger(DEFAULT_STEP_UP_PATHS, Date.now())],
   ];
   for (const [what, step] of steps) {
@@ -234,6 +244,7 @@ export function prepareStepUp(warn: (line: string) => void, from: string | null)
       warn(error instanceof MissingLedger ? ledgerProblem(error, null) : `step-up could not ${what}: ${errorMessage(error)}`);
     }
   }
+  return undo;
 }
 
 /** The first seed: a missing ledger is recorded with every current factor trusted, unless one was written before. */
@@ -279,6 +290,9 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
     until: Math.max(record.since, Math.min(...sinces)) + NEW_FACTOR_MS,
   };
 }
+
+/** The factors that count now: the digest of the code's secret and each passkey's pin. */
+const countingFactors = (found: Standing) => [...found.totp === "trusted" ? [found.record!.totp!.digest] : [], ...found.keys];
 
 /** Why this account cannot confirm a step-up now, or null when it can. `rootCommand` does the change from a shell. */
 function problemOf(
@@ -335,18 +349,41 @@ export interface StepUpRefusal { error: string; data?: { stepUp: true } }
  * The gateway's check before a request that weakens a protection or raises
  * delegated access: null while this session's step-up holds, otherwise the
  * refusal, which asks for the prompt only when the account has a factor that
- * counts.
+ * counts. A step-up stops holding once root resets the ledger, or the factor
+ * it was passed with is gone.
  */
 export function stepUpRefusal(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
   paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): StepUpRefusal | null {
   try {
-    if (stepUpHolds(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors)) return null;
-    const problem = problemOf(user, standing(updateLedger(paths, now), user, paths, now), rootCommand, now, wording);
-    return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
+    return judge(updateLedger(paths, now), user, session, rootCommand, paths, now, wording);
   } catch (error) {
-    if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
-    return { error: `Your 2FA could not be checked: ${errorMessage(error)}` };
+    return unchecked(error, rootCommand, wording);
   }
+}
+
+/** `stepUpRefusal` for the gateway, whose other requests go on while this one waits for the ledger's lock. */
+export async function stepUpRefusalAsync(user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
+  paths = DEFAULT_STEP_UP_PATHS, now = Date.now(), wording: StepUpWording = DEFAULT_STEP_UP_WORDING): Promise<StepUpRefusal | null> {
+  try {
+    const ledger = await withFileLock(paths.lock, LOCK_WAIT_S, LOCK_BUSY, async () => ledgerUpdate(paths, now, "look")());
+    return judge(ledger, user, session, rootCommand, paths, now, wording);
+  } catch (error) {
+    return unchecked(error, rootCommand, wording);
+  }
+}
+
+function judge(ledger: Ledger, user: string, session: Pick<StepUpSession, "binding" | "signedIn">, rootCommand: string,
+  paths: StepUpPaths, now: number, wording: StepUpWording): StepUpRefusal | null {
+  const found = standing(ledger, user, paths, now);
+  const held = stepUpHold(user, holdKey(session.binding, session.signedIn), paths.rootUid, now, paths.factors);
+  if (held && found.record?.id === held.id && countingFactors(found).includes(held.factor)) return null;
+  const problem = problemOf(user, found, rootCommand, now, wording);
+  return problem ? { error: problem } : { error: wording.prompt, data: { stepUp: true } };
+}
+
+function unchecked(error: unknown, rootCommand: string, wording: StepUpWording): StepUpRefusal {
+  if (ledgerError(error)) return { error: ledgerProblem(error, rootCommand, wording) };
+  return { error: `Your 2FA could not be checked: ${errorMessage(error)}` };
 }
 
 /** What the gateway says of the panel session behind an own-account request. */
@@ -391,9 +428,11 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       },
     }, now);
     const until = now + STEP_UP_TTL_MS;
-    state.stepUp![signIn] = until;
+    const factor = typeof input.code === "string" ? found.record!.totp!.digest
+      : accountPasskeys(paths.securityKeys, user, found.record!.id, paths.rootUid).find((key) => key.id === input.id && found.keys.includes(key.pin))!.pin;
+    state.held![signIn] = { expires: until, id: found.record!.id, factor };
     save();
-    process.stderr.write(`[step-up] ${user} confirmed with ${method}\n`);
+    stdio.err(`[step-up] ${user} confirmed with ${method}\n`);
     return { until };
   });
 }

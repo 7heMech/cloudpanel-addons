@@ -10,6 +10,7 @@ import {
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
 import type { CommandResult } from "../lib/command";
 import { trustedVhost, withNginxTransaction } from "../lib/nginx-transaction";
+import { stdio } from "../lib/stdio";
 
 const realUid = process.getuid?.() ?? 0;
 const originalGetuid = process.getuid;
@@ -77,15 +78,15 @@ const successCommand = (): CommandResult => ({ ok: true, stdout: "", stderr: "",
 
 async function captureActionFailure(action: () => Promise<number>): Promise<{ code: number; stderr: string }> {
   let stderr = "";
-  const originalWrite = process.stderr.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => {
+  const originalWrite = stdio.err;
+  stdio.err = ((chunk: string | Uint8Array) => {
     stderr += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
     return true;
-  }) as typeof process.stderr.write;
+  }) as typeof stdio.err;
   try {
     return { code: await action(), stderr };
   } finally {
-    process.stderr.write = originalWrite;
+    stdio.err = originalWrite;
   }
 }
 
@@ -107,6 +108,7 @@ test("dashboard puts the sites first, with the summary in their header and the n
   const html = dashboardView({
     autoEnableNewSites: true,
     visitorIp,
+    forgeable: false,
     sites: [site('"><script>alert(1)</script>.example.test', false), site("a.example.test", true), site("b.example.test", true)],
     protocols,
     hetzner,
@@ -127,13 +129,13 @@ test("dashboard puts the sites first, with the summary in their header and the n
   expect(html).not.toContain("<script>alert(1)</script>");
   // Under six sites the table fits on a screen and needs no search.
   expect(html).not.toContain('id="fleet-find"');
-  expect(dashboardView({ autoEnableNewSites: true, visitorIp, sites: [], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare })).toContain("No sites found in CloudPanel.");
+  expect(dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare })).toContain("No sites found in CloudPanel.");
   expect(() => new Function(CLIENT_JS)).not.toThrow();
 });
 
 test("six sites bring a search and an Off only toggle", () => {
   const sites = ["a", "b", "c", "d", "e", "f"].map((name, index) => site(`${name}.example.test`, index % 2 === 0));
-  const html = dashboardView({ autoEnableNewSites: false, visitorIp, sites, protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const html = dashboardView({ autoEnableNewSites: false, visitorIp, forgeable: false, sites, protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('id="fleet-find"');
   expect(html).toContain('<label class="btn cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label><span class="hint" id="fleet-summary"');
   expect(html).not.toContain("fleet-show-menu");
@@ -145,15 +147,21 @@ test("six sites bring a search and an Off only toggle", () => {
   expect(html).toContain("6 sites · 3 Cloudflare only");
 });
 
+test("the page says when forged visitor IPs get past Cloudflare only", () => {
+  const page = (forgeable: boolean) => dashboardView({ autoEnableNewSites: true, visitorIp, forgeable, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  expect(page(true)).toContain("/addons/system-tweaks/#tweak-blockForgedRealIp");
+  expect(page(false)).not.toContain("blockForgedRealIp");
+});
+
 test("the switch column ends where the table ends, as the Maintenance table does", () => {
-  const html = dashboardView({ autoEnableNewSites: true, visitorIp, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const html = dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>');
   expect(html).toContain('<td class="action-cell" data-label="Cloudflare only">');
   expect(html).toContain('<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>');
 });
 
 test("the Protocols card switches the protocols and names the UDP ports they open", () => {
-  const view = (status: Parameters<typeof dashboardView>[0]["protocols"]) => dashboardView({ autoEnableNewSites: false, visitorIp, sites: [], protocols: status, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  const view = (status: Parameters<typeof dashboardView>[0]["protocols"]) => dashboardView({ autoEnableNewSites: false, visitorIp, forgeable: false, sites: [], protocols: status, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   const open = view({ available: true, enabled: true, protocols: { 5: "udp" }, udpPorts: ["53", "3478-3479"], closed: [] });
   expect(open).toContain(`CloudPanel's <a href="/admin/firewall">Firewall</a> page`);
   expect(open).toContain("UDP ports open: 53, 3478-3479.");
@@ -336,7 +344,7 @@ test("enabling the selection warns that sites not behind Cloudflare stop answeri
   await client.setSelectedSites(true);
 
   expect(offered.title).toBe("Allow only Cloudflare to reach 1 site?");
-  expect(offered.text).toBe("A site not proxied through Cloudflare stops answering its visitors.");
+  expect(offered.text).toBe("A site not proxied through Cloudflare, or reached through a Cloudflare Tunnel, stops answering its visitors.");
   expect(offered.danger).toBe(true);
   expect(offered.details).toBeUndefined();
   expect(requests).toEqual([{ domains: ["on.example.test", "off.example.test"], enabled: true }]);
@@ -496,7 +504,8 @@ test("vhost recovery completes before releasing the database lock to another add
     f.db.exec = (sql, ...bindings) => {
       const result = execute(sql, ...bindings);
       if (sql === "ROLLBACK;") {
-        withNginxTransaction(second!, f.paths, successCommand, (changes) => {
+        // Its own reload lock, as root's default one is still held here: this is about the database's.
+        withNginxTransaction(second!, { ...f.paths, reloadLock: join(f.root, "second-reload.lock") }, successCommand, (changes) => {
           const backup = trustedVhost(path, realUid);
           changes.push({ backup, content: transformVhost(backup.content, "concurrent", true) });
           second!.exec("UPDATE site SET allow_traffic_from_cloudflare_only = 1;");
@@ -626,32 +635,120 @@ test.serial("a failed rollback reload is reported after the original reload erro
   }
 });
 
-test.serial("policy rollback failures are reported with the site update error", async () => {
+test.serial("a refused site change leaves the policy as it was, and a policy that cannot be saved is reported", async () => {
   const f = fixture();
-  let checks = 0;
   try {
-    addSite(f.db, f.paths, "policy-rollback.example.test", "policy-rollback");
+    addSite(f.db, f.paths, "policy.example.test", "policy", true);
     f.db.close();
-
-    const result = await captureActionFailure(() => runFirewallAction(["set", "--enabled", "yes"], {
-      paths: f.paths,
-      input: JSON.stringify({ domains: ["policy-rollback.example.test"] }),
-      emitReply: false,
-      run(command) {
-        if (command !== "nginx-test" || checks++ > 0) return successCommand();
-        rmSync(f.paths.policyFile);
-        mkdirSync(f.paths.policyFile);
-        return { ok: false, stdout: "", stderr: "site update invalid", exitCode: 1 };
-      },
+    expect(await runFirewallAction(["policy", "--enabled", "yes"], { paths: f.paths, emitReply: false })).toBe(0);
+    const before = readFileSync(f.paths.policyFile, "utf8");
+    const off = (run: (command: string) => CommandResult) => captureActionFailure(() => runFirewallAction(["set", "--enabled", "no"], {
+      paths: f.paths, input: JSON.stringify({ domains: ["policy.example.test"] }), emitReply: false, run,
     }));
 
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("Nginx validation failed: site update invalid");
-    expect(result.stderr).toContain("policy rollback failed:");
+    let checks = 0;
+    const refused = await off((command) => command === "nginx-test" && checks++ === 0
+      ? { ok: false, stdout: "", stderr: "site update invalid", exitCode: 1 } : successCommand());
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("Nginx validation failed: site update invalid");
+    expect(readFileSync(f.paths.policyFile, "utf8")).toBe(before);
+
+    const unsaved = await off((command) => {
+      if (command === "systemctl-test") {
+        rmSync(f.paths.policyFile);
+        mkdirSync(f.paths.policyFile);
+      }
+      return successCommand();
+    });
+    expect(unsaved.code).toBe(1);
+    expect(unsaved.stderr).toContain("the sites were changed, but the new-site policy could not record it: ");
   } finally {
     try { f.db.close(); } catch {}
     rmSync(f.root, { recursive: true, force: true });
   }
+});
+
+test("a stored vhost with System Tweaks' log line changes with the rendered one, and CloudPanel's placeholder stays", async () => {
+  const f = fixture();
+  try {
+    f.db.exec("ALTER TABLE site ADD COLUMN vhost_template TEXT;");
+    addSite(f.db, f.paths, "managed.example.test", "managed");
+    addSite(f.db, f.paths, "stock.example.test", "stock");
+    const managed = vhost("managed").replaceAll("/home/managed/logs/nginx", "/var/log/clp-addons-nginx/managed");
+    const stock = "server {\n  {{nginx_access_log}}\n}";
+    f.db.query("UPDATE site SET vhost_template = ? WHERE domain_name = ?").run(managed, "managed.example.test");
+    f.db.query("UPDATE site SET vhost_template = ? WHERE domain_name = ?").run(stock, "stock.example.test");
+    f.db.close();
+    writeFileSync(join(f.paths.nginxVhostDir, "managed.example.test.conf"), managed);
+    const stored = () => {
+      const db = new Database(f.paths.panelDb, { readonly: true });
+      try { return db.query<{ body: string }, []>("SELECT vhost_template AS body FROM site ORDER BY domain_name").all().map((row) => row.body); }
+      finally { db.close(); }
+    };
+    const set = (enabled: string) => runFirewallAction(["set", "--enabled", enabled], {
+      paths: f.paths, input: JSON.stringify({ domains: ["managed.example.test", "stock.example.test"] }), emitReply: false, run: successCommand,
+    });
+    expect(await set("yes")).toBe(0);
+    expect(stored()).toEqual([transformVhost(managed, "managed", true), stock]);
+    expect(stored()[0]).toContain(`access.log cloudflare;\n  ${CLOUDFLARE_MARKER}`);
+    expect(await set("yes")).toBe(0);
+    expect(stored()[0]!.split(CLOUDFLARE_MARKER)).toHaveLength(2);
+    expect(await set("no")).toBe(0);
+    expect(stored()).toEqual([managed, stock]);
+  } finally {
+    try { f.db.close(); } catch {}
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("new sites are protected in one reload, and one at a time when Nginx refuses them together", async () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    expect(await runFirewallAction(["policy", "--enabled", "yes"], { paths: f.paths, emitReply: false })).toBe(0);
+    const add = (...names: string[]) => {
+      const db = new Database(f.paths.panelDb);
+      for (const name of names) addSite(db, f.paths, `${name}.example.test`, name);
+      db.close();
+    };
+    const commands: string[] = [];
+    add("one", "two", "three");
+    expect(await reconcileNewSites(f.paths, (command, args) => { commands.push([command, ...args].join(" ")); return successCommand(); }))
+      .toEqual({ discovered: 3, enabled: 3, failed: [] });
+    expect(commands).toEqual(["nginx-test -t", "systemctl-test reload nginx"]);
+
+    add("bad", "good");
+    const result = await reconcileNewSites(f.paths, (command) =>
+      command === "nginx-test" && readFileSync(join(f.paths.nginxVhostDir, "bad.example.test.conf"), "utf8").includes(CLOUDFLARE_MARKER)
+        ? { ok: false, stdout: "", stderr: "bad vhost", exitCode: 1 } : successCommand());
+    expect(result.enabled).toBe(1);
+    expect(result.failed.map((failure) => failure.domain)).toEqual(["bad.example.test"]);
+    expect(readFileSync(join(f.paths.nginxVhostDir, "good.example.test.conf"), "utf8")).toContain(CLOUDFLARE_MARKER);
+    expect(readFileSync(join(f.paths.nginxVhostDir, "bad.example.test.conf"), "utf8")).not.toContain(CLOUDFLARE_MARKER);
+  } finally {
+    try { f.db.close(); } catch {}
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test("switching a site repaints only the sites card from the change's own reply", async () => {
+  const dom = fakeDashboard([{ domain: "one.example.test", enabled: false }]);
+  const card = {} as (typeof dom.byId)[string];
+  dom.byId["cf-sites-card"] = card;
+  const paths: string[] = [];
+  const painted: unknown[] = [];
+  const client = loadDashboard(dom, {
+    call: async (path, options) => {
+      paths.push(`${options ? "POST" : "GET"} ${path}`);
+      return { ok: true, data: { changed: 1 }, html: "card" };
+    },
+    repaintView: (holder, html) => painted.push([holder === card, html]),
+  });
+  const input = dom.rows[0]!.parts.toggle;
+  input.checked = true;
+  await client.setOne(input);
+  expect(paths).toEqual(["POST /api/sites"]);
+  expect(painted).toEqual([[true, "card"]]);
 });
 
 test("automatic policy enables new site IDs and keeps hostname exceptions off", async () => {

@@ -5,13 +5,13 @@ import { STAGER_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { learnVhostMapContent, renderVhostBodyResult } from "../../lib/site-vhost";
+import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
   diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
   JobFailure, jobCommonFields, jobDir, jobGet, jobSet, jobTimestamp, listJobIds, markJobRunning, pruneJobs,
@@ -19,14 +19,15 @@ import {
   startJobTranscript, jobViews, watchJob, writeJobResult,
 } from "../../lib/job-store";
 import {
-  ActionFailure, actionErrorJson, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
+  ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
-import { dbNameFor, dbUserFor, siteUserFor, siteUserTaken } from "../../lib/site-user";
+import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { runCommand, type CommandResult } from "../../lib/command";
+import { at, removeNoFollow } from "../../lib/no-follow";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -51,7 +52,6 @@ type StagerVerb = keyof typeof STAGER_VERBS;
  */
 const PRESERVED_COPIED = ["wp-config.php", ".env"] as const;
 const PRESERVED_MOVED = ["wp-content/uploads"] as const;
-const PRESERVED_PATHS = [...PRESERVED_COPIED, ...PRESERVED_MOVED] as const;
 
 export interface StagerActionPaths {
   lockDir: string;
@@ -265,13 +265,18 @@ function readAsSiteUser(user: string, path: string): string | null {
   return read.ok ? read.stdout : null;
 }
 
-function writeAsSiteUser(user: string, path: string, content: string): boolean {
+export function writeAsSiteUser(user: string, path: string, content: string): boolean {
+  // Hardened sites keep their configuration read-only, and the copy keeps that mode.
+  const readOnly = asSiteUser(user, "test", ["-f", path, "-a", "!", "-w", path]).ok;
+  if (readOnly && !asSiteUser(user, "chmod", ["u+w", "--", path]).ok) return false;
   try {
     return Bun.spawnSync(["runuser", "-u", user, "--", "tee", "--", path], {
       stdin: Buffer.from(content), stdout: "ignore", stderr: "pipe", env: process.env,
     }).success;
   } catch {
     return false;
+  } finally {
+    if (readOnly) asSiteUser(user, "chmod", ["u-w", "--", path]);
   }
 }
 
@@ -316,8 +321,10 @@ function siteColumn(paths: StagerActionPaths, domain: string, sql: string, col: 
 
 const phpVersionOf = (paths: StagerActionPaths, domain: string) =>
   siteColumn(paths, domain, "SELECT p.php_version FROM php_settings p JOIN site s ON s.id = p.site_id WHERE s.domain_name = ?;", "php_version");
-const databaseOf = (paths: StagerActionPaths, domain: string) =>
-  siteColumn(paths, domain, "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id LIMIT 1;", "name");
+const databasesOf = (paths: StagerActionPaths, domain: string): string[] =>
+  queryPanel(paths, (db) => db.query<{ name: string }, [string]>(
+    "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id;",
+  ).all(domain).map((row) => String(row.name)));
 const vhostOf = (paths: StagerActionPaths, domain: string) =>
   siteColumn(paths, domain, "SELECT vhost_template FROM site WHERE domain_name = ?;", "vhost_template");
 const applicationOf = (paths: StagerActionPaths, domain: string) =>
@@ -432,13 +439,6 @@ function logLine(value: string): void {
 
 function warnLine(value: string): void {
   diagnostic(`[stager] WARN: ${value}\n`);
-}
-
-class RunReplyFailure extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RunReplyFailure";
-  }
 }
 
 function failJob(ctx: { dir: string; failed: boolean }, message: string): never {
@@ -614,8 +614,8 @@ function readVhostPair(paths: StagerActionPaths, source: string, target: string)
 function vhostDiffers(paths: StagerActionPaths, source: string, target: string, srcUser: string, stgUser: string): boolean {
   const pair = readVhostPair(paths, source, target);
   if (!pair || !pair[0] || !pair[1]) return false;
-  const left = vhostShape(pair[0], source);
-  const right = vhostShape(pair[1], target);
+  const left = vhostShape(withCloudPanelPlaceholders(pair[0], source), source);
+  const right = vhostShape(withCloudPanelPlaceholders(pair[1], target), target);
   if (!left || !right) return false;
   return left.split(source).join(target).split(srcUser).join(stgUser) !== right;
 }
@@ -652,7 +652,7 @@ function dropVhostStage(ctx: RunContext): void {
 
 export function vhostTemplateBodyFromContent(body: string, source: string, target: string): string | null {
   if (!body) return null;
-  let candidate = foldServerName(stripRedirectBlock(body), source, "{{server_name}}");
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(body, source)), source, "{{server_name}}");
   candidate = replaceHostname(candidate, source, target);
   return candidate || null;
 }
@@ -667,14 +667,52 @@ function vhostTemplateBody(paths: StagerActionPaths, source: string, target: str
   return vhostTemplateBodyFromContent(body, source, target);
 }
 
-function buildVhostTemplate(ctx: RunContext): boolean {
+const VARNISH_PLACEHOLDER = "{{varnish_proxy_pass}}";
+/** What CloudPanel falls back to for a site without a cache of its own. */
+const GENERIC_VARNISH = { cacheLifetime: "604800", controller: "generic", excludes: [], excludedParams: ["__SID", "noCache"] };
+
+/** A site's safe root inside its own directory, such as `public`, `""` when none, or `null` when unsafe. */
+function subRootOf(root: string, domain: string): string | null {
+  if (!root.startsWith(`${domain}/`)) return "";
+  const sub = root.slice(domain.length + 1).replace(/\/+$/, "");
+  if (!sub) return "";
+  const safe = sub.split("/").every((part) => part !== "" && part !== "." && part !== ".." && /^[A-Za-z0-9._~@+\u0080-\u{10FFFF}-]+$/u.test(part));
+  return safe ? sub : null;
+}
+
+/** Varnish settings CloudPanel keeps with a template; "Generic" stands in for one without any. */
+function varnishSettingsOf(paths: StagerActionPaths, template: string): unknown {
+  try {
+    const row = queryPanel(paths, (db) => db.query<{ settings: string }, [string]>(
+      `SELECT varnish_cache_settings AS settings FROM vhost_template
+        WHERE name IN (?1, 'Generic') AND varnish_cache_settings <> '' ORDER BY name = ?1 DESC LIMIT 1`,
+    ).get(template));
+    if (row) return JSON.parse(row.settings);
+  } catch {}
+  return GENERIC_VARNISH;
+}
+
+/**
+ * CloudPanel reads a template's root directory and whether its sites have
+ * Varnish from a first line of `#` and JSON. Without it a copy is served from
+ * its site directory, where a framework keeps its `.env`, and has no backend.
+ */
+export function vhostTemplateFile(body: string, subRoot: string, varnish: () => unknown): string {
+  const settings = {
+    ...(subRoot && { rootDirectory: subRoot }),
+    ...(body.includes(VARNISH_PLACEHOLDER) && { varnishCacheSettings: varnish() }),
+  };
+  return `${Object.keys(settings).length ? `#${JSON.stringify(settings)}\n` : ""}${body}\n`;
+}
+
+function buildVhostTemplate(ctx: RunContext, baseTemplate: string): boolean {
   const candidate = vhostTemplateBody(ctx.paths, ctx.source, ctx.target);
   if (!candidate) return false;
   const stage = makeClpStage(ctx.paths);
   if (!stage) return false;
   const file = join(stage, "vhost.tpl");
   try {
-    writeFileSync(file, `${candidate}\n`, { mode: 0o640 });
+    writeFileSync(file, vhostTemplateFile(candidate, subRootOf(ctx.srcRoot, ctx.source) ?? "", () => varnishSettingsOf(ctx.paths, baseTemplate)), { mode: 0o640 });
     const owner = runCommand("chown", ["root:clp", file]);
     if (!owner.ok) throw new Error("chown failed");
     chmodSync(file, 0o640);
@@ -829,17 +867,10 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
   const nameLine = generatedServerName(targetBody, target);
   if (!nameLine) return null;
 
-  let candidate = foldServerName(stripRedirectBlock(sourceBody), source, nameLine);
+  let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(sourceBody, source)), source, nameLine);
   candidate = replaceHostname(candidate, source, target);
-  const targetAccess = /^[ \t]*(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/m.exec(targetBody)?.[1]
-    ?? (targetBody.includes("{{nginx_access_log}}") ? "{{nginx_access_log}}" : null);
-  const targetError = /^[ \t]*(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/m.exec(targetBody)?.[1]
-    ?? (targetBody.includes("{{nginx_error_log}}") ? "{{nginx_error_log}}" : null);
-  if (targetAccess) {
-    candidate = candidate.replace(/^([ \t]*)access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;/gm, `$1${targetAccess}`);
-  }
-  if (targetError) {
-    candidate = candidate.replace(/^([ \t]*)error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;/gm, `$1${targetError}`);
+  for (const [placeholder, line] of managedVhostLines(targetBody, target)) {
+    candidate = candidate.replaceAll(placeholder, () => line);
   }
   const lines = candidate.split("\n");
   while (lines.length && /^\s*$/.test(lines[0]!)) lines.shift();
@@ -1262,21 +1293,91 @@ function importInstaticBundle(
   return counts;
 }
 
-function runWpSearchReplace(user: string, path: string, from: string, to: string, network: boolean): boolean {
-  const args = ["-u", user, "--", "env", `HOME=/home/${user}`, "wp", `--path=${path}`, "--skip-plugins", "--skip-themes", "search-replace"];
-  if (network) {
-    args.push(from, to, "--network");
-  } else {
-    args.push(`https://${from}`, `https://${to}`);
+/**
+ * The URLs `wp search-replace` rewrites. WordPress keeps whichever scheme and
+ * `www` form a link was typed with, so a single site has all of them moved;
+ * the `www` form is left alone when another site here serves it. A network is
+ * rewritten by bare hostname, which its own tables hold.
+ */
+export function urlReplacements(from: string, to: string, network: boolean, servedElsewhere: (domain: string) => boolean): [string, string][] {
+  if (network) return [[from, to]];
+  const other = from.startsWith("www.") ? from.slice(4) : `www.${from}`;
+  const hosts = other === to || servedElsewhere(other)
+    ? [from]
+    : to.startsWith(other) ? [other, from] : [from, other];
+  return hosts.flatMap((host): [string, string][] => [[`https://${host}`, `https://${to}`], [`http://${host}`, `https://${to}`]]);
+}
+
+/** Runs each replacement; `replaced` is how many WP-CLI reports in all. */
+export function runWpSearchReplace(user: string, path: string, replacements: [string, string][], network: boolean): { ok: boolean; replaced: number } {
+  let ok = true;
+  let replaced = 0;
+  for (const [from, to] of replacements) {
+    const result = runCommand("runuser", ["-u", user, "--", "env", `HOME=/home/${user}`, "wp", `--path=${path}`,
+      "--skip-plugins", "--skip-themes", "search-replace", from, to, ...(network ? ["--network"] : [])]);
+    forwardCommandOutput(result);
+    if (!result.ok) ok = false;
+    replaced += Number(/\bMade (\d+) replacement/.exec(result.stdout)?.[1] ?? 0);
   }
-  const result = runCommand("runuser", args);
-  forwardCommandOutput(result);
-  return result.ok;
+  return { ok, replaced };
 }
 
 /** A `define()` of `name` with a quoted literal value, in either quote and any spacing. */
 function wpDefine(name: string, flags = "g"): RegExp {
   return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
+}
+
+/** The database an application's configuration names, or null when it names none this can read as one literal value. */
+export function configuredDatabase(file: "wp-config.php" | ".env", content: string): string | null {
+  let names: string[];
+  if (file === "wp-config.php") {
+    const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+    names = wpDefineMentions(code, "DB_NAME") === 1 ? [...code.matchAll(wpDefine("DB_NAME"))].map((match) => match[3]!) : [];
+  } else {
+    const read = (key: string) => [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`, "gm"))]
+      .map((match) => /^(["'])(.*?)\1/.exec(match[1]!)?.[2] ?? match[1]!.replace(/(?:^|\s)#.*$/, "").trim());
+    // An SQLite path or a database URL is not a database CloudPanel has.
+    if (read("DB_CONNECTION").includes("sqlite") || [...read("DATABASE_URL"), ...read("DB_URL")].some(Boolean)) return null;
+    names = read("DB_DATABASE");
+    if (!names.length) names = read("DB_NAME");
+  }
+  const only = new Set(names).size === 1 ? names[0]! : "";
+  return /^[^\s/$\\]+$/.test(only) ? only : null;
+}
+
+/**
+ * Which of a site's CloudPanel databases its application uses, by the
+ * `wp-config.php` or `.env` in its root directory or above it. A site with one
+ * database and no such file uses that one; naming one CloudPanel does not list
+ * for the site, or having several and naming none, is refused rather than
+ * copying or backing up the wrong one.
+ */
+export function chooseDatabase(domain: string, databases: string[], user: string, folders: string[]): string {
+  if (!databases.length) return "";
+  for (const name of ["wp-config.php", ".env"] as const) {
+    const file = folders.map((folder) => join(folder, name)).find(isRegularFile);
+    const content = file ? readAsSiteUser(user, file) : null;
+    const configured = content === null ? null : configuredDatabase(name, content);
+    if (configured === null) continue;
+    if (databases.includes(configured)) return configured;
+    failAction(`${domain}'s ${name} uses the database ${configured}, which is not one of the site's databases in CloudPanel (${databases.join(", ")})`);
+  }
+  if (databases.length === 1) return databases[0]!;
+  failAction(`${domain} has ${databases.length} databases in CloudPanel (${databases.join(", ")}), and no wp-config.php or .env names the one it uses`);
+}
+
+/** The site's directory and, first, its root directory inside it, where an application keeps its configuration. */
+function configFolders(base: string, root: string, domain: string): string[] {
+  const sub = removePathPrefix(root, domain);
+  return [...new Set([sub && !sub.split("/").includes("..") ? join(base, sub) : base, base])];
+}
+
+function siteDatabase(paths: StagerActionPaths, domain: string, row: SiteRow): string {
+  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain));
+}
+
+function databaseFailure(error: unknown): string {
+  return error instanceof ActionFailure ? error.message : "cannot read the panel database";
 }
 
 /** Every mention of `name` in a `define()`, so one the rewrite cannot read is noticed. */
@@ -1547,9 +1648,9 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
   }
   let database = "";
   try {
-    database = databaseOf(paths, domain);
-  } catch {
-    failAction("cannot read the panel database");
+    database = siteDatabase(paths, domain, row);
+  } catch (error) {
+    failAction(databaseFailure(error));
   }
 
   emitStagerOk(paths, {
@@ -1705,12 +1806,6 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   emitStagerOk(paths, { job: id, source, target });
 }
 
-function runReplyError(ctx: RunContext, message: string): never {
-  diagnostic(`[stager] ERROR: ${message}\n`);
-  diagnostic(`${actionErrorJson(message)}\n`);
-  throw new RunReplyFailure(message);
-}
-
 export function rollbackRun(ctx: RunContext): void {
   warnLine(`clone failed during '${ctx.step}', unwinding`);
   if (ctx.dumpFile) rmSync(ctx.dumpFile, { force: true });
@@ -1737,19 +1832,27 @@ export function rollbackRun(ctx: RunContext): void {
     runStdoutAsDiagnostic(ctx.paths.clpctl, ["vhost-template:delete", `--name=${ctx.templateName}`]);
     ctx.templateName = "";
   }
+  let left = "";
   if (ctx.siteViaInstatic) {
     warnLine("removing the staging Instatic instance this run created");
-    callInstatic(ctx, ["delete", "--domain", ctx.target, "--confirm", ctx.target]);
+    const removed = callInstatic(ctx, ["delete", "--domain", ctx.target, "--confirm", ctx.target]);
+    if (!removed.ok) left = `the Instatic addon could not delete ${ctx.target} (${removed.error}), so check that it is gone and delete it if not`;
   } else if (ctx.siteCreated) {
     warnLine("removing the staging site this run created");
-    runStdoutAsDiagnostic(ctx.paths.clpctl, ["site:delete", `--domainName=${ctx.target}`, "--force"]);
+    const removed = runCommand(ctx.paths.clpctl, ["site:delete", `--domainName=${ctx.target}`, "--force"]);
+    forwardCommandOutput(removed);
+    if (!removed.ok) {
+      left = `CloudPanel could not delete ${ctx.target}, so check that it is gone, and if not delete it or give ${ctx.stgUser} a new password`;
+    }
   }
-  if (jobGet(ctx.dir, "state") !== "failed") {
-    try {
+  if (left) warnLine(left);
+  try {
+    if (jobGet(ctx.dir, "state") !== "failed") {
       jobSet(ctx.dir, "error", `clone failed during '${ctx.step}'`);
       jobSet(ctx.dir, "state", "failed");
-    } catch {
     }
+    if (left) jobSet(ctx.dir, "error", `${jobGet(ctx.dir, "error")}; ${left}`);
+  } catch {
   }
 }
 
@@ -1789,8 +1892,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (ctx.email) validateEmail(ctx.email);
       if (ctx.mfa) validateMfa(ctx.mfa);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "invalid job record";
-      runReplyError(ctx, message);
+      failJob(ctx, error instanceof Error ? error.message : "invalid job record");
     }
 
     const state = jobGet(dir, "state");
@@ -1822,7 +1924,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       try { ctx.phpVersion = phpVersionOf(paths, ctx.source); } catch { failJob(ctx, `cannot determine the PHP version of ${ctx.source}`); }
       if (!ctx.phpVersion) failJob(ctx, `cannot determine the PHP version of ${ctx.source}`);
     }
-    try { ctx.srcDb = databaseOf(paths, ctx.source); } catch { failJob(ctx, "cannot read the panel database"); }
+    try { ctx.srcDb = siteDatabase(paths, ctx.source, row); } catch (error) { failJob(ctx, databaseFailure(error)); }
 
     if (ctx.srcApp && !applicationOk(ctx.srcApp)) {
       ctx.notes.push(`${ctx.source} records an application name this addon will not put in a query or a command line, so the clone was built from Generic instead; check Site -> Vhost on ${ctx.source}`);
@@ -1866,7 +1968,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         baseTemplate = "Generic";
         vhostTemplate = baseTemplate;
       }
-      if (buildVhostTemplate(ctx) && vhostTemplateOk(ctx.templateFile, ctx.source, ctx.target)) {
+      if (buildVhostTemplate(ctx, baseTemplate) && vhostTemplateOk(ctx.templateFile, ctx.source, ctx.target)) {
         const candidate = `clp-stager-${id}`;
         const added = runCommand(paths.clpctl, ["vhost-template:add", `--name=${candidate}`, `--file=${ctx.templateFile}`]);
         forwardCommandOutput(added);
@@ -1911,6 +2013,12 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       ctx.siteViaInstatic = true;
       if (created.data?.siteCreatedByAddon === true) ctx.siteCreated = true;
       else ctx.notes.push(`the CloudPanel site for ${ctx.target} already existed and was adopted rather than created, so its vhost and panel record were left as they were`);
+    }
+
+    if (ctx.srcType !== "reverse-proxy") {
+      const replaced = replaceSiteUserPassword(ctx.stgUser);
+      forwardCommandOutput(replaced);
+      if (!replaced.ok) failJob(ctx, `could not replace the password clpctl gave ${ctx.stgUser}`);
     }
 
     // Before anything is copied in: from here on the clone is a site that serves
@@ -1963,6 +2071,19 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         if (templateReject) ctx.notes.push(`CloudPanel's own template route was not taken either: ${templateReject}`);
       }
       dropVhostStage(ctx);
+    }
+    if (ctx.srcType !== "reverse-proxy") {
+      const wanted = subRootOf(ctx.srcRoot, ctx.source);
+      if (wanted === null) {
+        failJob(ctx, `the source's root directory '${ctx.srcRoot}' is invalid, so no files were copied`);
+      }
+      if (subRootOf(siteRow(paths, ctx.target)?.root ?? "", ctx.target) !== wanted) {
+        try {
+          moveSiteRoot(siteVhostPaths(paths), ctx.target, join(ctx.target, wanted));
+        } catch (error) {
+          failJob(ctx, `the copy could not be served from ${ctx.source}'s root directory, so no files were copied: ${errorMessage(error)}`);
+        }
+      }
     }
     if (baseMissing) ctx.notes.push(`${ctx.source} names a vhost template the panel no longer has, so ${baseTemplate} was used instead`);
 
@@ -2031,9 +2152,9 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     if (ctx.srcDb) {
       setStep(ctx, "rewriting the application's database credentials");
       // WordPress also reads wp-config.php from one level above a `public` root.
-      const sub = removePathPrefix(ctx.srcRoot, ctx.source);
-      const webRoot = sub && !sub.split("/").includes("..") ? join(destination, sub) : destination;
-      const found = (name: string) => [...new Set([webRoot, destination])].map((dir) => join(dir, name)).find(isRegularFile);
+      const folders = configFolders(destination, ctx.srcRoot, ctx.source);
+      const webRoot = folders[0]!;
+      const found = (name: string) => folders.map((dir) => join(dir, name)).find(isRegularFile);
       const wpConfig = found("wp-config.php");
       const dotenv = found(".env");
       if (wpConfig) {
@@ -2048,9 +2169,11 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         if (!writeAsSiteUser(ctx.stgUser, wpConfig, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
         if (Bun.which("wp")) {
           setStep(ctx, "rewriting URLs with wp-cli");
-          if (!runWpSearchReplace(ctx.stgUser, webRoot, ctx.source, ctx.target, rewritten.includes("DOMAIN_CURRENT_SITE"))) {
-            ctx.notes.push("wp-cli search-replace reported problems; check the log");
-          }
+          const network = rewritten.includes("DOMAIN_CURRENT_SITE");
+          const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(paths, domain));
+          const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
+          if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
+          else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
         } else {
           ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
         }
@@ -2061,18 +2184,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       }
     }
 
-    let stagingRoot = "";
-    try {
-      stagingRoot = queryPanel(paths, (db) => {
-        const result = db.query("SELECT root_directory FROM site WHERE domain_name = ?;").get(ctx.target) as { root_directory?: unknown } | null;
-        return typeof result?.root_directory === "string" ? result.root_directory : "";
-      });
-    } catch {
-      failJob(ctx, "cannot read the panel database");
-    }
-    if (ctx.srcRoot && stagingRoot && removePathPrefix(ctx.srcRoot, ctx.source) !== removePathPrefix(stagingRoot, ctx.target)) {
-      ctx.notes.push(`the source's root directory is '${ctx.srcRoot}' but the clone's is '${stagingRoot}'; set it in Site -> Settings`);
-    }
     if (ctx.vhostCarried && vhostDiffers(paths, ctx.source, ctx.target, ctx.srcUser, ctx.stgUser)) {
       ctx.notes.push(`${ctx.source}'s vhost still differs from the clone's after carrying it across. Compare them in Site -> Vhost`);
     }
@@ -2101,12 +2212,12 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     logLine(`clone complete: ${ctx.target}`);
     jobSet(dir, "state", "done");
   } catch (error) {
-    if (error instanceof RunReplyFailure) throw error;
-    if (ctx.rollbackActive) rollbackRun(ctx);
     if (!(error instanceof JobFailure) && !ctx.failed) {
       const message = error instanceof Error ? error.message : "clone failed";
       recordJobFailure("stager", dir, message, { finishedAt: false });
     }
+    // After the reason is on record, which it adds to when it leaves something behind.
+    if (ctx.rollbackActive) rollbackRun(ctx);
     if (error instanceof JobFailure) throw error;
     throw new JobFailure(error instanceof Error ? error.message : "clone failed");
   } finally {
@@ -2154,7 +2265,7 @@ interface PromoteContext {
   notes: string[];
 }
 
-function newPromoteContext(id: string, dir: string, paths: StagerActionPaths): PromoteContext {
+export function newPromoteContext(id: string, dir: string, paths: StagerActionPaths): PromoteContext {
   return {
     id, dir, paths, source: "", target: "", step: "", failed: false, rollbackActive: false,
     siteType: "", srcUser: "", dstUser: "", srcRoot: "", dstRoot: "", stageRoot: "", prevRoot: "",
@@ -2176,21 +2287,35 @@ function pathExists(path: string): boolean {
   }
 }
 
+/** The user of a site whose document root, or one kept beside it, is `/home/<user>/htdocs/<name>`. */
+const userOfRoot = (root: string) => basename(dirname(dirname(root)));
+
+function moveRoot(user: string, from: string, to: string): boolean {
+  const moved = asSiteUser(user, "mv", ["-T", "--", from, to]);
+  if (!moved.ok) forwardCommandOutput(moved);
+  return moved.ok;
+}
+
 /**
  * A rename, instant however large uploads have grown: both sides are in the
  * same site user's htdocs. The retained previous root therefore holds the
  * replaced code, not a second copy of the live site's user data.
  */
-function movePreserved(from: string, to: string, relative: string, user: string): boolean {
+function movePreserved(from: string, to: string, relative: string, user: string): "absent" | "moved" | "failed" {
   const origin = join(from, relative);
-  if (!pathExists(origin)) return false;
+  if (!pathExists(origin)) return "absent";
   const destination = join(to, relative);
   return asSiteUser(user, "mkdir", ["-p", "--", dirname(destination)]).ok
     && asSiteUser(user, "rm", ["-rf", "--", destination]).ok
-    && asSiteUser(user, "mv", ["-T", "--", origin, destination]).ok;
+    && moveRoot(user, origin, destination) ? "moved" : "failed";
 }
 
-function rollbackPromote(ctx: PromoteContext): void {
+/** Records how far the switch got; a rollback goes on when even that cannot be written. */
+function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
+  try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
+}
+
+export function rollbackPromote(ctx: PromoteContext): void {
   warnLine(`promote failed during '${ctx.step}', unwinding`);
   for (const name of ["srcPassword", "dstPassword", "mfa", "targetMfa", "cookies-src", "cookies-dst", ".api-req", ".api-out"]) {
     rmSync(join(ctx.dir, name), { force: true });
@@ -2201,26 +2326,27 @@ function rollbackPromote(ctx: PromoteContext): void {
     warnLine(`putting ${ctx.target}'s own document root back`);
     // The preserved paths were moved onto the new root; they belong to the
     // live site either way, so they go back with it.
-    for (const relative of ctx.movedPreserved) movePreserved(ctx.dstRoot, ctx.prevRoot, relative, ctx.dstUser);
+    const stranded = ctx.movedPreserved.filter((relative) => movePreserved(ctx.dstRoot, ctx.prevRoot, relative, ctx.dstUser) === "failed");
     // Derived from prevRoot, not from stageRoot: the successful swap cleared
     // stageRoot, and a discard path of ".discard" would be relative to nothing.
     const discard = `${ctx.prevRoot}.discard`;
-    try {
-      renameSync(ctx.dstRoot, discard);
-      renameSync(ctx.prevRoot, ctx.dstRoot);
-      jobSet(ctx.dir, "swap", "rolled-back");
-      rmSync(discard, { recursive: true, force: true });
-      ctx.swapped = false;
-    } catch {
+    if (moveRoot(ctx.dstUser, ctx.dstRoot, discard)) {
+      noteSwap(ctx, "moved");
+      if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) {
+        noteSwap(ctx, "rolled-back");
+        ctx.swapped = false;
+      }
+    }
+    if (ctx.swapped) {
       warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
+    } else if (stranded.length) {
+      warnLine(`could not move ${stranded.join(" or ")} back; it is still in ${discard}`);
+    } else {
+      try { removeNoFollow(discard); } catch (error) { warnLine(`could not remove ${discard}: ${errorMessage(error)}`); }
     }
   } else if (ctx.prevRoot && pathExists(ctx.prevRoot) && !pathExists(ctx.dstRoot)) {
-    try {
-      renameSync(ctx.prevRoot, ctx.dstRoot);
-      jobSet(ctx.dir, "swap", "rolled-back");
-    } catch {
-      warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
-    }
+    if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) noteSwap(ctx, "rolled-back");
+    else warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
   }
   if (ctx.stageRoot) asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
 
@@ -2233,7 +2359,7 @@ function rollbackPromote(ctx: PromoteContext): void {
   }
 }
 
-async function promoteFiles(ctx: PromoteContext): Promise<void> {
+async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   const paths = ctx.paths;
   ctx.srcRoot = join(htdocsOf(ctx.srcUser), ctx.source);
   ctx.dstRoot = join(htdocsOf(ctx.dstUser), ctx.target);
@@ -2245,7 +2371,7 @@ async function promoteFiles(ctx: PromoteContext): Promise<void> {
   // migration on its first request, and by then the only copy of what the
   // database held is this one.
   let liveDb = "";
-  try { liveDb = databaseOf(paths, ctx.target); } catch { failJob(ctx, "cannot read the panel database"); }
+  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
   if (liveDb) {
     setStep(ctx, `backing up the live database ${liveDb}`);
     const backup = join(ctx.dir, "live-db.sql.gz");
@@ -2268,13 +2394,14 @@ async function promoteFiles(ctx: PromoteContext): Promise<void> {
   // A clone rewrites the configuration in its site directory or in its root
   // directory, such as `public`, so both are the live site's own.
   const sub = removePathPrefix(siteRow(ctx.paths, ctx.target)?.root ?? "", ctx.target).replace(/^\/+/, "");
-  const nested = sub && !sub.split("/").includes("..") ? PRESERVED_COPIED.map((name) => join(sub, name)) : [];
-  const copied = [...PRESERVED_COPIED, ...nested];
+  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  const copied = roots.flatMap((root) => PRESERVED_COPIED.map((name) => join(root, name)));
+  const moved = roots.flatMap((root) => PRESERVED_MOVED.map((name) => join(root, name)));
 
   // Whatever the staging copy holds at these paths is dropped here rather than
   // after the switch, so the release that goes live never contains the staging
   // site's database credentials even for an instant.
-  for (const relative of [...PRESERVED_PATHS, ...nested]) {
+  for (const relative of [...copied, ...moved]) {
     if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
       failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
     }
@@ -2299,36 +2426,7 @@ async function promoteFiles(ctx: PromoteContext): Promise<void> {
     logLine(`kept the live site's own ${relative}`);
   }
 
-
-  setStep(ctx, `switching ${ctx.target} over`);
-  ctx.prevRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-prev-${ctx.target}-${ctx.id}`);
-  jobSet(ctx.dir, "liveRoot", ctx.dstRoot);
-  jobSet(ctx.dir, "prevRoot", ctx.prevRoot);
-  try {
-    renameSync(ctx.dstRoot, ctx.prevRoot);
-  } catch {
-    failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
-  }
-  jobSet(ctx.dir, "swap", "moved");
-  try {
-    renameSync(ctx.stageRoot, ctx.dstRoot);
-  } catch {
-    failJob(ctx, `could not put the new release in place at ${ctx.dstRoot}`);
-  }
-  jobSet(ctx.dir, "swap", "done");
-  ctx.swapped = true;
-  ctx.stageRoot = "";
-
-  setStep(ctx, "restoring what the live site owns");
-  for (const relative of PRESERVED_MOVED) {
-    if (movePreserved(ctx.prevRoot, ctx.dstRoot, relative, ctx.dstUser)) {
-      ctx.movedPreserved.push(relative);
-      logLine(`kept the live site's own ${relative}`);
-    } else if (pathExists(join(ctx.dstRoot, relative))) {
-      // Only reachable if the path appeared between the strip above and here.
-      asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.dstRoot, relative)]);
-    }
-  }
+  switchOver(ctx, moved);
   if (ctx.copiedPreserved.length === 0) {
     ctx.notes.push(`${ctx.target} had neither a wp-config.php nor a .env of its own, so the promoted release has none either; if the application needs one, write it with the live database's credentials`);
   }
@@ -2338,7 +2436,34 @@ async function promoteFiles(ctx: PromoteContext): Promise<void> {
   if (ctx.dbBackup) {
     ctx.notes.push(`a dump of the live database was taken before the switch and is kept with this job for ${JOB_RETENTION_DAYS} days`);
   }
-  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release, but not ${PRESERVED_MOVED.join(" or ")}, which were moved`);
+  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release${ctx.movedPreserved.length ? `, but not ${ctx.movedPreserved.join(" or ")}, which ${ctx.movedPreserved.length === 1 ? "was" : "were"} moved` : ""}`);
+}
+
+/** Puts the assembled release live and moves what the live site owns onto it. */
+export function switchOver(ctx: PromoteContext, moved: string[]): void {
+  setStep(ctx, `switching ${ctx.target} over`);
+  ctx.prevRoot = join(dirname(ctx.dstRoot), `.clp-stager-prev-${ctx.target}-${ctx.id}`);
+  jobSet(ctx.dir, "liveRoot", ctx.dstRoot);
+  jobSet(ctx.dir, "prevRoot", ctx.prevRoot);
+  jobSet(ctx.dir, "preserved", JSON.stringify(moved));
+  if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
+  jobSet(ctx.dir, "swap", "moved");
+  if (!moveRoot(ctx.dstUser, ctx.stageRoot, ctx.dstRoot)) failJob(ctx, `could not put the new release in place at ${ctx.dstRoot}`);
+  ctx.swapped = true;
+  ctx.stageRoot = "";
+
+  setStep(ctx, "restoring what the live site owns");
+  for (const relative of moved) {
+    const outcome = movePreserved(ctx.prevRoot, ctx.dstRoot, relative, ctx.dstUser);
+    if (outcome === "failed") {
+      failJob(ctx, `could not move ${ctx.target}'s own ${relative} onto the new release; check that ${ctx.dstUser} owns it`);
+    } else if (outcome === "moved") {
+      ctx.movedPreserved.push(relative);
+      logLine(`kept the live site's own ${relative}`);
+    }
+    // An absent one may be a second name, through a link, for what just moved: nothing is deleted there.
+  }
+  jobSet(ctx.dir, "swap", "done");
 }
 
 function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string): void {
@@ -2414,10 +2539,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
       if (email) validateEmail(email);
       if (targetEmail) validateEmail(targetEmail);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "invalid job record";
-      diagnostic(`[stager] ERROR: ${message}\n`);
-      diagnostic(`${actionErrorJson(message)}\n`);
-      throw new RunReplyFailure(message);
+      failJob(ctx, error instanceof Error ? error.message : "invalid job record");
     }
 
     const state = jobGet(dir, "state");
@@ -2451,7 +2573,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     if (ctx.siteType === "reverse-proxy") {
       promoteInstatic(ctx, email, targetEmail);
     } else {
-      await promoteFiles(ctx);
+      await promoteFiles(ctx, live);
     }
 
     setStep(ctx, "recording the result");
@@ -2470,7 +2592,6 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     logLine(`promote complete: ${ctx.source} onto ${ctx.target}`);
     jobSet(dir, "state", "done");
   } catch (error) {
-    if (error instanceof RunReplyFailure) throw error;
     if (ctx.rollbackActive) rollbackPromote(ctx);
     if (!(error instanceof JobFailure) && !ctx.failed) {
       const message = error instanceof Error ? error.message : "promote failed";
@@ -2481,6 +2602,27 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
   } finally {
     transcript.stop();
   }
+}
+
+/**
+ * Moves the uploads a promote that died after its second rename left in the
+ * previous root. What the site got since is linked in beside them first.
+ */
+function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boolean {
+  let preserved: unknown;
+  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return false; }
+  if (!Array.isArray(preserved)) return false;
+  const user = userOfRoot(liveRoot);
+  const left = preserved.filter((relative): relative is string => typeof relative === "string" && pathExists(join(prevRoot, relative)));
+  for (const relative of left) {
+    const [from, to] = [join(prevRoot, relative), join(liveRoot, relative)];
+    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
+      warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
+      return false;
+    }
+  }
+  jobSet(dir, "swap", "done");
+  return left.length > 0;
 }
 
 /**
@@ -2498,13 +2640,16 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
     if (!liveRoot || !prevRoot) continue;
-    if (pathExists(liveRoot) || !pathExists(prevRoot)) continue;
+    if (!pathExists(prevRoot)) continue;
+    if (pathExists(liveRoot)) {
+      if (finishPreserved(dir, liveRoot, prevRoot)) recovered++;
+      continue;
+    }
     warnLine(`restoring ${liveRoot}: a promote was interrupted while switching it over`);
-    try {
-      renameSync(prevRoot, liveRoot);
+    if (moveRoot(userOfRoot(liveRoot), prevRoot, liveRoot)) {
       jobSet(dir, "swap", "rolled-back");
       recovered++;
-    } catch {
+    } else {
       warnLine(`could not restore ${liveRoot} from ${prevRoot}`);
     }
   }
@@ -2522,11 +2667,17 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
     if (jobGet(dir, "kind") !== "promote") continue;
     if (isActiveJobState(jobGet(dir, "state"))) continue;
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
+    // An unfinished switch may still have the site's uploads there.
+    if (jobGet(dir, "swap") === "moved") continue;
     const prevRoot = jobGet(dir, "prevRoot");
     if (!prevRoot || !prevRoot.includes("/.clp-stager-prev-")) continue;
     if (!isDirectory(prevRoot)) continue;
-    rmSync(prevRoot, { recursive: true, force: true });
-    removed++;
+    try {
+      removeNoFollow(prevRoot);
+      removed++;
+    } catch (error) {
+      warnLine(`could not remove ${prevRoot}: ${errorMessage(error)}`);
+    }
   }
   return removed;
 }
@@ -2598,6 +2749,113 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
   emitStagerOk(paths, { jobs });
 }
 
+const siteVhostPaths = (paths: StagerActionPaths) =>
+  ({ panelDb: paths.panelDb, sqlite3: paths.sqlite3, nginxVhostDir: paths.nginxVhostDir, tempDir: paths.tempDir });
+
+const DIR_NOFOLLOW = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const FILE_NOFOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+const PLACEHOLDER_READ_LIMIT = 4096;
+
+/**
+ * Verifies without following symlinks under `homeRoot` that `<user>/htdocs/<domain>/<sub>`
+ * is a real directory and that `<domain>` holds only CloudPanel's placeholder page (or no
+ * index page). Bounds `index.php` reads and uses `O_NONBLOCK` so a site user cannot hang
+ * or OOM root during repair.
+ */
+function copyNeedsSubRoot(homeRoot: string, user: string, domain: string, sub: string): boolean {
+  if (!/^[a-z][-a-z0-9_]*$/i.test(user)) return false;
+  if (!domain || domain === "." || domain === ".." || domain.includes("/")) return false;
+  if (!/^[\w-]+(?:\/[\w-]+)*$/.test(sub)) return false;
+
+  const stepDir = (parentFd: number, parts: string[]): number => {
+    let cur = parentFd;
+    let ownsCur = false;
+    try {
+      for (const part of parts) {
+        const next = openSync(at(cur, part), DIR_NOFOLLOW);
+        if (ownsCur) closeSync(cur);
+        cur = next;
+        ownsCur = true;
+      }
+      return cur;
+    } catch (error) {
+      if (ownsCur) closeSync(cur);
+      throw error;
+    }
+  };
+
+  let homeFd = -1;
+  let siteFd = -1;
+  try {
+    homeFd = openSync(homeRoot, constants.O_RDONLY | constants.O_DIRECTORY);
+    siteFd = stepDir(homeFd, [user, "htdocs", domain]);
+    const subFd = stepDir(siteFd, sub.split("/"));
+    closeSync(subFd);
+
+    try {
+      lstatSync(at(siteFd, "index.html"));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    }
+
+    let indexFd = -1;
+    try {
+      indexFd = openSync(at(siteFd, "index.php"), FILE_NOFOLLOW);
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT";
+    }
+    try {
+      if (!fstatSync(indexFd).isFile()) return false;
+      const buf = Buffer.allocUnsafe(PLACEHOLDER_READ_LIMIT);
+      const read = readSync(indexFd, buf, 0, PLACEHOLDER_READ_LIMIT, 0);
+      return buf.subarray(0, read).toString("utf8").includes("Hello World :-)");
+    } finally {
+      closeSync(indexFd);
+    }
+  } catch {
+    return false;
+  } finally {
+    if (siteFd !== -1) closeSync(siteFd);
+    if (homeFd !== -1) closeSync(homeFd);
+  }
+}
+
+/**
+ * Copies made before 2.2 got neither their source's root directory nor its
+ * backend: a framework's copy serves the directory its `.env` is in, and one
+ * whose source has Varnish answers 403. The copy's own template says which
+ * root it needs.
+ */
+export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): string[] {
+  type Copy = { domain: string; user: string; root: string; varnish: number; body: string; sub: string };
+  let copies: Copy[];
+  try {
+    copies = queryPanel(paths, (db) => db.query<Copy, []>(
+      `SELECT s.domain_name AS domain, s.user, s.root_directory AS root, s.varnish_cache AS varnish, s.vhost_template AS body,
+              COALESCE(t.root_directory, '') AS sub
+         FROM site s LEFT JOIN vhost_template t ON t.name = s.application
+        WHERE s.type = 'php' AND s.user LIKE 'addon-%' AND s.vhost_template <> ''`,
+    ).all());
+  } catch {
+    return [];
+  }
+  return copies.flatMap(({ domain, user, root, varnish, body, sub }) => {
+    if (paths.jobsDir && isActiveJobState(jobStateFor(paths, domain))) return [];
+    const lostRoot = root === domain && copyNeedsSubRoot(homeRoot, user, domain, sub);
+    const next = Number(varnish) === 1 ? body : body.replaceAll(VARNISH_PLACEHOLDER, "proxy_pass http://127.0.0.1:8080;");
+    if (!lostRoot && next === body) return [];
+    try {
+      if (lostRoot) moveSiteRoot(siteVhostPaths(paths), domain, join(domain, sub));
+      if (next !== body) replaceSiteVhost(siteVhostPaths(paths), domain, next);
+      return [domain];
+    } catch (error) {
+      warnLine(`could not repair the copy ${domain}: ${errorMessage(error)}`);
+      return [];
+    }
+  });
+}
+
 function cmdPrune(paths: StagerActionPaths): void {
   const promotionsRecovered = recoverInterruptedPromotions(paths);
   const rootsRemoved = dropExpiredPromoteRoots(paths);
@@ -2607,6 +2865,7 @@ function cmdPrune(paths: StagerActionPaths): void {
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
+    keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
   });
 
   const vhostsRecovered = recoverCarriedVhosts(paths);
@@ -2618,6 +2877,8 @@ function cmdPrune(paths: StagerActionPaths): void {
     }
   } catch {
   }
+  const copiesRepaired = repairCopies(paths);
+  if (copiesRepaired.length) logLine(`served from the right root directory and backend again: ${copiesRepaired.join(", ")}`);
   emitStagerOk(paths, { removed, stuck, vhostsRecovered, promotionsRecovered, rootsRemoved });
 }
 
@@ -2715,7 +2976,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
       releaseLock();
     }
   } catch (error) {
-    if (error instanceof JobFailure || error instanceof RunReplyFailure) return 1;
+    if (error instanceof JobFailure) return 1;
     return reportActionFailure("stager", error, emitReply);
   }
 }

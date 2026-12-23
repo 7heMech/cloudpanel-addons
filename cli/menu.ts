@@ -8,7 +8,8 @@ import { cmdRepair } from "./repair";
 import { cmdStatus } from "./status";
 import { applyDisable, applyEnable } from "./toggle";
 import { cmdUpdate } from "./update";
-import { log, paint } from "../lib/log";
+import { clipLine, log, paint } from "../lib/log";
+import { captureKeys, readKeys, stdio } from "../lib/stdio";
 import { savedUpdate, type CliUpdateInfo } from "../lib/update-check";
 
 const KEYS = "↑/↓ move · Space toggle · Enter apply · s status · r repair · u update · q quit";
@@ -72,33 +73,28 @@ function frame(state: MenuState): string[] {
   ];
 }
 
-interface Terminal {
-  input: Pick<NodeJS.ReadStream, "setRawMode" | "resume" | "pause" | "on" | "off">;
-  output: { write(text: string): unknown; columns?: number };
-}
-
-const TTY: Terminal = { input: process.stdin, output: process.stdout };
-
-function screen({ input, output }: Terminal) {
+function screen() {
   let drawn = 0;
+  let restore: (() => void) | null = null;
   return {
-    get drawn() { return drawn; },
     draw(lines: string[]) {
-      const width = Math.max(20, (output.columns ?? 80) - 1);
-      output.write(`${drawn ? `\x1b[${drawn}A\r` : ""}\x1b[J${lines.map((line) => Bun.sliceAnsi(line, 0, width)).join("\n")}\n`);
+      const width = Math.max(20, (stdio.columns(1) ?? 80) - 1);
+      stdio.out(`${drawn ? `\x1b[${drawn}A\r` : ""}\x1b[J${lines.map((line) => clipLine(line, width)).join("\n")}\n`);
       drawn = lines.length;
     },
-    /** Leaves the block where it is, so the next draw starts a new one below. */
-    leave() { drawn = 0; },
     capture() {
-      output.write("\x1b[?25l");
-      input.setRawMode(true);
-      input.resume();
+      restore = captureKeys();
+      stdio.out("\x1b[?25l");
     },
+    /** Leaves the block where it is, so the next draw starts a new one below. */
     release() {
-      input.setRawMode(false);
-      input.pause();
-      output.write("\x1b[?25h");
+      try {
+        restore?.();
+      } finally {
+        restore = null;
+        drawn = 0;
+        stdio.out("\x1b[?25h");
+      }
     },
   };
 }
@@ -109,87 +105,63 @@ export async function cmdMenu(): Promise<void> {
   const state: MenuState = {
     names, cursor: 0, enabled, wanted: new Set(enabled), manager: unitActive(MANAGER_UNIT), dashboard: dashboardUrl(), update: savedUpdate(CLI_VERSION),
   };
-  const input = process.stdin;
-  const out = process.stdout;
-  const view = screen(TTY);
-  let busy = false;
-
-  const draw = () => view.draw(frame(state));
-  const { release, capture } = view;
+  const view = screen();
 
   // Each runs below the menu with the terminal back in cooked mode, so its
   // output and Ctrl-C behave as they would for the command typed out.
   const run = async (task: () => unknown | Promise<unknown>): Promise<void> => {
-    busy = true;
-    release();
-    view.leave();
-    out.write("\n");
+    view.release();
+    stdio.out("\n");
     try {
       await task();
     } catch (error) {
       log.err(errorMessage(error));
     }
-    out.write("\n");
+    stdio.out("\n");
     state.enabled = readEnabled(state.names);
     state.wanted = new Set(state.enabled);
     state.manager = unitActive(MANAGER_UNIT);
     state.update = savedUpdate(CLI_VERSION);
-    busy = false;
-    capture();
-    draw();
+    view.capture();
   };
 
-  const apply = () => run(async () => {
+  const apply = async () => {
     for (const name of state.names) {
       if (state.wanted.has(name) && !state.enabled.has(name)) await applyEnable(name);
     }
     for (const name of state.names) {
       if (!state.wanted.has(name) && state.enabled.has(name)) await applyDisable(name);
     }
-  });
+  };
 
-  return new Promise<void>((resolve, reject) => {
-    const quit = () => {
-      busy = true;
-      input.off("data", onKey);
-      release();
-      resolve();
-    };
-
-    const onKey = (chunk: Buffer) => {
-      if (busy) return;
-      const key = chunk.toString("utf-8");
-      const name = state.names[state.cursor]!;
+  view.capture();
+  try {
+    for (;;) {
+      view.draw(frame(state));
+      const key = readKeys();
       switch (key) {
         case "\x1b[A": case "k": case "\x1b[B": case "j":
           state.cursor = moved(key, state.cursor, state.names.length)!; break;
         case " ":
-          toggle(state.wanted, name); break;
+          toggle(state.wanted, state.names[state.cursor]!); break;
         case "\r": case "\n":
-          if (state.names.every((item) => state.wanted.has(item) === state.enabled.has(item))) return;
-          apply().catch(reject); return;
+          if (state.names.some((name) => state.wanted.has(name) !== state.enabled.has(name))) await run(apply);
+          break;
         case "s":
-          run(cmdStatus).catch(reject); return;
+          await run(cmdStatus); break;
         case "r":
-          run(() => cmdRepair([])).catch(reject); return;
+          await run(() => cmdRepair([])); break;
         case "u":
           // The process that would draw the menu again is the binary update
           // just replaced, so it ends here.
-          input.off("data", onKey);
-          busy = true;
-          release();
-          out.write("\n");
-          cmdUpdate([]).then(resolve, reject);
-          return;
+          view.release();
+          stdio.out("\n");
+          return await cmdUpdate([]);
         default:
-          if (QUIT_KEYS.includes(key)) quit();
-          return;
+          if (key === null || QUIT_KEYS.includes(key)) return;
       }
-      draw();
-    };
-
-    capture();
-    input.on("data", onKey);
-    draw();
-  });
+    }
+  } finally {
+    view.release();
+  }
 }

@@ -1,7 +1,7 @@
 // Maintenance Mode's check in Nginx: a marked block in CloudPanel's
 // global_settings, the client-address map it reads, and the include each site's
 // vhost needs, kept against a record of global_settings as CloudPanel left it.
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { runCommand, type CommandResult } from "../../lib/command";
@@ -254,7 +254,7 @@ function inspectMaintenance(options: MaintenanceNginxPaths): MaintenanceNginxSta
     if (check.kind === "rebaseline") {
       return { state: "panel-updated", settingsPath, detail: `an Nginx upgrade replaced ${settingsPath}; repair adds the check again` };
     }
-    try { trustedVhost(settingsPath, statSync(settingsPath).uid); }
+    try { trustedVhost(settingsPath, paths.vhostUid); }
     catch (error) { return { state: "validation-failed", settingsPath, detail: errorMessage(error) }; }
     if (!content.includes("# clp-addons:maintenance:start")) {
       return { state: "missing", settingsPath, detail: "maintenance block is not installed" };
@@ -298,14 +298,14 @@ function uncoveredDetail(sites: string[], settingsMissing: boolean, settingsPath
  * the record in other ways is left alone: the operator changed it too.
  */
 export function releaseMaintenanceSettings(options: MaintenanceNginxPaths = {}): boolean {
-  const { settingsPath, stateDir } = maintenancePath(options);
+  const { settingsPath, stateDir, vhostUid } = maintenancePath(options);
   const read = readIfPresent(settingsPath);
   if (read === null || !read.includes("# clp-addons:maintenance:start")) return false;
   const files = baselineFiles(stateDir, "global-settings");
   const baseline = readBaseline(files);
   const upstream = stripMaintenanceNginx(read);
   if (!baseline || baseline.hash !== sha256(upstream)) return false;
-  const current = trustedVhost(settingsPath, statSync(settingsPath).uid);
+  const current = trustedVhost(settingsPath, vhostUid);
   writeFileAtomic(settingsPath, upstream, { mode: current.mode, owner: { uid: current.uid, gid: current.gid }, createParent: true });
   removeBaseline(files);
   return true;
@@ -381,7 +381,7 @@ function reconcileMaintenance(options: ReconcileOptions): MaintenanceNginxResult
     try {
       const result = withNginxTransaction(db, { nginx: "nginx", systemctl: "systemctl" }, run, (changes) => {
         if (db) stageMaintenanceVhosts(db, changes, paths, enabled);
-        if (read !== null) changes.push(nginxFileChange(settingsPath, rendered, statSync(settingsPath).uid));
+        if (read !== null) changes.push(nginxFileChange(settingsPath, rendered, paths.vhostUid));
         changes.push(
           nginxFileChange(geoPath, newGeo, paths.vhostUid),
           nginxFileChange(includePath, enabled ? `${NGINX_MAINTENANCE_BLOCK}\n` : null, paths.vhostUid),

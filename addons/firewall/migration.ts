@@ -6,7 +6,7 @@ import { isIP } from "node:net";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import {
-  edgeDefaultsDigest, hasActiveEdgeDefaults, MAX_SKIP_IPS, SSL_LABELS, SSL_MODES, type EdgeDefaults, type SslMode,
+  hasActiveEdgeDefaults, MAX_SKIP_IPS, SSL_LABELS, SSL_MODES, type EdgeDefaults, type SslMode,
 } from "../../lib/cloudflare/edge";
 import { readCloudflareConnections } from "../../lib/cloudflare/store";
 import { withFileLockSync } from "../../lib/file-lock";
@@ -68,21 +68,10 @@ export function migrateFirewallProtocols(enable: () => void): (() => void) | nul
   const target = DEFAULT_FIREWALL_PATHS.stateFile;
   const configPath = addonConfigFile("firewall");
   const { keep, undo } = createFileRollback(process.getuid?.() ?? 0, addonStateDir("firewall"));
+  // The source goes last, so a migration cut short runs again in full.
+  const text = applied ? source.text : `${JSON.stringify({ ...stored, withdrawn: true, off: true }, null, 2)}\n`;
   try {
     const existing = snapshotFile(target);
-    if (existing) {
-      if (existing.text !== source.text) {
-        log.warn(`System Tweaks' firewall protocols were dropped, not moved: Firewall keeps its own in ${target}`);
-      }
-    } else if (stored === null) {
-      log.warn(`System Tweaks' firewall protocols file did not parse and was removed; System Tweaks was ignoring it`);
-    } else if (chosen) {
-      keep(target);
-      const text = applied ? source.text : `${JSON.stringify({ ...stored, withdrawn: true, off: true }, null, 2)}\n`;
-      restoreFile({ ...source, path: target, text });
-    }
-    keep(source.path);
-    rmSync(source.path);
     if (!existing && applied && !existsSync(configPath)) {
       enableFirewallWithoutAutoSites(
         DEFAULT_CLOUDFLARE_ACTION_PATHS.policyFile,
@@ -93,6 +82,18 @@ export function migrateFirewallProtocols(enable: () => void): (() => void) | nul
         "Firewall's Enable on new sites was switched off: it was saved while Cloudflare IP Access was disabled",
       );
     }
+    if (existing) {
+      if (existing.text !== text) {
+        log.warn(`System Tweaks' firewall protocols were dropped, not moved: Firewall keeps its own in ${target}`);
+      }
+    } else if (stored === null) {
+      log.warn(`System Tweaks' firewall protocols file did not parse and was removed; System Tweaks was ignoring it`);
+    } else if (chosen) {
+      keep(target);
+      restoreFile({ ...source, path: target, text });
+    }
+    keep(source.path);
+    rmSync(source.path);
     return undo;
   } catch (error) {
     undo();
@@ -180,8 +181,9 @@ export function migrateVisitorIp(
   const stored = parseJsonObject(source?.text);
   const saved = stored !== null && Object.hasOwn(stored, "cloudflareVisitorIp");
   if (!saved && !appliedByDefault(p)) return null;
-  const enabled = !saved || stored.cloudflareVisitorIp !== false;
   const systemTweaksOn = existsSync(p.systemTweaksConfig);
+  // Disabling System Tweaks took the visitor IPs out of Nginx but kept the saved switch.
+  const enabled = systemTweaksOn && (!saved || stored.cloudflareVisitorIp !== false);
   const rollback = createFileRollback(p.rootUid, p.firewallStateDir);
   let carriedLock = false;
   const undo = () => {
@@ -202,30 +204,10 @@ export function migrateVisitorIp(
   };
   try {
     const existing = snapshotFile(p.visitorIpState, p.rootUid);
-    if (!existing) {
-      rollback.keep(p.visitorIpState);
-      writeFileAtomic(p.visitorIpState, `${JSON.stringify({ version: 1, enabled }, null, 2)}\n`, { mode: 0o600, createParent: true });
-    }
-    if (saved && source) {
-      const { cloudflareVisitorIp: _dropped, ...rest } = stored;
-      rollback.keep(source.path);
-      restoreFile({ ...source, text: `${JSON.stringify(rest, null, 2)}\n` });
-    }
-
-    if (!existing && enabled && systemTweaksOn && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
-      enableFirewallWithoutAutoSites(
-        p.firewallPolicy,
-        p.firewallConfig,
-        rollback.keep,
-        enable,
-        p.rootUid,
-        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
-      );
-    }
     // Root's System Tweaks lock used to protect set-visitor-ip. Firewall's only
     // lockable verb is set-visitor-ip, so carrying the lock to Firewall keeps
     // visitor IPs protected without freezing any other Firewall switch.
-    if (existsSync(p.locksFile)) {
+    if (systemTweaksOn && existsSync(p.locksFile)) {
       try {
         withFileLockSync(p.locksLock, 15, "another lock or unlock is still running", () => {
           const current = lockedAddons(p.locksFile, p.rootUid);
@@ -238,6 +220,26 @@ export function migrateVisitorIp(
         // A damaged lock file already fails closed for every lockable addon, including Firewall.
         if (!(lockError instanceof UntrustedLockFile)) throw lockError;
       }
+    }
+    if (!existing && enabled && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
+      enableFirewallWithoutAutoSites(
+        p.firewallPolicy,
+        p.firewallConfig,
+        rollback.keep,
+        enable,
+        p.rootUid,
+        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
+      );
+    }
+    // The state, then the source, go last: until then a migration cut short runs again in full.
+    if (!existing) {
+      rollback.keep(p.visitorIpState);
+      writeFileAtomic(p.visitorIpState, `${JSON.stringify({ version: 1, enabled }, null, 2)}\n`, { mode: 0o600, createParent: true });
+    }
+    if (saved && source) {
+      const { cloudflareVisitorIp: _dropped, ...rest } = stored;
+      rollback.keep(source.path);
+      restoreFile({ ...source, text: `${JSON.stringify(rest, null, 2)}\n` });
     }
     return undo;
   } catch (error) {
@@ -259,7 +261,6 @@ export interface CloudflareEdgeMigrationPaths {
   rootUid: number;
   /** Whether Firewall was already enabled before earlier migrations in this pass created firewall.conf. */
   firewallWasEnabled?: boolean;
-  now?: () => number;
 }
 
 const DEFAULT_EDGE_MIGRATION_PATHS: CloudflareEdgeMigrationPaths = {
@@ -300,14 +301,13 @@ export function cloudflareEdgeMigrationPending(paths: Partial<CloudflareEdgeMigr
  * - Prefers profiles assigned to sites/redirects (or the default profile),
  *   falling back to all profiles when none are assigned.
  * - If relevant profiles disagree on SSL/TLS mode or Always Use HTTPS, leaves
- *   the disagreeing setting unset (`null`), leaves approval off, and records a
- *   migration note so live zones are never silently changed. Different WAF
- *   skip lists keep their union, unapproved, with a note.
- * - If DNS was Automatic with Cloudflare connected and unambiguous active edge
- *   options, migrates them as already approved so new zones continue without
- *   review holds; when DNS was enabled and Firewall was disabled, enables
- *   Firewall with `autoEnableNewSites: false` and visitor IPs off (unless
- *   already configured) so upgrading changes no Nginx files unexpectedly.
+ *   the disagreeing setting unset (`null`) and says so in
+ *   the migration note. Different WAF skip lists keep their union, with a note.
+ * - Never approved: DNS wrote these only to the zones of its own sites, while
+ *   Firewall applies them to every zone a token reaches.
+ * - Where DNS was applying them and Firewall was disabled, enables Firewall so
+ *   the note is seen, with `autoEnableNewSites: false` and visitor IPs off
+ *   (unless already configured) so upgrading changes no Nginx files.
  */
 export function migrateCloudflareEdgeFromDns(
   enable: () => void,
@@ -396,7 +396,7 @@ export function migrateCloudflareEdgeFromDns(
   // Each legacy list applied only to its own zones, so a combined list would exempt IPs where they never were.
   const distinctSkipLists = new Set(skipLists.map((list) => list.join(" ")));
   if (allSkipIps.length > 0 && distinctSkipLists.size > 1) {
-    notes.push(`Legacy DNS profiles had different WAF skip lists, so the combined list (${allSkipIps.join(", ")}) was not approved; once approved it applies to every zone.`);
+    notes.push(`Legacy DNS profiles had different WAF skip lists, so they were combined (${allSkipIps.join(", ")}).`);
   }
   if (allSkipIps.length > MAX_SKIP_IPS) {
     throw new Error(
@@ -406,43 +406,23 @@ export function migrateCloudflareEdgeFromDns(
   const skipFirewallIps = allSkipIps;
 
   const defaults: EdgeDefaults = { ssl, alwaysHttps, acmeFullSsl, webmailFullSsl, skipFirewallIps };
-  const migrationNote = notes.length ? `${notes.join(" ")} Review and approve your Cloudflare edge defaults here.` : null;
+  const migrationNote = notes.length || hasActiveEdgeDefaults(defaults)
+    ? [...notes, "DNS applied these only to the zones of its own sites. Firewall applies them to every zone your tokens reach, so it changes nothing until you approve them."].join(" ")
+    : null;
 
   let sharedConnections = 0;
   try {
     sharedConnections = readCloudflareConnections({ stateDir: p.cloudflareStateDir, rootUid: p.rootUid }).length;
   } catch { /* ignore unreadable store */ }
   const hasCloudflare = sharedConnections > 0 || (Array.isArray(parsed.connections) && parsed.connections.length > 0);
-  const approved = parsed.automatic === true && existsSync(p.dnsConfig) && hasCloudflare && hasActiveEdgeDefaults(defaults) && migrationNote === null;
-  const nowIso = new Date((p.now ?? Date.now)()).toISOString();
+  const applying = parsed.automatic === true && existsSync(p.dnsConfig) && hasCloudflare && migrationNote !== null;
 
   const { keep, undo } = createFileRollback(p.rootUid, p.firewallStateDir);
 
   try {
     const existingEdge = snapshotFile(p.edgeConfig, p.rootUid);
-    if (!existingEdge) {
-      keep(p.edgeConfig);
-      writeFileAtomic(p.edgeConfig, `${JSON.stringify({
-        version: 1,
-        defaults,
-        approved,
-        approvedAt: approved ? nowIso : null,
-        approvedDigest: approved ? edgeDefaultsDigest(defaults) : null,
-        knownZones: [],
-        zoneChoices: {},
-        migrationNote,
-      }, null, 2)}\n`, { mode: 0o600, owner: { uid: p.rootUid, gid: process.getgid?.() ?? 0 }, createParent: true });
-    }
-
-    const cleanedProfiles = (parsed.profiles as unknown[]).map((entry) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
-      const { zone: _dropped, ...rest } = entry as Record<string, unknown>;
-      return rest;
-    });
-    keep(source.path);
-    restoreFile({ ...source, text: `${JSON.stringify({ ...parsed, profiles: cleanedProfiles }, null, 2)}\n` });
-
-    if (!existingEdge && approved && existsSync(p.dnsConfig) && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
+    // DNS's own copy goes last, so a migration cut short runs again in full.
+    if (!existingEdge && applying && !existsSync(p.firewallConfig) && p.firewallWasEnabled !== true) {
       if (!snapshotFile(p.visitorIpState, p.rootUid)) {
         keep(p.visitorIpState);
         writeFileAtomic(p.visitorIpState, `${JSON.stringify({ version: 1, enabled: false }, null, 2)}\n`, {
@@ -460,6 +440,28 @@ export function migrateCloudflareEdgeFromDns(
         "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
       );
     }
+
+    if (!existingEdge) {
+      keep(p.edgeConfig);
+      writeFileAtomic(p.edgeConfig, `${JSON.stringify({
+        version: 1,
+        defaults,
+        approved: false,
+        approvedAt: null,
+        approvedDigest: null,
+        knownZones: [],
+        zoneChoices: {},
+        migrationNote,
+      }, null, 2)}\n`, { mode: 0o600, owner: { uid: p.rootUid, gid: process.getgid?.() ?? 0 }, createParent: true });
+    }
+
+    const cleanedProfiles = (parsed.profiles as unknown[]).map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+      const { zone: _dropped, ...rest } = entry as Record<string, unknown>;
+      return rest;
+    });
+    keep(source.path);
+    restoreFile({ ...source, text: `${JSON.stringify({ ...parsed, profiles: cleanedProfiles }, null, 2)}\n` });
 
     return undo;
   } catch (error) {

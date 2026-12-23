@@ -75,6 +75,12 @@ port, version, site user, and ownership of the CloudPanel site under
 An existing CloudPanel site is adopted only when it is already a reverse proxy
 to the requested local port. The panel hostname itself is always rejected.
 
+`clpctl` takes a new site user's password as an argument, which any local
+account can read in `/proc` while it runs. The addon replaces that password
+through `chpasswd` on stdin (`replaceSiteUserPassword` in `lib/site-user.ts`)
+as soon as the site exists. When it cannot, the creation fails like any other:
+CloudPanel is asked to delete the site, and the error says when it could not.
+
 A site the addon creates gets the site user CloudPanel's own New Site page
 would have suggested: the registrable label, then any subdomain labels in the
 order they are written, so `the.staging.example.com` becomes
@@ -119,8 +125,10 @@ connection does not carry, so the addon bridges the two
   has the same name and which keeps containers from reaching each other, with `--add-host smtp-relay:<gateway>` and
   `MAIL_ALLOW_PRIVATE_HOSTS=1`, which lets Instatic use a private address,
   without a login or STARTTLS. Instatic still refuses an IP literal without
-  it. Containers started before the network existed join it when they are
-  updated or recreated; the dashboard names them.
+  it. A container made before the network existed joins it when it is made
+  again. An update or a recreate does that, and so does the next start of one
+  that binds its paths in the site home. One still on the old layout in the
+  state directory needs the update or recreate. The dashboard names them.
 - `clp-addons-instatic-mail.socket` listens on the gateway's port 2525 (Postfix
   holds 25 on every address) with `Accept=yes`, and each connection runs
   `clp-addons instatic-mail` as root, for at most ten minutes. The listener knows the container by its
@@ -176,9 +184,78 @@ those three in the held data directory before copying anything. Snapshots are
 assembled in the instance's root-owned state directory and only the finished
 archive is moved into the site's `backups` directory.
 
+Docker takes paths, so each one a container is given is checked around it:
+
+- `docker create` reads the environment from a `0600` copy in a `0700`
+  directory of the instance's state directory, written from the content root
+  has just checked and removed once the command returns. A link at
+  `.instatic.env` would otherwise put another site's key into this container.
+- The mail bridge, which runs many commands, is set up before the storage is
+  checked.
+- Docker looks a bind's path up again, as root, at every start, so it is never
+  given one in the site home. The container binds
+  `/run/clp-instatic/<domain>/data` and `uploads`, two empty directories only
+  root can reach. For each start the addon opens the site's directories without
+  following links, sets their owner, mounts them there by descriptor, compares
+  device and inode, runs `docker start` and unmounts them. A container keeps
+  what it was started with; one started by hand gets the empty directories.
+- After the start, the directories the container has at `/app/data` and
+  `/app/uploads`, read through `/proc/<pid>/root`, are compared with the ones
+  root checked, and a container with any other is killed. That check alone would
+  come too late: the container runs as the site user's own uid, which can open
+  its directories through `/proc` before it is killed.
+
+A container that fails a check is removed when it is new, and left stopped when
+it is an existing one. A container of an earlier release binds the paths in the
+site home, so its next start makes it again, at the version and port in the
+instance record.
+
+## Restarts
+
+Containers have no Docker restart policy. The site user has the container's uid
+and can kill it at any moment, and Docker would start it again with nothing
+checked. Each site that is meant to run has an enabled
+`clp-instatic@<domain>.service` instead (`addons/instatic/supervisor.ts`), which
+runs `clp-addons instatic-supervise <domain>` as root:
+
+- It takes the site's lock, starts the container with every check above, lets go
+  of the lock, and waits in `docker wait`. A container already running is left
+  alone when its directories are the site's own, and started again otherwise.
+- However the container ends, the command fails, and systemd runs it again three
+  seconds later, without giving up. The same start follows a reboot, a Docker
+  restart, and `docker stop` by hand.
+- It does nothing for a site whose unit is no longer enabled, that has no
+  container or instance record, or that CloudPanel no longer has.
+
+An enabled unit is what tells a crashing site from one stopped on purpose, so
+Docker's `exited` is reported as `restarting` while the unit is enabled. Stop
+and delete disable the unit before they touch the container. Start, restart,
+update, recreate and restore stop it first, so it cannot start a container being
+replaced, and enable it once the site serves or its previous container is back.
+When the unit cannot be stopped, the operation leaves the container alone. After
+a rollback that did not finish the unit is disabled, so nothing starts the site
+on data in an unknown state.
+
+Repair and enabling the addon take Docker's restart policy from containers of an
+earlier release and enable the units of those that run, without stopping them.
+They also start an enabled unit that an interrupted operation left stopped. A
+site whose lock is held is left to the operation holding it.
+The command does not need the addon enabled, so its sites survive a reboot while
+it is off. `self-uninstall` refuses while an operation holds a site's lock, since
+that operation would enable the unit again at its end. It then removes the units,
+leaves the containers running and names the sites that nothing starts again. If
+the units cannot be removed, `clp-addons` stays installed.
+
+## Replacement and rollback
+
 Update and recreate take a clean local snapshot before replacing the container.
 The recorded data and encryption key are retained, and a failed health check
-restores the previous version. The check needs a 2xx or 3xx from the container
+restores the previous version. A rollback gives the previous container its name
+back first, and what cannot be removed or restored, such as a directory the site
+user has replaced by a link, is reported without stopping the steps after it. The
+container is started only once its name and its data are back. An instance that
+was stopped before an update is started for the check and stopped again after it;
+one that was crash-looping stays running. The check needs a 2xx or 3xx from the container
 itself, then a 2xx, 3xx, 401, 403 or 503 through Nginx: a site that
 allows Cloudflare only refuses the server's own address with 403, and maintenance
 mode answers 503, before the request is proxied. User-created snapshots are a five-file rolling
@@ -191,6 +268,16 @@ A scheduled recovery archive combines a consistent SQLite copy, the encryption
 key, and instance metadata. It is written atomically into the site user's home
 so CloudPanel Remote Backups can capture it with uploads. Recovery is explicit
 through `recreate --from-backup`; ordinary recreate always uses live data.
+
+The site user can replace that archive at any moment, so a restore opens it
+once, following no link and accepting only a regular file, copies it into a
+`0700` staging directory of the instance's state directory, and reads the
+metadata, key and database from the copy. All three then come from one archive,
+and never from one root was led to in between. An archive over 512 MiB,
+metadata or a key file over 64 KiB, a database over 1 GiB, or a member that
+takes more than 60 seconds to read is refused, so a crafted archive cannot fill
+the disk or hold a root process. A backup over one of those sizes fails before it
+replaces the previous archive, so it never takes away one a restore accepts.
 
 Database and uploads are captured at different times, so the Remote Backup is
 not a single point-in-time application snapshot. See the operator steps in

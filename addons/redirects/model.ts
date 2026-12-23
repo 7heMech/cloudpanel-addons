@@ -30,6 +30,8 @@ export interface Redirect {
   mode?: RedirectMode;
   /** Explicit host list for a local stand-in site (for example, a sub-zone apex migrated from PowerDNS); defaults to `standInHosts(source)`. */
   hosts?: string[];
+  /** Moved from DNS while a CloudPanel site already had its domain: the site replaces it only once an administrator reviews that. */
+  besideSite?: true;
 }
 
 export interface ZoneChoice {
@@ -77,6 +79,9 @@ function redirectTarget(value: unknown, keepPath: boolean): string {
   // Ignorable characters can pass BARE_TARGET and vanish in parsing, leaving an IP address.
   if (!explicit && /(?:^|\.)\d+$/.test(url.hostname)) failAction("The target must be a domain or a URL, such as example.com or https://example.com/page");
   if (keepPath && url.search) failAction("A target that keeps the path cannot have a query string");
+  // A bare "?" or "#", which href keeps, would swallow the kept path.
+  url.hash = "";
+  if (!url.search) url.search = "";
   const text = url.href;
   if (/["'$;{}]/.test(text) || text.length > 1024) failAction("The target has characters a redirect cannot carry");
   return keepPath ? text.replace(/\/+$/, "") : text;
@@ -116,6 +121,7 @@ export function parseRedirect(value: unknown): Redirect {
     keepQuery: flag(raw.keepQuery ?? true, "Keep query string"),
     ...(mode === "local" ? { mode } : {}),
     ...(hosts ? { hosts } : {}),
+    ...(raw.besideSite === true ? { besideSite: true } : {}),
   };
 }
 

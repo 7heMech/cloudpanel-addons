@@ -1,10 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  BodyError, MAX_BODY_BYTES, SECURITY_HEADERS, addonPageResponse, authContext, bodyErrorResponse, clientIp,
-  contentSecurityPolicy, esc, escJs, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyHeaders,
-  policyResponse, readJsonObject, redirectResponse, safeDecodePathSegment, validateDomain, validateExactDomain,
+  BodyError, MAX_BODY_BYTES, SECURITY_HEADERS, acceptsGzip, addonPageResponse, authContext, bodyErrorResponse,
+  clientIp, contentSecurityPolicy, esc, escJs, guardMutation, htmlResponse, jsonResponse, newCsrfToken, policyHeaders,
+  policyResponse, readJsonObject, redirectResponse, safeDecodePathSegment, staticAssetResponse, validateDomain,
+  validateExactDomain,
 } from "../lib/app-http";
 import { CLOUDFLARE_PLAN_JS } from "../lib/cloudflare/connect-dialog";
 import { appRequest } from "./app-request";
@@ -474,5 +476,100 @@ describe("shared client DOM guards", () => {
     const html = planChangesHtml([{ action: 'x" onclick="alert(1)', subject: "A", detail: "1.2.3.4" }], "dns");
     expect(html).not.toContain('onclick="alert(1)"');
     expect(html).toContain("dns-x&#34; onclick=&#34;alert(1)");
+  });
+});
+
+describe("static asset responses", () => {
+  test("acceptsGzip parses Accept-Encoding codings and q-values", () => {
+    const req = (acceptEncoding?: string) => new Request("https://panel.example.test/asset.js", {
+      headers: acceptEncoding === undefined ? {} : { "Accept-Encoding": acceptEncoding },
+    });
+    expect(acceptsGzip(req("gzip, deflate, br"))).toBe(true);
+    expect(acceptsGzip(req("br, deflate"))).toBe(false);
+    expect(acceptsGzip(req("gzip;q=0"))).toBe(false);
+    expect(acceptsGzip(req("gzip;q=0.000"))).toBe(false);
+    expect(acceptsGzip(req("gzip; q = 0.0"))).toBe(false);
+    expect(acceptsGzip(req("gzip;foo=bar;q=0"))).toBe(false);
+    expect(acceptsGzip(req("gzip;q=0.5"))).toBe(true);
+    expect(acceptsGzip(req("gzip;q=invalid"))).toBe(true);
+    expect(acceptsGzip(req("x-gzip"))).toBe(true);
+    expect(acceptsGzip(req("GZIP"))).toBe(true);
+    expect(acceptsGzip(req("gzip-extra"))).toBe(false);
+    expect(acceptsGzip(req(""))).toBe(false);
+    expect(acceptsGzip(req())).toBe(false);
+  });
+
+  test("staticAssetResponse serves gzipped files compressed or decompressed based on Accept-Encoding", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clp-static-asset-"));
+    try {
+      const source = "export const message = 'hello from vendor asset';\n".repeat(32);
+      const gzPath = join(dir, "vendor.js");
+      const gzBytes = Bun.gzipSync(new TextEncoder().encode(source), { level: 9 });
+      writeFileSync(gzPath, gzBytes);
+
+      const cachePolicy = { headers: { "Cache-Control": "public, max-age=31536000, immutable" } };
+      const gzReq = new Request("https://panel.example.test/vendor.js", { headers: { "Accept-Encoding": "gzip, deflate, br" } });
+      const compressed = await staticAssetResponse(gzReq, gzPath, "text/javascript; charset=utf-8", cachePolicy);
+      expect(compressed.status).toBe(200);
+      expect(compressed.headers.get("Content-Type")).toBe("text/javascript; charset=utf-8");
+      expect(compressed.headers.get("Content-Encoding")).toBe("gzip");
+      expect(compressed.headers.get("Vary")).toBe("Accept-Encoding");
+      expect(compressed.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+      expect(compressed.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      const returnedBytes = new Uint8Array(await compressed.arrayBuffer());
+      expect(new TextDecoder().decode(Bun.gunzipSync(returnedBytes))).toBe(source);
+
+      // Cached raw bytes stay intact across repeated gzip and fallback reads.
+      const compressedAgain = await staticAssetResponse(gzReq, gzPath, "text/javascript; charset=utf-8", cachePolicy);
+      expect(compressedAgain.headers.get("Content-Encoding")).toBe("gzip");
+      expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await compressedAgain.arrayBuffer())))).toBe(source);
+
+      for (const req of [
+        new Request("https://panel.example.test/vendor.js"),
+        new Request("https://panel.example.test/vendor.js", { headers: { "Accept-Encoding": "gzip;q=0" } }),
+        new Request("https://panel.example.test/vendor.js", { headers: { "Accept-Encoding": "br, deflate" } }),
+      ]) {
+        const plain = await staticAssetResponse(req, gzPath, "text/javascript; charset=utf-8", cachePolicy);
+        expect(plain.status).toBe(200);
+        expect(plain.headers.get("Content-Encoding")).toBeNull();
+        expect(plain.headers.get("Vary")).toBe("Accept-Encoding");
+        expect(plain.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(await plain.text()).toBe(source);
+      }
+
+      // Existing Vary header is preserved rather than overwritten.
+      const mergedVary = await staticAssetResponse(gzReq, gzPath, "text/javascript; charset=utf-8", {
+        headers: { Vary: "Origin", "Cache-Control": "public, max-age=31536000, immutable" },
+      });
+      expect(mergedVary.headers.get("Vary")).toBe("Origin, Accept-Encoding");
+      expect(mergedVary.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("staticAssetResponse serves uncompressed files directly without Content-Encoding", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clp-static-plain-"));
+    try {
+      const source = "console.log('plain dev asset');\n";
+      const plainPath = join(dir, "plain.js");
+      writeFileSync(plainPath, source);
+
+      for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
+        const res = await staticAssetResponse(
+          new Request("https://panel.example.test/plain.js", { headers }),
+          plainPath,
+          "text/javascript; charset=utf-8",
+          { headers: { "Cache-Control": "public, max-age=31536000, immutable" } },
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Encoding")).toBeNull();
+        expect(res.headers.get("Vary")).toBe("Accept-Encoding");
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(await res.text()).toBe(source);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

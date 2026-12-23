@@ -20,6 +20,31 @@ export interface VhostMapResult {
   reason: string;
 }
 
+/** Where System Tweaks points a site's Varnish backend and Nginx logs, in place of CloudPanel's placeholders. */
+export const SITE_VARNISH_DIR = "/etc/nginx/clp-addons-varnish";
+export const SITE_LOG_DIR = "/var/log/clp-addons-nginx";
+const MANAGED_ACCESS_LOG = /^([ \t]*)(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main[ \t]*;|cloudflare[ \t]*;(?:[ \t]*\r?\n[ \t]*include[ \t]+\/etc\/nginx\/cloudflare\/ips[ \t]*;)?))/;
+const MANAGED_ERROR_LOG = /^([ \t]*)(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/;
+
+/** The lines System Tweaks put in a stored vhost, by the placeholder each stands for. */
+export function managedVhostLines(stored: string, domain: string): Map<string, string> {
+  const include = `include ${SITE_VARNISH_DIR}/${domain}.conf;`;
+  const lines: [string, string | undefined][] = [
+    ["{{varnish_proxy_pass}}", stored.includes(include) ? include : undefined],
+    ["{{nginx_access_log}}", new RegExp(MANAGED_ACCESS_LOG, "m").exec(stored)?.[2]],
+    ["{{nginx_error_log}}", new RegExp(MANAGED_ERROR_LOG, "m").exec(stored)?.[2]],
+  ];
+  return new Map(lines.filter((line): line is [string, string] => line[1] !== undefined));
+}
+
+/** A stored vhost as CloudPanel wrote it: those lines name one site's own paths, so no other site may be made from them. */
+export function withCloudPanelPlaceholders(stored: string, domain: string): string {
+  return stored
+    .replaceAll(`include ${SITE_VARNISH_DIR}/${domain}.conf;`, "{{varnish_proxy_pass}}")
+    .replace(new RegExp(MANAGED_ACCESS_LOG, "gm"), "$1{{nginx_access_log}}")
+    .replace(new RegExp(MANAGED_ERROR_LOG, "gm"), "$1{{nginx_error_log}}");
+}
+
 const PLACEHOLDER_KEY_RE = /^[a-zA-Z0-9_]+$/;
 const CF_INCLUDE = "include /etc/nginx/cloudflare/ips;";
 
@@ -167,25 +192,47 @@ function storedRoot(panelDb: string, domain: string): string | undefined {
 
 const sqlLiteral = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
-/** `rootDirectory`, relative to the site's `htdocs`, moves the site's root with it. */
-export function replaceSiteVhost(paths: SiteVhostPaths, domain: string, body: string, rootDirectory?: string): void {
-  const conf = join(paths.nginxVhostDir, `${domain}.conf`);
+export function replaceSiteVhost(paths: SiteVhostPaths, domain: string, body: string): void {
   const stored = storedVhost(paths.panelDb, domain);
-  const storedRootDirectory = rootDirectory === undefined ? undefined : storedRoot(paths.panelDb, domain);
-  const previous = readFileSync(conf, "utf8");
+  const previous = readFileSync(join(paths.nginxVhostDir, `${domain}.conf`), "utf8");
   const learned = learnVhostMapContent(stored, previous);
   if (!learned.map) throw new Error(`the vhost of ${domain} could not be read: ${learned.reason}`);
-  const managedAccess = /^[ \t]*(access_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/access\.log[ \t]+(?:main|cloudflare)[ \t]*;)/m.exec(stored)?.[1];
-  const managedError = /^[ \t]*(error_log[ \t]+\/var\/log\/clp-addons-nginx\/[^\s;]+\/error\.log[ \t]*;)/m.exec(stored)?.[1];
-  if (managedAccess) body = body.replaceAll("{{nginx_access_log}}", managedAccess);
-  if (managedError) body = body.replaceAll("{{nginx_error_log}}", managedError);
-  const root = learned.map.get("root");
-  if (rootDirectory !== undefined && root) learned.map.set("root", root.replace(/\/htdocs\/[^;\s]*;/, `/htdocs/${rootDirectory};`));
+  for (const [placeholder, line] of managedVhostLines(stored, domain)) body = body.replaceAll(placeholder, line);
   const rendered = renderVhostBodyResult(body, learned.map);
   if (rendered.value === null) throw new Error(`the vhost for ${domain} could not be written: ${rendered.reason}`);
+  putSiteVhost(paths, domain, { stored, previous }, { body, rendered: `${rendered.value}\n` });
+}
 
+/** Valid relative root directory segments under `/home/<user>/htdocs/`, matching `vhost-guard.php`. */
+function validRootDirectory(value: string): boolean {
+  if (!value || Buffer.byteLength(value) > 255 || value.startsWith("/") || value.endsWith("/")) return false;
+  return value.split("/").every((folder) => folder !== "" && folder !== "." && folder !== ".." && /^[A-Za-z0-9._~@+\u0080-\u{10FFFF}-]+$/u.test(folder));
+}
+
+/** Serves the site from `rootDirectory`, relative to its `htdocs`, as Site -> Settings does. */
+export function moveSiteRoot(paths: SiteVhostPaths, domain: string, rootDirectory: string): void {
+  const target = rootDirectory.replace(/\/+$/, "");
+  if (!validRootDirectory(target)) throw new Error(`the root directory '${rootDirectory}' for ${domain} is not valid`);
+  const stored = storedVhost(paths.panelDb, domain);
+  const storedRootDirectory = storedRoot(paths.panelDb, domain);
+  const currentRoot = (storedRootDirectory ?? "").replace(/\/+$/, "") || domain;
+  const previous = readFileSync(join(paths.nginxVhostDir, `${domain}.conf`), "utf8");
+  const rendered = previous.replace(
+    new RegExp(`^([ \\t]*root[ \\t]+/home/[^/\\s;]+/htdocs/)${RegExp.escape(currentRoot)}/?;`, "gm"),
+    (_, prefix: string) => `${prefix}${target};`,
+  );
+  if (rendered === previous) throw new Error(`the vhost of ${domain} does not name its root directory`);
+  putSiteVhost(paths, domain, { stored, previous, storedRootDirectory }, { body: stored, rendered, rootDirectory: target });
+}
+
+function putSiteVhost(
+  paths: SiteVhostPaths, domain: string,
+  { stored, previous, storedRootDirectory }: { stored: string; previous: string; storedRootDirectory?: string },
+  { body, rendered, rootDirectory }: { body: string; rendered: string; rootDirectory?: string },
+): void {
+  const conf = join(paths.nginxVhostDir, `${domain}.conf`);
   const restore = () => writeFileAtomic(conf, previous, { mode: 0o644 });
-  writeFileAtomic(conf, `${rendered.value}\n`, { mode: 0o644 });
+  writeFileAtomic(conf, rendered, { mode: 0o644 });
   const checked = runCommand("nginx", ["-t"]);
   if (!checked.ok) {
     restore();
@@ -222,7 +269,9 @@ function writePanelVhost(paths: SiteVhostPaths, domain: string, body: string, ex
     const statement = `PRAGMA busy_timeout=5000; UPDATE site SET vhost_template = CAST(readfile(${sqlLiteral(file)}) AS TEXT)${root}, updated_at = datetime('now')`
       + ` WHERE domain_name = ${sqlLiteral(domain)} AND vhost_template = CAST(X'${Buffer.from(expected).toString("hex")}' AS TEXT);`;
     const updated = runCommand("runuser", ["-u", "clp", "--", paths.sqlite3, paths.panelDb, statement]);
-    if (!updated.ok || storedVhost(paths.panelDb, domain) !== body) throw new Error(`CloudPanel did not keep the vhost for ${domain}`);
+    if (!updated.ok || storedVhost(paths.panelDb, domain) !== body || (rootDirectory !== undefined && storedRoot(paths.panelDb, domain) !== rootDirectory)) {
+      throw new Error(`CloudPanel did not keep the vhost for ${domain}`);
+    }
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

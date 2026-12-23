@@ -152,6 +152,16 @@ wait through scheduled checks until an administrator reviews and confirms the
 move through `review-redirect`. Once a Cloudflare rule and placeholder are in
 place on an active zone, Redirects deletes the retired stand-in site.
 
+A redirect switched to `mode: "local"` keeps the Cloudflare rule it had while a
+placeholder record is left in that zone, since the rule still answers there; the
+plan shows this as a note naming the hosts still waiting. DNS, or the operator,
+points those at this server. DNS's Web profile writes a domain and its wildcard
+but not `www`, so a `www` placeholder does not wait when only it hides the
+source's own `*.<source>` record, that has the same addresses as the source, and
+the stand-in serves `www`.
+Once no other placeholder is left and the stand-in site exists, the next run
+deletes that placeholder, then the rule.
+
 Deleting a redirect, whether Redirects is Automatic or asks first, always
 removes its Cloudflare rule and its placeholder records. The server always
 shows a review listing the rule, the placeholder records and any stand-in site
@@ -208,8 +218,9 @@ rule, and its owned stand-in site. A placeholder counts as the redirect's only
 beside its rule, so with no rule found none is deleted. No other record is touched, and the real site never is:
 `StandIns.remove` deletes a site only when `ownsStandInSite` matches.
 
-In Automatic mode the next run applies it without a review: the new-sites hook,
-a scheduled check, or Check now. Redirects declares `newSites`, which runs
+In Automatic mode the next run applies it without a review, unless the redirect
+[came from DNS beside that site](#migration-from-dns): the new-sites hook, a
+scheduled check, or Check now. Redirects declares `newSites`, which runs
 `sync-sites`; Redirects sits before DNS in catalog order so the redirect is gone
 before DNS's hook plans the new site's records. `sync-sites` first checks,
 without the lock or any Cloudflare call (the locked run then reads stand-ins
@@ -289,6 +300,20 @@ on PowerDNS as `mode: "local"` while keeping their custom stand-in `hosts`, and
 cleans those fields from DNS. A redirect is on PowerDNS when its legacy plan
 resolved a PowerDNS zone, or, with no resolved zone, when a PowerDNS zone
 choice covers its source.
+
+DNS left a redirect and a CloudPanel site at one domain, or its `www`, alone
+until the operator deleted either. Migration marks such a redirect `besideSite`,
+so the site replaces it only once an administrator reviews that; `sync-sites`
+skips it. Its mail stays with DNS as that site's Mail role, not as a DNS-only
+domain, which DNS would point at this server. A redirect domain in DNS's `held`
+that keeps a Mail role there stays held in DNS too, so its mail records wait for
+the same review.
+
+DNS's last plan of each redirect becomes Redirects' first `status.json`, with
+the known connection ids. The first check therefore holds a redirect whose
+Cloudflare zone is gone, and DNS keeps leaving out stand-ins of redirects served
+at the edge until that check. A release that saved only a connection's label has
+its id looked up by that label.
 
 If DNS is enabled (`dns.conf` exists), migration enables Redirects and carries
 over `automatic`. If DNS is disabled, Redirects stays disabled with `automatic:

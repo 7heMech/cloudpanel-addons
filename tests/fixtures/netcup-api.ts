@@ -18,6 +18,8 @@ interface FakeServer {
   id: number; name: string; nickname: string | null; mac: string; ip: string | null;
   ipv6: { networkPrefix: string; cidr: string; type?: string; destinationIp?: string | null } | null;
   ipv4Type?: string;
+  /** Another interface's MAC, listed first and without addresses, as a cloud vLAN's is. */
+  vlanMac?: string;
   ipv4DestinationIp?: string | null;
   disabled?: boolean;
   firewall: { copied: number[]; user: number[]; active: boolean; dropsByDefault?: boolean };
@@ -234,7 +236,7 @@ export class FakeNetcup {
       if (forced) return json({ code: "ERROR", message: `Interfaces status ${forced}.` }, forced);
       const server = this.servers.find((each) => each.id === id);
       if (!server) return notFound("Server");
-      return json([{
+      return json([...(server.vlanMac ? [{ mac: server.vlanMac, driver: "virtio", speedInMBits: 1000, ipv4Addresses: [], ipv6Addresses: [] }] : []), {
         mac: server.mac, driver: "virtio", speedInMBits: 2500,
         ipv4Addresses: server.ip ? [{ id: 1, interfaceMac: server.mac, type: server.ipv4Type ?? "IP", ip: server.ip, cidr: `${server.ip}/22`, gateway: null, rdns: null, destinationIp: server.ipv4DestinationIp ?? null, editable: false }] : [],
         ipv6Addresses: server.ipv6 ? [{ id: 2, interfaceMac: server.mac, type: server.ipv6.type ?? "IP", networkPrefix: server.ipv6.networkPrefix, cidr: server.ipv6.cidr, gateway: "fe80::1", linkLocal: false, rdns: {}, destinationIp: server.ipv6.destinationIp ?? null, editable: false }] : [],

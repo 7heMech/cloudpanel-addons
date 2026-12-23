@@ -97,7 +97,7 @@ export function syncMailFirewall(run: Run = systemRun): string | null {
   return /^Rule(s)? added/m.test(result.stdout) ? `ufw lets containers reach ${gateway}:${MAIL_PORT} again` : null;
 }
 
-function writeUnit(path: string, body: string): boolean {
+export function writeUnit(path: string, body: string): boolean {
   if (existsSync(path) && readFileSync(path, "utf8") === body) return false;
   writeFileAtomic(path, body, { mode: 0o644, createParent: true });
   return true;

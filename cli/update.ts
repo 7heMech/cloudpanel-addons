@@ -29,7 +29,7 @@ import { prepareStepUp } from "../manager/step-up";
 import {
   CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
-function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void): AddonSpec[] {
+async function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void): Promise<AddonSpec[]> {
   // A failure from here on makes the binary that started this update restore
   // itself, and an earlier binary knows the renamed addons only by their old
   // names, so they go back first.
@@ -49,14 +49,28 @@ function finalizeUpdate(updatedFrom: string, beforeManagerRestart?: () => void):
     if (!reconcilePanelBlocks(false)) log.warn("a change to CloudPanel's Nginx settings needs manual repair");
     if (!reconcileNginx(false)) log.warn("Nginx proxy needs manual repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
-    prepareStepUp(log.warn, updatedFrom);
+    const grants = prepareStepUp(log.warn, updatedFrom);
+    if (grants) renames.push({ from: "terminal", to: "terminal", config: null, stateMoved: false, undo: grants });
     startUnits({ beforeManagerRestart });
-    // Addon upkeep, such as a changed guard System Tweaks installs, would
-    // otherwise wait for the next quarter-hour; it runs once this update lets go of the lock.
-    tryRun("systemctl", ["start", "--no-block", RECONCILE_SERVICE]);
-    if (renames.length > 0 && unitActive(MANAGER_UNIT) !== "active") revertAddonRenames(renames);
+    // So the update notice clears now rather than at the next timer run.
+    await dailyCheck();
+    // Last, just before the parent makes the same check: with the manager down
+    // it rolls back, and a repair of this version left waiting for the lock
+    // would migrate state again under the restored one. The parent can be a
+    // release that does not stop it itself.
+    if (unitActive(MANAGER_UNIT) === "active") {
+      // Addon upkeep, such as a changed guard System Tweaks installs, would
+      // otherwise wait for the next quarter-hour; it runs once this update lets
+      // go of the lock.
+      tryRun("systemctl", ["start", "--no-block", RECONCILE_SERVICE]);
+    } else {
+      tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
+      if (renames.length > 0) revertAddonRenames(renames);
+    }
     return specs;
   } catch (error) {
+    // startUnits may have rearmed a timer that was due.
+    tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
     revertAddonRenames(renames);
     throw error;
   }
@@ -127,17 +141,25 @@ function suggestLock(): void {
 
 /** The release Resource Limits came in, as PHP Resources renamed. */
 const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
+/** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
+const DNS_SPLIT_SINCE = "2.2.0-rc.3";
+const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
 
 /**
  * Why going from `current` to `target` must wait, or null. A release before
  * Resource Limits knows neither its config nor the MySQL, Redis and OOM
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
+ * One before the DNS split likewise leaves Firewall's and Redirects' work in
+ * place, and its DNS stops on a policy it cannot read.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
-  return compareSemver(current, RESOURCE_LIMITS_SINCE) >= 0 && compareSemver(target, RESOURCE_LIMITS_SINCE) < 0
-    && enabled.includes("resource-limits")
-    ? `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`
-    : null;
+  const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
+  if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
+    return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
+  }
+  const split = before(DNS_SPLIT_SINCE) ? DNS_SPLIT_ADDONS.filter((name) => enabled.includes(name)) : [];
+  if (!split.length) return null;
+  return `clp-addons ${target} cannot read what ${current} saved for DNS, Firewall and Redirects; run clp-addons disable ${split.join(" ")} first, and leave DNS off until you update again`;
 }
 
 async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void> {
@@ -156,8 +178,8 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
   const current = CLI_VERSION.replace(/^v/, "");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
 
-  // Without --version an update only moves forward, whatever GitHub lists.
-  if (typeof flags.version !== "string" && compareSemver(target, current) < 0) {
+  // Without a named version an update only moves forward, whatever GitHub lists.
+  if (requested === "latest" && compareSemver(target, current) < 0) {
     log.ok(`clp-addons ${current} is up to date; the newest published release is ${target}`);
     suggestLock();
     return;
@@ -206,7 +228,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
       try {
         replaceArtifacts(artifacts, target);
         options.beforeManagerRestart?.();
-        run(CLI_BIN, handoff, { stdio: "inherit", env: operationLockEnv() });
+        run(CLI_BIN, handoff, { inherit: true, env: operationLockEnv() });
         const state = unitActive(MANAGER_UNIT);
         if (state !== "active") failure = `${MANAGER_UNIT} is ${state} after the update`;
       } catch (error) {
@@ -228,9 +250,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
     : current;
   const versionChanged = updatedFrom !== target;
   if (versionChanged) recordNewsSince(updatedFrom);
-  const specs = finalizeUpdate(updatedFrom, options.beforeManagerRestart);
-  // So the update notice clears now rather than at the next timer run.
-  await dailyCheck();
+  const specs = await finalizeUpdate(updatedFrom, options.beforeManagerRestart);
   if (specs.length === 0) {
     log.ok(versionChanged
       ? `clp-addons updated from ${updatedFrom} to ${target}; no addon service is configured`

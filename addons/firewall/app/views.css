@@ -160,5 +160,6 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-log-time { width: auto; }
 }
 .card-header p.cf-intro { margin-bottom: 0; }
+.card-header .hint.tone-warn { color: var(--warn); }
 .cf-provider-note { margin: 0 0 16px; }
 .cf-provider-note .hint { margin: 0 0 4px; }

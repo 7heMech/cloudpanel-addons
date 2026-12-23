@@ -15,6 +15,7 @@ import { runManagerAction, type AccessAdminView, type ManagerOps } from "../mana
 import { renderAccessPreview } from "../manager/access-preview";
 import { accessContent } from "../manager/access-view";
 import { accessPreviewPage } from "../manager/views";
+import { stdio } from "../lib/stdio";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -259,13 +260,13 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     stepUpEnv?: Record<string, string | undefined>,
   ) {
     let out = "";
-    const origWrite = process.stdout.write.bind(process.stdout);
+    const origWrite = stdio.out;
     const origGetuid = process.getuid;
     Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
-    process.stdout.write = ((chunk: string | Uint8Array) => {
+    stdio.out = ((chunk: string | Uint8Array) => {
       out += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
       return true;
-    }) as typeof process.stdout.write;
+    }) as typeof stdio.out;
     try {
       const code = await runManagerAction(argv, noopOps, {
         access,
@@ -274,7 +275,7 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
       });
       return { code, body: JSON.parse(out.trim()) as { ok: boolean; data?: any; error?: string } };
     } finally {
-      process.stdout.write = origWrite;
+      stdio.out = origWrite;
       Object.defineProperty(process, "getuid", { value: origGetuid, configurable: true });
     }
   }
@@ -525,8 +526,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_USER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_USER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");
@@ -623,8 +624,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");
@@ -718,8 +719,8 @@ describe("auth-action gateway delegated enforcement", () => {
     writeFileSync(join(dir, "sess_live"), authenticatedFixture());
     const dbPath = join(dir, "panel.sqlite");
     const db = new Database(dbPath);
-    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-    db.run("INSERT INTO user VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
+    db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+    db.run("INSERT INTO user (user_name, role, status) VALUES ('redacted_user', 'ROLE_SITE_MANAGER', 1)");
     db.close();
 
     const accessFile = join(dir, "manager/access.json");

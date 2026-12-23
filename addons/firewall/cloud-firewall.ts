@@ -9,7 +9,6 @@
  * its API. See "Provider firewalls" in docs/decisions/firewall.md.
  */
 import { createHash } from "node:crypto";
-import { Resolver } from "node:dns/promises";
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { failAction } from "../../lib/action";
 import { compareAscii } from "../../lib/compare";
@@ -21,6 +20,7 @@ import { addonConfigFile, CLOUDFLARE_IPS_PATH, DISTRO_NGINX_SITES_DIR, PANEL_DB,
 import { readState, writeState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { trustedText } from "../../lib/trusted-file";
+import { resolveAddresses } from "./resolve";
 import { DEFAULT_FIREWALL_PATHS, ipv4, ipv6, panelRulePorts, type PanelRulePorts } from "./protocols";
 
 export type CloudRole = "web" | "panel";
@@ -488,23 +488,39 @@ function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult):
   return ports.length ? ports : [22];
 }
 
-export async function systemResolve(host: string): Promise<string[]> {
-  const resolver = new Resolver({ timeout: 3000, tries: 2 });
-  const [v4, v6] = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
-  return [...(v4.status === "fulfilled" ? v4.value : []), ...(v6.status === "fulfilled" ? v6.value : [])];
-}
+/** Where public DNS sends a hostname's visitors; `unknown` when it could not be asked. */
+type Destination = "cloudflare" | "nowhere" | "unknown" | `resolves to ${string}`;
 
-/** Why a hostname would not reach this server through Cloudflare, or null when it would. */
-async function notThroughCloudflare(host: string, ranges: string[], resolve: (host: string) => Promise<string[]>): Promise<string | null> {
-  const cloudflare = ranges.map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
-  const addresses = await resolve(host).catch(() => []);
-  if (!addresses.length) return "does not resolve";
+async function destinationOf(host: string, cloudflare: Cidr[], resolve: (host: string) => Promise<string[]>): Promise<Destination> {
+  const addresses = await resolve(host).catch(() => null);
+  if (!addresses) return "unknown";
+  if (!addresses.length) return "nowhere";
   const outside = addresses.filter((address) => {
     const cidr = parseCidr(address);
     return !cidr || !cloudflare.some((range) => contains(range, cidr));
   });
   // Sorted, so a resolver's rotating order does not change the review's digest.
-  return outside.length ? `resolves to ${[...new Set(outside)].sort().join(", ")}` : null;
+  return outside.length ? `resolves to ${[...new Set(outside)].sort().join(", ")}` : "cloudflare";
+}
+
+/** A small resolver, such as dnsmasq or Unbound on this server, drops what it has no room for. */
+const LOOKUPS_AT_ONCE = 6;
+/** Then no further lookup starts, so a dead resolver leaves the change itself time to finish. */
+const LOOKUPS_BUDGET_MS = 45_000;
+
+async function destinationsOf(
+  hosts: string[], ranges: string[], resolve: (host: string) => Promise<string[]>,
+): Promise<{ host: string; destination: Destination }[]> {
+  const cloudflare = ranges.map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
+  const deadline = performance.now() + LOOKUPS_BUDGET_MS;
+  const found: { host: string; destination: Destination }[] = [];
+  const waiting = hosts.values();
+  await Promise.all(Array.from({ length: LOOKUPS_AT_ONCE }, async () => {
+    for (const host of waiting) {
+      found.push({ host, destination: performance.now() < deadline ? await destinationOf(host, cloudflare, resolve) : "unknown" });
+    }
+  }));
+  return found;
 }
 
 /** The files a review reads on this server. */
@@ -541,7 +557,7 @@ export const DEFAULT_HOST_PATHS: HostPaths & { ranges: string; vendor: string } 
 };
 
 export interface HostOptions {
-  /** A hostname's A and AAAA addresses; none when it does not resolve. */
+  /** A hostname's A and AAAA addresses; none when it does not resolve. Throws when DNS cannot tell. */
   resolve?: (host: string) => Promise<string[]>;
   run?: (command: string, args: string[]) => CommandResult;
 }
@@ -692,7 +708,7 @@ export interface PlanContext<F> {
   rulesStandIn: (webCloudflare: boolean) => F | null;
   /** The Panel gate is on, so no firewall of the addon's admits 8443. */
   gateOn: boolean;
-  /** Only the gate keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
+  /** Only the gate, or a change that stopped half way, keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
   gateClosed: boolean;
   /** The provider may still be carrying out an earlier change, which what it shows may not include yet. */
   pending?: boolean;
@@ -876,11 +892,19 @@ function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, 
   };
 }
 
+const UNKNOWN_NAMED = 5;
+
+function unknownDns(hosts: string[]): string {
+  const more = hosts.length - UNKNOWN_NAMED;
+  const list = more > 0 ? `${hosts.slice(0, UNKNOWN_NAMED).join(", ")} and ${more} more` : hosts.join(", ");
+  return `The DNS of ${list} could not be checked. ${hosts.length === 1 ? "If it does not resolve to Cloudflare, it stops answering." : "Those that do not resolve to Cloudflare stop answering."}`;
+}
+
 /** Why turning the sites switch on is refused, or what it would do. */
 export async function enableReview<F>(
   ctx: PlanContext<F>, plan: Plan<F>, ranges: string[], paths: HostPaths, options: HostOptions, words: ProviderWords,
 ): Promise<CloudReview> {
-  const resolve = options.resolve ?? systemResolve;
+  const resolve = options.resolve ?? resolveAddresses;
   const domain = customDomain(paths);
   const stillOpen = describeOpenings(openToOthers("web", ctx.others.map(ctx.guard), ranges), words.noun);
   const warnings = stillOpen.length ? [`No effect yet: ${stillOpen.join(" ")}`] : [];
@@ -890,13 +914,16 @@ export async function enableReview<F>(
   }
   const hosts = [...new Set([...siteHostnames(paths), ...(domain ? [domain] : [])])];
   // A name that does not resolve answers no one now, so only names that reach this server elsewhere are listed.
-  const checked = await Promise.all(hosts.map(async (host) => ({ host, problem: await notThroughCloudflare(host, ranges, resolve) })));
+  const checked = await destinationsOf(hosts, ranges, resolve);
+  const named = (host: string) => `${host}${host === domain ? " (CloudPanel)" : ""}`;
   const failing = checked
-    .filter((entry) => entry.problem && entry.problem !== "does not resolve")
-    .map((entry) => `${entry.host}${entry.host === domain ? " (CloudPanel)" : ""} ${entry.problem}`)
+    .filter((entry) => entry.destination.startsWith("resolves to "))
+    .map((entry) => `${named(entry.host)} ${entry.destination}`)
     .sort();
-  const unresolved = checked.filter((entry) => entry.problem === "does not resolve").map((entry) => entry.host).sort();
-  const dnsSummary = failing.length || !hosts.length ? ""
+  const unresolved = checked.filter((entry) => entry.destination === "nowhere").map((entry) => entry.host).sort();
+  const unknown = checked.filter((entry) => entry.destination === "unknown").map((entry) => named(entry.host)).sort();
+  if (unknown.length) warnings.push(unknownDns(unknown));
+  const dnsSummary = failing.length || unknown.length || !hosts.length ? ""
     : !unresolved.length ? " Every site resolves to Cloudflare."
       : unresolved.length === hosts.length
         ? ` ${unresolved.length === 1 ? `${unresolved[0]} did not resolve` : "No site resolved"}, so Cloudflare DNS could not be confirmed.`

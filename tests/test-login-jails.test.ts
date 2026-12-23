@@ -7,6 +7,7 @@ import {
   anySpelling, applyLoginJails, customDomainName, jailFiles, loginJailsStatus, missingPackages, parseBans, releaseLoginJails, sshLogin, unban,
   withDomainLog, withLoginLog, withoutDomainLog, withoutLoginLog, type LoginJailOptions,
 } from "../addons/system-tweaks/login-jails";
+import { loginJailsCheck } from "../addons/system-tweaks/setup";
 import { withDomainLock, withSitesGate, withoutSitesGate } from "../addons/firewall/panel-gate-nginx";
 
 const dirs: string[] = [];
@@ -221,6 +222,13 @@ test("the page reads the bans of both jails and what sshd accepts", () => {
     { jail: "clp-addons-panel", ip: "2001:db8::7", until: "2026-11-04 12:18:24" },
   ]);
   expect(status.sshd).toEqual({ password: true, keyboard: false, rootLogin: "yes" });
+
+  // Setup's check needs none of the bans, so it asks no jail for them.
+  b.state.commands.length = 0;
+  const quick = loginJailsStatus(b.options, { bans: false });
+  expect(quick).toEqual({ ...status, bans: [] });
+  expect(loginJailsCheck(quick).state).toBe("done");
+  expect(b.state.commands.filter((command) => command.startsWith("fail2ban-client get"))).toEqual([]);
 });
 
 test("parseBans and sshLogin read only what they recognise", () => {

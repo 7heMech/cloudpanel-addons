@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readState, writeState } from "../lib/root-state";
@@ -27,6 +27,14 @@ test("DNS secrets remain owner-only through atomic replacement", () => {
   expect(statSync(path).mode & 0o7777).toBe(0o600);
   expect(readState<typeof secrets | null>(path, uid, () => null)).toEqual(secrets);
   expect(readdirSync(dir)).toEqual(["secrets.json"]);
+});
+
+test("a damaged state file can be replaced while it is still trusted", () => {
+  const { path } = fixture();
+  writeFileSync(path, "{ truncated", { mode: 0o600 });
+  expect(() => readState(path, uid, () => null)).toThrow("not valid JSON");
+  writeState(path, secrets, uid);
+  expect(readState<typeof secrets | null>(path, uid, () => null)).toEqual(secrets);
 });
 
 test("DNS refuses loose permissions, another owner and symlinks without reading or overwriting them", () => {

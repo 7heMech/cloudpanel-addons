@@ -24,6 +24,7 @@ import { DUPLEX_WORKER_MARKER, SESSION_2FA_ENV, SESSION_BINDING_ENV, SESSION_SEE
 import { PANEL_USER_NAME_RE, panelUserOwnsSite } from "../../lib/panel-users";
 import { readUnixAccounts, siteAccountProblem, splitSharedUids } from "../../lib/site-accounts";
 import { DEFAULT_ROOT_ACCESS_PATHS, rootAccess, type RootAccessPaths } from "./root-access";
+import { stdio } from "../../lib/stdio";
 
 const PTY_COMMAND = "terminal-pty";
 /** The only variables `runuser --login` keeps; the helper reads the last two. */
@@ -250,7 +251,7 @@ function duration(ms: number): string {
  * helper, which hangs the shell up. The exit status is the shell's.
  */
 export async function runTerminalAction(argv: string[], options: TerminalActionOptions = {}): Promise<number> {
-  const audit = options.audit ?? ((line: string) => process.stderr.write(`[terminal] ${line}\n`));
+  const audit = options.audit ?? ((line: string) => stdio.err(`[terminal] ${line}\n`));
   const now = options.now ?? Date.now;
   let request: TerminalRequest;
   let target: TerminalTarget;

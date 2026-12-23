@@ -26,8 +26,8 @@ function setRole(role: string, status = 1): string {
   const path = `${dir}/panel.sqlite`;
   rmSync(path, { force: true });
   const db = new Database(path);
-  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER)");
-  db.query("INSERT INTO user VALUES (?, ?, ?)").run("redacted_user", role, status);
+  db.run("CREATE TABLE user (user_name TEXT, role TEXT, status INTEGER, id INTEGER DEFAULT 1, password TEXT DEFAULT 'REDACTED_PASSWORD')");
+  db.query("INSERT INTO user (user_name, role, status) VALUES (?, ?, ?)").run("redacted_user", role, status);
   db.close();
   return path;
 }

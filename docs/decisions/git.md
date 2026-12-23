@@ -27,6 +27,16 @@ toolchains available without hard-coding one ecosystem's bin directory. The
 command still runs as the site user, in the deployed directory, and within the
 job timeout.
 
+## Where the repository is kept
+
+A static site's document root is served as it is, and CloudPanel's Nginx workers
+run as root, so no file mode keeps a `.git` directory there private. A static
+site's repository is therefore kept in the site user's home, at
+`~/.clp-addons-git/<domain>[/<directory>].git`, and the deployed directory holds
+only a `.git` file naming it. Repair moves a repository that is still in a
+document root, with its submodules and worktrees relinked. PHP and proxied sites
+keep `.git` in the deployed directory.
+
 ## Privileges
 
 Every command runs as the site's own user through `runuser`: `git`,
@@ -35,6 +45,14 @@ database to learn which user that is, writes this addon's own records and
 starts the job; it never runs the repository's code. The site user's name comes
 out of the panel database and is checked against the shape an account name can
 have before it reaches a `runuser -u` argument.
+
+Every one of them starts `runuser` in `/`, never in the site's directory. Root would
+enter that directory before `runuser` drops its privileges, and the site user
+could have put a link there to one they may not enter. Commands that need the
+directory change to it themselves, as the site user: `git -C`, and a `cd` before
+the post-deploy command. That one runs in a login shell, whose profile can change
+directory, so the shell enters the directory before the profile and again after
+it. When either `cd` fails, no part of the command runs and the job fails.
 
 The deploy key is generated as the site user, into that account's own `.ssh`
 directory, and only its public half is ever reported. A key is never accepted

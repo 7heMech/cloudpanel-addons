@@ -463,14 +463,15 @@ async function reconcileChoice(ctx: Context): Promise<string | null> {
   return withFileLock(ctx.paths.lockFile, 30, "another panel PHP change is still running", async () => {
     const choice = readChoice(ctx.paths);
     if (choice.withdrawn || !existsSync(ctx.paths.configFile)) return null;
-    const current = choice.php ? releases(ctx, [choice.php]).get(choice.php)?.installed ?? "" : "";
-    if (choice.failure && choice.failure.php === choice.php && choice.failure.release === current) return null;
+    // Only a failure needs the release, and apt takes long enough to matter every fifteen minutes.
+    const release = () => choice.php ? releases(ctx, [choice.php]).get(choice.php)?.installed ?? "" : "";
+    if (choice.failure && choice.failure.php === choice.php && choice.failure.release === release()) return null;
     try {
       const running = await apply(ctx, choice.php);
       if (choice.failure) writeChoice(ctx.paths, { php: choice.php });
       return running ? `panel runs on PHP ${running}` : null;
     } catch (error) {
-      writeChoice(ctx.paths, { php: choice.php, failure: { php: choice.php, release: current, error: errorMessage(error), at: ctx.now().toISOString() } });
+      writeChoice(ctx.paths, { php: choice.php, failure: { php: choice.php, release: release(), error: errorMessage(error), at: ctx.now().toISOString() } });
       throw error;
     }
   });

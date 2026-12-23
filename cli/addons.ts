@@ -1,4 +1,4 @@
-import { addonStateDir, CONFIG_DIR, LOCK_DIR, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
+import { addonStateDir, CONFIG_DIR, LOCK_DIR, PANEL_DB, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
 import { withFileLockSync } from "../lib/file-lock";
 import { migrateResourceMemory } from "../addons/resource-limits/migration";
 import {
@@ -8,9 +8,11 @@ import {
 import { legacyDnsCloudflarePending, migrateCloudflareFromDns } from "../lib/cloudflare/store";
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
 import { upgradeSavedPolicy } from "../addons/dns/model";
+import { withPanelDb, withoutStandIns } from "../lib/panel-db";
 import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
 import type { AddonSpec } from "../lib/addon-definition";
 import { writeConfig } from "./provision";
+import { errorMessage } from "../lib/errors";
 import { fatal, log } from "../lib/log";
 import { chownSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 export { dashboardUrl, dashboardUrlFor, type DashboardHost } from "./dashboard";
@@ -60,16 +62,17 @@ export function migrateOldAddonNames(quiet = false, legacyWaitSeconds = 300): Ad
   // the transfer. A PHP Resources change the earlier version started may still
   // be applying pools; moving its policy from under it would let it write the
   // old directory back, so the move waits for it as long as such a change runs.
+  // A DNS check holds its lock while it requests certificates, so it gets as long.
   return withFileLockSync(`${LOCK_DIR}/php-resources.lock`, legacyWaitSeconds, "a PHP Resources change from the earlier version is still running", () =>
-    withMigrationLocks(() => migrateAddonState(quiet)));
+    withMigrationLocks(() => migrateAddonState(quiet), Math.max(30, legacyWaitSeconds)));
 }
 
 /** Holds every live and legacy addon lock touched by state migrations, in `dns.lock` -> `firewall-edge.lock` -> `redirects.lock` -> `cloudflare.lock` order. */
-function withMigrationLocks<T>(body: () => T): T {
+function withMigrationLocks<T>(body: () => T, dnsWaitSeconds = 30): T {
   return withFileLockSync(`${LOCK_DIR}/resource-limits-settings.lock`, 15, "a resource limits change is still running", () =>
     withFileLockSync(`${LOCK_DIR}/system-tweaks.lock`, 15, "a system tweaks change is still running", () =>
       withFileLockSync(`${LOCK_DIR}/firewall-visitor-ip.lock`, 30, "another Cloudflare visitor IP change is running", () =>
-        withFileLockSync(`${LOCK_DIR}/dns.lock`, 30, "another DNS change is running", () =>
+        withFileLockSync(`${LOCK_DIR}/dns.lock`, dnsWaitSeconds, "another DNS change is running", () =>
           withFileLockSync(`${LOCK_DIR}/firewall-edge.lock`, 30, "another Cloudflare edge change is running", () =>
             withFileLockSync(`${LOCK_DIR}/redirects.lock`, 30, "another Redirects change is running", () =>
             withFileLockSync(`${LOCK_DIR}/cloudflare.lock`, 30, "another Cloudflare connection change is running", () =>
@@ -85,6 +88,13 @@ function withLegacyLocks<T>(names: string[], body: () => T): T {
 /** Lock files hold no saved policy. Old processes are replaced by provisioning. */
 function removeLegacyLocks(): void {
   for (const name of ["php-resources.lock", "system-tweaks-memory.lock", ...LEGACY_LOCKS]) rmSync(`${LOCK_DIR}/${name}`, { force: true });
+}
+
+/** CloudPanel's sites without redirects' stand-ins. */
+function ownPanelSites(): string[] {
+  return withPanelDb(PANEL_DB, (db) =>
+    withoutStandIns(db.query<{ id: number; domain_name: string; user: string }, []>("SELECT id, domain_name, user FROM site").all())
+      .map((site) => site.domain_name));
 }
 
 function migrateAddonState(quiet: boolean): AddonRename[] {
@@ -135,7 +145,7 @@ function migrateAddonState(quiet: boolean): AddonRename[] {
     if (cloudflare) renames.push({ from: "dns", to: "cloudflare", config: null, stateMoved: false, undo: cloudflare });
     const cloudflareEdge = migrateCloudflareEdgeFromDns(() => writeConfig(ADDONS.firewall!, true), { firewallWasEnabled });
     if (cloudflareEdge) renames.push({ from: "dns", to: "firewall", config: null, stateMoved: false, undo: cloudflareEdge });
-    const redirects = migrateRedirectsFromDns(() => writeConfig(ADDONS.redirects!, true), { upgradeDnsPolicy: upgradeSavedPolicy });
+    const redirects = migrateRedirectsFromDns(() => writeConfig(ADDONS.redirects!, true), { upgradeDnsPolicy: upgradeSavedPolicy, siteDomains: ownPanelSites });
     if (redirects) renames.push({ from: "dns", to: "redirects", config: null, stateMoved: false, undo: redirects });
     removeLegacyLocks();
     return renames;
@@ -146,16 +156,25 @@ export function revertAddonRenames(renames: AddonRename[]): void {
   withMigrationLocks(() => restoreAddonState(renames));
 }
 
+/** One step that cannot be undone is said and passed over, so the rest go back and the error that led here is the one thrown. */
 function restoreAddonState(renames: AddonRename[]): void {
-  for (const { from, to, config, stateMoved, configCreated, undo } of [...renames].reverse()) {
-    if (undo) { undo(); continue; }
-    const spec = ADDONS[to]!;
-    if (stateMoved && existsSync(spec.stateDir) && !existsSync(`${STATE_DIR}/${from}`)) renameSync(spec.stateDir, `${STATE_DIR}/${from}`);
-    if (config !== null) {
-      writeFileSync(`${CONFIG_DIR}/${from}.conf`, config.text, { mode: 0o640 });
-      chownSync(`${CONFIG_DIR}/${from}.conf`, config.uid, config.gid);
+  for (const rename of [...renames].reverse()) {
+    try {
+      restoreRename(rename);
+    } catch (error) {
+      log.err(`${rename.to} could not be put back as ${rename.from} for the earlier version: ${errorMessage(error)}`);
     }
-    if (configCreated) rmSync(spec.configFile, { force: true });
-    log.warn(`${to} was put back as ${from} for the earlier version`);
   }
+}
+
+function restoreRename({ from, to, config, stateMoved, configCreated, undo }: AddonRename): void {
+  if (undo) return undo();
+  const spec = ADDONS[to]!;
+  if (stateMoved && existsSync(spec.stateDir) && !existsSync(`${STATE_DIR}/${from}`)) renameSync(spec.stateDir, `${STATE_DIR}/${from}`);
+  if (config !== null) {
+    writeFileSync(`${CONFIG_DIR}/${from}.conf`, config.text, { mode: 0o640 });
+    chownSync(`${CONFIG_DIR}/${from}.conf`, config.uid, config.gid);
+  }
+  if (configCreated) rmSync(spec.configFile, { force: true });
+  log.warn(`${to} was put back as ${from} for the earlier version`);
 }

@@ -14,10 +14,11 @@ import { dlopen, FFIType } from "bun:ffi";
 import { Database, type Statement } from "bun:sqlite";
 import { requireRoot } from "../lib/log";
 import { groupGid, passwdUid } from "../lib/unix-ids";
-import { mfaMark, passkeyFor } from "../addons/security-keys/sign-ins";
+import { passkeyFor } from "../addons/security-keys/sign-ins";
 import {
   MAX_SESSION_ID_LENGTH,
   parsePanelSession,
+  type PanelAccount,
   type ParsedPanelSession,
   readPanelSessionFile,
 } from "../lib/sso-auth";
@@ -45,8 +46,9 @@ import { isDelegatableAddon } from "../lib/delegated-addons";
 import {
   addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
 } from "../lib/root-locks";
-import { rootCommandFor, sessionSignedIn, stepUpRefusal, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
+import { rootCommandFor, sessionSignedIn, stepUpRefusalAsync, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
 import { countAction } from "../lib/usage-share";
+import { stdio } from "../lib/stdio";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
 const MAX_AUTH_REPLY_BYTES = 32 * 1024;
@@ -173,12 +175,14 @@ function decodeInput(input: Uint8Array): string | null {
   }
 }
 
+interface UserRow { id: number; password: string | null; role: string | null; status: number | boolean | null }
+
 interface RoleDbHandle {
   path: string;
   dev: number;
   ino: number;
   db: Database;
-  stmt: Statement<{ role: string | null; status: number | boolean | null }, [string]>;
+  stmt: Statement<UserRow, [string]>;
 }
 
 let cachedRoleDb: RoleDbHandle | null = null;
@@ -206,9 +210,7 @@ function openRoleDb(dbPath: string): RoleDbHandle | null {
   try {
     db = new Database(dbPath, { readonly: true });
     db.exec("PRAGMA busy_timeout = 5000;");
-    const stmt = db.query<{ role: string | null; status: number | boolean | null }, [string]>(
-      "SELECT role, status FROM user WHERE user_name = ?",
-    );
+    const stmt = db.query<UserRow, [string]>("SELECT id, password, role, status FROM user WHERE user_name = ?");
     cachedRoleDb = { path: dbPath, dev: info.dev, ino: info.ino, db, stmt };
     return cachedRoleDb;
   } catch {
@@ -217,18 +219,37 @@ function openRoleDb(dbPath: string): RoleDbHandle | null {
   }
 }
 
-/** CloudPanel's user table marks an active account with status 1. */
-function lookupUserRole(dbPath: string, username: string): string | null {
+/**
+ * The role `username` has now, or null when it is inactive (status is not 1)
+ * or no longer the account that signed in: deleted and created again, or its
+ * password changed. CloudPanel ends such sessions itself, but only when they
+ * next open one of its pages.
+ */
+function lookupUserRole(dbPath: string, username: string, account: PanelAccount): string | null {
   const handle = openRoleDb(dbPath);
   if (!handle) return null;
   try {
-    const row = handle.stmt.get(username) as { role: string | null; status: number | boolean | null } | null;
-    if (!row) return null;
+    const row = handle.stmt.get(username);
+    if (!row || Number(row.id) !== account.id || row.password !== account.passwordHash) return null;
     const status = typeof row.status === "boolean" ? (row.status ? 1 : 0) : Number(row.status);
     if (status !== 1) return null;
     const role = typeof row.role === "string" ? row.role : null;
     if (!role || !ROLE_RE.test(role)) return null;
     return role;
+  } catch {
+    closeRoleDb();
+    return null;
+  }
+}
+
+/** Security Keys' `mfaMark`, over the connection the role lookup keeps open. */
+function sessionMfaMark(dbPath: string, username: string): string | null {
+  const handle = openRoleDb(dbPath);
+  if (!handle) return null;
+  try {
+    const row = handle.db.query<{ mfa: unknown; mfa_secret: unknown }, [string]>("SELECT mfa, mfa_secret FROM user WHERE user_name = ?").get(username);
+    if (!row || Number(row.mfa) !== 1 || typeof row.mfa_secret !== "string" || !row.mfa_secret) return null;
+    return createHash("sha256").update(`clp-addons passkey sign-in\0${row.mfa_secret}`).digest("hex");
   } catch {
     closeRoleDb();
     return null;
@@ -328,7 +349,7 @@ async function checkSession(sessionId: string, options: AuthActionOptions): Prom
 
   const dbPath = options.panelDb ?? PANEL_DB;
   if (existsSync(dbPath)) {
-    const dbRole = lookupUserRole(dbPath, session.user);
+    const dbRole = lookupUserRole(dbPath, session.user, session.account);
     if (!dbRole) return null;
     session.roles = [dbRole];
   }
@@ -357,7 +378,7 @@ function sessionProof(session: ParsedPanelSession, options: AuthActionOptions): 
   const securityKeys = options.securityKeys ?? existsSync(addonConfigFile("security-keys"));
   if (!securityKeys || session.createdAt === null) return "0";
   const state = options.securityKeysState ?? { dir: addonStateDir("security-keys"), uid: 0 };
-  const key = passkeyFor(session.user, session.createdAt, mfaMark(options.panelDb ?? PANEL_DB, session.user), state.dir, state.uid);
+  const key = passkeyFor(session.user, session.createdAt, sessionMfaMark(options.panelDb ?? PANEL_DB, session.user), state.dir, state.uid);
   return key ? `passkey:${key}` : "0";
 }
 
@@ -647,7 +668,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
           } else {
             const account = await adminSessionUser(sessionId, options);
             verdict = account
-              ? stepUpRefusal(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
+              ? await stepUpRefusalAsync(account.user, { binding: account.env[SESSION_BINDING_ENV]!, signedIn: sessionSignedIn(account.env) },
                 rootCommandFor(addon, verb, args, input), options.stepUpPaths, undefined, wording)
               : { error: "the panel session is not an active administrator's" };
           }
@@ -811,7 +832,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
             cleanup();
             // An action's own account of what went wrong, kept even when it answered in JSON.
             const said = stderr.trim();
-            if (said) process.stderr.write(said.slice(-8192).split("\n").map((line) => line.startsWith("[") ? `${line}\n` : `[${request.addon} ${request.verb}] ${line}\n`).join(""));
+            if (said) stdio.err(said.slice(-8192).split("\n").map((line) => line.startsWith("[") ? `${line}\n` : `[${request.addon} ${request.verb}] ${line}\n`).join(""));
 
             const trimmed = stdout.trim();
             if (trimmed.startsWith("{")) {
@@ -961,7 +982,7 @@ async function readBoundedStdin(): Promise<Uint8Array | null> {
 export async function runAuthActionStdin(argv: string[] = [], options: AuthActionOptions = {}): Promise<number> {
   requireRoot("auth");
   if (argv.length !== 0) {
-    process.stdout.write(invalidReply());
+    stdio.out(invalidReply());
     return 1;
   }
   if (process.env.LISTEN_FDS || options.listenPath) {
@@ -969,6 +990,6 @@ export async function runAuthActionStdin(argv: string[] = [], options: AuthActio
     return 0;
   }
   const input = await readBoundedStdin();
-  process.stdout.write(await runAuthAction(input ?? new Uint8Array(), options));
+  stdio.out(await runAuthAction(input ?? new Uint8Array(), options));
   return 0;
 }

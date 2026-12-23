@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closedRelay, executeSmtpAction, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
 import { envelopeGrants, siteName, submissionRule, type SmtpRewriteRule } from "../addons/smtp/config";
-import { MAX_MESSAGE_BYTES, prepareSubmission, readBoundedSubmission, runSmtpSubmit } from "../addons/smtp/submit";
+import { deliverAsSite, MAX_MESSAGE_BYTES, prepareSubmission, readBoundedSubmission, runSmtpSubmit } from "../addons/smtp/submit";
 import { CLIENT as SMTP_CLIENT, dashboardContent } from "../addons/smtp/app/views";
 
 const dirs: string[] = [];
@@ -258,7 +258,7 @@ test("routing a site binds every login, relays by sender, closes loopback, and i
   expect(b.commands).toContain("systemctl try-reload-or-restart php8.2-fpm");
   expect(b.commands.some((command) => command.includes("php8.3-fpm") || command.includes("php7.4-fpm"))).toBe(false);
   expect(readdirSync(join(b.phpRoot, "7.4/fpm/conf.d"))).toEqual([]);
-  expect(readdirSync(b.ruleDir).sort()).toEqual(["2001.json", "2002.json"]);
+  expect(readdirSync(b.ruleDir).sort()).toEqual(["2001.json", "2002.json", "2003.json"]);
   expect(statSync(join(b.ruleDir, "2001.json")).mode & 0o777).toBe(0o640);
   expect(JSON.parse(readFileSync(join(b.ruleDir, "2001.json"), "utf8")))
     .toEqual({ version: 1, site: "example.com", sender: "{from.local}@{site}", allowed: ["example.com", "www.example.com"] });
@@ -291,6 +291,74 @@ test("routing a site binds every login, relays by sender, closes loopback, and i
   expect(await act(b, "reconcile")).toEqual({ repaired: 4, joined: 0 });
   expect(statSync(b.ruleDir).mode & 0o777).toBe(0o755);
   expect(b.settings.get("smtpd_relay_restrictions")).toBe("permit_sasl_authenticated, defer_unauth_destination");
+});
+
+test("an Instatic site's mail through the bridge gets its profile's From, and a site in no profile keeps only its own envelope", async () => {
+  const instatic: SmtpSiteRow = { id: 4, domain: "blog.test", user: "blog", uid: 2004, gid, type: "reverse-proxy", phpVersion: null };
+  const b = box([...SITES, instatic]);
+  await act(b, "save-profile", { ...POSTMARK, sender: "noreply@{site}" });
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  const log = join(b.dir, "sent");
+  const stub = (name: string, body: string) => { const path = join(b.dir, name); writeFileSync(path, `#!/bin/sh\n${body}`); chmodSync(path, 0o755); return path; };
+  const options = {
+    ruleDir: b.ruleDir, rootUid: process.getuid!(),
+    runuser: stub("runuser", 'shift 3\nexec "$@"\n'), sendmailPath: stub("sendmail", `echo "$*" > ${log}\ncat >> ${log}\n`),
+  };
+  const send = () => {
+    const message = Buffer.from("From: Blog <hello@elsewhere.test>\n\nHi\n");
+    expect(deliverAsSite({ user: "blog", uid: 2004, mailFrom: "hello@elsewhere.test", recipients: ["a@r.test"], message }, options).code).toBe(0);
+    return readFileSync(log, "utf8");
+  };
+  expect(send()).toBe("-i -- a@r.test\nFrom: Blog <hello@elsewhere.test>\n\nHi\n");
+  await act(b, "assign", { domains: ["blog.test"], profileId: "postmark" });
+  expect(send()).toBe("-i -f noreply@blog.test -- a@r.test\nFrom: Blog <noreply@blog.test>\nReply-To: Blog <hello@elsewhere.test>\n\nHi\n");
+});
+
+test("a site left in no profile stays there after SMTP skips it for a while, and one never seen before joins", async () => {
+  const b = box(SITES);
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "set-default", { profileId: "postmark" });
+  await act(b, "assign", { domains: ["shop.test"], profileId: null });
+  // Sharing a UID with another site skips both until it is put right.
+  const twin: SmtpSiteRow = { id: 9, domain: "twin.test", user: "twin", uid: 2002, gid, type: "static", phpVersion: null };
+  b.options.sites = [...SITES, twin];
+  await act(b, "reconcile");
+  b.options.sites = [...SITES, { ...twin, uid: 2009 }];
+  expect(await act(b, "reconcile")).toEqual({ repaired: 0, joined: 1 });
+  const profileOf = async (domain: string) => (await act(b, "list") as SmtpState).sites.find((site) => site.domain === domain)!.profileId;
+  expect(await profileOf("shop.test")).toBeNull();
+  expect(await profileOf("twin.test")).toBe("postmark");
+});
+
+test("every PHP-FPM is tested before any reloads, and a failed one leaves all of them as they were", async () => {
+  const b = box(SITES);
+  mkdirSync(join(b.phpRoot, "8.3/fpm/conf.d"), { recursive: true });
+  writeFileSync(join(b.fpmBinDir, "php-fpm8.3"), "");
+  await act(b, "save-profile", POSTMARK);
+  const run = b.options.run!;
+  let refuse = true;
+  b.options.run = (command, args) => {
+    const result = run(command, args);
+    if (command.endsWith("php-fpm8.3") && refuse) {
+      // Its own conf.d turning unwritable must not stop 8.2's being put back.
+      rmSync(join(b.phpRoot, "8.3/fpm/conf.d"), { recursive: true });
+      writeFileSync(join(b.phpRoot, "8.3/fpm/conf.d"), "");
+      return { ok: false, stdout: "", stderr: "8.3 is broken" };
+    }
+    return result;
+  };
+  await expect(act(b, "assign", { domains: ["shop.test"], profileId: "postmark" })).rejects.toThrow("8.3 is broken");
+  expect(b.commands.some((command) => command.includes("try-reload-or-restart"))).toBe(false);
+  expect(existsSync(join(b.phpRoot, "8.2/fpm/conf.d/99-clp-addons-smtp.ini"))).toBe(false);
+
+  refuse = false;
+  rmSync(join(b.phpRoot, "8.3/fpm/conf.d"));
+  mkdirSync(join(b.phpRoot, "8.3/fpm/conf.d"));
+  b.commands.length = 0;
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  expect(b.commands.filter((command) => command.includes("fpm")).map((command) => command.replace(`${b.fpmBinDir}/`, ""))).toEqual([
+    "php-fpm8.2 -t", "php-fpm8.3 -t", "systemctl try-reload-or-restart php8.2-fpm", "systemctl try-reload-or-restart php8.3-fpm",
+  ]);
 });
 
 test("a saved password goes only to the server and account it was saved for", async () => {

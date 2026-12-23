@@ -200,6 +200,31 @@ describe("the panel hostname", () => {
     expect(html).not.toContain("Next: enter panel.example.com");
   });
 
+  test("no site action reaches a name of the panel's, and a site there is given no role", async () => {
+    const env = setup();
+    const identity = join(env.dir, "panel-identity.json");
+    writeFileSync(identity, "PRIMARY=cp.example.com\nALIASES=*.panel.example.com\n", { mode: 0o600 });
+    const options = { ...env.options, paths: { ...env.options.paths, panelIdentityFile: identity } };
+    await env.automatic();
+    await env.apply("set-panel-host", { name: "clp.example.com" });
+    const http = seededPolicy().profiles.find((profile) => profile.role === "http")!;
+    await env.act("set-default", { httpProfileId: http.id });
+    const before = env.records();
+    env.sites.push(site(2, "clp.example.com"), site(3, "cp.example.com"), site(4, "x.panel.example.com"), site(5, "new.example.com"));
+
+    for (const verb of ["provision", "site-status", "site-detail"]) {
+      await expect(executeDnsAction([verb, "--domain=clp.example.com"], options)).rejects.toThrow("clp.example.com is the panel hostname");
+      await expect(executeDnsAction([verb, "--domain=cp.example.com"], options)).rejects.toThrow("refusing to act on the CloudPanel panel site or alias");
+      await expect(executeDnsAction([verb, "--domain=x.panel.example.com"], options)).rejects.toThrow("refusing to act on the CloudPanel panel site or alias");
+    }
+    await executeDnsAction(["sync-sites"], options);
+    const policy = JSON.parse(readFileSync(join(env.dir, "state", "policy.json"), "utf8")) as { assignments: Record<string, unknown>; knownSiteIds: number[] };
+    expect(Object.keys(policy.assignments)).toContain("new.example.com");
+    for (const name of ["clp.example.com", "cp.example.com", "x.panel.example.com"]) expect(policy.assignments).not.toHaveProperty([name]);
+    expect(policy.knownSiteIds).toEqual([1, 2, 3, 4, 5]);
+    expect(env.records().filter((record) => !record.includes(" new.example.com ") && !record.includes(" www.new.example.com "))).toEqual(before);
+  });
+
   test("exposes an existing CloudPanel custom domain for one-click adoption and keeps Ask-first notices accurate", async () => {
     const env = setup();
     await env.act("save-connection", { token: TOKEN });

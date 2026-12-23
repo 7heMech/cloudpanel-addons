@@ -98,8 +98,9 @@ in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
 id alone, and nothing records which key root saw under each id, so none is
 pinned: update drops them, keeping their ids so a sign-in with one is told
 the command, names each account whose passkeys root must allow again, and the
-grant still opens with the code. `allow` or `deny` for
-anyone does the same for a 2.1 grant update has not reached.
+grant still opens with the code. An update that fails puts 2.1's file back, less anyone denied meanwhile.
+`allow` or `deny` for anyone does the same for a 2.1 grant update has not
+reached.
 
 Each grant is also pinned to CloudPanel's `user.id`, so a name deleted and
 created again is not the account root allowed. A deactivation, a demotion or
@@ -139,6 +140,7 @@ own reconnect resumes where it stopped, and a reconnect from further back than
 the ring gets the whole ring instead. The window keeps its session id in
 `sessionStorage`, so a reload reattaches. A session nobody is attached to ends
 after 60 seconds; a window that says it is closing gets 5, which a reload beats.
+An attach whose browser has already gone counts as nobody attached.
 A second window on the same session, such as a duplicated tab, takes it over,
 and the first says so instead of reconnecting. Keystrokes go one request at a
 time, in order, each batch numbered so a retry after a network error is not
@@ -196,7 +198,10 @@ can start after.
 `@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-webgl` are vendored
 unmodified under `addons/terminal/app/vendor/` with their licence and the
 tarball's integrity hash, and served from versioned paths with a year-long
-cache; the build minifies `xterm.css` like every other stylesheet. The popup is
+cache. The build pre-gzips `xterm.js` and `addon-webgl.js` at level 9 into
+`$bunfs`, keeps `addon-fit.js` as inline text, and minifies `xterm.css` like
+every other stylesheet. `staticAssetResponse` sends the gzipped bytes when
+`Accept-Encoding` allows gzip and decompresses them on demand otherwise. The popup is
 the one page whose content security policy allows `'self'` scripts and styles.
 Its xterm scripts load at the end of the body, so the window and its
 Connecting badge draw while they download; the stylesheet stays in the head.

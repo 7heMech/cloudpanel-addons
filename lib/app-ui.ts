@@ -6,6 +6,7 @@ import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./
 import { UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
 import { mountPath } from "./mount";
 import { rootShellLink, rootShellScript } from "./root-shell";
+import { requestUser } from "./request-user";
 
 /**
  * Gravatar's own default, the image the panel itself shows for an account with
@@ -252,8 +253,9 @@ export const SETUP_PATH = "/addons/setup";
 /** Whether the header shows the Setup link, and with Action needed; only the Setup page knows it before the page loads. */
 export interface SetupNavState { show: boolean; attention: boolean }
 
-function setupLinkHtml(kind: "chip" | "nav", active: boolean, state?: SetupNavState): string {
-  const attrs = `${active ? ' aria-current="page"' : ""}${(state ? state.show : active) ? "" : " hidden"}`;
+function setupLinkHtml(kind: "chip" | "nav", active: boolean, state?: SetupNavState, user?: string): string {
+  const userAttr = kind === "chip" && user ? ` data-user="${esc(user)}"` : "";
+  const attrs = `${active ? ' aria-current="page"' : ""}${userAttr}${(state ? state.show : active) ? "" : " hidden"}`;
   const flags = `${active ? " is-active" : ""}${state?.attention ? " clp-setup-attention" : ""}`;
   const cls = kind === "chip" ? `clp-addon-tool${flags}` : `clp-addon-primary-link clp-setup-nav${flags}`;
   const id = kind === "chip" ? "clp-setup-chip" : "clp-setup-nav";
@@ -367,6 +369,8 @@ interface Chrome extends AddonChrome {
   /** Highlights the Setup header link instead of Addons on /addons/setup. */
   activeNav?: "addons" | "setup";
   setupNav?: SetupNavState;
+  /** Signed-in administrator, so the client drops another one's cached Setup link; the request's own when left out. */
+  user?: string;
   site?: SiteContext & { activeSlug: string };
 }
 
@@ -428,6 +432,8 @@ export interface AddonLayoutOptions {
   notice?: Chrome["updateNotice"];
   site?: SiteContext;
   admin: boolean;
+  /** Left out, the request's own account. */
+  user?: string;
 }
 
 export type AddonLayout = (title: string, content: string, options: AddonLayoutOptions) => string;
@@ -450,11 +456,12 @@ export function createAddonChrome(chrome: AddonChrome, activeSlug?: string): {
   fragment: (title: string, content: string) => EmbedFragment;
 } {
   return {
-    layout: (title, content, { notice, site, admin }) =>
+    layout: (title, content, { notice, site, admin, user }) =>
       renderLayout(title, content, {
         ...chrome,
         updateNotice: notice,
         admin,
+        user,
         ...(site && activeSlug ? { site: { ...site, activeSlug } } : {}),
       }),
     fragment: (title, content) => renderFragment(title, content, chrome),
@@ -519,7 +526,7 @@ ${primaryNav}
     </nav>
     ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest, undefined, chrome.updateNotice.urgent === true) : ""}
     <div class="clp-addon-header-tools">
-      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav) : ""}
+      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav, chrome.user ?? requestUser.getStore()) : ""}
       <button class="clp-addon-tool" id="theme-switch" type="button" onclick="toggleTheme()" aria-label="Switch to dark mode" aria-pressed="false">
         ${THEME_SWITCH_ICONS}
       </button>

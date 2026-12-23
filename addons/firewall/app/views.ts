@@ -502,7 +502,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       <div class="card split-card" id="fw-edge-card">
         <div><h2>Cloudflare edge defaults</h2>
           <p class="hint">Set SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs once for all your zones.</p>
-          <p class="hint">Once you approve them, new zones inherit them. Destructive changes and rule conflicts still ask first.</p></div>
+          <p class="hint">Once you approve them, every zone is kept at them, new ones included. Destructive changes and rule conflicts still ask first.</p></div>
         <button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>
       </div>`;
   }
@@ -516,7 +516,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     ? `<div class="card split-card fw-edge-banner" id="fw-edge-approval-banner">
         <div>
           <div class="fw-edge-banner-head">${badgeHtml("Not approved", "warn")}<h2>Review and approve edge defaults</h2></div>
-          <p class="hint">Firewall reads your Cloudflare zones and writes nothing until you approve these defaults once. After approval, new zones inherit them automatically without per-site holds; SSL downgrades, disabling HTTPS, rule removals, and conflicts still ask for confirmation.</p>
+          <p class="hint">Firewall reads your Cloudflare zones and writes nothing until you approve these defaults once. After approval, every zone is kept at them, new ones included, even when a setting is changed in Cloudflare. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>
         </div>
         <div class="actions fw-edge-banner-actions">
           <button class="btn btn-primary" type="button" onclick="fwSaveEdge(true)">Review and approve</button>
@@ -525,7 +525,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     : "";
 
   const headerStatus = edge.approved
-    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))} · ` : ""}New zones inherit these defaults automatically; destructive changes and conflicts ask first.</p>`
+    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))} · ` : ""}Every zone is kept at these defaults, new ones too. Destructive changes and conflicts ask first.</p>`
     : `<p class="hint fw-edge-status-hint">These defaults apply to every reachable Cloudflare zone once approved.</p>`;
 
   const headerActions = edge.approved
@@ -632,7 +632,8 @@ function providerSitesNote(state: FirewallPageState): string {
   return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
 }
 
-export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
+/** The inside of the sites card, which a change repaints alone: the rest of the page takes live reads from Hetzner and netcup. */
+export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "forgeable">): string {
   const enabled = state.sites.filter((site) => site.enabled).length;
   const total = state.sites.length;
   const summary = `${enabled} of ${total} are Cloudflare only`;
@@ -648,12 +649,11 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
       </td>
     </tr>`).join("");
 
-  const sitesPanel = `${providerSitesNote(state)}
-    <div class="card card-table">
-      ${total === 0
+  return `${total === 0
         ? '<div class="empty">No sites found in CloudPanel.</div>'
         : `<div class="card-header toolbar">
-            <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy.</p>${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
+            <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel.</p>${
+              state.forgeable ? `<p class="hint tone-warn">Anyone can get past this by forging their IP. Turn on <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</p>` : ""}${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
             ${FLEET_SELECTION_HTML}
             <div class="actions toolbar-actions">
               <button class="btn" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable selected</button>
@@ -668,7 +668,14 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
             </tr></thead>
             <tbody>${rows}</tbody>
           </table></div>
-          ${FLEET_FOOTER_HTML}`}
+          ${FLEET_FOOTER_HTML}`}`;
+}
+
+export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
+  const total = state.sites.length;
+  const sitesPanel = `${providerSitesNote(state)}
+    <div class="card card-table" id="cf-sites-card">
+      ${cloudflareSitesCard(state)}
     </div>
     <div class="card split-card cf-policy">
       <div><h2>Enable on new sites</h2>

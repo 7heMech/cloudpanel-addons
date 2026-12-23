@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { parse as parseDomain } from "tldts";
 import { failAction } from "./action";
-import { runCommand } from "./command";
-import { readable } from "./files";
+import { runCommand, type CommandResult } from "./command";
+import { randomSitePassword, readable } from "./files";
+import { passwdUid } from "./unix-ids";
 
 function domainStem(domain: string): string {
   return domain.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8);
@@ -63,11 +64,13 @@ function clampSiteUser(name: string): string {
  * a row can name an account someone removed by hand.
  */
 export function siteUserTaken(user: string, panelDb: string): boolean {
-  if (runCommand("getent", ["passwd", user]).ok) return true;
+  // getent also finds an account another NSS source serves.
+  if (passwdUid(user) !== null || runCommand("getent", ["passwd", user]).ok) return true;
   if (!readable(panelDb)) return false;
   try {
     const db = new Database(panelDb, { readonly: true });
     try {
+      db.exec("PRAGMA busy_timeout = 5000;");
       return db.query("SELECT 1 FROM site WHERE user = ? LIMIT 1;").get(user) != null;
     } finally {
       db.close();
@@ -93,6 +96,15 @@ export function availableSiteUser(domain: string, taken: (user: string) => boole
     if (!taken(candidate)) return candidate;
   }
   failAction(`could not find a free site user for ${domain}; ${base} and 98 variations of it are taken`);
+}
+
+/**
+ * Gives a site user just made by `clpctl site:add` a password nobody has seen.
+ * clpctl takes the first one as an argument, which any local account can read
+ * in /proc while it runs. CloudPanel keeps no copy, and also changes it with chpasswd.
+ */
+export function replaceSiteUserPassword(user: string): CommandResult {
+  return runCommand("chpasswd", [], 30_000, undefined, `${user}:${randomSitePassword()}\n`);
 }
 
 export function dbNameFor(domain: string): string {

@@ -12,13 +12,19 @@ setting, switching the vhost access log between `main` and `cloudflare` and
 adding or removing `include /etc/nginx/cloudflare/ips;` from CloudPanel's IP
 list. Those rules check `$remote_addr`, which stock Nginx before `nginx-common`
 1.30.6-2 allows forging via `X-Real-IP`;
-[System Tweaks](system-tweaks.md#forged-visitor-ips) closes that by default.
+[System Tweaks](system-tweaks.md#forged-visitor-ips) closes that by default,
+and the card warns while `nginx.conf` still allows it. A Cloudflare Tunnel
+connects from loopback, which the list does not hold, so a site reached through
+one stops answering.
 
-Bulk updates hold one exclusive addon lock and one immediate SQLite
-transaction, sharing trusted regular-file checks, owned atomic replacement,
-and rollback error collection in `lib/nginx-transaction.ts`. Changes stage all
+Bulk updates hold one exclusive addon lock, the `nginx-reload.lock` every
+addon's Nginx change takes, and one immediate SQLite transaction, sharing
+trusted regular-file checks, owned atomic replacement, and rollback error
+collection in `lib/nginx-transaction.ts`. Changes stage all
 vhosts, run `nginx -t`, reload Nginx once, and commit SQLite only after reload
-succeeds; failures restore vhosts under the SQLite write lock before rolling
+succeeds. The stored vhost template changes with the site's row when System
+Tweaks has written the access log line into it, so a later render keeps the
+restriction. Failures restore vhosts under the SQLite write lock before rolling
 back the database.
 
 ## Dashboard
@@ -30,17 +36,20 @@ and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
 `#netcup-card` links open it. Unconnected Cloudflare edge shows
 a focused first-run connect card. Bulk selection confirms changed-site counts
 and warns when enabling on unproxied sites, while per-site switches apply
-immediately. Controls stay disabled until a fresh server repaint returns;
-failed repaints report completion as possibly stale.
+immediately. A site change repaints only the Cloudflare-only card, without
+asking Cloudflare or the providers again. Controls stay disabled until a fresh
+server repaint returns; failed repaints report completion as possibly stale.
 
 ## New-site policy
 
 When enabled, the policy snapshots existing site IDs so only newly created
 sites, including recreated hostnames with new IDs, receive Cloudflare-only
 access via the shared `newSites` watcher in
-[Platform integration](platform.md#new-sites) and 15-minute repair. Each new
-site runs in its own Nginx transaction; unparseable vhosts log and stay out of
-known IDs for retry without blocking other sites. Manually turning a site off
+[Platform integration](platform.md#new-sites) and 15-minute repair. New sites
+change in one Nginx transaction, or one each when that is refused; a site that
+cannot be changed is logged and stays out of known IDs for retry without
+blocking the others. The policy is written after the sites are changed, so an
+interrupted pass is repeated. Manually turning a site off
 records a hostname exception that turning it back on clears.
 
 ## Cloudflare visitor IPs
@@ -67,7 +76,8 @@ On internal hops, `$clp_visitor_ip` falls back to `X-Real-IP` set by the front
 server, while `nginx.conf` stops trusting `127.0.0.1` via `#clp-addons:hop ` so
 tunnel visitors' `X-Real-IP` on 80 and 443 is ignored. Because the map cannot
 distinguish the front server from another local client on port 8080, tunnels
-must target port 80 or 443.
+must target port 80 or 443. While CloudPanel's list has no addresses, as after a
+bad download, the last map stays and the card says so.
 
 `nginx.conf` points `main` and `cloudflare` log formats and `fastcgi_params`
 points `REMOTE_ADDR` at `$clp_visitor_ip`. Error logs, `allow` and `deny`,
@@ -97,7 +107,7 @@ when deleted or changed.
 `clp-addons-firewall.path` watches `/etc/ufw/user.rules` and `user6.rules` and
 runs `clp-addons sync-firewall`, which reconciles protocols and then updates
 provider firewalls for [Hetzner](#this-servers-rules) and [netcup](#policies).
-After waiting two seconds for files to settle, the pass runs under its lock up
+Once two seconds have passed since either file changed, by its own times, the pass runs under its lock up
 to five iterations until ufw's `### tuple ###` rules converge, adding `allow
 proto udp` before deleting CloudPanel's TCP rule unless another TCP rule needs
 it. Changed rules are recorded so switching back to TCP, turning off the
@@ -157,12 +167,17 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 2. **Approve once via `edge-save` with `approve: true` then `edge-confirm`.**
    Root builds a 15-minute review with random token and SHA-256 plan digest
    covering target zone, ruleset, and rule IDs plus live rule states.
-   Confirming re-reads Cloudflare, checks config hash and digest, refuses if no
-   connection is readable or saved, applies non-blocked zones, sets `approved:
-   true` with `approvedDigest`, and logs writes.
-3. **Automatic inheritance.** While `approved` and `approvedDigest` match,
-   `edge-check`, 15-minute repair, and `newSites` automatically apply safe
-   defaults to new zones without per-site review.
+   Approving needs every saved connection readable and, where they list zones,
+   at least one zone read, so no zone gets defaults its review did not show; a
+   later change to approved defaults needs one connection. Confirming re-reads Cloudflare, checks config
+   hash and digest, applies non-blocked zones, sets `approved:
+   true` with `approvedDigest`, and logs writes. A change that protects a zone
+   less needs [step-up](security.md#step-up) when it is confirmed.
+3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
+   `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
+   zones and to zones changed in Cloudflare since, without per-site review. A
+   zone not seen before waits while any connection cannot be read, as that one
+   may hold a zone of the same name.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
@@ -189,13 +204,18 @@ defaults, Panel access, and the tunnel to the panel.
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
 `cloudflare.lock` with full rollback on failure, moves legacy `zone` blocks
 from `dns/policy.json` into `firewall/cloudflare-edge.json` without importing
-`addons/dns`. Disagreements across profiles, including unmanaged beside set
-values or distinct WAF skip lists after IPv6 compression, stay unapproved with
-a `migrationNote`; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse
-migration cleanly. Unambiguous active options mark `approved: true` only when
-DNS is enabled and Automatic with Cloudflare connected, enabling Firewall with
-`autoEnableNewSites: false` and `visitor-ip.json` off if absent so live Nginx
-stays unchanged. If migration fails during `cli/repair.ts`, repair skips DNS's
+`addons/dns`. The options always arrive unapproved with a `migrationNote`,
+which raises an Action needed item until an administrator approves them: DNS
+wrote them only to the zones of its own sites, and Firewall applies them to
+every zone the tokens reach. The note also names disagreements across profiles,
+including unmanaged beside set values or distinct WAF skip lists after IPv6
+compression; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse migration
+cleanly. Where DNS was applying them (enabled and Automatic with Cloudflare
+connected), migration enables Firewall with `autoEnableNewSites: false` and
+`visitor-ip.json` off if absent, so the note is seen and live Nginx stays
+unchanged. Each Firewall migration removes its source last, after enabling
+Firewall and carrying root's lock, so one killed partway runs again in full.
+If migration fails during `cli/repair.ts`, repair skips DNS's
 hook and DNS preserves legacy `zone` blocks until migration completes.
 
 ## Panel access
@@ -377,10 +397,14 @@ Root validates both on preview and confirmation, matching a review digest and
 changing nothing on cancel: CloudPanel custom domain set, expected vhost
 structures, at least one active panel user with an email, shared Cloudflare
 token reaching an active zone with a proxied record or unobstructed proxied
-wildcard for the hostname, SSL mode not Off or Flexible with a warning when
+wildcard for the hostname, no Cloudflare Tunnel there unless this request came
+through it straight to 8443, SSL mode not Off or Flexible with a warning when
 unreadable, and token permissions SSL and Certificates: Edit plus both Access
 permissions checked locally via `lib/cloudflare/access.ts` without requiring
-the DNS addon.
+the DNS addon. A tunnel to port 443 is refused because `cloudflared` presents no
+origin-pull certificate, so the custom-domain vhost would turn it away. It is
+read from the hostname's own record and from the request, as a record can lead to
+a tunnel through another name.
 
 ### Order and rollback
 
@@ -429,7 +453,10 @@ Port 8443 at Hetzner and netcup follows Panel access; see
 
 Anchor repair and 15-minute repair restore the level's Nginx edits after
 CloudPanel rewrites `custom-domain.conf` or upgrades `cloudpanel.conf`, and
-never change the level. If CloudPanel's custom domain changes, the new
+never change the level. At Open they also open an 8443 that a change cut off
+half way left locked. Once the Cloudflare connection Access was made with is
+gone, another that reaches the same zone and account takes over its checks and
+clean-up, which finds an application whose id was never saved by its name. If CloudPanel's custom domain changes, the new
 hostname is not locked and is refused by port 8443's Host check; Setup flags
 it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
@@ -489,8 +516,11 @@ or the domain's record already points at one.
   then offers to apply the new way in. While Panel access is locked to another
   domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
-  name elsewhere, and is refused at a locked level. It holds Panel access's locks,
-  so no level locks to a tunnel that is going.
+  name elsewhere, stops `clp-addons-tunnel.service`, clears stale connector
+  sessions (`DELETE .../cfd_tunnel/<id>/connections`) before deleting the tunnel
+  so Cloudflare does not reject the delete with 1022 while old QUIC sessions
+  expire, and is refused at a locked level. It holds Panel access's locks, so no
+  level locks to a tunnel that is going.
 - **Repair** rewrites and restarts the unit without calling Cloudflare, an
   unfinished one's too while the unit is there. Setup shows
   a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
@@ -582,6 +612,16 @@ Root computes a digested review on preview and re-verifies on confirmation:
   resolving outside Cloudflare, never claiming full coverage when any fails to
   resolve, and names any other attached firewall leaving ports open past
   Cloudflare.
+- **DNS lookups.** `resolve.ts` asks the nameservers in `/etc/resolv.conf` for A
+  and AAAA records over UDP, then over TCP when the answer is truncated (`TC=1`)
+  or none comes, since some networks pass only one of the two. It leaves
+  `/etc/hosts` out, where a site is often pointed at loopback. Only NXDOMAIN or
+  an answer without records means a name does not resolve. When either type
+  cannot be settled, the review warns that the hostname could not be checked,
+  because a Cloudflare address of one type says nothing about the other. The
+  review looks up six hostnames at a time, which a small local resolver can
+  take, and starts none after 45 seconds, leaving the switch time to finish; the
+  rest count as not checked.
 
 ### The token and Setup state
 
@@ -616,7 +656,9 @@ locked level, no addon firewall or policy admits TCP 8443:
 comes off. At Open, `clp-addons-open-panel` goes where no operator
 firewall covers 8443 and it was reachable, or already there, or only Panel
 access kept it off. `gateClosed` in `hetzner.json` or `netcup.json` records that last
-case. It is written before the provider change and put back only when the
+case. At Hetzner it also records an open firewall for 8443 the change has yet to
+attach, so a Cloudflare firewall that lands late does not leave 8443 closed at
+Open: repair attaches it. It is written before the provider change and put back only when the
 provider refuses it, so a change the provider may still finish keeps it. It
 counts only while an addon firewall or policy is attached, and is cleared once
 8443 has followed Panel access to Open, or once none of the addon's are
@@ -716,7 +758,9 @@ Each server also receives `clp-addons-rules-<netcup server id>` mirroring
 [this server's rules](#this-servers-rules) when `rulesWanted` holds and no
 operator policy carries inbound rules, ignoring netcup's copied defaults.
 Changes update stale policies, then replace the interface's whole policy list
-atomically in one call, waiting up to one minute per task and three minutes per
+atomically in one call, after reading it again and refusing when it no longer
+matches what the change was planned on: netcup has no compare-and-set, so a
+policy put on in SCP meanwhile would come off. They wait up to one minute per task and three minutes per
 switch under a one-minute lock inside the 240-second gateway limit. HTTP 202
 without a usable task ID or timed-out tasks report unknown completion rather
 than failure; policies are never deleted because SCP's behavior for in-use

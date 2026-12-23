@@ -75,7 +75,7 @@ reply forgets the copy. Saving a switch on the addon's page moves a revision in
 `localStorage`, which every tab of the browser shares, and a copy taken under
 an older revision is not built from, so the next Sites page in any tab is built
 from the new switches. The rendered template cannot say which switches hold,
-because the sites table and disk usage are read at request time (below). A
+because disk usage is read at request time (below). A
 switch changed from a shell still shows on the page after next. The preview
 under the switches is told it is the preview, keeps no copy and is built from
 each reply. Another account's
@@ -85,20 +85,21 @@ it.
 ## What is read at request time, and what is not
 
 The injected script asks the addon for the current switches along with the site
-data, so the count, the filter, the extra columns and the measured sizes take
-effect on the next panel page rather than at the next reconciliation.
+data, so the count, the filter, the extra columns and the measured sizes follow
+the reply. A Sites page rendered before the sites-table switch moved shows the
+panel's own columns once the reply says it is off.
 
-Five switches cannot work that way. The login page has no session to ask with,
-and every route the manager serves is behind the administrator gate. Three --
-the narrow-screen site list, the CloudPanel mobile layout and the row menu --
-decide how a page looks the first time it is painted, and a rule that waits for
-a reply is a rule the reader watches arrive. Automatic SSL's checkbox and status
-line are Twig, which reads the cookie and site list only while rendering. So for
-these the switch decides whether the markup is there at all, and moving one asks
-the manager to render the templates again through a `reconcile` verb. That
-verb belongs to the manager rather than to the addon because one pass
-regenerates every addon's block in a shared file; an addon that reconciled only
-its own would strip the others.
+Most switches also decide the markup. The login page has no session to ask with,
+and every route the manager serves is behind the administrator gate. The sites
+table's toolbar and columns, the narrow-screen site list, the CloudPanel mobile
+layout and the row menu decide how a page looks the first time it is painted,
+and a rule that waits for a reply is a rule the reader watches arrive. Automatic
+SSL's checkbox and status line are Twig, which reads the cookie and site list
+only while rendering. So for these the switch decides whether the markup is
+there at all, and moving one asks the manager to render the templates again
+through a `reconcile` verb. That verb belongs to the manager rather than to the
+addon because one pass regenerates every addon's block in a shared file; an
+addon that reconciled only its own would strip the others.
 
 The header rules are two blocks, one for each of CloudPanel's headers, anchored
 ahead of the `<header>` tag both of them open with rather than inside it. What
@@ -154,7 +155,7 @@ Below 760px each row is a card: the first cell its title, the action cell at
 its top right, and every other cell under its column's heading. The layout is
 keyed on CloudPanel's own `site-content` and `table` classes, so it is in force
 from the first paint; the headings are copied onto the cells by a script in the
-same block that names rows while the page is parsed, not once it is ready, so
+same block that names rows as the page is parsed, once per frame, so
 the labels are there when the cards are painted. A translated panel gets its
 own headings. The table's own heading row is hidden only visually, so a screen
 reader keeps the headings for the cells. Only a table with a heading row
