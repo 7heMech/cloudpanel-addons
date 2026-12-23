@@ -134,14 +134,15 @@ and CloudPanel's Cloudflare IP include in the same server are refused before
 offering the bypass, since `satisfy any` would let them bypass authentication.
 Locations whose only access rule is `deny all`, such as `.git` and
 `xmlrpc.php`, are accepted and given `satisfy all;` so basic-auth credentials
-cannot bypass them. Only root-owned regular vhosts not writable by others may
+cannot bypass them. The site's own Varnish include from
+[System Tweaks](system-tweaks.md) counts as known; another site's does not. Only root-owned regular vhosts not writable by others may
 be replaced atomically, preserving mode and ownership.
 
 Disable removes helpers and then config under the sign-in lock, and sign-in
 refuses once config is gone. The sign-in lock waits up to 5 seconds; site-user
 minting times out at 10 seconds before the SQLite write transaction; DB waits
-cap at 1 second. `lib/nginx-transaction.ts` validates and reloads Nginx before
-committing, killing commands after 2 seconds and waiting up to 3 seconds via
+cap at 1 second, after up to 30 seconds for another addon's Nginx change.
+`lib/nginx-transaction.ts` validates and reloads Nginx before committing, killing commands after 2 seconds and waiting up to 3 seconds via
 `/run/nginx.pid` and `/proc` for worker generation handoff. Failures restore
 the vhost before releasing the SQLite write lock, roll back the DB, and wait
 for the restored workers if reload ran, all within the 60-second gateway limit.
@@ -340,7 +341,7 @@ drive, backslash, control-char, `.`, or `..` paths; no duplicate names,
 symlinks, or special files; local header name matches central directory; max
 30,000 entries and 256 MiB uncompressed; all entries outside `__MACOSX` under
 one plain folder `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` containing a top-level PHP
-file with `Plugin Name:` in its first 8 KiB.
+file with `Plugin Name:` in its first 8 KiB. Only those 8 KiB are inflated.
 
 ### Where the result shows
 
@@ -464,6 +465,9 @@ root-owned regular file whose non-`MAILTO=""` lines all match known `cron_job`
 rows or our own command, preserving hand-added lines and package crontabs
 (`php`, `clp-addons*`). Inside the transaction the site must still match its
 id, domain, and unique user; failed commits restore the previous file.
+
+A pass first reads every site's rows and crontab without a lock, and opens the
+transaction only for sites where something differs.
 
 `/var/lib/clp-addons/wp-tools/wp-cron.json` (`0600`) tracks the switch and each
 site's status, row id, and constant ownership. The command follows PHP upgrades

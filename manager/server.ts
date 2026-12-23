@@ -26,6 +26,13 @@ import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
 const PRE_GATE_ADDONS = ADDON_NAMES.filter((name) => Boolean(ADDONS[name]!.preGate));
 
+/** Requests answered with JSON, a file or a stream, by the path under the manager or an addon; none draws the page header. */
+const PAGELESS_RE = /^(?:\/[a-z][a-z0-9-]*)?\/(?:api|assets|branding|ace|health|fragment)(?:\/|$)/;
+
+export function drawsPage(method: string, path: string): boolean {
+  return method === "GET" && !PAGELESS_RE.test(path);
+}
+
 function internalPath(path: string): string {
   if (path === "/addons" || path === "/addons/") return "/";
   const trimmed = path.startsWith("/addons/") ? path.slice("/addons".length) : path;
@@ -74,7 +81,8 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
 }
 
 async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
-  if (req.method === "GET") {
+  const page = drawsPage(req.method, path);
+  if (page) {
     const panelTweaks = ADDONS["panel-tweaks"];
     await refreshPanelLogos(Boolean(panelTweaks?.handler && addonEnabled(panelTweaks)));
   }
@@ -130,7 +138,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     return jsonResponse({ ok: true, service: "clp-addons" });
   }
 
-  const update = savedUpdate(CLI_VERSION);
+  const update = page || path === "/api/update" ? savedUpdate(CLI_VERSION) : null;
   const notice = update?.hasUpdate ? { current: update.current, latest: update.latest, ...(update.urgent ? { urgent: true } : {}) } : null;
 
   const managerRoute = await handleManagerRoute(req, path, server, update, gate.auth ?? null);
@@ -166,12 +174,11 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
   if ((path === "/setup" || path === "/setup/") && req.method === "GET") {
     const setupUser = user ?? "";
     const csrf = newCsrfToken();
-    const job = await latestManagerJobView();
     if (!PANEL_USER_NAME_RE.test(setupUser)) {
-      return setupErrorPage("No panel user for this session.", notice, { status: 400, job, csrf, user });
+      return setupErrorPage("No panel user for this session.", notice, { status: 400, job: await latestManagerJobView(), csrf, user });
     }
     const epoch = currentQuietEpoch();
-    const result = await setupAction(setupUser, [], true);
+    const [job, result] = await Promise.all([latestManagerJobView(), setupAction(setupUser, [], true)]);
     if (!result.ok || !result.data) {
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf, user });
     }

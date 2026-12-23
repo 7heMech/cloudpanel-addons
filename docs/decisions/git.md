@@ -27,6 +27,16 @@ toolchains available without hard-coding one ecosystem's bin directory. The
 command still runs as the site user, in the deployed directory, and within the
 job timeout.
 
+## Where the repository is kept
+
+A static site's document root is served as it is, and CloudPanel's Nginx workers
+run as root, so no file mode keeps a `.git` directory there private. A static
+site's repository is therefore kept in the site user's home, at
+`~/.clp-addons-git/<domain>[/<directory>].git`, and the deployed directory holds
+only a `.git` file naming it. Repair moves a repository that is still in a
+document root, with its submodules and worktrees relinked. PHP and proxied sites
+keep `.git` in the deployed directory.
+
 ## Privileges
 
 Every command runs as the site's own user through `runuser`: `git`,

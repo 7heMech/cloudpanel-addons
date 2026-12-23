@@ -2,9 +2,12 @@
 import { Database } from "bun:sqlite";
 import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
+import { join } from "node:path";
 import { ActionFailure, failAction } from "./action";
 import { errorMessage } from "./errors";
 import { type CommandResult } from "./command";
+import { withFileLock, withFileLockSync } from "./file-lock";
+import { LOCK_DIR } from "./paths";
 import { writeFileAtomic } from "./atomic-write";
 
 interface NginxFileBackup {
@@ -114,6 +117,16 @@ interface NginxInstance {
   systemctl: string;
   config?: string;
   service?: string;
+  /** Held for the whole transaction, so the `sync-varnish` any reload of Nginx runs leaves staged vhosts alone. */
+  reloadLock?: string;
+}
+
+const RELOAD_LOCK_SECONDS = 30;
+const RELOAD_LOCK_BUSY = "another Nginx change is running";
+
+/** Null outside root without a `reloadLock`, as in tests, where no other process reloads Nginx. */
+function reloadLockPath(paths: NginxInstance): string | null {
+  return paths.reloadLock ?? ((process.geteuid?.() ?? 0) === 0 ? join(LOCK_DIR, "nginx-reload.lock") : null);
 }
 
 function testArgs(paths: NginxInstance): string[] {
@@ -199,20 +212,24 @@ export function withNginxTransaction<T>(
   stage: (changes: NginxChange[]) => T,
   options: NginxTransactionOptions = {},
 ): { value: T; changed: boolean } {
-  const transaction = new NginxTransaction(db, paths, command, options);
-  try {
-    const result = transaction.prepare(stage);
-    if (transaction.needsReload) transaction.reload();
-    transaction.commit();
-    return result;
-  } catch (error) {
-    const failures: string[] = [];
-    if (transaction.restore(failures)) {
-      try { transaction.reload("Nginx rollback reload"); }
-      catch (error) { failures.push(errorMessage(error)); }
+  const transact = () => {
+    const transaction = new NginxTransaction(db, paths, command, options);
+    try {
+      const result = transaction.prepare(stage);
+      if (transaction.needsReload) transaction.reload();
+      transaction.commit();
+      return result;
+    } catch (error) {
+      const failures: string[] = [];
+      if (transaction.restore(failures)) {
+        try { transaction.reload("Nginx rollback reload"); }
+        catch (error) { failures.push(errorMessage(error)); }
+      }
+      throw withRecoveryFailures(error, "rollback failed", failures);
     }
-    throw withRecoveryFailures(error, "rollback failed", failures);
-  }
+  };
+  const lock = reloadLockPath(paths);
+  return lock ? withFileLockSync(lock, RELOAD_LOCK_SECONDS, RELOAD_LOCK_BUSY, transact) : transact();
 }
 
 /** Waits for a caller's reload acknowledgement before committing or finishing recovery. */
@@ -223,18 +240,22 @@ export async function withNginxTransactionAsync<T>(
   stage: (changes: NginxChange[]) => T,
   reload: (signal: () => void) => Promise<void>,
 ): Promise<{ value: T; changed: boolean }> {
-  const transaction = new NginxTransaction(db, paths, command, {});
-  try {
-    const result = transaction.prepare(stage);
-    if (transaction.needsReload) await reload(() => transaction.reload());
-    transaction.commit();
-    return result;
-  } catch (error) {
-    const failures: string[] = [];
-    if (transaction.restore(failures)) {
-      try { await reload(() => transaction.reload()); }
-      catch (error) { failures.push(`Nginx rollback reload failed: ${errorMessage(error)}`); }
+  const transact = async () => {
+    const transaction = new NginxTransaction(db, paths, command, {});
+    try {
+      const result = transaction.prepare(stage);
+      if (transaction.needsReload) await reload(() => transaction.reload());
+      transaction.commit();
+      return result;
+    } catch (error) {
+      const failures: string[] = [];
+      if (transaction.restore(failures)) {
+        try { await reload(() => transaction.reload()); }
+        catch (error) { failures.push(`Nginx rollback reload failed: ${errorMessage(error)}`); }
+      }
+      throw withRecoveryFailures(error, "rollback failed", failures);
     }
-    throw withRecoveryFailures(error, "rollback failed", failures);
-  }
+  };
+  const lock = reloadLockPath(paths);
+  return lock ? withFileLock(lock, RELOAD_LOCK_SECONDS, RELOAD_LOCK_BUSY, transact) : transact();
 }

@@ -103,57 +103,59 @@
         }
     }
 
-    $ip = static function (string $value): bool {
-        $parts = explode('/', $value);
-        if (count($parts) > 2) return false;
-        $v6 = str_contains($parts[0], ':');
-        if (filter_var($parts[0], FILTER_VALIDATE_IP, $v6 ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4) === false) return false;
-        return count($parts) === 1
-            || (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) === 1 && (int) $parts[1] <= ($v6 ? 128 : 32));
-    };
-    $pattern = static fn (string $regex): \Closure => static fn (string $value): bool => preg_match($regex, $value) === 1;
-    $port = $pattern('/\A[0-9]{1,5}\z/');
-    $url = $pattern('~\Ahttps?://[A-Za-z0-9._\~:/?\[\]@!&()*+,=%-]+\z~i');
+    if ($_POST !== []) {
+        $ip = static function (string $value): bool {
+            $parts = explode('/', $value);
+            if (count($parts) > 2) return false;
+            $v6 = str_contains($parts[0], ':');
+            if (filter_var($parts[0], FILTER_VALIDATE_IP, $v6 ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4) === false) return false;
+            return count($parts) === 1
+                || (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) === 1 && (int) $parts[1] <= ($v6 ? 128 : 32));
+        };
+        $pattern = static fn (string $regex): \Closure => static fn (string $value): bool => preg_match($regex, $value) === 1;
+        $port = $pattern('/\A[0-9]{1,5}\z/');
+        $url = $pattern('~\Ahttps?://[A-Za-z0-9._\~:/?\[\]@!&()*+,=%-]+\z~i');
 
-    // form => field => [check, message]; CloudPanel names each form after its type.
-    $rules = [
-        // Empty serves htdocs itself; bytes above ASCII are UTF-8 and cannot spell nginx syntax.
-        'site_domain_settings' => ['rootDirectory' => [static function (string $value): bool {
-            if ($value === '') return true;
-            if (strlen($value) > 255) return false;
-            foreach (explode('/', rtrim($value, '/')) as $folder) {
-                if ($folder === '.' || $folder === '..' || preg_match('/\A[A-Za-z0-9._~@+\x80-\xFF-]+\z/', $folder) !== 1) return false;
+        // form => field => [check, message]; CloudPanel names each form after its type.
+        $rules = [
+            // Empty serves htdocs itself; bytes above ASCII are UTF-8 and cannot spell nginx syntax.
+            'site_domain_settings' => ['rootDirectory' => [static function (string $value): bool {
+                if ($value === '') return true;
+                if (strlen($value) > 255) return false;
+                foreach (explode('/', rtrim($value, '/')) as $folder) {
+                    if ($folder === '.' || $folder === '..' || preg_match('/\A[A-Za-z0-9._~@+\x80-\xFF-]+\z/', $folder) !== 1) return false;
+                }
+                return true;
+            }, 'Root Directory may only hold folder names of letters, digits and . _ ~ @ + -, separated by /, and no . or .. folder.']],
+            // The name lands in an unquoted regex, where a leading + would stop nginx loading.
+            'site_blocked_bot' => ['name' => [$pattern('~\A[A-Za-z0-9 ._/:-]{1,125}\z~'),
+                'A bot name may only use letters, digits, spaces and . _ / : -.']],
+            'site_blocked_ip' => ['ip' => [$ip, 'Enter one IP address or CIDR range, such as 192.0.2.1 or 192.0.2.0/24.']],
+            'site_basic_auth' => ['whitelistedIps' => [
+                // CloudPanel trims each entry before it validates them.
+                static fn (string $value): bool => $value === '' || !in_array(false, array_map(static fn (string $part): bool => $ip(trim($part)), explode(',', $value)), true),
+                'Whitelisted IPs must be IP addresses or CIDR ranges separated by commas.']],
+            // Inside nginx's quoted PHP_VALUE, where $ names an nginx variable.
+            'site_php_settings' => ['additionalConfiguration' => [$pattern('/\A[^"\\\\{}$\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*\z/'),
+                'Additional configuration directives cannot contain double quotes, backslashes, braces or $.']],
+            // CloudPanel trims slashes from it before it writes proxy_pass http://<server>;.
+            'site_varnish_cache_settings' => ['server' => [static fn (string $value): bool => preg_match('/\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z/', trim($value, '/')) === 1,
+                'The Varnish server must be a host or IP address with an optional :port.']],
+            'site_reverse_proxy_settings' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
+            'site_new_reverse_proxy' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
+            'site_nodejs_settings' => ['port' => [$port, 'The port must be a number.']],
+            'site_python_settings' => ['port' => [$port, 'The port must be a number.']],
+            'site_new_nodejs' => ['port' => [$port, 'The port must be a number.']],
+            'site_new_python' => ['port' => [$port, 'The port must be a number.']],
+        ];
+        foreach ($rules as $form => $fields) {
+            if (!array_key_exists($form, $_POST)) continue;
+            if (!is_array($_POST[$form])) $refuse("a malformed {$form} form");
+            foreach ($fields as $field => [$valid, $message]) {
+                if (!array_key_exists($field, $_POST[$form])) continue;
+                $value = $_POST[$form][$field];
+                if (!is_string($value) || !$valid($value)) $refuse($message);
             }
-            return true;
-        }, 'Root Directory may only hold folder names of letters, digits and . _ ~ @ + -, separated by /, and no . or .. folder.']],
-        // The name lands in an unquoted regex, where a leading + would stop nginx loading.
-        'site_blocked_bot' => ['name' => [$pattern('~\A[A-Za-z0-9 ._/:-]{1,125}\z~'),
-            'A bot name may only use letters, digits, spaces and . _ / : -.']],
-        'site_blocked_ip' => ['ip' => [$ip, 'Enter one IP address or CIDR range, such as 192.0.2.1 or 192.0.2.0/24.']],
-        'site_basic_auth' => ['whitelistedIps' => [
-            // CloudPanel trims each entry before it validates them.
-            static fn (string $value): bool => $value === '' || !in_array(false, array_map(static fn (string $part): bool => $ip(trim($part)), explode(',', $value)), true),
-            'Whitelisted IPs must be IP addresses or CIDR ranges separated by commas.']],
-        // Inside nginx's quoted PHP_VALUE, where $ names an nginx variable.
-        'site_php_settings' => ['additionalConfiguration' => [$pattern('/\A[^"\\\\{}$\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*\z/'),
-            'Additional configuration directives cannot contain double quotes, backslashes, braces or $.']],
-        // CloudPanel trims slashes from it before it writes proxy_pass http://<server>;.
-        'site_varnish_cache_settings' => ['server' => [static fn (string $value): bool => preg_match('/\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z/', trim($value, '/')) === 1,
-            'The Varnish server must be a host or IP address with an optional :port.']],
-        'site_reverse_proxy_settings' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
-        'site_new_reverse_proxy' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
-        'site_nodejs_settings' => ['port' => [$port, 'The port must be a number.']],
-        'site_python_settings' => ['port' => [$port, 'The port must be a number.']],
-        'site_new_nodejs' => ['port' => [$port, 'The port must be a number.']],
-        'site_new_python' => ['port' => [$port, 'The port must be a number.']],
-    ];
-    foreach ($rules as $form => $fields) {
-        if (!array_key_exists($form, $_POST)) continue;
-        if (!is_array($_POST[$form])) $refuse("a malformed {$form} form");
-        foreach ($fields as $field => [$valid, $message]) {
-            if (!array_key_exists($field, $_POST[$form])) continue;
-            $value = $_POST[$form][$field];
-            if (!is_string($value) || !$valid($value)) $refuse($message);
         }
     }
 

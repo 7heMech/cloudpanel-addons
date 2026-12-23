@@ -83,7 +83,7 @@ import {
 import type { MeasureJobView, PanelTweaksState } from "../addons/panel-tweaks/action";
 import { DEFAULT_BRANDING } from "../addons/panel-tweaks/branding";
 import type { PanelPhpStatus } from "../addons/system-tweaks/panel-php";
-import ACE_MODE_HTML from "../addons/maintenance/app/ace-mode-html.js" with { type: "text" };
+import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with { type: "file" };
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
 import type { JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
@@ -94,7 +94,7 @@ import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with
 import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
-import { esc, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
+import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
 import { dashboardView as terminalDashboardView, layout as terminalLayout } from "../addons/terminal/app/views";
@@ -3043,7 +3043,7 @@ const server = Bun.serve({
       ));
     }
     if (path === "/addons/maintenance/ace/mode-html.js") {
-      return new Response(ACE_MODE_HTML, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+      return staticAssetResponse(req, ACE_MODE_HTML_PATH, "text/javascript; charset=utf-8");
     }
     const fragment = previewFragmentResponse(path, url);
     if (fragment) return fragment;

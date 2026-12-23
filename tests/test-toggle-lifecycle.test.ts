@@ -114,7 +114,11 @@ mock.module("./cli/provision.ts", () => ({
   unitPid: () => null,
 }));
 const __maintenanceNginx0 = await import("./addons/maintenance/nginx.ts");
-mock.module("./addons/maintenance/nginx.ts", () => ({ ...__maintenanceNginx0, reconcileNginxMaintenance: () => { inject.push("maintenance"); return { state: "ok", changed: false }; } }));
+mock.module("./addons/maintenance/nginx.ts", () => ({ ...__maintenanceNginx0, reconcileNginxMaintenance: ({ enabled }) => {
+  inject.push("maintenance:" + enabled);
+  if (failing.includes("maintenance:" + enabled)) throw new Error("global_settings is not writable");
+  return { state: "ok", changed: false };
+} }));
 mock.module("./cli/inject.ts", () => ({
   inspectTemplates: () => [],
   inspect: () => ({ state: "ok" }),
@@ -122,7 +126,11 @@ mock.module("./cli/inject.ts", () => ({
   inspectNginxProxy: () => ({ state: "ok" }),
   masterVhostHost: () => null,
   purgeTwigCache: record(inject, "purgeTwigCache"),
-  reconcile: (injections) => { inject.push("reconcile:" + injections.length); return { statuses: [], changed: false, rebaselined: [] }; },
+  reconcile: (injections) => {
+    inject.push("reconcile:" + injections.length);
+    if (failing.includes("templates")) throw new Error("template is not writable");
+    return { statuses: [], changed: false, rebaselined: [] };
+  },
   reconcileNginxProxy: () => { inject.push("proxy"); return { state: "ok", changed: false }; },
   findMasterVhost: () => null,
   panelVhostWatchPath: () => null,
@@ -441,6 +449,39 @@ test("a box whose reconcile timer is not armed is bootstrapped too", () => {
   });
   expect(run.error).toBeUndefined();
   expect(run.provision).toContain("startUnits");
+});
+
+test("a first enable that fails part-way leaves the addon disabled, whatever its undo runs into", () => {
+  const run = toggle([{ verb: "enable", addon: "stager" }], { failing: ["templates"] });
+  expect(run.error).toBe("template is not writable");
+  expect(existsSync(join(run.root, "etc", "stager.conf"))).toBe(false);
+  expect(run.provision.filter((step) => step === "reconcilePanelIdentity")).toHaveLength(2);
+
+  const block = toggle([{ verb: "enable", addon: "maintenance" }], { enabled: ["instatic"], failing: ["maintenance:true"] });
+  expect(block.error).toBe("global_settings is not writable");
+  expect(existsSync(join(block.root, "etc", "maintenance.conf"))).toBe(false);
+  expect(existsSync(join(block.root, "etc", "instatic.conf"))).toBe(true);
+  expect(block.inject).toContain("maintenance:false");
+});
+
+test("a first enable that fails stops the watchers it added", () => {
+  const run = toggle([{ verb: "enable", addon: "wp-tools" }], { failing: ["templates"] });
+  expect(run.error).toBe("template is not writable");
+  expect(existsSync(join(run.root, "systemd", "clp-addons-certificates.path"))).toBe(false);
+});
+
+test("enabling an enabled addon again keeps it enabled when that fails", () => {
+  const run = toggle([{ verb: "enable", addon: "stager" }], { enabled: ["stager"], failing: ["templates"] });
+  expect(run.error).toBe("template is not writable");
+  expect(existsSync(join(run.root, "etc", "stager.conf"))).toBe(true);
+});
+
+test("a disable whose Nginx change cannot be removed still finishes, and says so", () => {
+  const run = toggle([{ verb: "disable", addon: "maintenance" }], { enabled: ["maintenance"], failing: ["maintenance:false"] });
+  expect(run.error).toContain("maintenance is disabled, but its change to CloudPanel's Nginx settings could not be removed");
+  expect(existsSync(join(run.root, "etc", "maintenance.conf"))).toBe(false);
+  expect(run.provision).toContain("reconcilePanelIdentity");
+  expect(run.systemd).toContain("daemon-reload");
 });
 
 test("DNS can be disabled and re-enabled without SMTP, keeping its state", () => {

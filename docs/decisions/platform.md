@@ -153,6 +153,15 @@ Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
 
+A first enable that fails before the addon's `activate` is taken back, so the
+addon is not left enabled by its config file alone. One whose `activate` fails
+stays enabled, so what it changed on the server is still shown, repaired and
+withdrawn by a disable. A disable that cannot remove the addon's CloudPanel
+Nginx block finishes everything else, then fails and names `repair`.
+`clp-addons repair <addon>` limits only the addon's own config, backup and
+repair work, since accounts, units, templates and Nginx files are shared, and
+refuses an addon that is not enabled.
+
 The manager reads enabled config files per request, so toggling needs no
 manager restart; `daemon-reload` updates the manager unit's dependencies and
 environment for its next start. Repair handles drift recovery.
@@ -583,11 +592,19 @@ identifier-mangled because HTML inline handlers call top-level functions by
 name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
 scripts and bundles and minifies CSS so `@import` works across shared
 stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. `tools/dev-assets.ts`,
-preloaded via `bunfig.toml`, bundles CSS unminified for preview and tests and
-emits `?watch` imports for `bun --watch`. Dynamic values use bare identifiers
-or string tokens substituted at import time; only function-body fragments and
-Twig-indented `<script>` blocks remain in TypeScript.
+parses minified assets as tags, and strips all comments. Three large vendored
+scripts (`addons/terminal/app/vendor/xterm.js`,
+`addons/terminal/app/vendor/addon-webgl.js`, and
+`addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
+`tools/browser-assets.ts` gzip-compresses them at level 9 into `$bunfs`.
+`staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
+serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
+decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.
+`tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles CSS unminified for
+preview and tests and emits `?watch` imports for `bun --watch`. Dynamic values
+use bare identifiers or string tokens substituted at import time; only
+function-body fragments and Twig-indented `<script>` blocks remain in
+TypeScript.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.

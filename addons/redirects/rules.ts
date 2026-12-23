@@ -106,27 +106,31 @@ export function wholeHostHosts(expression: string): string[] | null {
   return names.length && names.every((name) => dnsName(name) && !name.startsWith("*.")) ? [...new Set(names)] : null;
 }
 
-/** Whether any string in the expression names `host` itself, not a host under it. */
-function mentions(expression: string, host: string): boolean {
-  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(`(^|[^a-z0-9.-])${escaped}($|[^a-z0-9.-])`);
-  return [...expression.toLowerCase().matchAll(/"((?:[^"\\]|\\.)*)"/g)].some((match) => pattern.test(match[1]!));
+/** The whole names in an expression's strings: `www.a.example` does not name `a.example`. */
+function namesIn(expression: string): Set<string> {
+  return new Set([...expression.toLowerCase().matchAll(/"((?:[^"\\]|\\.)*)"/g)].flatMap((match) => match[1]!.match(/[a-z0-9.-]+/g) ?? []));
 }
 
 const STRING = String.raw`(?:r(?<hash>#*)"(?<raw>[\s\S]*?)"\k<hash>|"(?<quoted>(?:[^"\\]|\\.)*)")`;
 const HOST = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.host\)?`;
 const URI = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.request\.full_uri\)?`;
-const PATTERN_TESTS: { pattern: RegExp; test: (value: string, host: string, field: string) => boolean }[] = [
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:strict\\s+)?wildcard\\s+${STRING}`, "gi"), test: (value, host, field) => /full_uri/i.test(field)
-    ? uriWildcardReaches(value, host)
-    : wildcardReaches(value, host, false) },
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:matches|~)\\s+${STRING}`, "gi"), test: (value, host, field) => {
-    if (/full_uri/i.test(field)) return uriRegexReaches(value, host);
-    try { return new RegExp(value).test(host); } catch { return true; }
+type HostTest = (host: string) => boolean;
+const PATTERN_TESTS: { pattern: RegExp; test: (value: string, field: string) => HostTest }[] = [
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:strict\\s+)?wildcard\\s+${STRING}`, "gi"), test: (value, field) => /full_uri/i.test(field)
+    ? (host) => uriWildcardReaches(value, host)
+    : (host) => wildcardReaches(value, host, false) },
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:matches|~)\\s+${STRING}`, "gi"), test: (value, field) => {
+    if (/full_uri/i.test(field)) return (host) => uriRegexReaches(value, host);
+    try {
+      const regex = new RegExp(value);
+      return (host) => regex.test(host);
+    } catch { return () => true; }
   } },
-  { pattern: new RegExp(`(starts_with|ends_with)\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "gi"), test: (value, host, fn) =>
-    fn.toLowerCase() === "starts_with" ? host.startsWith(value.toLowerCase()) : host.endsWith(value.toLowerCase()) },
-  { pattern: new RegExp(`(${HOST})\\s+contains\\s+${STRING}`, "gi"), test: (value, host) => host.includes(value.toLowerCase()) },
+  { pattern: new RegExp(`(starts_with|ends_with)\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "gi"), test: (value, fn) => {
+    const wanted = value.toLowerCase();
+    return fn.toLowerCase() === "starts_with" ? (host) => host.startsWith(wanted) : (host) => host.endsWith(wanted);
+  } },
+  { pattern: new RegExp(`(${HOST})\\s+contains\\s+${STRING}`, "gi"), test: (value) => (host) => host.includes(value.toLowerCase()) },
 ];
 
 /** Whether Cloudflare's `wildcard` operator could match `text`, or with `open` some string starting with `text`; `*` spans any characters. */
@@ -189,10 +193,46 @@ function uriRegexReaches(regex: string, host: string): boolean {
   return /^(?:\/|\\\/|:|\$)/.test(next) ? host === literal : host.startsWith(literal);
 }
 
-/** Whether an enabled rule's wildcard, regex, or prefix/suffix test on the host or full URI could match a request to `host`. */
+/** An expression's wildcard, regex, and prefix/suffix tests on the host or full URI. */
+function hostTests(expression: string): HostTest[] {
+  return PATTERN_TESTS.flatMap(({ pattern, test }) => [...expression.matchAll(pattern)].map((match) =>
+    test(match.groups?.raw ?? (match.groups?.quoted ?? "").replace(/\\(.)/g, "$1"), match[1]!)));
+}
+
+/** Whether one of those tests could match a request to `host`. */
 export function patternMatchesHost(expression: string, host: string): boolean {
-  return PATTERN_TESTS.some(({ pattern, test }) => [...expression.matchAll(pattern)].some((match) =>
-    test(match.groups?.raw ?? (match.groups?.quoted ?? "").replace(/\\(.)/g, "$1"), host, match[1]!)));
+  return hostTests(expression).some((test) => test(host));
+}
+
+/** A zone's rules by what `redirectRuleState` looks them up by, so a pass over many redirects reads each rule once. */
+interface RuleIndex {
+  /** Rule positions by `ref` and by each host-like name in a rule's strings. */
+  refs: Map<string, number[]>;
+  names: Map<string, number[]>;
+  /** The enabled rules that test the host or full URI by pattern. */
+  patterns: { at: number; tests: HostTest[] }[];
+}
+
+const indexes = new WeakMap<CfRule[], RuleIndex>();
+
+/** Rules are read from Cloudflare and replaced as a whole, never changed in place, so an index holds for its array. */
+function ruleIndex(rules: CfRule[]): RuleIndex {
+  const known = indexes.get(rules);
+  if (known) return known;
+  const index: RuleIndex = { refs: new Map(), names: new Map(), patterns: [] };
+  const add = (map: Map<string, number[]>, key: string, at: number) => {
+    const list = map.get(key);
+    if (list) list.push(at);
+    else map.set(key, [at]);
+  };
+  rules.forEach((rule, at) => {
+    add(index.refs, rule.ref, at);
+    for (const name of namesIn(rule.expression)) add(index.names, name, at);
+    const tests = rule.enabled ? hostTests(rule.expression) : [];
+    if (tests.length) index.patterns.push({ at, tests });
+  });
+  indexes.set(rules, index);
+  return index;
 }
 
 export interface RedirectAction {
@@ -236,16 +276,22 @@ function ruleLabel(rule: CfRule): string {
 /** Our rule for `redirect`, found by its `ref` or by the hosts it names, and whether it needs writing. */
 export function redirectRuleState(ruleset: CfRuleset | null, redirect: Redirect, hosts: string[]): RedirectRuleState {
   const wanted = wantedRedirectRule(redirect, hosts);
-  const isRelated = (rule: CfRule) => isOurRedirectRef(rule.ref, redirect.source) || hosts.some((host) => mentions(rule.expression, host));
-  const covering = (ruleset?.rules ?? []).filter((rule) =>
-    rule.enabled && !isRelated(rule) && hosts.some((host) => patternMatchesHost(rule.expression, host)));
+  const rules = ruleset?.rules ?? [];
+  const index = ruleIndex(rules);
+  const relatedAt = new Set([
+    ...[redirectRef(redirect.source), legacyDnsRedirectRef(redirect.source)].flatMap((ref) => index.refs.get(ref) ?? []),
+    ...hosts.flatMap((host) => index.names.get(host) ?? []),
+  ]);
+  const covering = index.patterns
+    .filter(({ at, tests }) => !relatedAt.has(at) && hosts.some((host) => tests.some((test) => test(host))))
+    .map(({ at }) => rules[at]!);
   if (covering.length) {
     return {
       state: "problem",
       problem: `A rule in Cloudflare also matches ${hosts.join(" or ")} by pattern (${covering.map(ruleLabel).join("; ")}); change or delete it in Cloudflare`,
     };
   }
-  const related = (ruleset?.rules ?? []).filter(isRelated);
+  const related = [...relatedAt].sort((a, b) => a - b).map((at) => rules[at]!);
   if (!related.length) return { state: "create" };
   if (related.length > 1) {
     return {

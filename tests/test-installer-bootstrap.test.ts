@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,23 +9,26 @@ const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 function bootstrap(
   version: string, checksum: "good" | "bad" = "good", addons = "instatic stager", machine = "x86_64",
   github: "up" | "down" | "missing" = "up", fallback: "up" | "down" = "up",
-): { status: number | null; events: string[]; output: string } {
+  /** What the binary already on the box answers to --version, or null for a new box. */
+  installed: string | null = null,
+): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
     const bin = join(root, "bin");
     const fixtures = join(root, "fixtures");
     mkdirSync(bin);
     mkdirSync(fixtures);
-    for (const cmd of ["bash", "sha256sum", "mktemp", "head", "awk", "install", "rm", "cp", "cat"]) {
+    for (const cmd of ["bash", "sha256sum", "mktemp", "head", "awk", "install", "rm", "cp", "cat", "mv", "sort", "tail", "tr"]) {
       const executable = Bun.which(cmd);
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
     }
-    const binary = '#!/bin/sh\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
+    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
     writeFileSync(join(fixtures, "SHA256SUMS"), ARTIFACTS.map((artifact) => `${sum}  ${artifact}\n`).join(""));
     writeFileSync(join(fixtures, "latest"), "v1.2.3\n");
+    if (installed !== null) writeFileSync(join(root, "clp-addons"), `#!/bin/sh\n${installed}\n`, { mode: 0o755 });
 
     // The architecture check and the download and install tail of the real
     // script, with fixture bytes in place of downloads and install without its
@@ -81,7 +84,12 @@ install() {
       timeout: 10_000,
     });
     const events = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-    return { status: result.status, events, output: result.stdout + result.stderr };
+    const target = join(root, "clp-addons");
+    return {
+      status: result.status, events, output: result.stdout + result.stderr,
+      replaced: existsSync(target) && readFileSync(target, "utf8") === binary,
+      left: readdirSync(root).filter((name) => name.startsWith("clp-addons.")),
+    };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -142,6 +150,18 @@ test("a binary that does not match SHA256SUMS is never run, from either source",
   expect(installs(result.events)).toEqual([]);
   expect(result.events).toContain(`get:${FALLBACK}/v1.2.3/clp-addons-linux-x64`);
   expect(result.output).toContain("checksum mismatch");
+});
+
+test.each([
+  ["echo 1.2.2", true], ["echo v1.2.3", true], ["echo 1.2.3-rc.10", true], ["echo 0.0.0-dev", true], ["exit 1", true],
+  ["echo 1.2.4", false], ["echo 1.10.0", false], ["echo 2.2.0-rc.4", false],
+])("a box whose binary runs `%s` is installed over: %p", (installed, allowed) => {
+  const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed);
+  expect(result.status === 0, result.output).toBe(allowed);
+  expect(result.replaced).toBe(allowed);
+  expect(installs(result.events)).toHaveLength(allowed ? 1 : 0);
+  expect(result.left).toEqual([]);
+  if (!allowed) expect(result.output).toContain("run clp-addons update --version=v1.2.3");
 });
 
 test("with no addons named, only the binary and its services are installed", () => {

@@ -399,6 +399,33 @@ test("a configuration php-fpm refuses leaves the pool file as it was", async () 
   }
 });
 
+test("one pool file that cannot be put back neither keeps the others nor hides why PHP refused", async () => {
+  const box = makeBox();
+  try {
+    const domains = ["a.example.com", "b.example.com", "c.example.com"];
+    for (const domain of domains) box.addSite(domain, "8.2");
+    const before = domains.map((domain) => readFileSync(box.poolOf(domain, "8.2"), "utf8"));
+    box.failing.add("php-fpm8.2 -t");
+    const run = box.run;
+    let blocked = false;
+    box.run = (command, args) => {
+      // A directory in the first file's place, which no rename replaces.
+      if (args[0] === "-t" && !blocked) {
+        blocked = true;
+        rmSync(box.poolOf(domains[0]!, "8.2"));
+        mkdirSync(join(box.poolOf(domains[0]!, "8.2"), "x"), { recursive: true });
+      }
+      return run(command, args);
+    };
+    const failure = await assign(box, domains, "standard").then(() => "", (error: Error) => error.message);
+    expect(failure).toContain("a.example.com: PHP 8.2 configuration test failed: configuration is refused; its previous pool file could not be put back");
+    expect(failure).toContain("c.example.com: PHP 8.2 configuration test failed: configuration is refused");
+    for (const at of [1, 2]) expect(readFileSync(box.poolOf(domains[at]!, "8.2"), "utf8")).toBe(before[at]!);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
 test("the default category reaches sites created after it, and no others", async () => {
   const box = makeBox();
   try {

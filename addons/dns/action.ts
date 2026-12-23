@@ -57,7 +57,7 @@ import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate,
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
-import { panelIdentityGuardForIdentity, readPanelIdentity } from "../../lib/panel-identity";
+import { normalizeIdentityHostname, panelIdentityGuardForIdentity, readPanelIdentity } from "../../lib/panel-identity";
 
 type DnsVerb = keyof typeof DNS_VERBS;
 
@@ -944,7 +944,8 @@ class Action {
   /**
    * Puts sites CloudPanel created since the last look into the default
    * HTTP/Mail roles. A site at a DNS-only domain takes it over, keeping its
-   * roles and taking the default HTTP role if it has none.
+   * roles and taking the default HTTP role if it has none. A site at one of
+   * the panel's own names is given no role.
    */
   adoptNewSites(policy: Policy): Policy {
     const panel = this.panelSites();
@@ -955,11 +956,13 @@ class Action {
     const hidden = this.edgeStandIns();
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid) ?? {};
     const known = new Set(policy.knownSiteIds);
+    const servesPanel = this.panelNameTest(policy);
     const next = structuredClone(policy);
     for (const site of sites) {
       const listed = next.domains.includes(site.domain);
       if (known.has(site.id) && !listed) continue;
       next.domains = next.domains.filter((domain) => domain !== site.domain);
+      if (servesPanel(site.domain)) continue;
       const existing = next.assignments[site.domain] ?? (listed ? { http: null, mail: null } : null);
       // A redirect's stand-in takes the default HTTP role only; mail for it is added in DNS by hand.
       const mail = isStandInSite(marks[site.domain], site, this.now) ? null : next.defaultMailProfileId;
@@ -977,6 +980,21 @@ class Action {
     next.held = next.held.filter((domain) => next.assignments[domain]);
     if (JSON.stringify(next) !== JSON.stringify(policy)) this.savePolicy(next);
     return next;
+  }
+
+  /** Tells the panel's own hostname and aliases, which no site action may act on, from site domains. */
+  panelNameTest(policy: Policy): (domain: string) => boolean {
+    const identity = readPanelIdentity(this.paths.panelIdentityFile ?? PANEL_IDENTITY_PATH, this.paths.rootUid);
+    return (domain) => {
+      if (domain === policy.panelHost) return true;
+      if (!identity || normalizeIdentityHostname(domain) === null) return false;
+      try {
+        panelIdentityGuardForIdentity(domain, identity);
+        return false;
+      } catch {
+        return true;
+      }
+    };
   }
 
   /** The sites `adoptNewSites` put in a role they lacked. */
@@ -2545,7 +2563,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
 
   if (provision?.previewUser && verb !== "site-detail") failAction("--preview-user is only for site-detail");
   if (provision?.cached && verb !== "site-detail") failAction("--cached is only for site-detail");
-  if (provision && DELEGATED_SITE_VERBS.has(verb)) refusePanelHost(action, paths, provision.domain);
+  if (provision) refusePanelHost(action, paths, provision.domain);
   const delegatedUser = provision?.asUser || provision?.previewUser || "";
   if (delegatedUser && provision) {
     const isPreview = Boolean(provision.previewUser);

@@ -19,7 +19,7 @@ import {
   startJobTranscript, jobViews, watchJob, writeJobResult,
 } from "../../lib/job-store";
 import {
-  ActionFailure, actionErrorJson, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
+  ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
@@ -321,8 +321,10 @@ function siteColumn(paths: StagerActionPaths, domain: string, sql: string, col: 
 
 const phpVersionOf = (paths: StagerActionPaths, domain: string) =>
   siteColumn(paths, domain, "SELECT p.php_version FROM php_settings p JOIN site s ON s.id = p.site_id WHERE s.domain_name = ?;", "php_version");
-const databaseOf = (paths: StagerActionPaths, domain: string) =>
-  siteColumn(paths, domain, "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id LIMIT 1;", "name");
+const databasesOf = (paths: StagerActionPaths, domain: string): string[] =>
+  queryPanel(paths, (db) => db.query<{ name: string }, [string]>(
+    "SELECT d.name FROM database d JOIN site s ON s.id = d.site_id WHERE s.domain_name = ? ORDER BY d.id;",
+  ).all(domain).map((row) => String(row.name)));
 const vhostOf = (paths: StagerActionPaths, domain: string) =>
   siteColumn(paths, domain, "SELECT vhost_template FROM site WHERE domain_name = ?;", "vhost_template");
 const applicationOf = (paths: StagerActionPaths, domain: string) =>
@@ -437,13 +439,6 @@ function logLine(value: string): void {
 
 function warnLine(value: string): void {
   diagnostic(`[stager] WARN: ${value}\n`);
-}
-
-class RunReplyFailure extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RunReplyFailure";
-  }
 }
 
 function failJob(ctx: { dir: string; failed: boolean }, message: string): never {
@@ -874,7 +869,9 @@ export function composeVhostBodyContent(sourceBodyInput: string, targetBodyInput
 
   let candidate = foldServerName(stripRedirectBlock(withCloudPanelPlaceholders(sourceBody, source)), source, nameLine);
   candidate = replaceHostname(candidate, source, target);
-  for (const [placeholder, line] of managedVhostLines(targetBody, target)) candidate = candidate.replaceAll(placeholder, line);
+  for (const [placeholder, line] of managedVhostLines(targetBody, target)) {
+    candidate = candidate.replaceAll(placeholder, () => line);
+  }
   const lines = candidate.split("\n");
   while (lines.length && /^\s*$/.test(lines[0]!)) lines.shift();
   candidate = lines.join("\n").replace(/\n+$/g, "");
@@ -1296,21 +1293,91 @@ function importInstaticBundle(
   return counts;
 }
 
-function runWpSearchReplace(user: string, path: string, from: string, to: string, network: boolean): boolean {
-  const args = ["-u", user, "--", "env", `HOME=/home/${user}`, "wp", `--path=${path}`, "--skip-plugins", "--skip-themes", "search-replace"];
-  if (network) {
-    args.push(from, to, "--network");
-  } else {
-    args.push(`https://${from}`, `https://${to}`);
+/**
+ * The URLs `wp search-replace` rewrites. WordPress keeps whichever scheme and
+ * `www` form a link was typed with, so a single site has all of them moved;
+ * the `www` form is left alone when another site here serves it. A network is
+ * rewritten by bare hostname, which its own tables hold.
+ */
+export function urlReplacements(from: string, to: string, network: boolean, servedElsewhere: (domain: string) => boolean): [string, string][] {
+  if (network) return [[from, to]];
+  const other = from.startsWith("www.") ? from.slice(4) : `www.${from}`;
+  const hosts = other === to || servedElsewhere(other)
+    ? [from]
+    : to.startsWith(other) ? [other, from] : [from, other];
+  return hosts.flatMap((host): [string, string][] => [[`https://${host}`, `https://${to}`], [`http://${host}`, `https://${to}`]]);
+}
+
+/** Runs each replacement; `replaced` is how many WP-CLI reports in all. */
+export function runWpSearchReplace(user: string, path: string, replacements: [string, string][], network: boolean): { ok: boolean; replaced: number } {
+  let ok = true;
+  let replaced = 0;
+  for (const [from, to] of replacements) {
+    const result = runCommand("runuser", ["-u", user, "--", "env", `HOME=/home/${user}`, "wp", `--path=${path}`,
+      "--skip-plugins", "--skip-themes", "search-replace", from, to, ...(network ? ["--network"] : [])]);
+    forwardCommandOutput(result);
+    if (!result.ok) ok = false;
+    replaced += Number(/\bMade (\d+) replacement/.exec(result.stdout)?.[1] ?? 0);
   }
-  const result = runCommand("runuser", args);
-  forwardCommandOutput(result);
-  return result.ok;
+  return { ok, replaced };
 }
 
 /** A `define()` of `name` with a quoted literal value, in either quote and any spacing. */
 function wpDefine(name: string, flags = "g"): RegExp {
   return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
+}
+
+/** The database an application's configuration names, or null when it names none this can read as one literal value. */
+export function configuredDatabase(file: "wp-config.php" | ".env", content: string): string | null {
+  let names: string[];
+  if (file === "wp-config.php") {
+    const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+    names = wpDefineMentions(code, "DB_NAME") === 1 ? [...code.matchAll(wpDefine("DB_NAME"))].map((match) => match[3]!) : [];
+  } else {
+    const read = (key: string) => [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`, "gm"))]
+      .map((match) => /^(["'])(.*?)\1/.exec(match[1]!)?.[2] ?? match[1]!.replace(/(?:^|\s)#.*$/, "").trim());
+    // An SQLite path or a database URL is not a database CloudPanel has.
+    if (read("DB_CONNECTION").includes("sqlite") || [...read("DATABASE_URL"), ...read("DB_URL")].some(Boolean)) return null;
+    names = read("DB_DATABASE");
+    if (!names.length) names = read("DB_NAME");
+  }
+  const only = new Set(names).size === 1 ? names[0]! : "";
+  return /^[^\s/$\\]+$/.test(only) ? only : null;
+}
+
+/**
+ * Which of a site's CloudPanel databases its application uses, by the
+ * `wp-config.php` or `.env` in its root directory or above it. A site with one
+ * database and no such file uses that one; naming one CloudPanel does not list
+ * for the site, or having several and naming none, is refused rather than
+ * copying or backing up the wrong one.
+ */
+export function chooseDatabase(domain: string, databases: string[], user: string, folders: string[]): string {
+  if (!databases.length) return "";
+  for (const name of ["wp-config.php", ".env"] as const) {
+    const file = folders.map((folder) => join(folder, name)).find(isRegularFile);
+    const content = file ? readAsSiteUser(user, file) : null;
+    const configured = content === null ? null : configuredDatabase(name, content);
+    if (configured === null) continue;
+    if (databases.includes(configured)) return configured;
+    failAction(`${domain}'s ${name} uses the database ${configured}, which is not one of the site's databases in CloudPanel (${databases.join(", ")})`);
+  }
+  if (databases.length === 1) return databases[0]!;
+  failAction(`${domain} has ${databases.length} databases in CloudPanel (${databases.join(", ")}), and no wp-config.php or .env names the one it uses`);
+}
+
+/** The site's directory and, first, its root directory inside it, where an application keeps its configuration. */
+function configFolders(base: string, root: string, domain: string): string[] {
+  const sub = removePathPrefix(root, domain);
+  return [...new Set([sub && !sub.split("/").includes("..") ? join(base, sub) : base, base])];
+}
+
+function siteDatabase(paths: StagerActionPaths, domain: string, row: SiteRow): string {
+  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain));
+}
+
+function databaseFailure(error: unknown): string {
+  return error instanceof ActionFailure ? error.message : "cannot read the panel database";
 }
 
 /** Every mention of `name` in a `define()`, so one the rewrite cannot read is noticed. */
@@ -1581,9 +1648,9 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
   }
   let database = "";
   try {
-    database = databaseOf(paths, domain);
-  } catch {
-    failAction("cannot read the panel database");
+    database = siteDatabase(paths, domain, row);
+  } catch (error) {
+    failAction(databaseFailure(error));
   }
 
   emitStagerOk(paths, {
@@ -1739,12 +1806,6 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   emitStagerOk(paths, { job: id, source, target });
 }
 
-function runReplyError(ctx: RunContext, message: string): never {
-  diagnostic(`[stager] ERROR: ${message}\n`);
-  diagnostic(`${actionErrorJson(message)}\n`);
-  throw new RunReplyFailure(message);
-}
-
 export function rollbackRun(ctx: RunContext): void {
   warnLine(`clone failed during '${ctx.step}', unwinding`);
   if (ctx.dumpFile) rmSync(ctx.dumpFile, { force: true });
@@ -1823,8 +1884,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (ctx.email) validateEmail(ctx.email);
       if (ctx.mfa) validateMfa(ctx.mfa);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "invalid job record";
-      runReplyError(ctx, message);
+      failJob(ctx, error instanceof Error ? error.message : "invalid job record");
     }
 
     const state = jobGet(dir, "state");
@@ -1856,7 +1916,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       try { ctx.phpVersion = phpVersionOf(paths, ctx.source); } catch { failJob(ctx, `cannot determine the PHP version of ${ctx.source}`); }
       if (!ctx.phpVersion) failJob(ctx, `cannot determine the PHP version of ${ctx.source}`);
     }
-    try { ctx.srcDb = databaseOf(paths, ctx.source); } catch { failJob(ctx, "cannot read the panel database"); }
+    try { ctx.srcDb = siteDatabase(paths, ctx.source, row); } catch (error) { failJob(ctx, databaseFailure(error)); }
 
     if (ctx.srcApp && !applicationOk(ctx.srcApp)) {
       ctx.notes.push(`${ctx.source} records an application name this addon will not put in a query or a command line, so the clone was built from Generic instead; check Site -> Vhost on ${ctx.source}`);
@@ -2078,9 +2138,9 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     if (ctx.srcDb) {
       setStep(ctx, "rewriting the application's database credentials");
       // WordPress also reads wp-config.php from one level above a `public` root.
-      const sub = removePathPrefix(ctx.srcRoot, ctx.source);
-      const webRoot = sub && !sub.split("/").includes("..") ? join(destination, sub) : destination;
-      const found = (name: string) => [...new Set([webRoot, destination])].map((dir) => join(dir, name)).find(isRegularFile);
+      const folders = configFolders(destination, ctx.srcRoot, ctx.source);
+      const webRoot = folders[0]!;
+      const found = (name: string) => folders.map((dir) => join(dir, name)).find(isRegularFile);
       const wpConfig = found("wp-config.php");
       const dotenv = found(".env");
       if (wpConfig) {
@@ -2095,9 +2155,11 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
         if (!writeAsSiteUser(ctx.stgUser, wpConfig, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
         if (Bun.which("wp")) {
           setStep(ctx, "rewriting URLs with wp-cli");
-          if (!runWpSearchReplace(ctx.stgUser, webRoot, ctx.source, ctx.target, rewritten.includes("DOMAIN_CURRENT_SITE"))) {
-            ctx.notes.push("wp-cli search-replace reported problems; check the log");
-          }
+          const network = rewritten.includes("DOMAIN_CURRENT_SITE");
+          const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(paths, domain));
+          const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
+          if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
+          else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
         } else {
           ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
         }
@@ -2136,7 +2198,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     logLine(`clone complete: ${ctx.target}`);
     jobSet(dir, "state", "done");
   } catch (error) {
-    if (error instanceof RunReplyFailure) throw error;
     if (ctx.rollbackActive) rollbackRun(ctx);
     if (!(error instanceof JobFailure) && !ctx.failed) {
       const message = error instanceof Error ? error.message : "clone failed";
@@ -2283,7 +2344,7 @@ export function rollbackPromote(ctx: PromoteContext): void {
   }
 }
 
-async function promoteFiles(ctx: PromoteContext): Promise<void> {
+async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   const paths = ctx.paths;
   ctx.srcRoot = join(htdocsOf(ctx.srcUser), ctx.source);
   ctx.dstRoot = join(htdocsOf(ctx.dstUser), ctx.target);
@@ -2295,7 +2356,7 @@ async function promoteFiles(ctx: PromoteContext): Promise<void> {
   // migration on its first request, and by then the only copy of what the
   // database held is this one.
   let liveDb = "";
-  try { liveDb = databaseOf(paths, ctx.target); } catch { failJob(ctx, "cannot read the panel database"); }
+  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
   if (liveDb) {
     setStep(ctx, `backing up the live database ${liveDb}`);
     const backup = join(ctx.dir, "live-db.sql.gz");
@@ -2463,10 +2524,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
       if (email) validateEmail(email);
       if (targetEmail) validateEmail(targetEmail);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "invalid job record";
-      diagnostic(`[stager] ERROR: ${message}\n`);
-      diagnostic(`${actionErrorJson(message)}\n`);
-      throw new RunReplyFailure(message);
+      failJob(ctx, error instanceof Error ? error.message : "invalid job record");
     }
 
     const state = jobGet(dir, "state");
@@ -2500,7 +2558,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     if (ctx.siteType === "reverse-proxy") {
       promoteInstatic(ctx, email, targetEmail);
     } else {
-      await promoteFiles(ctx);
+      await promoteFiles(ctx, live);
     }
 
     setStep(ctx, "recording the result");
@@ -2519,7 +2577,6 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
     logLine(`promote complete: ${ctx.source} onto ${ctx.target}`);
     jobSet(dir, "state", "done");
   } catch (error) {
-    if (error instanceof RunReplyFailure) throw error;
     if (ctx.rollbackActive) rollbackPromote(ctx);
     if (!(error instanceof JobFailure) && !ctx.failed) {
       const message = error instanceof Error ? error.message : "promote failed";
@@ -2904,7 +2961,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
       releaseLock();
     }
   } catch (error) {
-    if (error instanceof JobFailure || error instanceof RunReplyFailure) return 1;
+    if (error instanceof JobFailure) return 1;
     return reportActionFailure("stager", error, emitReply);
   }
 }

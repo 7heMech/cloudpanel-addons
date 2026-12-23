@@ -23,7 +23,7 @@ import { panelUserUid } from "../lib/sso-auth";
 import { PANEL_CUSTOM_DOMAIN_VHOST } from "../lib/panel-custom-domain";
 import { fatal, log } from "../lib/log";
 import { run, tryRun } from "../lib/command";
-
+import { groupGid, passwdGid, passwdUid } from "../lib/unix-ids";
 
 const BACKUP_DIR = "/var/backups/clp-addons";
 
@@ -115,9 +115,7 @@ function ensurePanelIdentity(quiet = false): void {
     fatal(`CloudPanel master vhost has no valid panel identity: ${vhostPath}`);
   }
 
-  writeFileAtomic(PANEL_IDENTITY_PATH, formatPanelIdentity(identity), { mode: 0o600, createParent: true });
-  run("chown", ["root:root", PANEL_IDENTITY_PATH]);
-  run("chmod", ["600", PANEL_IDENTITY_PATH]);
+  writeManaged(PANEL_IDENTITY_PATH, formatPanelIdentity(identity), 0o600, 0);
   if (!quiet) log.ok(`panel identity recorded from ${vhostPath}`);
 }
 
@@ -262,10 +260,31 @@ export function ensureRequiredUnits(
   }
 }
 
-export function ensureServiceUser(
-  quiet = false,
-  commands: ProvisionCommandRunner = { run, tryRun },
-): void {
+/**
+ * Whether the local account files already show everything `ensureServiceUser`
+ * sets up. Anything else, such as an account another NSS source serves, gets
+ * the full check.
+ */
+export function serviceAccountReady(etc = "/etc"): boolean {
+  const entry = (file: string, name: string) =>
+    readFileSync(`${etc}/${file}`, "utf8").split("\n").find((line) => line.startsWith(`${name}:`))?.split(":");
+  const lists = (group: string[] | undefined) => (group?.[3] ?? "").split(",").includes(SERVICE_USER);
+  try {
+    const user = entry("passwd", SERVICE_USER);
+    const docker = entry("group", "docker");
+    return user?.[6] === "/usr/sbin/nologin"
+      && /^[!*]/.test(entry("shadow", SERVICE_USER)?.[1] ?? "")
+      && entry("group", SERVICE_GROUP) !== undefined
+      && lists(entry("group", PANEL_GROUP))
+      && !lists(docker) && docker?.[2] !== user[3];
+  } catch {
+    return false;
+  }
+}
+
+export function ensureServiceUser(quiet = false, runner?: ProvisionCommandRunner): void {
+  if (!runner && serviceAccountReady()) return;
+  const commands = runner ?? { run, tryRun };
   const userExists = commands.tryRun("id", ["-u", SERVICE_USER]).ok;
   if (!userExists) {
     const userArgs = ["--system", "--no-create-home", "--shell", "/usr/sbin/nologin"];
@@ -298,6 +317,15 @@ export function ensureServiceUser(
   }
 }
 
+/** From the local account file, or from NSS for an account kept elsewhere. */
+function accountId(database: "passwd" | "group", name: string, runner?: ProvisionCommandRunner): number | null {
+  const local = runner ? null : database === "passwd" ? passwdUid(name) : groupGid(name);
+  if (local !== null) return local;
+  const found = (runner ?? { tryRun }).tryRun("getent", [database, name]);
+  const id = Number.parseInt(found.out.split(":")[2] ?? "", 10);
+  return found.ok && Number.isInteger(id) ? id : null;
+}
+
 /**
  * A fresh install commonly has no live session file. The root helper checks
  * each request's regular-file, owner, size and expiry safeguards; this does
@@ -306,7 +334,7 @@ export function ensureServiceUser(
  * so CloudPanel's permissions and live sessions are left untouched.
  */
 export function ensurePanelSessionReadable(
-  commands: ProvisionCommandRunner = { run, tryRun },
+  runner?: ProvisionCommandRunner,
   sessionDir = SESSION_DIR,
   expectedUid?: number,
   expectedGid?: number,
@@ -321,15 +349,9 @@ export function ensurePanelSessionReadable(
     fatal(`CloudPanel session path is not a regular directory: ${sessionDir}`);
   }
 
-  const uidResult = expectedUid === undefined
-    ? commands.tryRun("getent", ["passwd", PANEL_USER])
-    : { ok: true, out: String(expectedUid) };
-  const uid = expectedUid ?? Number.parseInt(uidResult.out.split(":")[2] ?? "", 10);
-  const gidResult = expectedGid === undefined
-    ? commands.tryRun("getent", ["group", PANEL_GROUP])
-    : { ok: true, out: String(expectedGid) };
-  const gid = expectedGid ?? Number.parseInt(gidResult.out.split(":")[2] ?? "", 10);
-  if (!uidResult.ok || !Number.isInteger(uid) || !gidResult.ok || !Number.isInteger(gid)) {
+  const uid = expectedUid ?? accountId("passwd", PANEL_USER, runner);
+  const gid = expectedGid ?? accountId("group", PANEL_GROUP, runner);
+  if (uid === null || gid === null) {
     fatal(`could not resolve the ${PANEL_GROUP} owner required for CloudPanel sessions`);
   }
   const trustedOwner = directory.uid === uid || directory.uid === 0;
@@ -360,7 +382,7 @@ export function ensureAuthHelperReady(
 }
 
 export function warnIfPanelSessionUnreadable(
-  commands: ProvisionCommandRunner = { run, tryRun },
+  commands?: ProvisionCommandRunner,
   sessionDir = SESSION_DIR,
   expectedUid?: number,
   expectedGid?: number,
@@ -376,7 +398,7 @@ export function warnIfPanelSessionUnreadable(
 export function ensureDirs(
   specs: AddonSpec[] = [],
   verifySession = false,
-  commands: ProvisionCommandRunner = { run, tryRun },
+  runner?: ProvisionCommandRunner,
   fs: DirectoryOperations = directoryOperations,
 ): void {
   const ids = new Map<string, number>();
@@ -384,7 +406,8 @@ export function ensureDirs(
     const key = `${flag}${name}`;
     const cached = ids.get(key);
     if (cached !== undefined) return cached;
-    const value = Number.parseInt(commands.run("id", [flag, name]).trim(), 10);
+    const local = runner ? null : flag === "-u" ? passwdUid(name) : passwdGid(name);
+    const value = local ?? Number.parseInt((runner ?? { run }).run("id", [flag, name]).trim(), 10);
     if (!Number.isInteger(value) || value < 0) fatal(`could not resolve ${name} to a numeric id`);
     ids.set(key, value);
     return value;
@@ -425,7 +448,7 @@ export function ensureDirs(
       rmSync(snapshot, { force: true });
     } catch {}
   }
-  if (verifySession) ensurePanelSessionReadable(commands);
+  if (verifySession) ensurePanelSessionReadable(runner);
 }
 
 export function hardenBackups(spec: AddonSpec, quiet = false): void {
@@ -471,17 +494,22 @@ export function writeConfig(spec: AddonSpec, force = false): void {
     log.warn(`${spec.configFile} differs; wrote the managed defaults to .new`);
     return;
   }
-  writeFileAtomic(spec.configFile, body, { mode: 0o640, createParent: true });
-  run("chown", [`root:${SERVICE_GROUP}`, spec.configFile]);
+  const gid = groupGid(SERVICE_GROUP);
+  if (gid !== null) writeManaged(spec.configFile, body, 0o640, gid);
+  else {
+    writeFileAtomic(spec.configFile, body, { mode: 0o640, createParent: true });
+    run("chown", [`root:${SERVICE_GROUP}`, spec.configFile]);
+  }
   rmSync(`${spec.configFile}.new`, { force: true });
 }
 
 export function serviceUnit(specs: AddonSpec[]): string {
   const dependencies = [...new Set(specs.flatMap((spec) => spec.requiresUnits ?? []))];
   const after = ["network-online.target", AUTH_SOCKET_UNIT, ...dependencies.map((unit) => `${unit}.service`)];
-  // /run/lock/clp-addons is left out of ReadWritePaths: only the root actions
-  // use it, creating it on demand, and binding it into this namespace stops
-  // the service from starting after a reboot clears /run.
+  // The manager writes only its socket: every other change goes through the root
+  // gateway, outside this namespace. A path listed here undoes ProtectSystem=
+  // and ProtectHome= for it, and one missing after a reboot, such as
+  // /run/lock/clp-addons, stops the service from starting.
   return `[Unit]
 Description=CloudPanel Addons manager
 After=${after.join(" ")}
@@ -501,7 +529,7 @@ PrivateTmp=yes
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 NoNewPrivileges=yes
-ReadWritePaths=/etc/nginx -/etc/letsencrypt /etc/php /home /run/clp-addons /var/backups/clp-addons /var/lib/clp-addons
+ReadWritePaths=/run/clp-addons
 ExecStart=/usr/local/bin/clp-addons serve
 Restart=always
 RestartSec=5
@@ -758,21 +786,22 @@ interface UnitChanges {
  * repair. Several managed units carry no `User=`, so systemd runs what they
  * name as root.
  */
-function managedFileIntact(path: string, body: string): boolean {
+function managedFileIntact(path: string, body: string, mode: number, gid?: number): boolean {
   try {
     const info = lstatSync(path);
     if (!info.isFile()) return false;
-    if ((info.mode & 0o7777) !== 0o644) return false;
-    if (info.uid !== process.getuid?.()) return false;
+    if ((info.mode & 0o7777) !== mode) return false;
+    if (info.uid !== process.getuid?.() || (gid !== undefined && info.gid !== gid)) return false;
     return readFileSync(path, "utf-8") === body;
   } catch {
     return false;
   }
 }
 
-function writeManaged(path: string, body: string): boolean {
-  if (managedFileIntact(path, body)) return false;
-  writeFileAtomic(path, body, { mode: 0o644, createParent: true });
+export function writeManaged(path: string, body: string, mode = 0o644, gid?: number): boolean {
+  if (managedFileIntact(path, body, mode, gid)) return false;
+  const owner = gid === undefined ? undefined : { uid: process.getuid!(), gid };
+  writeFileAtomic(path, body, { mode, owner, createParent: true });
   return true;
 }
 
@@ -943,12 +972,11 @@ export function managerSocketProblem(): string | null {
   const details = `mode ${mode.toString(8).padStart(4, "0")}, owner ${socket.uid}:${socket.gid}`;
   if (!socket.isSocket()) return `not a socket (${details})`;
   if (mode !== 0o660) return `not ready (${details}; expected mode 0660)`;
-  const serviceUid = tryRun("id", ["-u", SERVICE_USER]);
-  if (!serviceUid.ok) return `not ready (${details}; ${SERVICE_USER} has no uid)`;
-  if (String(socket.uid) !== serviceUid.out) return `not ready (${details}; expected owner ${SERVICE_USER})`;
+  const serviceUid = accountId("passwd", SERVICE_USER);
+  if (serviceUid === null) return `not ready (${details}; ${SERVICE_USER} has no uid)`;
+  if (socket.uid !== serviceUid) return `not ready (${details}; expected owner ${SERVICE_USER})`;
   // The panel's Nginx reaches the socket through its group.
-  const panelGid = tryRun("getent", ["group", PANEL_GROUP]).out.split(":")[2] ?? "";
-  if (String(socket.gid) !== panelGid) return `not ready (${details}; expected group ${PANEL_GROUP})`;
+  if (socket.gid !== accountId("group", PANEL_GROUP)) return `not ready (${details}; expected group ${PANEL_GROUP})`;
   return null;
 }
 

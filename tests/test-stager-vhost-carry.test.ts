@@ -19,7 +19,7 @@ import {
   carryVhost, composeVhostBodyContent, learnVhostMapContent, recoverCarriedVhosts, repairCopies,
   renderVhostBodyResult, vhostBackupPath, vhostTemplateBodyFromContent, vhostTemplateFile,
 } from "../addons/stager/action";
-import { moveSiteRoot } from "../lib/site-vhost";
+import { managedVhostLines, moveSiteRoot, withCloudPanelPlaceholders } from "../lib/site-vhost";
 
 const repo = join(import.meta.dir, "..");
 
@@ -94,6 +94,24 @@ describe("building the carried-over template", () => {
     expect(composeVhostBodyContent(managed, stock, "shop.example.com", "stg.example.com")).toBe(stock);
     const plain = "server {\n  server_name stg.example.com;\n  {{nginx_access_log}}\n  {{varnish_proxy_pass}}\n}";
     expect(composeVhostBodyContent(managed, plain, "shop.example.com", "stg.example.com")).toContain("    {{varnish_proxy_pass}}\n");
+  });
+
+  test("a Cloudflare-only site's include leaves with its log line, and stays with the target's own", () => {
+    const body = (domain: string, user: string, cloudflare: boolean) => `server {
+  server_name ${domain};
+  access_log /var/log/clp-addons-nginx/${user}/access.log ${cloudflare ? "cloudflare;\n  include /etc/nginx/cloudflare/ips;" : "main;"}
+  {{root}}
+}`;
+    const source = body("shop.example.com", "shop", true);
+    expect(vhostTemplateBodyFromContent(source, "shop.example.com", "stg.example.com")?.trimEnd()).toBe(`server {
+  {{server_name}}
+  {{nginx_access_log}}
+  {{root}}
+}`);
+    for (const [from, to] of [[true, true], [true, false], [false, true]] as const) {
+      const target = body("stg.example.com", "stg", to);
+      expect(composeVhostBodyContent(body("shop.example.com", "shop", from), target, "shop.example.com", "stg.example.com")).toBe(target);
+    }
   });
 
   test("the template tells CloudPanel the source's root directory and that its sites have Varnish", () => {
@@ -701,6 +719,37 @@ describe("a killed clone does not leave the box worse off", () => {
 
     test("it also sweeps a staging directory a killed job left in /tmp, and only that", () => {
       expect(prune().staged).toEqual(["clp-stager-stage.fresh", "other.stale"]);
+    });
+
+    test("managedVhostLines and withCloudPanelPlaceholders keep System Tweaks' Cloudflare include attached to the access log", () => {
+      const stored = [
+        "server {",
+        "  listen 443 ssl;",
+        "  access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;",
+        "  include /etc/nginx/cloudflare/ips;",
+        "  error_log /var/log/clp-addons-nginx/shop/error.log;",
+        "}",
+      ].join("\n");
+      expect(managedVhostLines(stored, "shop.example.com").get("{{nginx_access_log}}"))
+        .toBe("access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;\n  include /etc/nginx/cloudflare/ips;");
+      expect(withCloudPanelPlaceholders(stored, "shop.example.com")).toBe([
+        "server {",
+        "  listen 443 ssl;",
+        "  {{nginx_access_log}}",
+        "  {{nginx_error_log}}",
+        "}",
+      ].join("\n"));
+
+      const crlfStored = stored.replaceAll("\n", "\r\n");
+      expect(managedVhostLines(crlfStored, "shop.example.com").get("{{nginx_access_log}}"))
+        .toBe("access_log /var/log/clp-addons-nginx/shop/access.log cloudflare;\r\n  include /etc/nginx/cloudflare/ips;");
+      expect(withCloudPanelPlaceholders(crlfStored, "shop.example.com")).toBe([
+        "server {",
+        "  listen 443 ssl;",
+        "  {{nginx_access_log}}",
+        "  {{nginx_error_log}}",
+        "}",
+      ].join("\r\n"));
     });
   });
 });

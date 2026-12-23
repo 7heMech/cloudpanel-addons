@@ -308,6 +308,8 @@ const { cmdInstall } = await import("../cli/install");
 const { applyEnable } = await import("../cli/toggle");
 const { cmdUpdate } = await import("../cli/update");
 const { NEWS_SINCE_FILE } = await import("../manager/action");
+const QUEUE_RECONCILE = "tryRun:systemctl start --no-block clp-addons-reconcile.service";
+const STOP_RECONCILE = "tryRun:systemctl stop clp-addons-reconcile.service";
 const handoffCall = (tag: string, ...args: string[]) =>
   `run:${CLI_BIN} ${["update", ...args, `--version=${tag}`, "--no-self-update", "--updated-from=1.2.3"].join(" ")}`;
 
@@ -549,6 +551,26 @@ test("a handoff that leaves the manager down rolls back too", async () => {
 
   expect(calls).toContain(handoffCall("v1.3.0"));
   expect(calls).toContain(`rename:${CLI_BIN}.rollback->${CLI_BIN}`);
+  const stopped = calls.indexOf(STOP_RECONCILE);
+  expect(stopped).toBeGreaterThan(calls.indexOf(handoffCall("v1.3.0")));
+  expect(stopped).toBeLessThan(calls.indexOf(`rename:${CLI_BIN}.rollback->${CLI_BIN}`));
+});
+
+test("the target binary queues its repair last, and only with the manager up", async () => {
+  artifactsAvailable = true;
+  const handoff = ["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"];
+
+  await cmdUpdate(handoff);
+  expect(calls.filter((call) => call.startsWith("tryRun:systemctl")).at(-1)).toBe(QUEUE_RECONCILE);
+  expect(calls.indexOf(QUEUE_RECONCILE)).toBeGreaterThan(calls.indexOf("startUnits"));
+  expect(calls).not.toContain(STOP_RECONCILE);
+
+  // The outgoing release may not stop a waiting repair itself before it rolls back.
+  calls.length = 0;
+  managerUnitState = "failed";
+  await cmdUpdate(handoff).catch(() => {});
+  expect(calls).not.toContain(QUEUE_RECONCILE);
+  expect(calls.indexOf(STOP_RECONCILE)).toBeGreaterThan(calls.indexOf("startUnits"));
 });
 
 test("a handoff whose installed files do not match asks GitHub again and reinstalls", async () => {

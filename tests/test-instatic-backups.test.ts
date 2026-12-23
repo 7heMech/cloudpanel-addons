@@ -158,6 +158,11 @@ if (command === 'docker') {
   const file = process.env.TEST_CONTAINERS;
   const state = JSON.parse(readFileSync(file, 'utf8'));
   if (args[0] === 'ps') { console.log(Object.keys(state).join('\\n')); process.exit(0); }
+  if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.Name}}'))) {
+    const names = args.slice(args.indexOf('-f') + 2);
+    for (const name of names) if (name in state) console.log('/' + name + ' ' + state[name] + ' mail');
+    process.exit(names.every((name) => name in state) ? 0 : 1);
+  }
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }
   if (args[0] === 'stop') {
     if (process.env.FAIL_STOP) process.exit(1);
@@ -273,6 +278,42 @@ test("failed update rolls back the database, uploads and metadata in the site ho
     const start = result.calls.findIndex((call) => call[0] === "docker" && call[1] === "start");
     expect(lastChown).toBeGreaterThan(0);
     expect(lastChown).toBeLessThan(start);
+  } finally { f.cleanup(); }
+});
+
+test("an update leaves a stopped instance stopped, and starts any other", () => {
+  for (const [before, after] of [["exited", "exited"], ["running", "running"], ["restarting", "running"]] as const) {
+    const f = fixture();
+    try {
+      f.db.close();
+      const { containers } = installCommands(f);
+      writeFileSync(containers, JSON.stringify({ [`instatic-${domain}`]: before }));
+      const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"]);
+      expect(result.reply, result.stderr).toMatchObject({ ok: true, data: { newTag: "1.0.0", status: after } });
+      expect(result.containers).toEqual({ [`instatic-${domain}`]: after });
+      expect(result.stderr.includes("was stopped before the update, so it is stopped again at 1.0.0")).toBe(after === "exited");
+      expect(JSON.parse(readFileSync(f.meta, "utf8")).tag).toBe("1.0.0");
+    } finally { f.cleanup(); }
+  }
+});
+
+test("the list asks Docker once for every instance", () => {
+  const f = fixture();
+  try {
+    for (const other of ["b.example.com", "gone.example.com"]) {
+      mkdirSync(join(f.paths.dataBaseDir, other));
+      writeFileSync(join(f.paths.dataBaseDir, other, "meta.json"), JSON.stringify({ domain: other, port: 39001, tag: "1.0.0", createdAt: "2026-01-01" }));
+    }
+    const { containers } = installCommands(f);
+    writeFileSync(containers, JSON.stringify({ [`instatic-${domain}`]: "running", "instatic-b.example.com": "exited" }));
+    const result = action(f, ["list"]);
+    const instances = result.reply.data.instances as Record<string, unknown>[];
+    expect(Object.fromEntries(instances.map((entry) => [entry.domain, [entry.state, entry.mail, entry.port, entry.tag]]))).toEqual({
+      [domain]: ["running", true, 39000, "0.0.18"],
+      "b.example.com": ["exited", true, 39001, "1.0.0"],
+      "gone.example.com": ["absent", false, 39001, "1.0.0"],
+    });
+    expect(result.calls.filter((call) => call[1] === "inspect")).toHaveLength(1);
   } finally { f.cleanup(); }
 });
 

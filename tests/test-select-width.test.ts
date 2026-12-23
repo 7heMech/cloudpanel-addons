@@ -21,7 +21,7 @@ function run(appearance: string, labels: string[], boxSizing = "border-box", wid
   const computed = { appearance, boxSizing, fontStyle: "normal", fontWeight: "400", fontSize: "16px", fontFamily: "sans-serif",
     paddingLeft: "16px", paddingRight: "40px", borderLeftWidth: "1px", borderRightWidth: "1px" };
   const document = { createElement: () => ({ getContext: () => ({ font: "", measureText: (text: string) => ({ width: text.length * 8 }) }) }) };
-  const hold = new Function("getComputedStyle", "document", `${SELECT_WIDTH_JS}\nreturn clpHoldSelectWidth;`)(() => computed, document);
+  const hold = new Function("getComputedStyle", "document", `${SELECT_WIDTH_JS}\nreturn (select) => clpHoldEachSelect([select]);`)(() => computed, document);
   hold(select);
   return { minWidth: select.style.minWidth, layouts, select, hold, computed };
 }
@@ -46,7 +46,7 @@ test("a native select, or one given a width such as a form's 100%, is left alone
 test("the addons' page script and the Sites page script each carry the one copy", () => {
   const sites = sitesSnippet("/addons/panel-tweaks", { ...DEFAULT_TWEAKS, sitesTable: true });
   for (const script of [BASE_CLIENT_JS, sites]) {
-    expect(script.split("function clpHoldSelectWidth(").length).toBe(2);
+    expect(script.split("function clpHoldEachSelect(").length).toBe(2);
   }
 });
 
@@ -62,4 +62,22 @@ test("the helper is joined to each script, not spliced in at a marker the build'
   const script = sites.slice(sites.lastIndexOf("<script>") + 8, sites.lastIndexOf("</script>"));
   expect(() => new Function(script)).not.toThrow();
   expect(script.indexOf("function clpHoldSelectWidths(")).toBeLessThan(script.indexOf("clpHoldSelectWidths(picker"));
+});
+
+test("several selects are read before any is written, and the same options are measured once", () => {
+  const steps: string[] = [];
+  let measured = 0;
+  const select = (label: string) => ({
+    style: new Proxy({} as Record<string, string>, { set: (target, key, value) => { steps.push("write"); target[String(key)] = value; return true; } }),
+    options: [{ label }],
+    computedStyleMap: () => ({ get: () => "auto" }),
+    getAttribute: () => null, setAttribute: () => {}, removeAttribute: () => {},
+  });
+  const computed = { appearance: "base-select", boxSizing: "content-box", fontStyle: "normal", fontWeight: "400", fontSize: "16px", fontFamily: "serif" };
+  const document = { createElement: () => ({ getContext: () => ({ font: "", measureText: (text: string) => { measured++; return { width: text.length * 8 }; } }) }) };
+  const list = [select("Off"), select("Off"), select("Site Write")];
+  new Function("getComputedStyle", "document", "list", `${SELECT_WIDTH_JS}\nclpHoldEachSelect(list);`)(() => { steps.push("read"); return computed; }, document, list);
+  expect(steps).toEqual(["read", "read", "read", "write", "write", "write"]);
+  expect(list.map((item) => item.style.minWidth)).toEqual(["min(24px, 100vw - 32px)", "min(24px, 100vw - 32px)", "min(80px, 100vw - 32px)"]);
+  expect(measured).toBe(2);
 });

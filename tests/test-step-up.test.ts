@@ -10,12 +10,13 @@ import { dirname, join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import { actionItems, setupView } from "../manager/setup";
 import { ADDON_VERBS } from "../lib/gateway-protocol";
+import { acquireFileLockSync } from "../lib/file-lock";
 import { ACCESS_STEP_UP_WORDING, lockDirection, STEP_UP_PROMPT, stepUpHeld, weakens } from "../lib/root-locks";
 import { migrateLegacyFactorState, totp } from "../addons/security-keys/second-factor";
 import { passkeyPin } from "../addons/security-keys/sign-ins";
 import {
   NEW_FACTOR_MS, observeFactors, personalStepUpNotice, resetStepUp, rootCommandFor, seedLedger, seedsTrusted, STEP_UP_TTL_MS, stepUpAuth,
-  stepUpListing, stepUpNotices, stepUpRefusal, trustStepUp, type StepUpPaths,
+  stepUpListing, stepUpNotices, stepUpRefusal, stepUpRefusalAsync, trustStepUp, type StepUpPaths,
 } from "../manager/step-up";
 
 const uid = process.getuid?.() ?? 0;
@@ -533,6 +534,24 @@ test("update carries the root terminal's last used step and failed attempts into
   expect(existsSync(legacy)).toBe(false);
   // Run again, there is nothing left to carry.
   migrateLegacyFactorState(legacy, paths.factors, uid);
+});
+
+test("the gateway's check waits for the ledger's lock without holding up its other requests", async () => {
+  confirm();
+  const held = acquireFileLockSync(paths.lock, 1, "busy");
+  let answered = false;
+  const check = stepUpRefusalAsync(USER, hold("live"), "x", paths).finally(() => { answered = true; });
+  try {
+    await Bun.sleep(30);
+    expect(answered).toBe(false);
+  } finally {
+    held.release();
+  }
+  expect(await check).toBeNull();
+  const now = Date.now();
+  expect(await stepUpRefusalAsync(USER, hold("other"), "x", paths, now)).toEqual(stepUpRefusal(USER, hold("other"), "x", paths, now));
+  writeFileSync(paths.ledger, "{");
+  expect(await stepUpRefusalAsync(USER, hold("live"), "x", paths, now)).toEqual(stepUpRefusal(USER, hold("live"), "x", paths, now));
 });
 
 test("two workers sending the same code at once: one passes, and only its session holds", async () => {

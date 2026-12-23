@@ -107,12 +107,15 @@ export function noopDebugPlugin(): BunPlugin {
 
 /**
  * `bun:ffi.dlopen` marks native-code active (oven-sh/bun#51169), so Bun keeps
- * these unused features conservatively unless listed in `remove`.
+ * these unused features conservatively unless listed in `remove`. `Bun.serve`
+ * runs with `development: false`, so the dev-only `/bun:info` route is unused
+ * (oven-sh/bun#51674).
  */
 export const TRIM_OPTIONS: Bun.TrimOptions = {
   remove: [
     "intl", "interpreter", "test", "image", "temporal", "archive",
-    "redis", "s3", "http3", "macros", "fs-router",
+    "redis", "s3", "http3", "macros", "fs-router", "bun-info",
+    "brotli", "web-crypto", "url-pattern", "hash", "profiler",
   ],
 };
 

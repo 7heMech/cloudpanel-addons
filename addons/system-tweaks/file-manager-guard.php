@@ -449,8 +449,15 @@
             if (!is_string($real) || !str_starts_with($real, $prefix) || !file_exists($real)) $reply('[]');
             $loadManager();
             if (!$chownUnder($real)) $crash('chown', "find could not hand {$real} to {$user}");
-            foreach (['d', 'f'] as $type) {
-                [$set, , $error] = $asUser(['/usr/bin/find', '-P', $real, '-type', $type, '-exec', '/bin/chmod', $post('permissions'), '{}', ';'], $sudoMask);
+            // Folders one by one from the top, so each can be entered once its
+            // mode allows it. Files in batches, whose chmod may fail for one
+            // deleted meanwhile, which "+" alone would make find's failure.
+            $each = [
+                'd' => ['/bin/chmod', $post('permissions'), '{}', ';'],
+                'f' => ['/bin/sh', '-c', 'mode=$1; shift; /bin/chmod "$mode" -- "$@"; exit 0', 'sh', $post('permissions'), '{}', '+'],
+            ];
+            foreach ($each as $type => $command) {
+                [$set, , $error] = $asUser(['/usr/bin/find', '-P', $real, '-type', $type, '-exec', ...$command], $sudoMask);
                 if (!$set) $crash('chmod', $error);
             }
             $reply(json_encode(['invalid' => false, 'error' => '', 'id' => $fileData($real)['id'] ?? null, 'permissions' => $post('permissions')]));

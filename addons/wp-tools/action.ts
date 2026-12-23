@@ -1100,7 +1100,7 @@ async function uploadPart(paths: WpToolsActionPaths, rest: string[], input: stri
   if (!existsSync(paths.configFile)) failAction("WordPress Tools must be enabled before uploading a plugin");
   return withFileLock(paths.pluginsLockFile, 15, "another plugin upload is being saved", async () => {
     try {
-      return stageUploadPart(paths.uploadsDir, { id, part, last }, input);
+      return await stageUploadPart(paths.uploadsDir, { id, part, last }, input);
     } catch (error) {
       failAction(errorMessage(error));
     }

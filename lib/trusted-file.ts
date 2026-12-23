@@ -13,12 +13,38 @@ export type TrustedJsonRead =
   | { kind: "untrusted"; message: string; directory?: boolean }
   | { kind: "error"; error: unknown; stage: "dir" | "open" };
 
+const parsed = new Map<string, { stamp: string; value: unknown }>();
+/** File times tick every few milliseconds, so a file younger than this could change again under the same stamp. */
+const SETTLED_MS = 1_000;
+
+/**
+ * `readTrustedJsonFile` for a file asked for on every request: owner, mode and
+ * links are checked each time, and the text is read again only once the file
+ * changed. The value is shared, so callers must not change it.
+ */
+export function readTrustedJsonFileKept(file: string, rootUid: number): TrustedJsonRead {
+  return readTrustedJsonFile(file, rootUid, NO_OTHERS_WRITE, (info, read) => {
+    const stamp = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    const kept = parsed.get(file);
+    if (kept?.stamp === stamp) return kept.value;
+    const value = read();
+    if (Date.now() - info.ctimeMs > SETTLED_MS) parsed.set(file, { stamp, value });
+    else parsed.delete(file);
+    return value;
+  });
+}
+
 /**
  * Checks a root-owned JSON file and its parent directory through one O_NOFOLLOW
  * descriptor. Only ENOENT reports "missing"; symlinks, untrusted owner/mode, or
  * invalid JSON report "untrusted" so callers fail closed.
  */
-export function readTrustedJsonFile(file: string, rootUid: number, forbidden = NO_OTHERS_WRITE): TrustedJsonRead {
+export function readTrustedJsonFile(
+  file: string,
+  rootUid: number,
+  forbidden = NO_OTHERS_WRITE,
+  through: (info: Stats, read: () => unknown) => unknown = (_info, read) => read(),
+): TrustedJsonRead {
   const dir = dirname(file);
   let dirInfo: Stats;
   try {
@@ -41,11 +67,12 @@ export function readTrustedJsonFile(file: string, rootUid: number, forbidden = N
     return { kind: "error", error, stage: "open" };
   }
   try {
-    if (!isTrustedFile(fstatSync(fd), rootUid, forbidden)) {
+    const info = fstatSync(fd);
+    if (!isTrustedFile(info, rootUid, forbidden)) {
       return { kind: "untrusted", message: `${file} is not a trusted regular file` };
     }
     try {
-      return { kind: "ok", value: JSON.parse(readFileSync(fd, "utf8")) };
+      return { kind: "ok", value: through(info, () => JSON.parse(readFileSync(fd, "utf8"))) };
     } catch {
       return { kind: "untrusted", message: `${file} is not valid JSON` };
     }

@@ -56,7 +56,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   {
     id: "login-jails", level: "secure", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
     why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
-    check: () => loginJailsCheck(loginJailsStatus({ run: quick })),
+    check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { bans: false })),
   },
   {
     id: "real-ip", level: "secure", title: "Forged visitor IPs", href: `${PAGE}#tweak-blockForgedRealIp`,

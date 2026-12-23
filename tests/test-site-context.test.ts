@@ -11,6 +11,7 @@ import { GIT_TARGETS } from "../addons/git/inject/targets";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MAINTENANCE_TARGETS } from "../addons/maintenance/inject/targets";
 import { readPanelPublicIp } from "../lib/panel-snapshot";
+import { panelPublicIp } from "../lib/panel-public-ip";
 
 const php = { domain: "shop.example.test", user: "shop", type: "php" };
 
@@ -173,6 +174,20 @@ function poolItem(root: string, name: string, expiry: number, key: string, value
   // Symfony's filesystem pool: expiry, key, then the serialized value.
   writeFileSync(join(directory, name), `${expiry}\n${key}\na:1:{s:4:"hash";s:${value.length}:"${value}";}`);
 }
+
+test("the gateway walks the panel's cache for the address at most once a minute", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-pool-"));
+  try {
+    const now = Date.now() + 3_600_000;
+    poolItem(root, "item", 0, "ipv4_public_ip", "198.51.100.7");
+    expect(panelPublicIp(now, root)).toBe("198.51.100.7");
+    poolItem(root, "item", 0, "ipv4_public_ip", "198.51.100.8");
+    expect(panelPublicIp(now + 59_000, root)).toBe("198.51.100.7");
+    expect(panelPublicIp(now + 60_000, root)).toBe("198.51.100.8");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("the instance address comes from the panel's own cache, or not at all", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-pool-"));

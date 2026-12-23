@@ -6,6 +6,15 @@ import { PANEL_CACHE_POOL_DIR } from "./paths";
 const CACHE_SCAN_MAX_FILES = 512;
 const CACHE_ITEM_MAX_BYTES = 8 * 1024;
 
+const KEPT_MS = 60_000;
+let kept: { at: number; address: string } | null = null;
+
+/** `readPanelPublicIp` at most once a minute, for the gateway, which would otherwise walk the cache on every page. */
+export function panelPublicIp(now = Date.now(), poolDir = PANEL_CACHE_POOL_DIR): string {
+  if (!kept || now - kept.at >= KEPT_MS || now < kept.at) kept = { at: now, address: readPanelPublicIp(poolDir) };
+  return kept.address;
+}
+
 /**
  * CloudPanel asks an external service for the instance's public IPv4 and caches
  * the answer for an hour; there is no column for it. A site-scoped addon page

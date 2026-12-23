@@ -101,6 +101,20 @@
     paintColumns(chosen);
   }
 
+  // The switch as the reply has it, which a page rendered before it moved does
+  // not: off gives the panel's own columns back, on starts from this browser's.
+  function columnsFollow(on) {
+    if (!on) {
+      if (columnStyle) columnStyle.remove();
+      columnStyle = null;
+      chosen = {};
+    } else if (!columnStyle) {
+      chosen = readChoice(narrowNow());
+      tagged = true;
+      paintColumns(chosen);
+    }
+  }
+
   function start() {
     var table = document.querySelector("table.table-sites");
     var tbody = table && table.querySelector("tbody");
@@ -268,6 +282,7 @@
 
     var refilter = null;
     var resort = null;
+    var appHeading;
     var redirectsUrl = null;
 
     function apply(data, rows) {
@@ -278,6 +293,9 @@
       for (var r = 0; r < rows.length; r++) rows[r].site = byDomain[rows[r].domain] || null;
 
       nameApplications(rows);
+      columnsFollow(Boolean(tweaks.sitesTable));
+      var appHead = table.querySelector('thead th[data-col="app"]');
+      if (appHead) appHead.textContent = tweaks.sitesTable ? "Application" : appHeading;
       if (!tweaks.sitesTable) { placeTypes(rows); return noToolbar(); }
       addColumns(rows, Boolean(tweaks.diskUsage));
       copyDetails(rows);
@@ -321,6 +339,7 @@
       if (heads[1]) heads[1].setAttribute("data-col", "user");
       if (heads[2]) {
         heads[2].setAttribute("data-col", "app");
+        appHeading = heads[2].textContent;
         if (COLUMNS_ON) heads[2].textContent = "Application";
       }
       for (var i = 0; i < rows.length; i++) {
@@ -387,9 +406,14 @@
     // Application never receives a width and never makes the hostname or metadata
     // columns narrower. It uses the hostname row only when both full values fit
     // there; otherwise it moves into the spare end of the right detail heading.
+    // Every row is reset, then measured, then written, so the page is laid out
+    // once rather than once a row. A wide screen shows no such label, and a row
+    // never placed is already as it wants it.
     function placeTypes(rows) {
-      var narrow = Boolean(window.matchMedia && window.matchMedia(NARROW_QUERY).matches);
+      var narrow = narrowNow();
+      var items = [];
       for (var i = 0; i < rows.length; i++) {
+        if (!narrow && !rows[i].placed) continue;
         var domain = rows[i].el.querySelector(".clp-tweaks-domain");
         var host = domain && domain.querySelector("a");
         var tag = domain && domain.querySelector(".clp-tweaks-mobile-type");
@@ -400,33 +424,48 @@
         tag.classList.remove("clp-tweaks-type-in-empty-field");
         domain.insertBefore(tag, group);
         tag.title = tag.textContent.trim();
-        if (!narrow || window.getComputedStyle(tag).display === "none") continue;
+        rows[i].placed = narrow;
+        if (narrow) items.push({ domain: domain, host: host, tag: tag, group: group });
+      }
 
+      for (var m = 0; m < items.length; m++) measure(items[m]);
+      for (var w = 0; w < items.length; w++) write(items[w]);
+
+      function measure(item) {
+        if (window.getComputedStyle(item.tag).display === "none") return;
+        item.shown = true;
+        var domain = item.domain;
         var range = document.createRange();
-        range.selectNodeContents(host);
+        range.selectNodeContents(item.host);
         var lines = range.getClientRects();
         var hostWidth = lines.length === 1 ? lines[0].width : Infinity;
-        var tagWidth = tag.getBoundingClientRect().width;
-        if (hostWidth + tagWidth + 4 <= domain.clientWidth) {
-          domain.classList.add("clp-tweaks-type-at-host");
-          continue;
-        }
+        var tagWidth = item.tag.getBoundingClientRect().width;
+        item.atHost = hostWidth + tagWidth + 4 <= domain.clientWidth;
+        if (item.atHost) return;
         var domainRect = domain.getBoundingClientRect();
-        if (lines.length === 2 && lines[1].right + 4 <= domainRect.right - tagWidth) {
-          domain.classList.add("clp-tweaks-type-beside-last-host-line");
-        }
-
-        var fields = group.children;
-        var visible = [];
+        item.besideLastLine = lines.length === 2 && lines[1].right + 4 <= domainRect.right - tagWidth;
+        item.visible = [];
+        var fields = item.group.children;
         for (var f = 0; f < fields.length; f++) {
-          if (fields[f].getClientRects().length) visible.push(fields[f]);
+          if (fields[f].getClientRects().length) item.visible.push(fields[f]);
         }
+      }
+
+      function write(item) {
+        if (!item.shown) return;
+        var visible = item.visible;
+        var tag = item.tag;
+        if (item.atHost) {
+          item.domain.classList.add("clp-tweaks-type-at-host");
+          return;
+        }
+        if (item.besideLastLine) item.domain.classList.add("clp-tweaks-type-beside-last-host-line");
         if (visible.length > 1) {
           var heading = visible[1].querySelector(".clp-tweaks-detail-heading");
           if (heading) heading.appendChild(tag);
         } else {
           tag.classList.add("clp-tweaks-type-in-empty-field");
-          group.appendChild(tag);
+          item.group.appendChild(tag);
         }
       }
     }

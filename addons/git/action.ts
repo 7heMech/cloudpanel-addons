@@ -8,7 +8,6 @@
 // root's privileges attached to it.
 
 import { LOCK_DIR, PANEL_DB, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH } from "../../lib/paths";
-import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, openSync, closeSync, fstatSync, readFileSync, readdirSync,
@@ -33,7 +32,10 @@ import { deletedSites, withPanelDb } from "../../lib/panel-db";
 import { authorizeDelegatedAction } from "../../lib/delegated-access";
 import { readable } from "../../lib/files";
 import { runCommand } from "../../lib/command";
+import { isActiveJobState } from "../../lib/job-id";
 import { validateDomain } from "../../lib/panel-identity";
+import { passwdUid } from "../../lib/unix-ids";
+import { present } from "../../lib/trusted-file";
 import { validateJob } from "../../lib/validate";
 import { GIT_VERBS } from "./verbs";
 
@@ -357,7 +359,7 @@ export function validatePostDeploy(value: unknown): string {
   if (command.length > MAX_POST_DEPLOY_LENGTH) failAction(`the post-deploy command may be at most ${MAX_POST_DEPLOY_LENGTH} characters`);
   // Newlines and control characters: the command is stored in a JSON record and
   // written into the job log, and neither is improved by a carriage return.
-  if (/[ -]/.test(command)) failAction("the post-deploy command may not contain a newline or a control character");
+  if (/[\x00-\x1f\x7f]/.test(command)) failAction("the post-deploy command may not contain a newline or a control character");
   return command;
 }
 
@@ -445,33 +447,34 @@ function configuredDomains(paths: GitActionPaths): string[] {
 
 /* ------------------------------------------------------------------- panel */
 
-function siteRow(paths: GitActionPaths, domain: string): SiteRow | null {
-  if (!readable(paths.panelDb)) failAction("CloudPanel's site database is unavailable");
-  const db = new Database(paths.panelDb, { readonly: true });
+/** CloudPanel's sites by lowercase domain: every one, or only `domain`. */
+function siteRows(paths: GitActionPaths, domain?: string): Map<string, SiteRow> {
   try {
-    db.exec("PRAGMA busy_timeout = 5000;");
-    const row = db.query("SELECT user, type FROM site WHERE lower(domain_name) = ? LIMIT 1;").get(domain) as
-      { user?: unknown; type?: unknown } | null;
-    if (!row) return null;
-    return {
-      user: typeof row.user === "string" ? row.user : "",
-      type: typeof row.type === "string" ? row.type : "",
-    };
+    return withPanelDb(paths.panelDb, (db) => {
+      const select = "SELECT lower(domain_name) AS domain, user, type FROM site";
+      const rows = domain === undefined
+        ? db.query<{ domain: unknown; user: unknown; type: unknown }, []>(`${select};`).all()
+        : db.query<{ domain: unknown; user: unknown; type: unknown }, [string]>(`${select} WHERE lower(domain_name) = ? LIMIT 1;`).all(domain);
+      const text = (value: unknown) => typeof value === "string" ? value : "";
+      return new Map(rows.map((row) => [text(row.domain), { user: text(row.user), type: text(row.type) }]));
+    });
   } catch {
-    failAction("CloudPanel's site database could not be read");
-  } finally {
-    db.close();
+    failAction(readable(paths.panelDb) ? "CloudPanel's site database could not be read" : "CloudPanel's site database is unavailable");
   }
 }
 
 function requireSite(paths: GitActionPaths, domain: string): SiteRow {
-  const row = siteRow(paths, domain);
+  const row = siteRows(paths, domain).get(domain);
   if (!row) failAction(`CloudPanel site not found: '${domain}'`);
   if (!row.user) failAction(`${domain} has no site user recorded`);
   // The site user's name comes out of the panel database and then reaches a
   // `runuser -u` argument, so it is checked rather than trusted.
   if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(row.user)) failAction(`${domain} records a site user this addon will not run as`);
   return row;
+}
+
+function siteLockPath(paths: GitActionPaths, domain: string): string {
+  return join(paths.lockDir, `git-${domain}.lock`);
 }
 
 /** The site's own directory: where CloudPanel puts a site's files. */
@@ -582,7 +585,7 @@ function keyPathFor(paths: GitActionPaths, user: string): string {
  */
 function readPublicKey(paths: GitActionPaths, user: string): string {
   const path = `${keyPathFor(paths, user)}.pub`;
-  const expected = userUid(user);
+  const expected = passwdUid(user);
   if (expected === null) return "";
   let fd: number | undefined;
   try {
@@ -602,13 +605,6 @@ function readPublicKey(paths: GitActionPaths, user: string): string {
       try { closeSync(fd); } catch {}
     }
   }
-}
-
-function userUid(user: string): number | null {
-  const result = runCommand("id", ["-u", user]);
-  if (!result.ok) return null;
-  const uid = Number.parseInt(result.stdout.trim(), 10);
-  return Number.isInteger(uid) ? uid : null;
 }
 
 function generateKey(paths: GitActionPaths, user: string, domain: string, replace: boolean): string {
@@ -632,24 +628,119 @@ function generateKey(paths: GitActionPaths, user: string, domain: string, replac
   return created;
 }
 
+/* -------------------------------------------------------------- repository */
+
+/** Under the site user's home, outside every document root. */
+const STORE_NAME = ".clp-addons-git";
+
+function storePath(paths: GitActionPaths, user: string, domain: string, directory: string): string {
+  return `${join(paths.homeDir, user, STORE_NAME, domain, directory)}.git`;
+}
+
+/**
+ * Keeps the repository of a deploy directory ($1) in its store ($2), leaving a
+ * `.git` file that names it, which git and its tools follow. What is already
+ * there moves, across file systems too, and its submodules and worktrees are
+ * pointed at the new place. A `.git` file naming another store came with a
+ * copy of the site's files, so it is dropped for the directory's own. One the
+ * site's user points elsewhere stays.
+ */
+const STORE_REPOSITORY = `set -e
+cd -- "$1"
+store=$2
+(umask 077 && mkdir -p -- "\${store%/*}")
+if [ -d .git ]; then
+  from=$(realpath .git)
+  if [ "$from" != "$(realpath -m "$store")" ]; then
+    [ ! -e "$store" ] || mv -- "$store" "$store.replaced-$(date +%s)"
+    mv -- "$from" "$store"
+  fi
+  rm -f .git
+  printf 'gitdir: %s\\n' "$store" > .git
+  if [ -d "$store/modules" ]; then
+    find . -name .git -type f | while IFS= read -r file; do
+      link=$(cat "$file")
+      case "$link" in "gitdir: "*/.git/modules/*) ;; *) continue ;; esac
+      module="$store/modules/\${link#*/.git/modules/}"
+      [ -d "$module" ] || continue
+      printf 'gitdir: %s\\n' "$module" > "$file"
+      git config --file "$module/config" core.worktree "$(realpath "\${file%/.git}")"
+    done
+  fi
+  git worktree repair > /dev/null 2>&1 || true
+elif [ -f .git ]; then
+  link=$(cat .git)
+  case "$link" in */${STORE_NAME}/*) [ "$link" = "gitdir: $store" ] && [ -d "$store" ] || rm -f .git ;; esac
+fi
+[ -e .git ] || git init -q --separate-git-dir "$store"`;
+
+const storeRepositoryArgs = (target: string, store: string): string[] => ["sh", "-c", STORE_REPOSITORY, "sh", target, store];
+
+/**
+ * CloudPanel's static vhost has no rule against `.git`, and its Nginx workers
+ * read as root whatever the file's mode, so a static site's repository must not
+ * be in its document root. Its other templates refuse `.git` or serve no files.
+ */
+function storesRepository(site: SiteRow): boolean {
+  return site.type === "static";
+}
+
+/** Repair's pass over the static sites whose repository an earlier release, or the site's user, left in the document root. */
+async function storeRepositories(paths: GitActionPaths): Promise<void> {
+  const domains = configuredDomains(paths);
+  if (!domains.length || !readable(paths.panelDb)) return;
+  const rows = siteRows(paths);
+  for (const domain of domains) {
+    const site = rows.get(domain);
+    const config = readConfig(paths, domain);
+    if (!site || !config || !storesRepository(site)) continue;
+    const target = deployPath(paths, site.user, domain, config.directory);
+    if (!isDirectory(join(target, ".git"))) continue;
+    let lock: FileLockHandle | null = null;
+    try {
+      requireSite(paths, domain);
+      lock = await acquireFileLock(siteLockPath(paths, domain), 1, `${domain} is being deployed`);
+      // A running deployment holds no lock, and moves the repository itself.
+      if (isActiveJobState(latestJobs(paths).get(domain)?.state ?? "")) continue;
+      const moved = runAsSiteUser(paths, site.user, "timeout", ["--signal=KILL", "300",
+        ...storeRepositoryArgs(target, storePath(paths, site.user, domain, config.directory))]);
+      if (!moved.ok) throw new Error(moved.stderr.trim() || "no output");
+      logLine(`moved the repository of ${domain} out of its document root`);
+    } catch (error) {
+      logLine(`the repository of ${domain} is still in its document root: ${errorMessage(error)}`);
+    } finally {
+      lock?.release();
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ commits */
 
 const COMMIT_READ_SECONDS = 3;
+/** How many sites the fleet page asks git about at once. */
+const COMMIT_READS = 8;
 const COMMIT_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%s";
 
-function readCommit(paths: GitActionPaths, user: string, path: string): GitCommit | null {
-  if (!isDirectory(join(path, ".git"))) return null;
+async function readCommit(paths: GitActionPaths, user: string, path: string): Promise<GitCommit | null> {
+  if (!present(join(path, ".git"))) return null;
   // The site user can make git wait forever, as with a FIFO for HEAD, and every site's page would wait with it.
-  const result = runAsSiteUser(paths, user, "timeout", ["--signal=KILL", String(COMMIT_READ_SECONDS), "git", "-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`]);
-  if (!result.ok) return null;
-  const [hash, shortHash, author, committedAt, ...subject] = result.stdout.split("");
+  let stdout: string;
+  try {
+    const child = Bun.spawn([paths.runuser, ...asSiteUser(paths, user, "timeout", ["--signal=KILL", String(COMMIT_READ_SECONDS), "git", "-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`])],
+      { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+    stdout = await new Response(child.stdout).text();
+    if (await child.exited !== 0) return null;
+  } catch {
+    return null;
+  }
+  const [hash, shortHash, author, committedAt, ...subject] = stdout.split("\x1f");
   if (!hash || !shortHash) return null;
   return {
     hash: hash.trim(),
     shortHash: shortHash.trim(),
     author: (author ?? "").trim(),
     committedAt: (committedAt ?? "").trim(),
-    subject: subject.join("").split("\n")[0]!.trim(),
+    subject: subject.join("\x1f").split("\n")[0]!.trim(),
   };
 }
 
@@ -690,9 +781,9 @@ function latestJobs(paths: GitActionPaths): Map<string, GitJobView> {
  * One site's whole state. The caller passes the panel row it has already read,
  * because every path here has just looked the site up to decide what to do.
  */
-function siteStatus(
+async function siteStatus(
   paths: GitActionPaths, domain: string, site: SiteRow, jobs: Map<string, GitJobView>, fleet = false,
-): GitSiteStatus {
+): Promise<GitSiteStatus> {
   const config = readConfig(paths, domain);
   const path = deployPath(paths, site.user, domain, config?.directory ?? "");
   // The fleet draws no key, so it reads one only for a remote that needs it.
@@ -706,13 +797,13 @@ function siteStatus(
     config,
     publicKey: fleet ? "" : readPublicKey(paths, site.user),
     ...(fleet ? { keyMissing: needsKey && !readPublicKey(paths, site.user) } : {}),
-    commit: readCommit(paths, site.user, path),
+    commit: await readCommit(paths, site.user, path),
     lastJob: jobs.get(domain) ?? null,
   };
 }
 
-function cmdStatus(paths: GitActionPaths, domain: string, redactSecret = false): void {
-  const status = siteStatus(paths, domain, requireSite(paths, domain), latestJobs(paths));
+async function cmdStatus(paths: GitActionPaths, domain: string, redactSecret = false): Promise<void> {
+  const status = await siteStatus(paths, domain, requireSite(paths, domain), latestJobs(paths));
   emitOk(paths, { site: redactSecret ? { ...status, config: withoutToken(status.config) } : status });
 }
 
@@ -722,23 +813,30 @@ function cmdStatus(paths: GitActionPaths, domain: string, redactSecret = false):
  * One action call rather than one per site: the fleet page asks this question
  * about the whole list at once, and the gateway starts a process per call.
  */
-function cmdSites(paths: GitActionPaths): void {
+async function cmdSites(paths: GitActionPaths): Promise<void> {
   const jobs = latestJobs(paths);
+  const domains = configuredDomains(paths);
+  const rows = domains.length ? siteRows(paths) : new Map<string, SiteRow>();
   const sites: GitSiteStatus[] = [];
-  for (const domain of configuredDomains(paths)) {
-    const row = siteRow(paths, domain);
-    const status = row?.user
-      ? siteStatus(paths, domain, row, jobs, true)
-      // A site deleted from CloudPanel: listed as configured-but-unreadable
-      // rather than left out of the page.
-      : {
-        domain, siteUser: "", siteType: row?.type ?? "", path: "", configured: false,
-        config: null, publicKey: "", commit: null, lastJob: jobs.get(domain) ?? null,
-      };
-    // The fleet page draws no webhook URL, so it is not given the tokens: only
-    // the site's own page asks for a record it is going to print.
-    sites.push({ ...status, config: withoutToken(status.config) });
-  }
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(COMMIT_READS, domains.length) }, async () => {
+    while (next < domains.length) {
+      const index = next++;
+      const domain = domains[index]!;
+      const row = rows.get(domain);
+      const status = row?.user
+        ? await siteStatus(paths, domain, row, jobs, true)
+        // A site deleted from CloudPanel: listed as configured-but-unreadable
+        // rather than left out of the page.
+        : {
+          domain, siteUser: "", siteType: row?.type ?? "", path: "", configured: false,
+          config: null, publicKey: "", commit: null, lastJob: jobs.get(domain) ?? null,
+        };
+      // The fleet page draws no webhook URL, so it is not given the tokens: only
+      // the site's own page asks for a record it is going to print.
+      sites[index] = { ...status, config: withoutToken(status.config) };
+    }
+  }));
   emitOk(paths, { sites });
 }
 
@@ -810,7 +908,7 @@ async function cmdConfigure(paths: GitActionPaths, domain: string, options: GitA
       if (!(error instanceof ActionFailure)) throw error;
     }
   }
-  emitOk(paths, { site: siteStatus(paths, domain, site, latestJobs(paths)) });
+  emitOk(paths, { site: await siteStatus(paths, domain, site, latestJobs(paths)) });
 }
 
 function cmdForget(paths: GitActionPaths, domain: string): void {
@@ -1027,7 +1125,13 @@ async function cmdRun(
       }
     }
 
-    if (!isDirectory(join(target, ".git"))) {
+    if (storesRepository(site)) {
+      setStep(dir, "preparing the repository");
+      const store = storePath(paths, site.user, domain, config.directory);
+      if (!await streamAsSiteUser(paths, site.user, "env", storeRepositoryArgs(target, store))) {
+        failJob(dir, `the repository could not be kept outside ${target}, where visitors could read it`);
+      }
+    } else if (!present(join(target, ".git"))) {
       setStep(dir, "preparing the repository");
       if (!await streamAsSiteUser(paths, site.user, "git", ["-C", target, "init", "-q"])) {
         failJob(dir, `git init failed in ${target}`);
@@ -1059,7 +1163,7 @@ async function cmdRun(
       logLine("submodules could not be updated; the rest of the deployment continued");
     }
 
-    const commit = readCommit(paths, site.user, target);
+    const commit = await readCommit(paths, site.user, target);
     if (commit) logLine(`now at ${commit.shortHash} ${commit.subject}`);
 
     let postDeployRan = false;
@@ -1105,7 +1209,7 @@ function cmdJobs(paths: GitActionPaths): void {
  * Job upkeep, and the records of sites CloudPanel no longer has: a domain
  * created again must not inherit the old repository, command and webhook URL.
  */
-function cmdPrune(paths: GitActionPaths): void {
+async function cmdPrune(paths: GitActionPaths): Promise<void> {
   const forgotten = deletedSites(paths.panelDb, configuredDomains(paths));
   for (const domain of forgotten) rmSync(configPath(paths, domain), { force: true });
   const { removed, stuck } = pruneJobs({
@@ -1115,6 +1219,7 @@ function cmdPrune(paths: GitActionPaths): void {
     stuckMessage: "the deployment stopped without recording a result",
     warnStuck: true,
   });
+  await storeRepositories(paths);
   emitOk(paths, { removed, stuck, forgotten });
 }
 
@@ -1158,9 +1263,9 @@ async function dispatch(
   access: GitAccessContext,
 ): Promise<void> {
   switch (action.verb) {
-    case "sites": cmdSites(paths); return;
+    case "sites": await cmdSites(paths); return;
     case "domains": cmdDomains(paths, access.owned); return;
-    case "status": cmdStatus(paths, action.domain, access.readOnly); return;
+    case "status": await cmdStatus(paths, action.domain, access.readOnly); return;
     case "configure": await cmdConfigure(paths, action.domain, options); return;
     case "forget": cmdForget(paths, action.domain); return;
     case "keygen": cmdKeygen(paths, action.domain, action.replace); return;
@@ -1172,7 +1277,7 @@ async function dispatch(
     case "job": emitJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
     case "jobs": cmdJobs(paths); return;
     case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
-    case "prune": cmdPrune(paths); return;
+    case "prune": await cmdPrune(paths); return;
   }
 }
 
@@ -1194,7 +1299,7 @@ export async function runGitAction(argv: string[], options?: GitActionOptions): 
     };
     // A deployment and the record it reads must not overlap for one site.
     const lockSite = async (domain: string) => {
-      lock = await acquireFileLock(join(paths.lockDir, `git-${domain}.lock`), 30, `another deployment is already running for ${domain}`);
+      lock = await acquireFileLock(siteLockPath(paths, domain), 30, `another deployment is already running for ${domain}`);
     };
     try {
       const locked = action.verb === "deploy" ? action.domain

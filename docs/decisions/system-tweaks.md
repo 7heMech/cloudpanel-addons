@@ -284,9 +284,16 @@ by `root:<site user>` under `0711 root:root` symlinked back from
 and `~/logs/varnish-cache` as `su <site user> <site user>` and
 `/var/log/clp-addons-nginx/<site user>/*.log` as root with
 `create 0640 root <site user>`, and installs an `nginx.service` drop-in running
-`clp-addons sync-varnish` before start and reload. Those lines name one site's
-paths, so Stager turns them back into placeholders before making a copy. Repair
-fixes copies released versions made without that: an include or
+`clp-addons sync-varnish` before start and reload. A Cloudflare-only site keeps
+CloudPanel's `include /etc/nginx/cloudflare/ips;` under its access log line, in
+the vhost and in the stored template, and each pass puts it in or takes it out
+to match the site's setting. It leaves them alone while `nginx-reload.lock` is
+held, which every addon's Nginx transaction does from before it stages a vhost
+until it has committed or rolled back, so a reload by logrotate, certbot or
+CloudPanel meanwhile cannot undo a staged change. A lock file or directory that
+root does not own or others can write counts as free. Those lines name one
+site's paths, so Stager turns them back into placeholders before making a copy.
+Repair fixes copies released versions made without that: an include or
 `{{varnish_proxy_pass}}` placeholder that is a location's only backend on a site
 CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and
 log lines move to the site's own folder. All file access in user
@@ -358,7 +365,10 @@ CloudPanel's sessions, error strings, realpath-cache clearing, and
 `App\File\Manager::getFileData` via reflection. Only the permissions action's
 ownership reset stays root, running
 `find -P <home> ... -execdir chown -h <user>:<user> {} +` and skipping if
-`fs.protected_hardlinks` is off. Directory listings stay with CloudPanel.
+`fs.protected_hardlinks` is off. Its `chmod` then takes folders one at a time
+from the top and files in batches, and a file whose mode cannot be changed, such
+as one deleted meanwhile, does not fail the request. Directory listings stay
+with CloudPanel.
 Verified in Docker by `tests/integration/integration-file-manager-guard.ts`.
 
 ## clpctl injection

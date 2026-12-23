@@ -17,11 +17,14 @@ and the card warns while `nginx.conf` still allows it. A Cloudflare Tunnel
 connects from loopback, which the list does not hold, so a site reached through
 one stops answering.
 
-Bulk updates hold one exclusive addon lock and one immediate SQLite
-transaction, sharing trusted regular-file checks, owned atomic replacement,
-and rollback error collection in `lib/nginx-transaction.ts`. Changes stage all
+Bulk updates hold one exclusive addon lock, the `nginx-reload.lock` every
+addon's Nginx change takes, and one immediate SQLite transaction, sharing
+trusted regular-file checks, owned atomic replacement, and rollback error
+collection in `lib/nginx-transaction.ts`. Changes stage all
 vhosts, run `nginx -t`, reload Nginx once, and commit SQLite only after reload
-succeeds; failures restore vhosts under the SQLite write lock before rolling
+succeeds. The stored vhost template changes with the site's row when System
+Tweaks has written the access log line into it, so a later render keeps the
+restriction. Failures restore vhosts under the SQLite write lock before rolling
 back the database.
 
 ## Dashboard
@@ -33,17 +36,20 @@ and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
 `#netcup-card` links open it. Unconnected Cloudflare edge shows
 a focused first-run connect card. Bulk selection confirms changed-site counts
 and warns when enabling on unproxied sites, while per-site switches apply
-immediately. Controls stay disabled until a fresh server repaint returns;
-failed repaints report completion as possibly stale.
+immediately. A site change repaints only the Cloudflare-only card, without
+asking Cloudflare or the providers again. Controls stay disabled until a fresh
+server repaint returns; failed repaints report completion as possibly stale.
 
 ## New-site policy
 
 When enabled, the policy snapshots existing site IDs so only newly created
 sites, including recreated hostnames with new IDs, receive Cloudflare-only
 access via the shared `newSites` watcher in
-[Platform integration](platform.md#new-sites) and 15-minute repair. Each new
-site runs in its own Nginx transaction; unparseable vhosts log and stay out of
-known IDs for retry without blocking other sites. Manually turning a site off
+[Platform integration](platform.md#new-sites) and 15-minute repair. New sites
+change in one Nginx transaction, or one each when that is refused; a site that
+cannot be changed is logged and stays out of known IDs for retry without
+blocking the others. The policy is written after the sites are changed, so an
+interrupted pass is repeated. Manually turning a site off
 records a hostname exception that turning it back on clears.
 
 ## Cloudflare visitor IPs
@@ -101,7 +107,7 @@ when deleted or changed.
 `clp-addons-firewall.path` watches `/etc/ufw/user.rules` and `user6.rules` and
 runs `clp-addons sync-firewall`, which reconciles protocols and then updates
 provider firewalls for [Hetzner](#this-servers-rules) and [netcup](#policies).
-After waiting two seconds for files to settle, the pass runs under its lock up
+Once two seconds have passed since either file changed, by its own times, the pass runs under its lock up
 to five iterations until ufw's `### tuple ###` rules converge, adding `allow
 proto udp` before deleting CloudPanel's TCP rule unless another TCP rule needs
 it. Changed rules are recorded so switching back to TCP, turning off the

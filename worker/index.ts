@@ -15,6 +15,7 @@ export { compareSemver };
 interface Cache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
+  delete(request: Request): Promise<boolean>;
 }
 
 interface KV {
@@ -101,6 +102,9 @@ export const RELEASE_TAG_RE = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-rc\.[0-9]
 export const RELEASE_FILE_RE = /^(?:SHA256SUMS(?:\.sig)?|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
 const RELEASES_STALE_S = 86_400;
 const TAG_LOOKUP_TTL_S = 3600;
+const POLICY_TTL_S = 60;
+/** D1 takes a roll-up in batches of this many statements. */
+const BATCH_STATEMENTS = 100;
 const UPSTREAM_TIMEOUT_MS = 5000;
 export const MAX_BODY_BYTES = 8192;
 export const MAX_ACTION_COUNT = 10_000;
@@ -287,10 +291,22 @@ async function storedPolicy(env: Env): Promise<StoredPolicy | null> {
   return { policy, updatedBy: row.updated_by, updatedAt: row.updated_at };
 }
 
-/** What /check applies: with D1 down or the row unreadable, no policy at all. */
-async function checkPolicy(env: Env): Promise<ReleasePolicy> {
+const policyKey = () => new Request("https://clp.7he.dev/__policy");
+
+/**
+ * What /check applies: with D1 down or the row unreadable, no policy at all.
+ * Kept in the data center's cache for a minute; a save on /stats clears it there.
+ */
+async function checkPolicy(env: Env, ctx: Context, deps: Deps): Promise<ReleasePolicy> {
   try {
-    return (await storedPolicy(env))?.policy ?? {};
+    const cached = await deps.cache.match(policyKey()).catch(() => undefined);
+    const kept = cached ? parsePolicy(await cached.json()) : null;
+    if (kept) return kept;
+    const policy = (await storedPolicy(env))?.policy ?? {};
+    ctx.waitUntil(deps.cache.put(policyKey(), new Response(JSON.stringify(policy), {
+      headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${POLICY_TTL_S}` },
+    })));
+    return policy;
   } catch (error) {
     console.error("check: release policy", error);
     return {};
@@ -524,7 +540,7 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   if (body instanceof Response) return body;
   const parsed = parseCheck(body.value, deps.allowlist);
   if (!parsed) return text(400, "bad request\n");
-  const releases = await releaseList(env, ctx, deps);
+  const [releases, policy] = await Promise.all([releaseList(env, ctx, deps), checkPolicy(env, ctx, deps)]);
   if (!releases) return text(502, "releases unavailable\n");
   const { check } = parsed;
   const known = await isPublished(`v${check.version}`, releases, env, ctx, deps);
@@ -546,7 +562,7 @@ async function check(request: Request, env: Env, ctx: Context, deps: Deps): Prom
   // Only the day's hash, never the address: the dashboard counts distinct hashes per day.
   env.USAGE.writeDataPoint({ indexes: [hash], blobs: [check.version, check.channel, check.arch, usage === "saved" ? "opt-in" : "basic"], doubles: [1] });
   const bucket = parseInt(hash.slice(0, 4), 16) % 100;
-  return json({ ...decide(releases, check, await checkPolicy(env), bucket), usage } satisfies CheckAnswer);
+  return json({ ...decide(releases, check, policy, bucket), usage } satisfies CheckAnswer);
 }
 
 // ---- Statistics: Analytics Engine, the daily roll-up and /stats ----
@@ -606,6 +622,16 @@ export function optInTotals(rows: ReportRow[]): { metric: string; key: string; v
   });
 }
 
+function push<T>(lists: Map<string, T[]>, key: string, value: T): void {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+}
+
+/** One of several reads run at once: with one failing, the others' rows are still used. */
+const settle = <T>(read: Promise<T[]>): Promise<{ rows: T[]; error: string | null }> =>
+  read.then((rows) => ({ rows, error: null }), (error) => ({ rows: [], error: error instanceof Error ? error.message : String(error) }));
+
 const dayOffset = (day: string, days: number) => utcDay(new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000));
 
 /**
@@ -618,25 +644,28 @@ export async function rollUp(env: Env, deps: Deps): Promise<void> {
   const statements: D1Statement[] = [];
   const upsert = (day: string, metric: string, key: string, value: number) =>
     statements.push(env.DB.prepare("INSERT INTO daily (day, metric, key, value) VALUES (?, ?, ?, ?) ON CONFLICT (day, metric, key) DO UPDATE SET value = excluded.value").bind(day, metric, key, value));
-  try {
-    for (const row of await serverCounts(env, deps, from, today)) upsert(row.day, "servers", "", row.servers);
-    for (const dimension of Object.keys(DIMENSIONS) as (keyof typeof DIMENSIONS)[]) {
-      for (const row of await serverCounts(env, deps, from, today, dimension)) upsert(row.day, dimension, row.key, row.servers);
-    }
-    for (const row of await installScriptCounts(env, deps, from, today)) {
-      upsert(row.day, "install_script", "", row.visits);
-      upsert(row.day, "install_script", "unique", row.unique);
-    }
-  } catch (error) {
-    console.error("roll-up: Analytics Engine", error);
+  const dimensions = Object.keys(DIMENSIONS) as (keyof typeof DIMENSIONS)[];
+  const [{ results }, servers, installs, ...splits] = await Promise.all([
+    env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? AND day < ?").bind(from, today).all<ReportRow>(),
+    settle(serverCounts(env, deps, from, today)),
+    settle(installScriptCounts(env, deps, from, today)),
+    ...dimensions.map((dimension) => settle(serverCounts(env, deps, from, today, dimension))),
+  ]);
+  for (const row of servers.rows) upsert(row.day, "servers", "", row.servers);
+  splits.forEach(({ rows }, at) => { for (const row of rows) upsert(row.day, dimensions[at]!, row.key, row.servers); });
+  for (const row of installs.rows) {
+    upsert(row.day, "install_script", "", row.visits);
+    upsert(row.day, "install_script", "unique", row.unique);
   }
-  const { results } = await env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? AND day < ?").bind(from, today).all<ReportRow>();
+  const failed = [servers, ...splits, installs].find(({ error }) => error !== null);
+  if (failed) console.error("roll-up: Analytics Engine", failed.error);
   const byDay = new Map<string, ReportRow[]>();
-  for (const row of results) byDay.set(row.day, [...byDay.get(row.day) ?? [], row]);
+  for (const row of results) push(byDay, row.day, row);
   for (const [day, rows] of byDay) for (const total of optInTotals(rows)) upsert(day, total.metric, total.key, total.value);
   statements.push(env.DB.prepare("DELETE FROM reports WHERE day < ?").bind(dayOffset(today, -REPORT_RETENTION_DAYS)));
   statements.push(env.DB.prepare("DELETE FROM reporters WHERE day < ?").bind(today));
-  await env.DB.batch(statements);
+  // The totals are upserts and the deletes come last, so a batch that fails is made up by the next run.
+  for (let at = 0; at < statements.length; at += BATCH_STATEMENTS) await env.DB.batch(statements.slice(at, at + BATCH_STATEMENTS));
 }
 
 // Access puts a signed JWT on every request it lets through; /stats checks it
@@ -717,17 +746,22 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   const errors: string[] = [];
   const days = new Map<string, { servers: number; optIn: number }>();
   const installScript = new Map<string, { visits: number; unique: number }>();
-  const d1 = async <T>(statement: D1Statement): Promise<T[]> => {
-    try {
-      return (await statement.all<T>()).results;
-    } catch (error) {
-      errors.push(`D1: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
-    }
-  };
-  const history = await d1<{ day: string; metric: string; key: string; value: number }>(env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in') OR metric = 'install_script') AND day >= ? ORDER BY day")
-    .bind(dayOffset(today, -365)));
-  for (const row of history) {
+  const d1 = <T>(statement: D1Statement) => settle(statement.all<T>().then(({ results }) => results));
+  const dimensions = ["version", "channel", "arch"] as const;
+  const [history, saved, list, reports, servers, tiers, installs, ...splits] = await Promise.all([
+    d1<{ day: string; metric: string; key: string; value: number }>(env.DB.prepare("SELECT day, metric, key, value FROM daily WHERE (metric = 'servers' OR (metric = 'tier' AND key = 'opt-in') OR metric = 'install_script') AND day >= ? ORDER BY day")
+      .bind(dayOffset(today, -365))),
+    settle(storedPolicy(env).then((policy) => [policy])),
+    storedList(env),
+    d1<ReportRow>(env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? ORDER BY day").bind(from)),
+    settle(serverCounts(env, deps, from, tomorrow)),
+    settle(serverCounts(env, deps, from, tomorrow, "tier")),
+    settle(installScriptCounts(env, deps, from, tomorrow)),
+    // The last finished day, so the split is not of a day half over.
+    ...dimensions.map((dimension) => settle(serverCounts(env, deps, dayOffset(today, -1), today, dimension))),
+  ]);
+  if (history.error !== null) errors.push(`D1: ${history.error}`);
+  for (const row of history.rows) {
     if (row.metric === "install_script") {
       const entry = installScript.get(row.day) ?? { visits: 0, unique: 0 };
       if (row.key === "unique") entry.unique = row.value;
@@ -740,38 +774,27 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
     else entry.optIn = row.value;
     days.set(row.day, entry);
   }
-  let policy: StoredPolicy | null = null;
-  let policyError: string | null = null;
-  try {
-    policy = await storedPolicy(env);
-  } catch (error) {
-    policyError = error instanceof Error ? error.message : String(error);
-    errors.push(`Release policy: ${policyError}`);
-  }
-  const marked = githubUrgent(await storedList(env) ?? []);
+  const policy = saved.rows[0] ?? null;
+  const policyError = saved.error;
+  if (policyError !== null) errors.push(`Release policy: ${policyError}`);
+  const marked = githubUrgent(list ?? []);
   const split: Stats["split"] = { version: [], channel: [], arch: [] };
-  try {
-    for (const row of await serverCounts(env, deps, from, tomorrow)) days.set(row.day, { ...days.get(row.day) ?? { optIn: 0 }, servers: row.servers });
-    for (const row of await serverCounts(env, deps, from, tomorrow, "tier")) {
-      if (row.key === "opt-in") days.set(row.day, { ...days.get(row.day) ?? { servers: 0 }, optIn: row.servers });
-    }
-    for (const row of await installScriptCounts(env, deps, from, tomorrow)) {
-      installScript.set(row.day, { visits: row.visits, unique: row.unique });
-    }
-    for (const dimension of ["version", "channel", "arch"] as const) {
-      // The last finished day, so the split is not of a day half over.
-      const rows = await serverCounts(env, deps, dayOffset(today, -1), today, dimension);
-      split[dimension] = rows.map(({ key, servers }) => ({ key, servers })).sort((a, b) => b.servers - a.servers);
-    }
-  } catch (error) {
-    errors.push(`Analytics Engine: ${error instanceof Error ? error.message : String(error)}`);
+  for (const row of servers.rows) days.set(row.day, { ...days.get(row.day) ?? { optIn: 0 }, servers: row.servers });
+  for (const row of tiers.rows) {
+    if (row.key === "opt-in") days.set(row.day, { ...days.get(row.day) ?? { servers: 0 }, optIn: row.servers });
   }
+  for (const row of installs.rows) installScript.set(row.day, { visits: row.visits, unique: row.unique });
+  dimensions.forEach((dimension, at) => {
+    split[dimension] = splits[at]!.rows.map(({ key, servers }) => ({ key, servers })).sort((a, b) => b.servers - a.servers);
+  });
+  const failed = [servers, tiers, installs, ...splits].find(({ error }) => error !== null);
+  if (failed) errors.push(`Analytics Engine: ${failed.error}`);
+  if (reports.error !== null) errors.push(`D1: ${reports.error}`);
 
   // Each opted-in server's latest row, and its activity summed over the window.
-  const rows = await d1<ReportRow>(env.DB.prepare("SELECT id, day, addons, activity, country, asn, network FROM reports WHERE day >= ? ORDER BY day").bind(from));
   const latest = new Map<string, ReportRow>();
   const perServer = new Map<string, Map<string, number>>();
-  for (const row of rows) {
+  for (const row of reports.rows) {
     latest.set(row.id, row);
     const sums = perServer.get(row.id) ?? new Map<string, number>();
     for (const [addon, verbs] of Object.entries(JSON.parse(row.activity) as Record<string, Record<string, number>>)) {
@@ -784,7 +807,7 @@ export async function collectStats(env: Env, deps: Deps): Promise<Stats> {
   const ranked = (metric: string) => totals.filter((total) => total.metric === metric)
     .map((total) => ({ key: total.key, servers: total.value })).sort((a, b) => b.servers - a.servers);
   const used = new Map<string, number[]>();
-  for (const sums of perServer.values()) for (const [addon, count] of sums) used.set(addon, [...used.get(addon) ?? [], count]);
+  for (const sums of perServer.values()) for (const [addon, count] of sums) push(used, addon, count);
   return {
     today,
     days: [...days].map(([day, entry]) => ({ day, ...entry })).sort((a, b) => a.day.localeCompare(b.day)),
@@ -1031,6 +1054,7 @@ async function savePolicy(request: Request, env: Env, deps: Deps): Promise<Respo
     console.error("stats: saving the release policy", error);
     return text(502, "the release policy could not be saved\n");
   }
+  await deps.cache.delete(policyKey()).catch(() => false);
   return new Response(null, { status: 303, headers: { Location: "/stats#policy", "Cache-Control": "no-store" } });
 }
 
@@ -1157,10 +1181,11 @@ const OURS = "EXISTS (SELECT 1 FROM release_list WHERE id = 1 AND list = ?)";
  * Keeps the last good release list in D1 and the keep set's files in R2. A run
  * that cannot take the lease, read D1 or get a 200 with a usable list changes
  * nothing, since GitHub going away is not "no releases". A new list is accepted
- * only if it holds every release of the saved list's keep set, or lacks just the
- * saved newest stable (a yank: unserved with the new list, its files removed by
- * this run or a later one). Anything else outside the keep set
- * is pruned only once every keep-set release is complete.
+ * only if it holds every release of the saved list's keep set, or lacks just one
+ * that was yanked: the saved newest stable, or the saved newest pre-release once
+ * GitHub also answers 404 for its tag. A yanked release is unserved with the new
+ * list, its files removed by this run or a later one. Anything else outside the
+ * keep set is pruned only once every keep-set release is complete.
  */
 export async function mirror(env: Env, deps: Deps): Promise<void> {
   const holder = crypto.randomUUID();
@@ -1203,7 +1228,9 @@ async function mirrorRun(env: Env, deps: Deps, run: Run): Promise<void> {
 
   const present = new Set(list.filter((release) => !release.draft).map((release) => release.tag_name));
   const missing = (saved ? keepSet(saved) : []).filter((tag) => !present.has(tag));
-  const yanked = missing.length === 1 && missing[0] === latestTag(saved ?? [], false) ? missing[0] : null;
+  const [gone] = missing;
+  const yanked = missing.length === 1 && gone !== undefined && (gone === latestTag(saved ?? [], false)
+    || (gone === latestTag(saved ?? [], true) && await tagGone(deps, headers, run, gone))) ? gone : null;
   if (missing.length && !yanked) return;
 
   const ours = JSON.stringify(list);
@@ -1245,6 +1272,17 @@ async function mirrorRun(env: Env, deps: Deps, run: Run): Promise<void> {
   await env.DB.prepare(`DELETE FROM mirrored WHERE tag NOT IN (SELECT value FROM json_each(?)) AND ${OURS}`).bind(JSON.stringify(keep), ours).run();
   if (!await env.DB.prepare(`SELECT 1 AS ok WHERE ${OURS}`).bind(ours).first()) return;
   await removeReleases(env, stored, (tag) => !keep.includes(tag));
+}
+
+/** Whether GitHub says it publishes no release under `tag`; any other answer, or none, is not a no. */
+async function tagGone(deps: Deps, headers: Record<string, string>, run: Run, tag: string): Promise<boolean> {
+  try {
+    const upstream = await deps.fetch(`https://api.github.com/repos/${REPO}/releases/tags/${tag}`, { headers, signal: AbortSignal.any([run.signal, AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)]) });
+    await upstream.body?.cancel().catch(() => {});
+    return upstream.status === 404;
+  } catch {
+    return false;
+  }
 }
 
 async function removeReleases(env: Env, stored: Map<string, number>, doomed: (tag: string) => boolean): Promise<void> {

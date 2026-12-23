@@ -524,7 +524,8 @@ export function sshLogin(config: Map<string, string>): SshLogin | null {
   };
 }
 
-export function loginJailsStatus(options: LoginJailOptions = {}): LoginJailsStatus {
+/** `bans: false` leaves out who is banned, which takes a fail2ban call for each jail. */
+export function loginJailsStatus(options: LoginJailOptions = {}, { bans: withBans = true } = {}): LoginJailsStatus {
   const ctx = contextOf(options);
   const problems: string[] = [];
   let panelLog: boolean | null = null;
@@ -546,7 +547,7 @@ export function loginJailsStatus(options: LoginJailOptions = {}): LoginJailsStat
   }
   const state = unitState(ctx);
   const running = state.active ? runningJails(ctx).filter((name) => (LOGIN_JAILS as readonly string[]).includes(name)) : [];
-  const bans = running.flatMap((jail) => {
+  const bans = (withBans ? running : []).flatMap((jail) => {
     const result = ctx.run("fail2ban-client", ["get", jail, "banip", "--with-time"]);
     return result.ok ? parseBans(jail, result.stdout) : [];
   });

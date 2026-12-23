@@ -4,7 +4,7 @@
 
 import { DEV_VERSION, CLI_VERSION } from "./version";
 import { compareSemver, isPrerelease, newestRelease, VERSION_TAG_RE } from "./semver";
-import { trustedText } from "./trusted-file";
+import { readTrustedJsonFileKept } from "./trusted-file";
 import { writeFileAtomic } from "./atomic-write";
 import { withFileLock } from "./file-lock";
 import { LOCK_DIR, RELEASE_FALLBACK, REPO, STATE_DIR } from "./paths";
@@ -94,7 +94,8 @@ export function parseCheckAnswer(value: unknown): CheckAnswer | null {
 
 export function readSavedAnswer(file = UPDATE_ANSWER_FILE, uid = 0): SavedAnswer {
   try {
-    const raw = JSON.parse(trustedText(file, uid) ?? "null") as Record<string, unknown> | null;
+    const read = readTrustedJsonFileKept(file, uid);
+    const raw = read.kind === "ok" ? read.value as Record<string, unknown> | null : null;
     if (!raw || typeof raw !== "object") return { ...EMPTY };
     const latest = str(raw.latest);
     return {

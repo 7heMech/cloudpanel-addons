@@ -765,13 +765,20 @@ function applyMany(
       applyPhpVersion(paths, version, command);
       for (const entry of written) outcome.changed.add(entry.domain);
     } catch (error) {
-      for (const entry of written) writeTrusted(entry.file, entry.file.content);
+      const stuck = new Map<string, string>();
+      for (const entry of written) {
+        try { writeTrusted(entry.file, entry.file.content); }
+        catch (restoreError) { stuck.set(entry.domain, errorMessage(restoreError)); }
+      }
       // Put the running pools back with the files: leaving the old numbers on
       // disk while the rejected ones are still what php-fpm holds would be
       // worse than either outcome on its own. A second failure here has nothing
       // left to say that the first one does not.
       try { applyPhpVersion(paths, version, command); } catch { /* reported below */ }
-      for (const entry of written) outcome.failed.set(entry.domain, errorMessage(error));
+      for (const entry of written) {
+        const left = stuck.get(entry.domain);
+        outcome.failed.set(entry.domain, `${errorMessage(error)}${left === undefined ? "" : `; its previous pool file could not be put back: ${left}`}`);
+      }
     }
   }
   return outcome;

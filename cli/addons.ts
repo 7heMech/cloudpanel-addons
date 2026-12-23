@@ -12,6 +12,7 @@ import { withPanelDb, withoutStandIns } from "../lib/panel-db";
 import { ADDONS, ADDON_NAMES, addonEnabled } from "../addons/catalog";
 import type { AddonSpec } from "../lib/addon-definition";
 import { writeConfig } from "./provision";
+import { errorMessage } from "../lib/errors";
 import { fatal, log } from "../lib/log";
 import { chownSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 export { dashboardUrl, dashboardUrlFor, type DashboardHost } from "./dashboard";
@@ -155,16 +156,25 @@ export function revertAddonRenames(renames: AddonRename[]): void {
   withMigrationLocks(() => restoreAddonState(renames));
 }
 
+/** One step that cannot be undone is said and passed over, so the rest go back and the error that led here is the one thrown. */
 function restoreAddonState(renames: AddonRename[]): void {
-  for (const { from, to, config, stateMoved, configCreated, undo } of [...renames].reverse()) {
-    if (undo) { undo(); continue; }
-    const spec = ADDONS[to]!;
-    if (stateMoved && existsSync(spec.stateDir) && !existsSync(`${STATE_DIR}/${from}`)) renameSync(spec.stateDir, `${STATE_DIR}/${from}`);
-    if (config !== null) {
-      writeFileSync(`${CONFIG_DIR}/${from}.conf`, config.text, { mode: 0o640 });
-      chownSync(`${CONFIG_DIR}/${from}.conf`, config.uid, config.gid);
+  for (const rename of [...renames].reverse()) {
+    try {
+      restoreRename(rename);
+    } catch (error) {
+      log.err(`${rename.to} could not be put back as ${rename.from} for the earlier version: ${errorMessage(error)}`);
     }
-    if (configCreated) rmSync(spec.configFile, { force: true });
-    log.warn(`${to} was put back as ${from} for the earlier version`);
   }
+}
+
+function restoreRename({ from, to, config, stateMoved, configCreated, undo }: AddonRename): void {
+  if (undo) return undo();
+  const spec = ADDONS[to]!;
+  if (stateMoved && existsSync(spec.stateDir) && !existsSync(`${STATE_DIR}/${from}`)) renameSync(spec.stateDir, `${STATE_DIR}/${from}`);
+  if (config !== null) {
+    writeFileSync(`${CONFIG_DIR}/${from}.conf`, config.text, { mode: 0o640 });
+    chownSync(`${CONFIG_DIR}/${from}.conf`, config.uid, config.gid);
+  }
+  if (configCreated) rmSync(spec.configFile, { force: true });
+  log.warn(`${to} was put back as ${from} for the earlier version`);
 }

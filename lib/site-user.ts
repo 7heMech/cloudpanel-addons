@@ -4,6 +4,7 @@ import { parse as parseDomain } from "tldts";
 import { failAction } from "./action";
 import { runCommand } from "./command";
 import { readable } from "./files";
+import { passwdUid } from "./unix-ids";
 
 function domainStem(domain: string): string {
   return domain.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8);
@@ -63,11 +64,13 @@ function clampSiteUser(name: string): string {
  * a row can name an account someone removed by hand.
  */
 export function siteUserTaken(user: string, panelDb: string): boolean {
-  if (runCommand("getent", ["passwd", user]).ok) return true;
+  // getent also finds an account another NSS source serves.
+  if (passwdUid(user) !== null || runCommand("getent", ["passwd", user]).ok) return true;
   if (!readable(panelDb)) return false;
   try {
     const db = new Database(panelDb, { readonly: true });
     try {
+      db.exec("PRAGMA busy_timeout = 5000;");
       return db.query("SELECT 1 FROM site WHERE user = ? LIMIT 1;").get(user) != null;
     } finally {
       db.close();

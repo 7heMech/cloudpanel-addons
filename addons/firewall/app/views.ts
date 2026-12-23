@@ -632,7 +632,8 @@ function providerSitesNote(state: FirewallPageState): string {
   return lines.length ? `<div class="cf-provider-note">${lines.join("")}</div>` : "";
 }
 
-export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
+/** The inside of the sites card, which a change repaints alone: the rest of the page takes live reads from Hetzner and netcup. */
+export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "forgeable">): string {
   const enabled = state.sites.filter((site) => site.enabled).length;
   const total = state.sites.length;
   const summary = `${enabled} of ${total} are Cloudflare only`;
@@ -648,9 +649,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
       </td>
     </tr>`).join("");
 
-  const sitesPanel = `${providerSitesNote(state)}
-    <div class="card card-table">
-      ${total === 0
+  return `${total === 0
         ? '<div class="empty">No sites found in CloudPanel.</div>'
         : `<div class="card-header toolbar">
             <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel.</p>${
@@ -669,7 +668,14 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
             </tr></thead>
             <tbody>${rows}</tbody>
           </table></div>
-          ${FLEET_FOOTER_HTML}`}
+          ${FLEET_FOOTER_HTML}`}`;
+}
+
+export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
+  const total = state.sites.length;
+  const sitesPanel = `${providerSitesNote(state)}
+    <div class="card card-table" id="cf-sites-card">
+      ${cloudflareSitesCard(state)}
     </div>
     <div class="card split-card cf-policy">
       <div><h2>Enable on new sites</h2>

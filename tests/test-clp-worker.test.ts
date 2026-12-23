@@ -36,6 +36,7 @@ function fakeCache() {
     store,
     match: async (request: Request) => store.get(request.url)?.clone() as Response | undefined,
     put: async (request: Request, response: Response) => void store.set(request.url, response.clone() as Response),
+    delete: async (request: Request) => store.delete(request.url),
   };
 }
 
@@ -384,14 +385,22 @@ describe("release policy", () => {
 
   test("/check applies the policy saved in D1, and none when the row is malformed or D1 fails", async () => {
     const t = setup();
+    const changed = () => t.cache.store.delete("https://clp.7he.dev/__policy");
     save(t.sqlite, JSON.stringify({ hold: ["2.2.0"] }));
     expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.1.0", update: false });
     t.sqlite.query("UPDATE release_policy SET policy = ?").run(JSON.stringify({ urgent: ["2.2.0"] }));
+    // Read from D1 at most once a minute.
+    expect(t.cache.store.get("https://clp.7he.dev/__policy")!.headers.get("Cache-Control")).toBe("public, max-age=60");
+    expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.1.0", update: false });
+    changed();
     expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: true });
 
     const logged = spyOn(console, "error").mockImplementation(() => {});
     t.sqlite.query("UPDATE release_policy SET policy = ?").run(JSON.stringify({ hold: ["2.2.0"], extra: 1 }));
+    changed();
     expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: false });
+    // A failed read is not kept.
+    expect(t.cache.store.has("https://clp.7he.dev/__policy")).toBe(false);
     t.sqlite.query("DROP TABLE release_policy").run();
     expect(await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json()).toMatchObject({ latest: "2.2.0", update: true, urgent: false });
     logged.mockRestore();
@@ -496,6 +505,35 @@ describe("statistics", () => {
     expect(sql.some((q) => q.includes("blob4 = 'install-script'") && q.includes("SUM(_sample_interval)"))).toBe(true);
   });
 
+  test("the roll-up writes many totals in batches of 100, and one failing Analytics Engine query loses only its own", async () => {
+    const t = setup({
+      now: "2026-11-28T00:20:00Z", env,
+      upstream: (url, init) => String(init?.body).includes("blob2 AS key") ? new Response("", { status: 500 }) : upstream(url, init),
+    });
+    const insert = t.sqlite.query("INSERT INTO reports (id, day, version, channel, arch, addons, activity, country, asn) VALUES (?, '2026-11-27', '2.2.0', 'stable', 'x64', '[]', '{}', 'DE', ?)");
+    for (let i = 0; i < 250; i++) insert.run(`id-${i}`, 1000 + i);
+    const sizes: number[] = [];
+    const db: D1 = { prepare: (sql) => t.env.DB.prepare(sql), batch: (list) => { sizes.push(list.length); return t.env.DB.batch(list); } };
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    await rollUp({ ...t.env, DB: db }, t.deps);
+    expect(logged).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+    expect(sizes.slice(0, -1).every((size) => size === 100)).toBe(true);
+    expect(sizes.length).toBeGreaterThan(2);
+    const count = (metric: string) => (t.sqlite.query("SELECT count(*) AS n FROM daily WHERE metric = ?").get(metric) as { n: number }).n;
+    expect([count("network"), count("channel"), count("version"), count("install_script")]).toEqual([250, 0, 2, 4]);
+    const stats = await collectStats(t.env, t.deps);
+    expect(stats.errors).toEqual(["Analytics Engine: Analytics Engine answered 500"]);
+    expect(stats.split.version).toHaveLength(2);
+    expect(stats.networks).toHaveLength(25);
+  });
+
+  test("selecting reports by day uses the index", () => {
+    const { sqlite } = fakeD1();
+    const plan = sqlite.query("EXPLAIN QUERY PLAN SELECT id FROM reports WHERE day >= '2026-11-01'").all() as { detail: string }[];
+    expect(plan[0]!.detail).toContain("idx_reports_day");
+  });
+
   // One key for the file: the Worker keeps the certs it fetched for an hour.
   const team = "team.cloudflareaccess.com";
   const pair = crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
@@ -566,6 +604,19 @@ describe("statistics", () => {
     expect(bounded).toContain("2026-10-29: 10 visits (5 unique)");
     expect(bounded).toContain("2026-11-27: 0 visits (0 unique)");
     expect(bounded).toContain('aria-label="install.sh visits per day, last 31 days, peak 10"');
+  });
+
+  test("saving the release policy clears the one /check kept", async () => {
+    const t = await accessSetup();
+    const token = await sign({ aud: ["aud1"], exp, iss: `https://${team}`, email: "maintainer@example.com" });
+    const urgent = async () => (await (await t.call("/check", post(checkRequest("2.1.0", "x64")))).json() as { urgent: boolean }).urgent;
+    expect(await urgent()).toBe(false);
+    const res = await t.call("/stats/policy", {
+      method: "POST", body: "expected_updated_at=&version.0=2.2.0&urgent.0=on",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://clp.7he.dev", "Cf-Access-Jwt-Assertion": token },
+    });
+    expect(res.status).toBe(303);
+    expect(await urgent()).toBe(true);
   });
 
   test("the release policy is shown on /stats and saved only by a POST with Access, an email and this site's Origin", async () => {
@@ -954,6 +1005,34 @@ describe("the R2 mirror", () => {
     await mirror(rc.env, rc.deps);
     expect(complete(rc.sqlite)).toEqual(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]);
     expect(keys(rc.r2)).toEqual(keysOf(["v2.0.0", "v2.1.0", "v2.3.0-rc.1"]));
+  });
+
+  test("a withdrawn newest pre-release is accepted once GitHub answers 404 for its tag", async () => {
+    let list = LIST();
+    let lookup = () => new Response("", { status: 500 });
+    const { call, env, deps, r2, sqlite, calls } = setup({
+      upstream: (url) => url.startsWith(GITHUB) ? github()(url) : url.endsWith("/releases/tags/v2.3.0-rc.1") ? lookup() : Response.json(list),
+    });
+    await mirror(env, deps);
+    expect((await call("/releases/v2.3.0-rc.1/SHA256SUMS")).status).toBe(200);
+    list = [release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+    for (const answer of [() => new Response("", { status: 500 }), () => Response.json({ draft: false }), () => { throw new Error("timed out"); }]) {
+      lookup = answer;
+      await mirror(env, deps);
+      expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    }
+    lookup = () => new Response('{"message":"Not Found"}', { status: 404 });
+    // Two releases missing at once is no yank, whatever GitHub says of one.
+    list = [release("v2.2.0"), release("v2.0.0")];
+    await mirror(env, deps);
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0", "v2.3.0-rc.1"]);
+    list = [release("v2.2.0"), release("v2.1.0"), release("v2.0.0")];
+    await mirror(env, deps);
+    expect(JSON.parse(saved(sqlite)!)[0].tag_name).toBe("v2.2.0");
+    expect(complete(sqlite)).toEqual(["v2.1.0", "v2.2.0"]);
+    expect(keys(r2)).toEqual(keysOf(["v2.1.0", "v2.2.0"]));
+    expect((await call("/releases/v2.3.0-rc.1/SHA256SUMS")).status).toBe(404);
+    expect(calls.some((c) => c.url === `${GITHUB}/v2.3.0-rc.1/SHA256SUMS` && c.init?.redirect === "follow")).toBe(true);
   });
 
   test("a yank stops serving with the new list, and its R2 files are removed by a later run when R2 fails", async () => {

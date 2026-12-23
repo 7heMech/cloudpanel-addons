@@ -9,7 +9,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -323,6 +323,112 @@ test("a deployment into a subdirectory creates it and stays inside the site", as
     rmSync(fx.root, { recursive: true, force: true });
   }
 });
+
+/** What Nginx could hand a visitor out of `.git`: the text of the file there, or null for a directory. */
+const servedGit = (dir: string): string | null => lstatSync(join(dir, ".git")).isDirectory() ? null : readFileSync(join(dir, ".git"), "utf8");
+const storeOf = (fx: Fixture, name = `${DOMAIN}.git`) => join(fx.root, "home", USER, ".clp-addons-git", name);
+function makeStatic(fx: Fixture): void {
+  const db = new Database(fx.options!.paths!.panelDb!);
+  db.run("UPDATE site SET type = 'static'");
+  db.close();
+}
+
+test("a static site's repository stays outside its document root, and git works in the directory as before", async () => {
+  const fx = fixture();
+  try {
+    makeStatic(fx);
+    const store = storeOf(fx);
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({
+      remote: fx.bare, branch: "main", directory: "", postDeploy: "git log -1 --format=%s > built.txt",
+    }));
+    for (const id of ["20260918T140000Z-aaaaaa", "20260918T140000Z-bbbbbb"]) {
+      const dir = queueJob(fx, id);
+      expect(await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false })).toBe(0);
+      expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).commit.subject).toBe("first commit");
+      expect(servedGit(fx.siteDir)).toBe(`gitdir: ${store}\n`);
+      expect(readFileSync(join(fx.siteDir, "built.txt"), "utf8")).toBe("first commit\n");
+      expect(statSync(join(store, "..")).mode & 0o777).toBe(0o700);
+    }
+    expect((await action(fx, ["sites"])).data.sites[0].commit.subject).toBe("first commit");
+
+    // A copy of another site's files, as a staging copy has, names that site's store.
+    writeFileSync(join(fx.siteDir, ".git"), "gitdir: /home/other/.clp-addons-git/other.example.test.git\n");
+    queueJob(fx, "20260918T140000Z-cccccc");
+    expect(await runGitAction(["run", "--job=20260918T140000Z-cccccc"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(servedGit(fx.siteDir)).toBe(`gitdir: ${store}\n`);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("repair moves a static site's repository out of the document root with its submodules, and leaves a running deployment and other sites alone", async () => {
+  const fx = fixture();
+  try {
+    const module = join(fx.root, "module");
+    mkdirSync(module);
+    writeFileSync(join(module, "lib.js"), "1\n");
+    git(module, "init", "-q", "-b", "main");
+    git(module, "add", ".");
+    git(module, "commit", "-q", "-m", "module commit");
+    const local = ["-c", "protocol.file.allow=always"];
+    git(fx.work, ...local, "submodule", "--quiet", "add", module, "vendor/lib");
+    git(fx.work, "commit", "-qam", "with a module");
+    git(fx.siteDir, "init", "-q");
+    git(fx.siteDir, "fetch", "-q", fx.work, "main");
+    git(fx.siteDir, "reset", "-q", "--hard", "FETCH_HEAD");
+    git(fx.siteDir, ...local, "submodule", "--quiet", "update", "--init");
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "" }));
+
+    await action(fx, ["prune"]);
+    expect(servedGit(fx.siteDir)).toBeNull();
+    makeStatic(fx);
+    const job = queueJob(fx, "20260918T140000Z-dddddd");
+    writeFileSync(join(job, "state"), "running\n");
+    await action(fx, ["prune"]);
+    expect(field(job, "state")).toBe("running");
+    expect(servedGit(fx.siteDir)).toBeNull();
+    writeFileSync(join(job, "state"), "done\n");
+
+    mkdirSync(storeOf(fx), { recursive: true });
+    writeFileSync(join(storeOf(fx), "stale"), "");
+    await action(fx, ["prune"]);
+    expect(servedGit(fx.siteDir)).toBe(`gitdir: ${storeOf(fx)}\n`);
+    expect(existsSync(join(storeOf(fx), "stale"))).toBe(false);
+    expect(git(fx.siteDir, "status", "--porcelain")).toBe("");
+    expect(git(fx.siteDir, "log", "-1", "--format=%s").trim()).toBe("with a module");
+    expect(git(join(fx.siteDir, "vendor/lib"), "log", "-1", "--format=%s").trim()).toBe("module commit");
+    expect(servedGit(join(fx.siteDir, "vendor/lib"))).toBe(`gitdir: ${storeOf(fx)}/modules/vendor/lib\n`);
+    const before = git(fx.siteDir, "rev-parse", "HEAD");
+    await action(fx, ["prune"]);
+    expect(git(fx.siteDir, "rev-parse", "HEAD")).toBe(before);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("the fleet reads many sites, one of them hung, in one short pass and in order", async () => {
+  const fx = fixture();
+  try {
+    const db = new Database(fx.options!.paths!.panelDb!);
+    const domains = Array.from({ length: 12 }, (_, index) => `s${String(index).padStart(2, "0")}.example.test`);
+    for (const [index, domain] of domains.entries()) {
+      db.query("INSERT INTO site (id, domain_name, type, user) VALUES (?, ?, ?, ?)").run(index + 10, domain.toUpperCase(), "php", USER);
+      mkdirSync(join(fx.siteDir, "..", domain));
+    }
+    db.close();
+    for (const domain of domains) {
+      expect((await action(fx, ["configure", `--domain=${domain}`], JSON.stringify({ remote: fx.bare, branch: "main" }))).ok).toBe(true);
+      git(join(fx.siteDir, "..", domain), "clone", "-q", fx.bare, ".");
+    }
+    rmSync(join(fx.siteDir, "..", domains[0]!, ".git", "HEAD"));
+    execFileSync("mkfifo", [join(fx.siteDir, "..", domains[0]!, ".git", "HEAD")]);
+    const { sites } = (await action(fx, ["sites"])).data;
+    expect(sites.map((site: { domain: string }) => site.domain)).toEqual(domains);
+    expect(sites.map((site: { commit: { subject: string } | null }) => site.commit?.subject ?? null)).toEqual([null, ...Array(11).fill("first commit")]);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("a branch the remote does not have fails the job and says so", async () => {
   const fx = fixture();

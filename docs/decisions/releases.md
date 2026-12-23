@@ -56,21 +56,23 @@ fails if `packageManager` names a different version. Installs use the frozen
 `bun.lock`.
 
 `tools/build.ts` compiles `cli/index.ts` ahead of time (`aot: true`) into one
-trimmed binary for the host. Trim removes ICU/Intl (`"intl"`) and the other
-unused runtime features in `TRIM_OPTIONS`; server code uses `lib/compare.ts`
-and `lib/timezone.ts` instead of `localeCompare` and `Intl.DateTimeFormat`, and
-`noopDebugPlugin` stubs `tuf-js`'s `debug` dependency so it does not block
-trimming. The binary omits function source text and disables `.env` and
-`bunfig.toml` autoloading.
+trimmed binary for the host. Trim removes ICU/Intl (`"intl"`), the dev-only
+`/bun:info` handler (`"bun-info"`), and the other unused runtime features in
+`TRIM_OPTIONS`; `Bun.serve` runs with `development: false`, server code uses
+`lib/compare.ts` and `lib/timezone.ts` instead of `localeCompare` and
+`Intl.DateTimeFormat`, and `noopDebugPlugin` stubs `tuf-js`'s `debug`
+dependency so it does not block trimming. The binary omits function source text
+and disables `.env` and `bunfig.toml` autoloading.
 
 CI and releases run typecheck, tests, build, and `bun run smoke:binary`
 (`tools/smoke-binary.ts`) on both x64 and arm64 Linux runners (`ubuntu-24.04`
 and `ubuntu-24.04-arm`). The smoke check asserts that `bun:ffi.dlopen` is the
 only trim blocker, checks that no repo file uses a removed feature (including
-`intl`), enforces the 58 MiB size budget, exercises `bun:ffi` and intl-free
-timezone and sorting helpers in a trimmed probe under `de_DE.UTF-8` and
-`tr_TR.UTF-8`, and runs the binary from a directory with hostile `.env` and
-`bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
+`intl`), enforces the 58 MiB size budget, exercises `bun:ffi`, intl-free
+timezone and sorting helpers, `Bun.serve` without `bun-info`, and pre-gzipped
+`$bunfs` assets in a trimmed probe under `de_DE.UTF-8` and `tr_TR.UTF-8`, and
+runs the binary from a directory with hostile `.env` and `bunfig.toml` files
+under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
 install a build whose architecture is not the box's. Script a page runs is
 shipped as its own `.client.js` text rather than read back from a server
 function.
@@ -203,6 +205,11 @@ the state disabling the last addon leaves, and the operator enables addons on
 the Addons page or in the `clp-addons` menu. It never asks, so it needs no
 terminal. The addon names and what each addon needs, such as Docker, live only
 in the binary.
+
+Over an installed binary it refuses to go to an older version: an older release
+cannot read all that a newer one saved, and `clp-addons update --version` checks
+that and keeps the replaced binary for a rollback. An installed binary that does
+not say its version is broken and is replaced.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
@@ -526,7 +533,8 @@ from D1, or get a `200` with at least one usable release; only a D1 with no
 saved list starts from nothing. A new list is accepted, replacing the saved one
 and allowing pruning, only if it holds every release of the keep set computed
 from the saved list. The one exception is a yank: a list lacking only the saved
-newest stable is accepted, and the keep set moves back. The same D1
+newest stable, or only the saved newest pre-release while GitHub answers `404`
+for that tag, is accepted, and the keep set moves back. The same D1
 transaction that saves the list removes the release from `mirrored`, so it is
 never served from R2 again, and records it in `withdrawn`; each run deletes the
 R2 files of every `withdrawn` release outside the keep set and then its row, so
@@ -549,8 +557,10 @@ Worker only decides; servers download and verify as above.
 (`{ "hold": ["2.3.0"], "stage": { "2.3.0": 25 }, "urgent": ["2.2.1"] }`), with
 the email that saved it and when. All three fields are optional (an empty `{}`
 is valid and defaults missing fields to empty values), and unknown top-level
-keys are rejected. `/check` reads it on every check; with D1 failing, no row,
-or a row that fails validation, it applies no policy. It is edited on `/stats`,
+keys are rejected. `/check` keeps it in the colo's cache for a minute, and a
+save clears it in the colo that took it, so every colo applies a change within
+a minute; with D1 failing, no row, or a row that fails validation, it applies no
+policy and caches nothing but the missing row. It is edited on `/stats`,
 not in a variable, because Workers Builds' `wrangler deploy` drops variables
 set in the dashboard. If `/stats` cannot load the saved row, it withholds the
 edit form so a save cannot overwrite unseen settings. The form posts to

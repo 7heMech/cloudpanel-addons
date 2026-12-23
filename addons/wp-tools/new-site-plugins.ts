@@ -144,12 +144,12 @@ function decodePart(base64: string): Uint8Array {
  * must be the next in order; the last is inspected, and a zip that is not a
  * plugin is deleted rather than kept.
  */
-export function stageUploadPart(
+export async function stageUploadPart(
   uploadsDir: string,
   request: { id?: string; part: number; last: boolean },
   base64: string,
   now = new Date(),
-): { id: string; upload?: StagedUpload } {
+): Promise<{ id: string; upload?: StagedUpload }> {
   const bytes = decodePart(base64);
   let id = request.id;
   let dir: string;
@@ -182,7 +182,7 @@ export function stageUploadPart(
   if (request.last) {
     let plugin: PluginZip;
     try {
-      plugin = inspectPluginZip(readFileSync(join(dir, "plugin.zip")));
+      plugin = await inspectPluginZip(readFileSync(join(dir, "plugin.zip")));
     } catch (error) {
       fail(error instanceof PluginZipError ? error.message : "the zip could not be read");
     }
@@ -294,7 +294,7 @@ export async function downloadDirectoryPlugin(slug: string, fetchImpl: Fetch = f
   } catch (error) {
     throw new Error(`the download from WordPress.org failed: ${errorMessage(error)}`);
   }
-  const inspected = inspectPluginZip(zip, MAX_DOWNLOAD_BYTES);
+  const inspected = await inspectPluginZip(zip, MAX_DOWNLOAD_BYTES);
   if (inspected.slug !== slug) throw new Error("the WordPress.org download is not the plugin that was chosen");
   return { name: cleanLabel(decodeEntities(typeof info.name === "string" ? info.name : "")) || inspected.name, zip };
 }
@@ -416,7 +416,7 @@ async function installOne(run: NewSiteRun, site: WpSite, plugin: NewSitePlugin, 
       if (plugin.source === "upload") {
         zip = readFileSync(join(uploadDir(run.uploadsDir, plugin.upload ?? ""), "plugin.zip"));
         // Inspected again: the job trusts nothing it did not just read.
-        if (inspectPluginZip(zip).slug !== plugin.slug) throw new Error("the uploaded zip changed since it was checked");
+        if ((await inspectPluginZip(zip)).slug !== plugin.slug) throw new Error("the uploaded zip changed since it was checked");
       } else {
         const downloaded = await downloadDirectoryPlugin(plugin.slug, options.fetch);
         zip = downloaded.zip;

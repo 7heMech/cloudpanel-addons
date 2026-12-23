@@ -72,3 +72,67 @@ test("a page without the Show all button shows every site on a phone", () => {
   new Function("CLP_ROOT", "window", "plural", FLEET_ROW_SELECTION_JS)(root, window, plural);
   expect(rows.some((row) => row.hidden)).toBe(false);
 });
+
+test("a search keystroke leaves the rows in their order; anything else sorts them again", () => {
+  const el = () => ({ textContent: "", dataset: {}, disabled: false, checked: false, hidden: false });
+  const find = { ...el(), value: "" };
+  const byId: Record<string, unknown> = { "fleet-find": find };
+  let moved = 0;
+  const parent = { appendChild: () => { moved++; } };
+  const rows = ["site10.test", "site2.test"].map((domain) => ({
+    hidden: false, dataset: { domain }, parentNode: parent,
+    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+  }));
+  const head = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
+  const root = {
+    getElementById: (id: string) => byId[id] ?? null,
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows : sel.includes("th[data-sort]") ? [head] : [],
+  };
+  const window = { matchMedia: () => ({ matches: false, addEventListener: () => {} }) };
+  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
+  client.sortFleetBy("domain");
+  expect(moved).toBe(2);
+  for (const value of ["s", "si", "site2"]) {
+    find.value = value;
+    client.filterFleet();
+  }
+  expect(moved).toBe(2);
+  expect(rows.map((row) => row.hidden)).toEqual([true, false]);
+  // A repaint puts new rows in the markup and filters them with the search as it was.
+  client.filterFleet();
+  expect(moved).toBe(4);
+});
+
+test("a repaint that removes #fleet-find while a search is active still sorts and wires headers", () => {
+  const el = () => ({ textContent: "", dataset: {}, disabled: false, checked: false, hidden: false });
+  const find = { ...el(), value: "" };
+  const byId: Record<string, unknown> = { "fleet-find": find };
+  let moved = 0;
+  const parent = { appendChild: () => { moved++; } };
+  const rows = ["site10.test", "site2.test"].map((domain) => ({
+    hidden: false, dataset: { domain }, parentNode: parent,
+    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+  }));
+  let head: Record<string, unknown> = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
+  const root = {
+    getElementById: (id: string) => byId[id] ?? null,
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows : sel.includes("th[data-sort]") ? [head] : [],
+  };
+  const window = { matchMedia: () => ({ matches: false, addEventListener: () => {} }) };
+  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
+  client.sortFleetBy("domain");
+  expect(moved).toBe(2);
+  find.value = "site2";
+  client.filterFleet();
+  expect(moved).toBe(2);
+  // Repaint drops to <=5 rows (no #fleet-find) with a fresh <th> element.
+  delete byId["fleet-find"];
+  head = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
+  client.filterFleet();
+  expect(moved).toBe(4);
+  expect(typeof head.onclick).toBe("function");
+  expect(typeof head.onkeydown).toBe("function");
+  expect(head.tabIndex).toBe(0);
+});

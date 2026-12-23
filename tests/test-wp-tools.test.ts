@@ -721,6 +721,21 @@ test("a confirmed basic-auth bypass preserves the native allowlist, checks Nginx
   expect(readFileSync(join(root, "vhosts", "shop.example.com.conf"), "utf8").match(/satisfy all;/g)).toHaveLength(2);
 });
 
+test("the site's own Varnish include does not stop a basic-auth bypass, and another site's does", async () => {
+  const original = seedBasicAuth();
+  const file = join(root, "vhosts", "shop.example.com.conf");
+  const withInclude = (domain: string) => original.replace("proxy_pass http://127.0.0.1:8080;", `include /etc/nginx/clp-addons-varnish/${domain}.conf;`);
+  writeFileSync(file, withInclude("other.example.com"));
+  expect((await act<WpBasicAuthReply>(["sign-in", SHOP, FROM])).basicAuth.canBypass).toBe(false);
+
+  writeFileSync(file, withInclude("shop.example.com"));
+  expect((await act<WpBasicAuthReply>(["sign-in", SHOP, FROM])).basicAuth.canBypass).toBe(true);
+  expect((await act<WpLoginResult>(["sign-in", SHOP, FROM, ALLOW_BASIC], { run: okCommand })).token).toMatch(/^[0-9a-f]{64}$/);
+  const conf = readFileSync(file, "utf8");
+  expect(conf).toContain("  allow 203.0.113.9;\n");
+  expect(conf).toContain("include /etc/nginx/clp-addons-varnish/shop.example.com.conf;");
+});
+
 test("existing native IP and CIDR bypasses include canonical IPv6 and mapped IPv4", async () => {
   seedBasicAuth("203.0.113.0/24,2001:db8::1");
   for (const ip of ["203.0.113.9", "2001:0DB8:0:0::1", "::ffff:203.0.113.9"]) {

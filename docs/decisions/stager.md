@@ -6,21 +6,32 @@ Stager clones CloudPanel PHP and static sites. It also clones reverse proxy
 sites when the backend is an Instatic instance managed by this installation.
 Node.js, Python, and other reverse proxy backends are excluded.
 
-For PHP sites, Stager copies the document root, exports and imports the first
+For PHP sites, Stager copies the document root, exports and imports the site's
 CloudPanel database, carries the source Nginx configuration when it can be
 validated (turning System Tweaks' root-owned Varnish and log lines back into
-CloudPanel placeholders and writing CloudPanel's `#{"rootDirectory",...}`
-template header so copies keep their source's subdirectory root and Varnish
-flag, failing the clone before copying files if the target root cannot match),
-and writes the new database credentials into supported application
-configuration: a `wp-config.php` or `.env` in the copy or in its root directory,
-such as `public`; `export` in front of a `.env` key is kept. Until that is rewritten the copy names the live database, and
-the WP-CLI step that follows would rewrite the live site's URLs. So a source
-with a database fails the clone, which is then removed, when neither file is
-found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD` as
-anything but one quoted value, or when a `.env` sets `DATABASE_URL` or `DB_URL`
-or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`. WordPress URLs are rewritten when WP-CLI is available. Other
-applications may retain absolute source URLs in their database.
+CloudPanel placeholders, leaving the source's Cloudflare-only include behind,
+and writing CloudPanel's `#{"rootDirectory",...}` template header so copies keep
+their source's subdirectory root and Varnish flag, failing the clone before
+copying files if the target root cannot match), and writes the new database
+credentials into supported application configuration: a `wp-config.php` or
+`.env` in the copy or in its root directory, such as `public`; `export` in front
+of a `.env` key is kept. Until that is rewritten the copy names the live
+database, and the WP-CLI step that follows would rewrite the live site's URLs.
+So a source with a database fails the clone, which is then removed, when neither
+file is found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD`
+as anything but one quoted value, or when a `.env` sets `DATABASE_URL` or
+`DB_URL` or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`.
+
+The site's database is the one its `wp-config.php` or `.env` names. When neither
+names one, a site's only database is used. A clone or promote is refused when
+the named database is not among the site's in CloudPanel, or when there are
+several and none is named: the first in the list may belong to something else.
+
+WordPress URLs are rewritten when WP-CLI is available: `https` and `http`, for
+the source's domain and its `www` counterpart, unless that name is another
+CloudPanel site. A multisite is rewritten by bare hostname instead. A job whose
+rewrite replaced nothing says so in its notes. Other applications may retain
+absolute source URLs in their database.
 
 For Instatic sites, Stager creates a separate container, key, owner, and port,
 then transfers pages and media through Instatic's export and import APIs. The

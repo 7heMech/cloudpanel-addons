@@ -10,7 +10,8 @@ import {
   platformProvisioned, reconcilePanelIdentity, removeLegacyUnits, startUnits, writeConfig,
 } from "./provision";
 import { fatal, log, requireRoot } from "../lib/log";
-import { rmSync } from "node:fs";
+import { MANAGER_UNIT, SYSTEMD_DIR } from "../lib/paths";
+import { existsSync, rmSync } from "node:fs";
 /**
  * Accounts and directories before files, files before units, units before
  * anything is started. A toggle on a provisioned box does not run this:
@@ -39,6 +40,28 @@ export async function applyEnable(name: string): Promise<void> {
   await withOperationLock(`enable ${spec.name}`, () => enableAddon(spec));
 }
 
+/**
+ * Takes back a first enable that failed before the addon was set up: its config
+ * file alone would leave it enabled. Best effort; repair converges the rest.
+ */
+function undoEnable(spec: AddonSpec, before: AddonSpec[]): void {
+  const steps: (() => unknown)[] = [() => removeConfig(spec)];
+  // Without the units the failed enable changed nothing of the panel's yet.
+  if (existsSync(`${SYSTEMD_DIR}/${MANAGER_UNIT}`)) {
+    if (before.length === 0) steps.push(() => reconcilePanelIdentity(true, before));
+    if (spec.targets.length > 0) steps.push(() => reconcileAnchors(true));
+    if (spec.panelBlock) steps.push(() => spec.panelBlock!.reconcile(false, true));
+    steps.push(() => applyToggleUnits(installUnits(before)));
+  }
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      log.warn(`${spec.name}: ${errorMessage(error)}`);
+    }
+  }
+}
+
 async function enableAddon(spec: AddonSpec): Promise<void> {
   ensureRequiredUnits(spec);
   const installed = enabledAddons();
@@ -46,13 +69,20 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   const before = installed.filter((item) => item.name !== spec.name);
   const specs = [...before, spec];
 
-  if (!platformProvisioned()) {
-    bootstrapProvision(specs);
-    spec.activate?.(wasEnabled);
-    log.ok(`${spec.name} enabled`);
-    return;
+  try {
+    if (platformProvisioned()) provisionAddon(spec, before, specs);
+    else bootstrapProvision(specs);
+  } catch (error) {
+    if (!wasEnabled) undoEnable(spec, before);
+    throw error;
   }
+  // An addon whose activation fails stays enabled: what it already changed on
+  // the server is then still shown, repaired and withdrawn by a disable.
+  spec.activate?.(wasEnabled);
+  log.ok(`${spec.name} enabled`);
+}
 
+function provisionAddon(spec: AddonSpec, before: AddonSpec[], specs: AddonSpec[]): void {
   // The panel identity is what lets a site action refuse to operate on the
   // panel's own hostname, and disabling the last addon removes it. Put it back
   // before anything that could accept a site action, which is the moment this
@@ -66,8 +96,6 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   }
   if (spec.panelBlock && !spec.panelBlock.reconcile(true, false)) fatal("could not safely change CloudPanel's Nginx settings");
   applyToggleUnits(changes);
-  spec.activate?.(wasEnabled);
-  log.ok(`${spec.name} enabled`);
 }
 
 export async function applyDisable(name: string): Promise<void> {
@@ -79,16 +107,17 @@ export async function applyDisable(name: string): Promise<void> {
   });
 }
 
+function removeConfig(spec: AddonSpec): void {
+  rmSync(spec.configFile, { force: true });
+  rmSync(`${spec.configFile}.new`, { force: true });
+}
+
 function disableAddon(spec: AddonSpec): void {
   const remaining = enabledAddons().filter((item) => item.name !== spec.name);
 
   spec.deactivate?.();
-  const removeConfig = () => {
-    rmSync(spec.configFile, { force: true });
-    rmSync(`${spec.configFile}.new`, { force: true });
-  };
-  if (spec.withdraw) spec.withdraw(removeConfig);
-  else removeConfig();
+  if (spec.withdraw) spec.withdraw(() => removeConfig(spec));
+  else removeConfig(spec);
   try {
     spec.withdrawn?.();
   } catch (error) {
@@ -105,11 +134,22 @@ function disableAddon(spec: AddonSpec): void {
   // Even with no addon left the binary stays, and repair keeps the guard.
   settlePhpGuard({ optedOut: phpGuardOptedOut() });
   if (spec.targets.length > 0) reconcileAnchors(false);
-  if (spec.panelBlock && !spec.panelBlock.reconcile(false, false)) fatal("could not safely change CloudPanel's Nginx settings");
+  let blockLeft = false;
+  if (spec.panelBlock) {
+    try {
+      blockLeft = !spec.panelBlock.reconcile(false, false);
+    } catch (error) {
+      log.err(errorMessage(error));
+      blockLeft = true;
+    }
+  }
   ensureDirs(remaining);
   // Nothing of ours may act on a site once no addon is enabled.
   if (remaining.length === 0) reconcilePanelIdentity(true, remaining);
   const changes = installUnits(remaining);
   applyToggleUnits(changes);
+  // Last: with the config gone the addon is disabled whatever happens to the
+  // block, and stopping there would leave its units and the panel identity behind.
+  if (blockLeft) fatal(`${spec.name} is disabled, but its change to CloudPanel's Nginx settings could not be removed; run clp-addons repair to try again`);
   log.ok(`${spec.name} disabled; its data under ${spec.stateDir} was kept`);
 }

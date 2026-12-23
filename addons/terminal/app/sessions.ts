@@ -407,6 +407,12 @@ export class TerminalSessions {
           try { controller.close(); } catch {}
           return;
         }
+        // It went away, or could not take the scrollback, while it was not yet the
+        // session's own: nothing else would end a session no window holds.
+        if (!open) {
+          this.scheduleEnd(session, this.detachedGraceMs, "detached");
+          return;
+        }
         session.client = client;
         keepalive = setInterval(() => { client?.send(": keepalive\n\n"); }, KEEPALIVE_MS);
         let checking = false;
