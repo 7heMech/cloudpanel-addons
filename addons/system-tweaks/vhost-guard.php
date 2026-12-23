@@ -111,7 +111,8 @@
             $parts = explode('/', $value);
             if (count($parts) > 2) return false;
             $v6 = str_contains($parts[0], ':');
-            if ($v6 ? !$ipv6($parts[0]) : filter_var($parts[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) return false;
+            // Nginx takes this one IPv4 address for a mistake in allow and deny, with any range.
+            if ($v6 ? !$ipv6($parts[0]) : (filter_var($parts[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false || $parts[0] === '255.255.255.255')) return false;
             return count($parts) === 1
                 || (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) === 1 && (int) $parts[1] <= ($v6 ? 128 : 32));
         };

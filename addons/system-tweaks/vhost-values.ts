@@ -26,7 +26,8 @@ function ip(value: string): boolean {
   const parts = value.split("/");
   if (parts.length > 2) return false;
   const v6 = parts[0]!.includes(":");
-  if (v6 ? !ipv6(parts[0]!) : isIP(parts[0]!) !== 4) return false;
+  // Nginx takes this one IPv4 address for a mistake in `allow` and `deny`, with any range.
+  if (v6 ? !ipv6(parts[0]!) : isIP(parts[0]!) !== 4 || parts[0] === "255.255.255.255") return false;
   return parts.length === 1 || (/^[0-9]{1,3}$/.test(parts[1]!) && Number(parts[1]) <= (v6 ? 128 : 32));
 }
 

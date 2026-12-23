@@ -248,7 +248,8 @@ The guard enforces three categories of checks:
   `PHP_VALUE` overrides. The Varnish server is an IP address or `localhost`,
   never another name: Nginx looks names up while loading, and one that does not
   resolve fails the configuration of every site. So do two forms of IPv6
-  address that PHP accepts, which every address field refuses. It restricts `vhost-template` and PageSpeed forms to active
+  address that PHP accepts, which every address field refuses, and
+  `255.255.255.255` as a blocked or allowed address. It restricts `vhost-template` and PageSpeed forms to active
   `ROLE_ADMIN` users verified via `panel-session.php`, which parses PHP's
   session format strictly with `allowed_classes => false`, rejects
   `mfaAuthenticated === false`, checks role and status in SQLite, and fails
