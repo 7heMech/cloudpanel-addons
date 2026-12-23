@@ -34,8 +34,9 @@ Lifecycle actions return dashboard HTML from the same renderer as
 the first load, and the page repaints in place and reports the outcome. A
 snapshot and a deletion are jobs, as copying and compressing a site's uploads
 can outlast a web request; their row shows the step, and a failure until the
-site's next job, and with Start, Stop, Restart and Recreate, which the row then
-leaves out. The commands without `--async` still wait. A job runs once, and a
+site's next job. While a site's job runs, any other change to that site is
+refused at once, and its row leaves those buttons out. The commands without
+`--async` still wait. A job runs once, and a
 snapshot or deletion only on the instance it was queued for, by its creation
 time, as another can be made at the same domain first. An
 update is a job, like a creation: one update opens its job page, which streams

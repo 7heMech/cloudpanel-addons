@@ -30,7 +30,7 @@ export function fixture(legacy = false) {
   panel.run("INSERT INTO site VALUES (?, 'reverse-proxy', 'http://127.0.0.1:39000', 'site-user')", [domain]);
   panel.close();
   const meta = join(state, "meta.json");
-  writeFileSync(meta, JSON.stringify({ domain, port: 39000, tag: "0.0.18", siteUser: "site-user", siteCreatedByAddon: false,
+  writeFileSync(meta, JSON.stringify({ domain, port: 39000, tag: "0.0.18", siteUser: "site-user", siteCreatedByAddon: false, createdAt: "20260102T030405Z",
     ...(legacy ? {} : { storage: "site-home" }) }, null, 2));
   const storage = instanceStorage(domain, paths);
   mkdirSync(storage.dataDir, { recursive: true });

@@ -31,11 +31,13 @@ test("a snapshot from the web only queues a job, whose runner makes it and recor
     expect(action(f, [name!, "--domain", domain, ...rest, "--async"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
   }
 
-  // Nor do the page's other buttons wait for it; the log is still shown.
+  // Nor do the page's other buttons wait for the lock a running one holds; the log is still shown.
+  const lock = tryAcquireFileLockSync(join(f.paths.lockDir, `${domain}.lock`))!;
   for (const verb of ["start", "stop", "restart", "recreate"]) {
     expect(action(f, [verb, "--domain", domain]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
   }
   expect(action(f, ["logs", "--domain", domain]).reply).toMatchObject({ ok: true });
+  lock.release();
 
   const run = action(f, ["run", "--job", id]);
   expect(run.code, run.stderr).toBe(0);
