@@ -599,6 +599,11 @@ export function withPanelGateLocks<T>(operation: string, body: () => Promise<T>,
   return withNginxLocks(gatePaths(options), operation, body);
 }
 
+/** The gate's lock alone, for the pass repair queues, which edits no Nginx file: Panel access stays as `body` reads it. */
+export function withPanelGateLock<T>(body: () => Promise<T>, options: GateOptions = {}): Promise<T> {
+  return withGateLock(gatePaths(options), body);
+}
+
 /** Waits until Cloudflare presents the certificate for the hostname; Nginx must not ask for it sooner. */
 async function waitDeployed(api: CloudflareApi, zoneId: string, hostname: string, certId: string, options: GateOptions): Promise<void> {
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -802,8 +807,15 @@ async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: Ga
   }
   const { api } = reached;
   const failures: string[] = [];
+  let unanswered = false;
   const step = async (label: string, run: () => Promise<unknown>, done: () => void = () => {}): Promise<boolean> => {
-    try { await run(); done(); return true; } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); return false; }
+    if (unanswered) return false;
+    try { await run(); done(); return true; }
+    catch (error) {
+      failures.push(`${label}: ${errorMessage(error)}`);
+      unanswered = error instanceof ProviderError && error.status === 0;
+      return false;
+    }
   };
   // A run cut off right after making an application saved its policy alone, which Cloudflare keeps while the application uses it.
   const unsaved = async (domain: string, name: string) =>
@@ -1305,6 +1317,12 @@ export async function syncPanelGate(options: GateOptions = {}): Promise<string |
       writeGate(paths, { ...current, drift: [...nginx, ...found.drift], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
       return found.synced ? "Panel access: Access policy follows the panel users" : null;
     });
+  }
+  // Before the lock, so Cloudflare not answering keeps nothing else waiting.
+  const reached = leftIn(state) ? await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options) : null;
+  if (reached && "api" in reached) {
+    try { await reached.api.accounts(); }
+    catch (error) { if (error instanceof ProviderError && error.status === 0) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${errorMessage(error)}`); }
   }
   return withGateLock(paths, async () => {
     const current = readGate(paths);

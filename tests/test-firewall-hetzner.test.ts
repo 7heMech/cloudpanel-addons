@@ -9,6 +9,7 @@ import {
   parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
 import { followPanelGate } from "../addons/firewall/server-access";
+import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
 import { HetznerApi, hetznerServerId } from "../addons/firewall/hetzner-api";
 import type { HetznerRule } from "../addons/firewall/hetzner-api";
@@ -905,6 +906,28 @@ describe("port 8443 follows the Panel gate", () => {
       expect(await followGateHetzner(server.options)).toBeNull();
       expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "office"]);
     }
+  });
+
+  test("repair leaves 8443 as it is when Panel access changes while it waits, and holds Hetzner's lock no longer than its own part", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const before = attachedNames(fake);
+    expect(before).toContain("clp-addons-open-panel");
+    gate(server, true);
+    const writes = fake.writes().length;
+    let done = false;
+    let synced: Promise<string | null>;
+    await withFileLock(server.options.gate!.paths!.lockFile!, 0, "gate lock held", async () => {
+      synced = syncHetzner("repair", server.options).finally(() => { done = true; });
+      await Bun.sleep(300);
+      expect(done).toBe(false);
+      await withFileLock(server.options.paths!.lockFile!, 0, "Hetzner's lock held", async () => {});
+      gate(server, false);
+    });
+    expect(await synced!).toBeNull();
+    expect(fake.writes()).toHaveLength(writes);
+    expect(attachedNames(fake)).toEqual(before);
   });
 
   test("nothing is attached just to close 8443", async () => {

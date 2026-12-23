@@ -1539,6 +1539,28 @@ describe("port 8443 follows the Panel gate", () => {
     expect(fake.userPolicies().sort()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-512345"]);
   });
 
+  test("repair leaves 8443 as it is when Panel access changes while it waits, and holds netcup's lock no longer than its own part", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    const before = fake.userPolicies();
+    expect(before).toContain("clp-addons-open-panel");
+    gate(server, true);
+    const writes = fake.writes().length;
+    let done = false;
+    let synced: Promise<string | null>;
+    await withFileLock(server.options.gate!.paths!.lockFile!, 0, "gate lock held", async () => {
+      synced = syncNetcup("repair", server.options).finally(() => { done = true; });
+      await Bun.sleep(300);
+      expect(done).toBe(false);
+      await withFileLock(server.options.paths!.lockFile!, 0, "netcup's lock held", async () => {});
+      gate(server, false);
+    });
+    expect(await synced!).toBeNull();
+    expect(fake.writes()).toHaveLength(writes);
+    expect(fake.userPolicies()).toEqual(before);
+  });
+
   test("with netcup's firewall off there is nothing to follow", async () => {
     const fake = new FakeNetcup();
     const server = await connected(fake);

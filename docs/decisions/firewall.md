@@ -661,9 +661,15 @@ anything. They keep the vhosts, ufw, and the tunnel themselves, then queue
 defaults, Hetzner, or netcup is in use. `syncProviders` runs those four in that
 order outside the operation lock, each with its own. It reads Cloudflare before
 taking Panel access's lock and drops the answer if the level changed meanwhile;
-only deleting Access's leftovers holds that lock while Cloudflare answers, and
-waits while the vhost still asks for the certificate. A watcher that finds the
-pass running leaves the list to the next repair.
+only deleting Access's leftovers holds that lock while Cloudflare answers. That
+waits while the vhost still asks for the certificate, starts only once
+Cloudflare has answered a call made before the lock, and stops at the first
+call without a reply. Hetzner and netcup are read without Panel access's lock;
+only when port 8443 is out of line does the pass release the provider's lock,
+take Panel access's and then the provider's, and read both again, so the level
+cannot change until 8443 follows it. Disabling Firewall stops the pass before
+it opens anything. A watcher that finds the pass running leaves the list to the
+next repair.
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review

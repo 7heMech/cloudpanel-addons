@@ -153,6 +153,8 @@ export const FIREWALL_ADDON = defineAddon({
   },
   // CloudPanel's next change on its Firewall page rebuilds ufw without these rules anyway.
   deactivate: () => {
+    // First, or a pass still running could close at a provider what is opened below.
+    tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]);
     try { withdrawVisitorIp(); }
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
     let leftover = false;
@@ -173,9 +175,6 @@ export const FIREWALL_ADDON = defineAddon({
       const tunnel = panelTunnelSummary();
       if (tunnel) log.warn(`The Cloudflare Tunnel for ${tunnel.hostname} keeps running as ${PANEL_TUNNEL_UNIT}; to remove it, enable Firewall and remove it under Panel access.`);
     } catch (error) { log.warn(`Whether Firewall runs a Cloudflare Tunnel could not be read: ${errorMessage(error)}`); }
-  },
-  withdrawn: () => {
-    tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]);
   },
   activate: () => {
     try { restoreVisitorIp(); }

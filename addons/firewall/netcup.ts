@@ -30,7 +30,7 @@ import {
   NETCUP_HOST, NetcupApi, NetcupAuth, NetcupError, TASK_FAILED, validRefreshToken,
   type NetcupFirewall, type NetcupInterface, type NetcupPolicy, type NetcupRule, type NetcupServer,
 } from "./netcup-api";
-import { withPanelGateLocks, type GateOptions } from "./panel-gate";
+import { withPanelGateLock, withPanelGateLocks, type GateOptions } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 
 /** Marks a policy as the addon's; a policy with one of its names but not this is never changed. */
@@ -1219,12 +1219,8 @@ export async function setNetcupSites(
   return typeof confirm === "string" ? withPanelGateLocks("netcup firewall", change, options.gate) : change();
 }
 
-/**
- * Brings 8443 here in line with the Panel gate, the sites switch as it is.
- * It needs no review: it closes nothing but 8443, which the gate already
- * keeps from anyone but loopback, and refuses when it would.
- */
-async function followGate(ctx: Context, options: NetcupOptions): Promise<string | null> {
+/** What brings 8443 here in line with the Panel gate, or null when it is. Refuses when that would close anything else. */
+function planFollow(ctx: Context, options: NetcupOptions) {
   const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), ctx.paths, false);
   const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
   const follow = gateFollow(planning, ctx.paths, options);
@@ -1233,9 +1229,21 @@ async function followGate(ctx: Context, options: NetcupOptions): Promise<string 
     return null;
   }
   if (follow.held.length) failAction(heldText(follow.held));
+  return { planning, plan: follow.plan, list };
+}
+
+/**
+ * Brings 8443 here in line with the Panel gate, the sites switch as it is.
+ * It needs no review: it closes nothing but 8443, which the gate already
+ * keeps from anyone but loopback. The caller holds the gate's lock, so the
+ * gate stays as this reads it.
+ */
+async function followGate(ctx: Context, options: NetcupOptions): Promise<string | null> {
+  const behind = planFollow(ctx, options);
+  if (!behind) return null;
   const done = "Port 8443 follows Panel access";
-  await apply(ctx, follow.plan, list, { refresh: null, doing: "make port 8443 follow Panel access", done, gateClosed: gateClosedAfter(planning, follow.plan) });
-  return followLine(planning, follow.plan, "netcup", "put on");
+  await apply(ctx, behind.plan, behind.list, { refresh: null, doing: "make port 8443 follow Panel access", done, gateClosed: gateClosedAfter(behind.planning, behind.plan) });
+  return followLine(behind.planning, behind.plan, "netcup", "put on");
 }
 
 /** After the Panel gate turns on or off: 8443 here follows it, while one of the addon's policies is on this server. */
@@ -1321,7 +1329,7 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
 export async function syncNetcup(mode: "repair" | "rules", options: NetcupOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   if (!existsSync(paths.tokenFile)) return null;
-  return withNetcupLock(paths, async () => {
+  const synced = await withNetcupLock(paths, async () => {
     if (!readToken(paths)) return null;
     const dropped = withoutPanelSwitch(readSyncOrNull(paths) ?? {});
     if (dropped) writeSync(paths, dropped);
@@ -1336,7 +1344,7 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
     let rewritten = 0, reopened = 0, newer = 0, stale = 0;
     let missing = "";
     let rulesLine: string | null = null;
-    let followed: string | null = null;
+    let behind = false;
     let current = false;
     try {
       const { api, auth, access } = await signIn(paths, options);
@@ -1384,7 +1392,7 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
         if (firewall.active) {
           try {
             const [now, all] = await Promise.all([api.firewall(target.serverId, target.mac), api.policies(userId)]);
-            if (now.active) followed = await followGate(contextOf(paths, options, { api, auth }, { ...target, userId }, now, all), options);
+            if (now.active) behind = planFollow(contextOf(paths, options, { api, auth }, { ...target, userId }, now, all), options) !== null;
           } catch (error) {
             failures.push(`netcup policies: ${failureText(clean, error, "read this server's policies")}`);
           }
@@ -1396,9 +1404,18 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
     // From the policies as last seen, so a repair that cannot reach netcup still puts the drop-in back.
     let timeSync: string | null = null;
     try { timeSync = keepNetcupTimeSync(options); } catch (error) { failures.push(`netcup time sync: ${errorMessage(error)}`); }
-    const lines = formatSyncSummary("netcup policy", "netcup policies", { rewritten, reopened, stale, newer }, [rulesLine, followed, missing, timeSync]);
     if (current && list && stored.rangesHash !== list.hash) writeSync(paths, { rangesHash: list.hash });
-    if (failures.length) throw new Error([...failures, ...lines].join("; "));
-    return lines.join("; ") || null;
+    return { failures, counts: { rewritten, reopened, stale, newer }, rulesLine, missing, timeSync, behind };
   });
+  if (synced === null || typeof synced === "string") return synced;
+  const { failures, counts, rulesLine, missing, timeSync, behind } = synced;
+  let followed: string | null = null;
+  // The gate's lock comes before netcup's, so it is taken only now, and only when 8443 has to change.
+  if (behind) {
+    try { followed = await withPanelGateLock(() => followGateNetcup(options), options.gate); }
+    catch (error) { failures.push(`netcup policies: ${errorMessage(error)}`); }
+  }
+  const lines = formatSyncSummary("netcup policy", "netcup policies", counts, [rulesLine, followed, missing, timeSync]);
+  if (failures.length) throw new Error([...failures, ...lines].join("; "));
+  return lines.join("; ") || null;
 }

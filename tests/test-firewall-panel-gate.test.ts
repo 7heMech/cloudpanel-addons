@@ -1457,6 +1457,34 @@ describe("review fixes", () => {
     expect(state.drift).toBeUndefined();
   });
 
+  test("Cloudflare not answering ends the cleanup of a gate turned off before it takes a lock, and part way at its first unanswered call", async () => {
+    const b = box();
+    await turnOn(b);
+    withdrawPanelGate(b.options);
+    const api = b.options.fetch!;
+    let unanswered = 0;
+    let from = 0;
+    const slow = (at: number) => {
+      unanswered = 0;
+      from = at;
+      let calls = 0;
+      b.options.fetch = async (url, init) => {
+        if (calls++ < from) return api(url, init);
+        unanswered++;
+        if (!from) withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+        throw new Error("connection timed out");
+      };
+    };
+    for (const at of [0, 1]) {
+      slow(at);
+      await expect(syncPanelGate(b.options)).rejects.toThrow("Panel access: Cloudflare still has some of Cloudflare Access");
+      expect(unanswered).toBe(1);
+      expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    }
+    b.options.fetch = api;
+    expect(await syncPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+  });
+
   test("a certificate upload and an app create whose replies were lost are still undone", async () => {
     const b = box();
     b.cf.loseReplyOn = (method, path) => method === "POST" && path.endsWith("/hostnames/certificates");
