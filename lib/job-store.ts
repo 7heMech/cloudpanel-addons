@@ -26,7 +26,9 @@ const MAX_FIELD_BYTES = 4096;
 
 const JOB_LOG_TAIL_LINES = 400;
 const JOB_LOG_CHUNK_BYTES = 64 * 1024;
-const MAX_JOB_LOG_READ_BYTES = 1024 * 1024;
+const MAX_JOB_LOG_READ_BYTES = 256 * 1024;
+/** Every change resends the log's whole tail, so output alone is sent less often than a step or a state. */
+const JOB_LOG_EMIT_INTERVAL_MS = 500;
 
 function pad(value: number): string {
   return String(value).padStart(2, "0");
@@ -199,6 +201,12 @@ export function failJob(addon: string, dir: string, message: string, options: { 
   throw new JobFailure(message);
 }
 
+/** What a terminal would show of a line that a progress display kept rewriting. */
+function lastPrinted(line: string): string {
+  const text = line.replace(/\r+$/, "");
+  return text.slice(text.lastIndexOf("\r") + 1);
+}
+
 export function readJobLog(dir: string, lines = JOB_LOG_TAIL_LINES): string {
   if (lines <= 0) return "";
 
@@ -228,8 +236,9 @@ export function readJobLog(dir: string, lines = JOB_LOG_TAIL_LINES): string {
     const text = Buffer.concat(chunks).toString("utf8");
     const entries = text.split("\n");
     if (text.endsWith("\n")) entries.pop();
-    if (position > 0) entries.shift();
-    return entries.slice(-lines).join("\n").replace(/\n+$/g, "");
+    // A log that has printed no newline for this long is still shown.
+    if (position > 0 && entries.length > 1) entries.shift();
+    return entries.slice(-lines).map(lastPrinted).join("\n").replace(/\n+$/g, "");
   } catch {
     return "";
   } finally {
@@ -245,15 +254,17 @@ export async function watchJobRecord(options: {
   emit: (snapshot: unknown) => void;
   signal?: AbortSignal;
   intervalMs?: number;
+  logIntervalMs?: number;
 }): Promise<void> {
   const intervalMs = options.intervalMs ?? 150;
+  const logIntervalMs = options.logIntervalMs ?? JOB_LOG_EMIT_INTERVAL_MS;
   let previousState = jobGet(options.dir, "state");
   let previousStep = jobGet(options.dir, "step");
   let previousEvent = jobGet(options.dir, "event");
   let previousSize = statSync(join(options.dir, "log"), { throwIfNoEntry: false })?.size ?? 0;
 
-  const first = options.read();
-  options.emit(first);
+  options.emit(options.read());
+  let emittedAt = performance.now();
 
   if (isTerminalJobState(previousState)) return;
 
@@ -269,15 +280,16 @@ export async function watchJobRecord(options: {
     const step = jobGet(options.dir, "step");
     const event = jobGet(options.dir, "event");
     const size = statSync(join(options.dir, "log"), { throwIfNoEntry: false })?.size ?? 0;
-    const changed = state !== previousState || step !== previousStep || event !== previousEvent || size !== previousSize;
+    const progressed = state !== previousState || step !== previousStep || event !== previousEvent;
+    if (!progressed && (size === previousSize || performance.now() - emittedAt < logIntervalMs)) continue;
 
     previousState = state;
     previousStep = step;
     previousEvent = event;
     previousSize = size;
 
-    if (!changed) continue;
     options.emit(options.read());
+    emittedAt = performance.now();
     if (isTerminalJobState(state)) return;
   }
 }

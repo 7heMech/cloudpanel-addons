@@ -119,7 +119,17 @@ describe("the shared job record", () => {
     withJobsDir((jobsDir) => {
       const dir = createJobDir(jobsDir, "20260911T160031Z-35e759");
       writeFileSync(join(dir, "log"), `${"x".repeat(1024 * 1024)}\nwanted`);
-      expect(readJobLog(dir, 1)).toBe("wanted");
+      expect(readJobLog(dir)).toBe("wanted");
+    });
+  });
+
+  it("shows what a progress display printed last, however long it printed no newline", () => {
+    withJobsDir((jobsDir) => {
+      const dir = createJobDir(jobsDir, "20260911T160031Z-35e759");
+      writeFileSync(join(dir, "log"), `start\r\nstep 1\rstep 2\r\n${"10%\r".repeat(1024 * 1024)}99%\r`);
+      expect(readJobLog(dir)).toBe("99%");
+      writeFileSync(join(dir, "log"), "start\r\nstep 1\rstep 2\r\n10%\r99%");
+      expect(readJobLog(dir)).toBe("start\nstep 2\n99%");
     });
   });
 });
