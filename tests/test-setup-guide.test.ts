@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { ADDONS, addonNoticeKeys } from "../addons/catalog";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import SETUP_GUIDE_SCRIPT from "../lib/assets/setup-guide.client.js" with { type: "text" };
+import SETUP_CLIENT_JS from "../lib/assets/setup.client.js" with { type: "text" };
 import {
   changeSetupPrefs, FIRST_RUN_LATER_MS, firstRunHasItems, firstRunIds, firstRunNeedsClosing, firstRunPending, headerBadge, nextFirstRun,
   readSetupPrefs, setupView, updateEntries,
@@ -402,6 +403,70 @@ describe("the badge on CloudPanel's Addons link", () => {
     const page = await load({ ok: true, badge: { actions: 1, setup: false, news: false, user: "ops" } }, {}, false);
     expect(page.after.badge).toBeNull();
     expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 1, setup: false, news: false, user: "ops" });
+  });
+
+  test("an Admin Area page without the link clears the previous administrator's Setup link", async () => {
+    const kept = { "clp-addons-badge": JSON.stringify({ actions: 2, setup: true, news: false, user: "ops" }), "clp-setup-shown": "attention" };
+    const mine = { ok: true, badge: { actions: 0, setup: false, news: false, user: "second" } };
+    const page = await load(mine, { ...kept }, false, 200, "second");
+    expect(page.storage).toEqual({ "clp-addons-badge": JSON.stringify(mine.badge) });
+  });
+
+  test("setup.client.js drops another administrator's Setup chip before fetching and keeps the fresh reply", async () => {
+    const storage: Record<string, string> = {
+      "clp-addons-badge": JSON.stringify({ actions: 2, setup: true, news: false, user: "ops" }),
+      "clp-setup-shown": "attention",
+    };
+    const makeNode = (user?: string) => ({
+      hidden: true,
+      classes: new Set<string>(),
+      classList: {
+        toggle(cls: string, on?: boolean) { if (on) this.add(cls); else this.delete(cls); },
+        add(cls: string) { nodeClasses.add(cls); },
+        delete(cls: string) { nodeClasses.delete(cls); },
+      },
+      getAttribute: (name: string) => name === "data-user" ? (user ?? null) : null,
+    });
+    const chip = makeNode("second");
+    const nodeClasses = chip.classes;
+    const byId: Record<string, ReturnType<typeof makeNode>> = { "clp-setup-chip": chip };
+    const document = { getElementById: (id: string) => byId[id] ?? null };
+    const sessionStorage = {
+      getItem: (key: string) => storage[key] ?? null,
+      setItem: (key: string, value: string) => { storage[key] = value; },
+      removeItem: (key: string) => { delete storage[key]; },
+    };
+    const seen: string[] = [];
+    let resolveFetch!: (value: unknown) => void;
+    const badgeOrder: string[] = [];
+    const clpGuide = {
+      start: () => {},
+      badge: (state: { user: string } | null) => {
+        badgeOrder.push("badge");
+        const prev = JSON.parse(storage["clp-addons-badge"] || "null") as { user?: string } | null;
+        if (state && prev && prev.user && prev.user !== state.user) delete storage["clp-setup-shown"];
+        if (state) storage["clp-addons-badge"] = JSON.stringify(state);
+      },
+    };
+    const fetch = () => new Promise((resolve) => {
+      resolveFetch = (value: unknown) => resolve({ ok: true, json: async () => value });
+    });
+    const wrapped = SETUP_CLIENT_JS.replace("clpSetupShow(reply.data.show, reply.data.attention, true);", "badgeOrder.push('show'); clpSetupShow(reply.data.show, reply.data.attention, true);");
+    new Function("document", "sessionStorage", "clpGuide", "fetch", "badgeOrder", "seen", wrapped)(
+      document, sessionStorage, clpGuide, fetch, badgeOrder, seen,
+    );
+    // Before fetch resolves, ops' cached Setup chip must already be cleared and stay hidden.
+    expect(chip.hidden).toBe(true);
+    expect(storage["clp-setup-shown"]).toBeUndefined();
+
+    // Even if ops' badge was still sitting in storage until the reply arrives, badge() runs before clpSetupShow().
+    storage["clp-addons-badge"] = JSON.stringify({ actions: 2, setup: true, news: false, user: "ops" });
+    resolveFetch({ ok: true, data: { show: true, attention: false, badge: { actions: 0, setup: true, news: false, user: "second" }, firstRun: false } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(badgeOrder).toEqual(["badge", "show"]);
+    expect(chip.hidden).toBe(false);
+    expect(storage["clp-setup-shown"]).toBe("1");
+    expect(JSON.parse(storage["clp-addons-badge"]!)).toEqual({ actions: 0, setup: true, news: false, user: "second" });
   });
 
   test("bfcache pageshow refreshes the badge from the server", async () => {

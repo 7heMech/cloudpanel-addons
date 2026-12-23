@@ -26,6 +26,17 @@ interface HeaderState { show: boolean; attention: boolean; badge: ViewerBadge }
  */
 const quiet = new Map<string, HeaderState & { until: number }>();
 const QUIET_MS = CACHE_MS;
+let quietEpoch = 0;
+
+export function currentQuietEpoch(): number {
+  return quietEpoch;
+}
+
+function clearQuiet(user?: string): void {
+  quietEpoch++;
+  if (user === undefined) quiet.clear();
+  else quiet.delete(user);
+}
 
 function headerState(user: string, view: SetupView): HeaderState {
   return { show: setupShows(view), attention: view.actions.length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
@@ -33,11 +44,22 @@ function headerState(user: string, view: SetupView): HeaderState {
 
 function quietState(user: string, now = Date.now()): HeaderState | null {
   const kept = quiet.get(user);
-  return kept && kept.until > now ? { show: kept.show, attention: kept.attention, badge: kept.badge } : null;
+  if (!kept) return null;
+  if (kept.until <= now) {
+    quiet.delete(user);
+    return null;
+  }
+  return { show: kept.show, attention: kept.attention, badge: kept.badge };
 }
 
-function keepQuiet(user: string, view: SetupView, now = Date.now()): void {
-  quiet.set(user, { until: now + QUIET_MS, ...headerState(user, view) });
+function keepQuiet(user: string, view: SetupView, epoch?: number, now = Date.now()): void {
+  if (epoch !== undefined && epoch !== quietEpoch) return;
+  const until = typeof view.checkedAt === "number" ? Math.min(now + QUIET_MS, view.checkedAt + CACHE_MS) : now + QUIET_MS;
+  if (until <= now) {
+    quiet.delete(user);
+    return;
+  }
+  quiet.set(user, { until, ...headerState(user, view) });
 }
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
@@ -47,10 +69,10 @@ function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Reques
 }
 
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
-function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now()): boolean {
+function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): boolean {
   const due = firstRunPending(view, CLI_VERSION, now);
   if (due) quiet.delete(user);
-  else keepQuiet(user, view, now);
+  else keepQuiet(user, view, epoch, now);
   if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
   return due;
 }
@@ -61,12 +83,12 @@ function firstRunDue(user: string, view: SetupView, req: Request, now = Date.now
  * sharing itself but does not list what an update changed, so an update
  * summary stays due.
  */
-export function setupOpened(user: string, view: SetupView, req: Request): void {
+export function setupOpened(user: string, view: SetupView, req: Request, epoch?: number): void {
   if (!view.off && !view.hidden && updateEntries(view, CLI_VERSION).length) {
     quiet.delete(user);
     return;
   }
-  keepQuiet(user, view);
+  keepQuiet(user, view, epoch);
   if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
     void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   }
@@ -115,18 +137,20 @@ export async function handleManagerRoute(
     const fresh = req.method === "GET" && url.searchParams.get("fresh") === "1";
     const kept = headerOnly && !fresh ? quietState(user) : null;
     if (kept) return jsonResponse({ ok: true, data: { ...kept, firstRun: false } });
+    const epoch = currentQuietEpoch();
     const result = await setupAction(user, change, fresh);
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    if (change[0] === "--first-run=reset") quiet.delete(user);
-    else if (change[0]?.startsWith("--first-run=")) keepQuiet(user, view);
-    else if (change[0] === "--hidden=false") setupOpened(user, view, req);
-    else if (quiet.has(user)) keepQuiet(user, view);
+    if (change[0] === "--first-run=reset") clearQuiet(user);
+    else if (change[0]?.startsWith("--first-run=")) keepQuiet(user, view, epoch);
+    else if (change[0] === "--hidden=false") setupOpened(user, view, req, epoch);
+    else if (firstRunPending(view, CLI_VERSION)) quiet.delete(user);
+    else if (quietState(user) !== null) keepQuiet(user, view, epoch);
     return jsonResponse({
       ok: true,
       data: {
         ...headerState(user, view),
-        ...(headerOnly ? { firstRun: firstRunDue(user, view, req) } : { html: setupPanelHtml(view, CLI_VERSION, user) }),
+        ...(headerOnly ? { firstRun: firstRunDue(user, view, req, epoch) } : { html: setupPanelHtml(view, CLI_VERSION, user) }),
       },
     });
   }
@@ -143,10 +167,11 @@ export async function handleManagerRoute(
     const bar = RETURN_ID_RE.test(asked) ? asked : "";
     const kept = bar ? null : quietState(user);
     if (kept) return jsonResponse({ ok: true, badge: kept.badge });
+    const epoch = currentQuietEpoch();
     const result = await setupAction(user);
     if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    const popup = firstRunDue(user, view, req) ? firstRunHtml(view, CLI_VERSION, user) : "";
+    const popup = firstRunDue(user, view, req, epoch) ? firstRunHtml(view, CLI_VERSION, user) : "";
     const back = bar && !view.off ? returnBarHtml(view, bar) : "";
     const badge = viewerBadge(view, CLI_VERSION, user);
     if (!popup && !back) return jsonResponse({ ok: true, badge });
@@ -210,7 +235,7 @@ export async function handleManagerRoute(
     const stale = "release" in body ? staleGuide(body, auth?.user ?? "") : null;
     if (stale) return stale;
     const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
-    quiet.clear();
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -226,7 +251,7 @@ export async function handleManagerRoute(
     if (!name) return jsonResponse({ ok: false, error: "invalid addon name" }, 400);
     if (!ADDON_NAMES.includes(name)) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
     const result = await managerAction(addonRoute[2] === "enable" ? "enable" : "disable", [`--addon=${name}`]);
-    quiet.clear();
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -238,7 +263,7 @@ export async function handleManagerRoute(
     if (name !== "" && (!name || !ADDON_NAMES.includes(name))) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
     const result = await managerAction("mark-news-seen", name ? [`--addon=${name}`] : []);
     // Read for every administrator, so nobody's kept badge still counts it.
-    quiet.clear();
+    clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
@@ -255,7 +280,7 @@ export async function handleManagerRoute(
     if (!id || !JOB_ID_RE.test(id)) return jsonResponse({ ok: false, error: "not a valid job id" }, 400);
     // A finished job may have turned an addon on or off since its request dropped what was kept.
     const settle = (reply: ActionResult<{ job: ManagerJobView; log: string }>) => {
-      if (reply.ok && reply.data && isTerminalJobState(reply.data.job.state)) quiet.clear();
+      if (reply.ok && reply.data && isTerminalJobState(reply.data.job.state)) clearQuiet();
     };
     const getJob = async (jobId: string) => {
       const reply = await managerAction<{ job: ManagerJobView; log: string }>("job", [`--id=${jobId}`]);

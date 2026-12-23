@@ -539,13 +539,18 @@ state, as do Setup's own replies, and the tab keeps the last one in
 `sessionStorage`, drawn as the header is parsed. The state names its
 administrator and the link carries CloudPanel's own `app.user.userName` in
 `data-user`, so a second administrator signing in on the same tab never sees
-the first one's badge, nor their cached Setup link; a refused reply clears both.
+the first one's badge, nor their cached Setup link (including after an Admin
+Area page without the Addons link, or on a direct manager page load); a refused
+reply clears both.
 The web server remembers who has no pop-up due, with their badge and Setup
-link, for as long as root keeps its checks, one minute, so most page loads,
-`?header=1` included, need no root call; `?fresh=1` and replies with the
-checklist always ask root. Every Setup answer for that administrator renews it.
+link, up to the age of root's checks cache (at most one minute), so most page
+loads, `?header=1` included, need no root call; `?fresh=1` and replies with the
+checklist always ask root. Every non-pending Setup answer for that administrator
+renews it up to root's cache expiry, expired entries are evicted on read, and
+invalidations carry an epoch so an in-flight root check cannot overwrite them.
 Marking notices read, a usage-sharing answer, switching an addon on or off and
-that job's end drop it for everyone.
+that job's end drop it for everyone; finishing an enable or disable job also
+clears root's `setup-checks.json`.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server

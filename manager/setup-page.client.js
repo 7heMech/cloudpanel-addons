@@ -292,8 +292,8 @@ function setupShowTarget(id, moved) {
 
 function setupInitPage(before, moved) {
   const state = setupReadState();
-  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
   if (state && state.badge) clpGuide.badge(state.badge);
+  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
   let fromHash = '';
   if (!before) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }

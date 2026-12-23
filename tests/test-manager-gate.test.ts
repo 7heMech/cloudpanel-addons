@@ -2,8 +2,11 @@
 // authentication runs before any route, the liveness probe included.
 import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runManagerJob, type ManagerOps } from "../manager/action";
 import { serveOptions } from "../manager/server";
 import { CLI_VERSION } from "../lib/version";
 
@@ -739,4 +742,140 @@ test("a prompt's usage-sharing answer asks root to keep one already given", () =
   expect(first!.reached).toContain("gateway manager usage-sharing --enabled=true --first=true");
   expect(change!.reached).toContain("gateway manager usage-sharing --enabled=true");
   expect(change!.reached).not.toContain("gateway manager usage-sharing --enabled=true --first=true");
+});
+
+test("enable and disable jobs clear root's setup-checks cache on completion", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-checks-clear-"));
+  const noop: ManagerOps = { enable() {}, disable() {}, update: async () => {}, reconcile() {}, holds: () => [] };
+  try {
+    const cacheFile = join(dir, "setup-checks.json");
+    for (const kind of ["enable", "disable"] as const) {
+      const id = `20261223T090000Z-${kind === "enable" ? "aaaaaa" : "bbbbbb"}`;
+      const job = join(dir, id);
+      mkdirSync(job, { recursive: true });
+      writeFileSync(join(job, "kind"), `${kind}\n`);
+      writeFileSync(join(job, "addon"), "dns\n");
+      writeFileSync(cacheFile, '{"v":3,"at":1,"actions":[],"steps":[]}\n');
+      expect(await runManagerJob(id, noop, dir, undefined, cacheFile)).toBe(0);
+      expect(existsSync(cacheFile)).toBe(false);
+    }
+    const failId = "20261223T090000Z-cccccc";
+    const failJob = join(dir, failId);
+    mkdirSync(failJob, { recursive: true });
+    writeFileSync(join(failJob, "kind"), "enable\n");
+    writeFileSync(join(failJob, "addon"), "dns\n");
+    writeFileSync(cacheFile, '{"v":3,"at":1,"actions":[],"steps":[]}\n');
+    expect(await runManagerJob(failId, { ...noop, enable() { throw new Error("boom"); } }, dir, undefined, cacheFile)).toBe(1);
+    expect(existsSync(cacheFile)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("quiet cache caps TTL to root's checkedAt, evicts expired entries, and rejects stale in-flight replies", () => {
+  const script = `
+import { mock } from "bun:test";
+let now = 1_000_000;
+Date.now = () => now;
+let setupCalls = 0;
+let setupImpl = async () => ({ ok: true, data: baseView() });
+const baseView = (over = {}) => ({
+  off: false, hidden: false, actions: [], steps: [],
+  usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} },
+  firstRun: { release: "${CLI_VERSION}", closed: true },
+  news: { since: "${CLI_VERSION}", seen: [] },
+  checkedAt: now,
+  ...over,
+});
+mock.module("./manager/service.ts", () => ({
+  accessGet: async () => ({ ok: true, data: {} }),
+  accessSave: async () => ({ ok: true, data: {} }),
+  managerAction: async () => ({ ok: true, data: [] }),
+  setupAction: async (...args) => { setupCalls++; return setupImpl(...args); },
+}));
+const { handleManagerRoute } = await import("./manager/index.ts");
+const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=t", "X-CLP-Addons-CSRF": "t" };
+const auth = { user: "ops", roles: ["ROLE_ADMIN"] };
+const call = (path, init = {}) => handleManagerRoute(new Request("https://panel.example/addons" + path, init), path.split("?")[0], null, null, auth);
+
+// 1. TTL is capped to checkedAt + 60_000 rather than now + 60_000.
+const checkedAt = now;
+setupImpl = async () => ({ ok: true, data: baseView({ checkedAt, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }] }) });
+now = checkedAt + 55_000;
+const r1 = await call("/api/setup?header=1");
+if ((await r1.json()).data.badge.actions !== 1) throw new Error("expected 1 action");
+const callsBefore = setupCalls;
+now = checkedAt + 59_000;
+await call("/api/setup?header=1");
+if (setupCalls !== callsBefore) throw new Error("expected cache hit before checkedAt + 60s");
+now = checkedAt + 60_000;
+setupImpl = async () => ({ ok: true, data: baseView({ checkedAt: now, actions: [] }) });
+const r2 = await call("/api/setup?header=1");
+if (setupCalls !== callsBefore + 1 || (await r2.json()).data.badge.actions !== 0) {
+  throw new Error("expected quiet entry to expire at checkedAt + 60s");
+}
+
+// 2. Expired quiet entry is evicted and not resurrected when a pop-up becomes due again.
+const snooze = await call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "later", release: "${CLI_VERSION}", user: "ops" }) });
+if (snooze.status !== 200) throw new Error("snooze failed");
+now += 24 * 60 * 60 * 1000 + 1000;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined, usageSharing: { answered: false, enabled: false, lastSentAt: null, payload: {} } }) });
+const freshSetup = await call("/api/setup?fresh=1");
+if (freshSetup.status !== 200) throw new Error("fresh setup failed");
+const afterFreshCalls = setupCalls;
+const guideAfter = await call("/api/setup/guide");
+const guideJson = await guideAfter.json();
+if (setupCalls !== afterFreshCalls + 1 || !guideJson.popup) {
+  throw new Error("expired quiet entry was resurrected instead of serving due pop-up");
+}
+
+// 3. In-flight GET /api/setup?header=1 cannot repopulate quiet after POST /api/addons/news-seen.
+let releaseHeader;
+let headerStarted;
+const headerReady = new Promise((resolve) => { headerStarted = resolve; });
+setupImpl = async () => {
+  headerStarted();
+  return new Promise((resolve) => { releaseHeader = resolve; });
+};
+const inflightHeader = call("/api/setup?header=1");
+await headerReady;
+await call("/api/addons/news-seen", { method: "POST", headers: csrf });
+releaseHeader({ ok: true, data: baseView({ news: { since: "2.1.3", seen: [] } }) });
+await inflightHeader;
+const callsAfterHeader = setupCalls;
+setupImpl = async () => ({ ok: true, data: baseView({ news: { since: "${CLI_VERSION}", seen: [] } }) });
+const afterNews = await call("/api/setup/guide");
+const afterNewsJson = await afterNews.json();
+if (setupCalls !== callsAfterHeader + 1 || afterNewsJson.badge.news !== false) {
+  throw new Error("in-flight header check repopulated quiet after news-seen");
+}
+
+// 4. In-flight GET /api/setup/guide cannot repopulate quiet after firstRun: "reset".
+now += 61_000;
+let releaseGuide;
+let guideStarted;
+const guideReady = new Promise((resolve) => { guideStarted = resolve; });
+setupImpl = async () => {
+  guideStarted();
+  return new Promise((resolve) => { releaseGuide = resolve; });
+};
+const inflightGuide = call("/api/setup/guide");
+await guideReady;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined }) });
+await call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify({ firstRun: "reset" }) });
+releaseGuide({ ok: true, data: baseView({ firstRun: { release: "${CLI_VERSION}", closed: true } }) });
+await inflightGuide;
+const callsAfterReset = setupCalls;
+setupImpl = async () => ({ ok: true, data: baseView({ firstRun: undefined, usageSharing: { answered: false, enabled: false, lastSentAt: null, payload: {} } }) });
+const guideAfterReset = await call("/api/setup/guide");
+const guideAfterResetJson = await guideAfterReset.json();
+if (setupCalls !== callsAfterReset + 1 || !guideAfterResetJson.popup) {
+  throw new Error("in-flight guide check repopulated quiet after reset");
+}
+console.log("QUIET_OK");
+`;
+  const run = spawnSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf8" });
+  expect(run.stderr).toBe("");
+  expect(run.status).toBe(0);
+  expect(run.stdout.trim()).toBe("QUIET_OK");
 });

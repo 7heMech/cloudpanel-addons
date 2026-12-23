@@ -88,6 +88,8 @@ export interface SetupView {
   firstRun?: FirstRunState;
   /** The release notices' record: the release they count from, and the ones read on the Addons page. */
   news?: { since: string; seen: string[] };
+  /** When root computed `actions` and `steps` (Unix ms), so the manager's quiet cache never outlives root's. */
+  checkedAt?: number;
 }
 
 /** The pop-up after an install or update, per administrator. */
@@ -356,6 +358,10 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
 const CACHE_VERSION = 3;
 interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
+export function clearSetupChecksCache(file = CACHE_FILE): void {
+  try { rmSync(file, { force: true }); } catch {}
+}
+
 /**
  * The checks' answer, from the cache while it is under a minute old unless
  * `fresh`: opening Setup asks fresh, so what it lists then is current.
@@ -363,7 +369,7 @@ interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupI
 export async function cachedChecks(
   compute: () => Promise<Omit<Checked, "at" | "v">>,
   cache: { file?: string; now?: number; fresh?: boolean } = {},
-): Promise<Omit<Checked, "at" | "v">> {
+): Promise<Omit<Checked, "v">> {
   const file = cache.file ?? CACHE_FILE;
   const now = cache.now ?? Date.now();
   if (!cache.fresh) {
@@ -371,6 +377,7 @@ export async function cachedChecks(
       const stored = JSON.parse(readFileSync(file, "utf-8")) as Checked;
       if (stored.v === CACHE_VERSION && now - stored.at >= 0 && now - stored.at < CACHE_MS && Array.isArray(stored.actions) && Array.isArray(stored.steps)) {
         return {
+          at: stored.at,
           actions: stored.actions,
           steps: stored.steps,
           ...(stored.context ? { context: stored.context } : {}),
@@ -383,7 +390,7 @@ export async function cachedChecks(
   try {
     writeFileAtomic(file, `${JSON.stringify({ v: CACHE_VERSION, at: now, ...checked })}\n`, { mode: 0o600, createParent: true });
   } catch { /* the answer stands without a cache */ }
-  return checked;
+  return { at: now, ...checked };
 }
 
 export async function setupView(
@@ -410,7 +417,7 @@ export async function setupView(
     };
   };
   // A source given in place of the catalog is a test's, which the shared cache must not answer for.
-  const checked = source ? await compute() : await cachedChecks(compute, cache);
+  const checked = source ? { at: cache.now ?? Date.now(), ...await compute() } : await cachedChecks(compute, cache);
   const skipped = new Set(prefs.skipped ?? []);
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
@@ -423,6 +430,7 @@ export async function setupView(
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
     ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
+    checkedAt: checked.at,
   };
 }
 

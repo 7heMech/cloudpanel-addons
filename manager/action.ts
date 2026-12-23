@@ -51,7 +51,7 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { applyRequestOrigin, changeSetupPrefs, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -525,7 +525,7 @@ export async function createJob(
  * `jobsDir` is a test-only override; production always uses MANAGER_JOBS_DIR.
  */
 export async function runManagerJob(
-  id: string, ops: ManagerOps, jobsDir = MANAGER_JOBS_DIR, locks?: CreateJobOptions["locks"],
+  id: string, ops: ManagerOps, jobsDir = MANAGER_JOBS_DIR, locks?: CreateJobOptions["locks"], checksCacheFile?: string,
 ): Promise<number> {
   const dir = jobDir(jobsDir, id);
   if (!existsSync(dir)) return failReply(`no such job '${id}'`);
@@ -564,6 +564,8 @@ export async function runManagerJob(
     jobSet(dir, "finishedAt", jobTimestamp());
     jobSet(dir, "state", "failed");
     return 1;
+  } finally {
+    if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile);
   }
   jobSet(dir, "event", "");
   jobSet(dir, "step", kind === "update" ? "updated" : `${kind}d ${addon}`);

@@ -110,7 +110,7 @@ function managerJobFailure(job: ManagerJobView | null): string {
   return failureBlock;
 }
 
-type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string };
+type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: string };
 
 /**
  * What the addons are leaving alone in CloudPanel's files, and why. A notice
@@ -307,6 +307,7 @@ function managerPage(
     base: "/addons",
     activeNav: options.activeNav,
     setupNav: options.setupNav,
+    user: options.user,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');
