@@ -30,8 +30,11 @@ stream. Installation and addon settings remain on the administrator's manager
 pages. Image selection is limited to exact versions of the fixed Instatic
 registry image; callers cannot supply container commands or mount paths.
 
-Lifecycle actions and deletion return dashboard HTML from the same renderer as
-the first load, and the page repaints in place and reports the outcome. An
+Lifecycle actions return dashboard HTML from the same renderer as
+the first load, and the page repaints in place and reports the outcome. A
+snapshot and a deletion are jobs, as copying and compressing a site's uploads
+can outlast a web request; their row shows the step, and a failure until the
+site's next job. The commands without `--async` still wait. An
 update is a job, like a creation: one update opens its job page, which streams
 the log, including a rolled-back update's container output. Sites can be
 selected and updated to the latest version or restarted together; each update
@@ -261,6 +264,11 @@ allows Cloudflare only refuses the server's own address with 403, and maintenanc
 mode answers 503, before the request is proxied. User-created snapshots are a five-file rolling
 window. Deletion writes a separate final archive and does not prune earlier
 deletion archives.
+
+Repair removes the `.snapshot-*`, `.rollback-*` and `.run-env-*` working copies
+a killed operation left, when the site's lock is free and no process has a file
+open in them. It never removes `.restore-*`, which after a failed restore holds
+the only copy of the previous data.
 
 ## CloudPanel Remote Backups
 

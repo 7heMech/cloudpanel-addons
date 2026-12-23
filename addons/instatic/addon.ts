@@ -1,5 +1,5 @@
 import { handle } from "./app/index";
-import { pruneInstaticJobs, runInstaticAction, runInstaticSupervisor, superviseInstances } from "./action";
+import { pruneInstaticJobs, runInstaticAction, runInstaticSupervisor, superviseInstances, sweepUnfinishedCopies } from "./action";
 import { INSTATIC_TARGETS } from "./inject/targets";
 import { ensureMailBridge, mailGateway, syncMailFirewall, withdrawMailBridge } from "./mail-bridge";
 import { runInstaticMail } from "./mail";
@@ -52,9 +52,11 @@ export const INSTATIC_ADDON = defineAddon({
       const { removed, stuck } = pruneInstaticJobs();
       keepMailBridge();
       const migrated = superviseInstances();
+      const swept = sweepUnfinishedCopies();
       return [
         removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : "",
         migrated ? `${migrated} container(s) now started again by systemd instead of Docker` : "",
+        swept ? `${swept} unfinished snapshot ${swept === 1 ? "copy" : "copies"} removed` : "",
       ].filter(Boolean).join("; ") || null;
     },
   },

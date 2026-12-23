@@ -238,7 +238,7 @@ if (command === 'docker') {
   mkdirSync(app, { recursive: true });
   symlinkSync(f.storage.dataDir, join(app, "data"));
   symlinkSync(f.storage.uploadsDir, join(app, "uploads"));
-  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "ufw", "clpctl", "chpasswd"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
+  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
   return { bin, calls, containers };
 }
 

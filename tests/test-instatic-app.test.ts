@@ -129,3 +129,27 @@ describe("updates as jobs", () => {
     expect((await instaticHandle(request(path, "POST", { verb: "delete", domains: ["pages.example.com"] }), path, undefined, undefined, ADMIN_AUTH)).status).toBe(400);
   });
 });
+
+describe("snapshots and deletions as jobs", () => {
+  const instance: InstanceView = { domain: "pages.example.com", port: 39000, tag: "0.0.18", container: "c", siteUser: "pages", createdAt: "", state: "running" };
+  const available = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "registry" as const };
+  const job = (kind: "snapshot" | "delete" | "update", state: "running" | "failed" | "done", createdAt = "2026-10-25T12:00:00Z") => ({
+    id: `20261025T120000Z-${kind}`, kind, domain: "pages.example.com", port: 39000, tag: kind === "update" ? "0.0.19" : "0.0.18", tls: false, state, step: "working", createdAt,
+  });
+
+  test("each shows on its site's row while it runs and when it failed, never as a creation", () => {
+    for (const [kind, running, failed] of [["snapshot", "Taking snapshot", "Snapshot failed"], ["delete", "Deleting", "Delete failed"]] as const) {
+      const html = instaticView([instance], available, [job(kind, "running")]);
+      expect(html).toContain(running);
+      expect(html).toContain("data-working");
+      expect(html).toMatch(/aria-label="Select pages\.example\.com" disabled/);
+      expect(html).not.toContain(">View</a>");
+      expect(instaticView([instance], available, [job(kind, "failed")])).toContain(failed);
+      expect(instaticView([], available, [job(kind, "failed")])).not.toContain("pages.example.com");
+    }
+  });
+
+  test("a later snapshot does not hide that an update was rolled back", () => {
+    expect(instaticView([instance], available, [job("update", "failed"), job("snapshot", "done", "2026-10-25T13:00:00Z")])).toContain("Update to 0.0.19 failed");
+  });
+});

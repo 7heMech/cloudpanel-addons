@@ -1,0 +1,82 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { sweepUnfinishedCopies } from "../addons/instatic/action";
+import { tryAcquireFileLockSync } from "../lib/file-lock";
+import { action, domain, fixture } from "./instatic-site";
+
+function withFixture(body: (f: ReturnType<typeof fixture>) => void) {
+  return () => {
+    const f = fixture();
+    try { body(f); } finally { f.cleanup(); }
+  };
+}
+
+const archives = (f: ReturnType<typeof fixture>) => {
+  const dir = join(f.state, "snapshots");
+  return existsSync(dir) ? readdirSync(dir) : [];
+};
+const jobOf = (f: ReturnType<typeof fixture>, id: string) => action(f, ["job", "--job", id]).reply.data.job;
+
+test("a snapshot from the web only queues a job, whose runner makes it and records where it is", withFixture((f) => {
+  const queued = action(f, ["snapshot", "--domain", domain, "--async"]);
+  expect(queued.reply, queued.stderr).toMatchObject({ ok: true, data: { domain, status: "queued" } });
+  const id = queued.reply.data.job as string;
+  expect(queued.calls.filter((call) => call[0] === "systemd-run")).toHaveLength(1);
+  expect(archives(f)).toEqual([]);
+  expect(jobOf(f, id)).toMatchObject({ kind: "snapshot", state: "queued", tag: "0.0.18" });
+
+  for (const verb of [["snapshot"], ["delete", "--confirm", domain], ["update", "--tag", "0.0.19"]]) {
+    const [name, ...rest] = verb;
+    expect(action(f, [name!, "--domain", domain, ...rest, "--async"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
+  }
+
+  const run = action(f, ["run", "--job", id]);
+  expect(run.code, run.stderr).toBe(0);
+  const [archive] = archives(f);
+  expect(jobOf(f, id)).toMatchObject({ kind: "snapshot", state: "done", archive: join(f.state, "snapshots", archive!) });
+}));
+
+test("a deletion from the web is queued only when confirmed, and its runner archives, then deletes", withFixture((f) => {
+  expect(action(f, ["delete", "--domain", domain, "--confirm", "other.example.com", "--async"]).reply).toMatchObject({ ok: false });
+  expect(existsSync(f.paths.jobsDir) ? readdirSync(f.paths.jobsDir) : []).toEqual([]);
+  const id = action(f, ["delete", "--domain", domain, "--confirm", domain, "--async"]).reply.data.job as string;
+  expect(existsSync(f.dbFile)).toBe(true);
+  f.db.close();
+  const run = action(f, ["run", "--job", id]);
+  expect(run.code, run.stderr).toBe(0);
+  expect(existsSync(f.state)).toBe(false);
+  const job = jobOf(f, id);
+  expect(job).toMatchObject({ kind: "delete", state: "done" });
+  expect(existsSync(job.archive)).toBe(true);
+}));
+
+test("a deletion that fails keeps the data and says why in its job", withFixture((f) => {
+  const id = action(f, ["delete", "--domain", domain, "--confirm", domain, "--async"]).reply.data.job as string;
+  expect(action(f, ["run", "--job", id], { FAIL_RM: "1" }).code).not.toBe(0);
+  expect(jobOf(f, id)).toMatchObject({ state: "failed", error: "container removal failed; data preserved" });
+  expect(existsSync(f.dbFile)).toBe(true);
+}));
+
+test("repair clears the copies a killed operation left, but nothing in use and never a restore's", withFixture((f) => {
+  mkdirSync(join(f.paths.procDir, "200", "fd"), { recursive: true });
+  const leave = (...names: string[]) => { for (const name of names) { mkdirSync(join(f.state, name, "payload"), { recursive: true }); writeFileSync(join(f.state, name, "payload", "file"), "x"); } };
+  const left = () => readdirSync(f.state).filter((name) => name.startsWith(".")).sort();
+  leave(".snapshot-a", ".snapshot-b", ".rollback-c", ".run-env-d", ".restore-e");
+
+  const lock = tryAcquireFileLockSync(join(f.paths.lockDir, `${domain}.lock`))!;
+  expect(sweepUnfinishedCopies({ paths: f.paths })).toBe(0);
+  lock.release();
+  expect(left()).toHaveLength(5);
+
+  // A tar whose action was killed still writes here.
+  symlinkSync(join(f.state, ".snapshot-a", "payload", "file"), join(f.paths.procDir, "200", "fd", "3"));
+  symlinkSync(join(f.state, ".rollback-c"), join(f.paths.procDir, "200", "cwd"));
+  expect(sweepUnfinishedCopies({ paths: f.paths })).toBe(2);
+  expect(left()).toEqual([".restore-e", ".rollback-c", ".snapshot-a"]);
+  expect(readFileSync(join(f.state, ".restore-e", "payload", "file"), "utf8")).toBe("x");
+
+  // Without a readable process list nothing can be told to be unused.
+  expect(sweepUnfinishedCopies({ paths: { ...f.paths, procDir: join(f.root, "none") } })).toBe(0);
+  expect(left()).toHaveLength(3);
+}));
