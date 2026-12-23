@@ -143,8 +143,9 @@ would be worse than any missed edit. The two configuration files are then
 copied from the live root into the staged one before the rename. A root that went live without a `wp-config.php` and gained
 one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
-gigabytes, so it is moved onto the new root after the switch instead: the cost
-is a rename rather than a second copy, and a moment without it costs images.
+gigabytes, so the staging copy's is never copied, and the live site's is moved
+onto the new root after the switch: the cost is a rename rather than a second
+copy, and a moment without it costs images.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -169,8 +170,10 @@ written, for a clone as for a promote.
 
 The replaced document root, the database dump and the content export are kept
 with the job record and expire with it. A promote that dies between the two
-renames is put back by the repair pass, which is also what removes the
-retained roots once their records expire.
+renames is put back by the repair pass that marks it failed, which also removes
+the release it was assembling, or the one its rollback took off unless that
+holds the live site's uploads, and the retained roots once their records
+expire.
 
 ## Mail
 

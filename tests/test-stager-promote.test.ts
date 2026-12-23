@@ -18,6 +18,7 @@ import {
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
+import { dropPromoteLeftovers, runTarCopy, stagingUploads } from "../addons/stager/action";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
 import { jobGet, pruneJobs } from "../lib/job-store";
@@ -253,6 +254,75 @@ test("a rollback that cannot move uploads back keeps the release that holds them
   }
 });
 
+test("a promote leaves the staging copy's uploads out of the release, and only those", async () => {
+  expect(stagingUploads("live.example.test/public", "live.example.test")).toEqual(UPLOADS);
+  expect(stagingUploads("live.example.test/../other", "live.example.test")).toEqual(["wp-content/uploads"]);
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "runuser"), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
+    const from = join(root, "from");
+    const to = join(root, "to");
+    mkdirSync(to);
+    for (const file of ["index.php", "wp-content/uploads/a.jpg", "wp-content/themes/t.css", "public/wp-content/uploads/b.jpg", "other/wp-content/uploads/c.jpg"]) {
+      mkdirSync(join(from, file, ".."), { recursive: true });
+      writeFileSync(join(from, file), "x");
+    }
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    try { expect(await runTarCopy(from, "staging", to, "live", UPLOADS)).toEqual({ code: 0, unread: 0 }); } finally { process.env.PATH = oldPath; }
+    const copied = (readdirSync(to, { recursive: true }) as string[]).filter((path) => statSync(join(to, path)).isFile()).sort();
+    expect(copied).toEqual(["index.php", "other/wp-content/uploads/c.jpg", "wp-content/themes/t.css"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("repair removes the copies a killed promote left, but none of a running or unfinished one", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, (users) => {
+      const jobsDir = join(root, "jobs");
+      const htdocs = join(root, "home", "live", "htdocs");
+      const copies = (id: string, fields: Record<string, string>) => {
+        const stageRoot = join(htdocs, `.clp-stager-promote-${id}`);
+        const discard = join(htdocs, `.clp-stager-prev-live.example.test-${id}.discard`);
+        for (const path of [stageRoot, discard]) mkdirSync(join(path, "wp-content"), { recursive: true });
+        writeJob(join(jobsDir, id), { kind: "promote", stageRoot, discard, ...fields });
+        return () => [existsSync(stageRoot), existsSync(discard)];
+      };
+      const killed = copies("20260916T090000Z-aabbc1", { state: "failed" });
+      const running = copies("20260916T090000Z-aabbc2", { state: "running" });
+      const unfinished = copies("20260916T090000Z-aabbc3", { state: "failed", swap: "moved" });
+      const stranded = copies("20260916T090000Z-aabbc4", { state: "failed", swap: "rolled-back", discard: "" });
+      const foreign = copies("20260916T090000Z-aabbc5", { state: "failed", stageRoot: htdocs, discard: htdocs });
+      expect(dropPromoteLeftovers({ jobsDir } as StagerActionPaths)).toBe(3);
+      expect([killed(), running(), unfinished(), stranded(), foreign()]).toEqual([[false, false], [true, true], [true, true], [false, true], [true, true]]);
+      expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a rollback names the release it takes off for repair, unless the live site's uploads are stuck in it", () => {
+  for (const [fail, recorded] of [["", true], ["live.example.test/wp-content/uploads", false]] as const) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+    try {
+      withRunuser(root, () => {
+        const { ctx } = assembled(root);
+        switchOver(ctx, UPLOADS);
+        if (fail) process.env.FAIL_MOVE = fail;
+        rollbackPromote(ctx);
+        expect(jobGet(ctx.dir, "discard")).toBe(recorded ? `${ctx.prevRoot}.discard` : "");
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("an expired root is never removed through a link the site user put in its way", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   const name = ".clp-stager-prev-live.example.test-20260801T090000Z-aabbcc";
@@ -387,6 +457,28 @@ test("an interrupted switch puts the live document root back", () => {
       expect(users()).toEqual([basename(root)]);
       // Idempotent: a second pass has nothing left to do.
       expect(recoverInterruptedPromotions(paths)).toBe(0);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("one repair puts back a site whose promote was killed between its renames, and removes the new release", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const id = "20260916T090000Z-aabbcc";
+      const htdocs = join(root, "home", "live", "htdocs");
+      const [liveRoot, prevRoot, stageRoot] = ["live.example.test", `.clp-stager-prev-live.example.test-${id}`, `.clp-stager-promote-${id}`].map((name) => join(htdocs, name)) as [string, string, string];
+      for (const path of [prevRoot, stageRoot]) mkdirSync(path, { recursive: true });
+      const job = join(root, "jobs", id);
+      writeJob(job, { kind: "promote", state: "running", swap: "moved", preserved: "[]", liveRoot, prevRoot, stageRoot });
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      utimesSync(job, hourAgo, hourAgo);
+      mkdirSync(join(root, "tmp"));
+      const { output } = runAction({ jobsDir: join(root, "jobs"), lockDir: join(root, "locks"), nginxVhostDir: join(root, "vhosts"), tempDir: join(root, "tmp") }, ["prune"]);
+      expect(JSON.parse(output).data).toMatchObject({ stuck: 1, promotionsRecovered: 1, rootsRemoved: 1 });
+      expect(readdirSync(htdocs)).toEqual(["live.example.test"]);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

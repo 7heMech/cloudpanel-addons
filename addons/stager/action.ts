@@ -1456,14 +1456,16 @@ function rewriteDotenv(file: string, ctx: RunContext): void {
  * Read as the source's user and written as `owner`, who then owns every file.
  * Root reading by path would follow a site directory its user has replaced
  * with a link, and hand whatever it points at to `owner`. A file the source's
- * user cannot read is left out, and counted in `unread`.
+ * user cannot read is left out, and counted in `unread`. `skip` names paths
+ * below `source` that are not copied.
  */
-export async function runTarCopy(source: string, reader: string, destination: string, owner: string): Promise<{ code: number; unread: number }> {
+export async function runTarCopy(source: string, reader: string, destination: string, owner: string, skip: string[] = []): Promise<{ code: number; unread: number }> {
   let sender: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
   let receiver: Bun.Subprocess<ReadableStream, "pipe", "pipe"> | null = null;
   try {
     sender = Bun.spawn({
-      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source, "-cf", "-", "."],
+      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source,
+        "--anchored", "--no-wildcards", ...skip.map((path) => `--exclude=./${path}`), "-cf", "-", "."],
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -2315,6 +2317,13 @@ function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
 }
 
+/** The staging copy's uploads, which a promote drops for the live site's own: in the site's directory and in its root directory. */
+export function stagingUploads(root: string, domain: string): string[] {
+  const sub = removePathPrefix(root, domain).replace(/^\/+|\/+$/g, "");
+  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  return roots.flatMap((folder) => PRESERVED_MOVED.map((name) => join(folder, name)));
+}
+
 export function rollbackPromote(ctx: PromoteContext): void {
   warnLine(`promote failed during '${ctx.step}', unwinding`);
   for (const name of ["srcPassword", "dstPassword", "mfa", "targetMfa", "cookies-src", "cookies-dst", ".api-req", ".api-out"]) {
@@ -2330,6 +2339,10 @@ export function rollbackPromote(ctx: PromoteContext): void {
     // Derived from prevRoot, not from stageRoot: the successful swap cleared
     // stageRoot, and a discard path of ".discard" would be relative to nothing.
     const discard = `${ctx.prevRoot}.discard`;
+    // Recorded for repair only when nothing of the live site is in it.
+    if (!stranded.length) {
+      try { jobSet(ctx.dir, "discard", discard); } catch (error) { warnLine(`could not record ${discard}: ${errorMessage(error)}`); }
+    }
     if (moveRoot(ctx.dstUser, ctx.dstRoot, discard)) {
       noteSwap(ctx, "moved");
       if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) {
@@ -2386,9 +2399,10 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
 
   setStep(ctx, "assembling the new release");
   ctx.stageRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-promote-${ctx.id}`);
+  jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
   if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
-  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser);
+  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, stagingUploads(siteRow(paths, ctx.target)?.root ?? "", ctx.target));
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   // A clone rewrites the configuration in its site directory or in its root
@@ -2682,6 +2696,29 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   return removed;
 }
 
+/** The release a killed promote was assembling, or the one its rollback had taken off: each a copy of the staging site. */
+export function dropPromoteLeftovers(paths: StagerActionPaths): number {
+  let removed = 0;
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    if (jobGet(dir, "kind") !== "promote" || isActiveJobState(jobGet(dir, "state"))) continue;
+    // Until the live site has a document root again, nothing is thrown away.
+    if (jobGet(dir, "swap") === "moved") continue;
+    const stageRoot = jobGet(dir, "stageRoot");
+    const discard = jobGet(dir, "discard");
+    const left = [
+      stageRoot.endsWith(`/.clp-stager-promote-${id}`) ? stageRoot : "",
+      discard.includes("/.clp-stager-prev-") && discard.endsWith(`-${id}.discard`) ? discard : "",
+    ];
+    for (const path of left) {
+      if (!path || !isDirectory(path)) continue;
+      if (asSiteUser(userOfRoot(path), "rm", ["-rf", "--", path]).ok) removed++;
+      else warnLine(`could not remove ${path}`);
+    }
+  }
+  return removed;
+}
+
 type Redaction = { database: boolean; instatic: boolean };
 const NO_REDACTION: Redaction = { database: false, instatic: false };
 
@@ -2857,8 +2894,7 @@ export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): stri
 }
 
 function cmdPrune(paths: StagerActionPaths): void {
-  const promotionsRecovered = recoverInterruptedPromotions(paths);
-  const rootsRemoved = dropExpiredPromoteRoots(paths);
+  const expiredRoots = dropExpiredPromoteRoots(paths);
   const { removed, stuck } = pruneJobs({
     addon: "stager",
     jobsDir: paths.jobsDir,
@@ -2867,6 +2903,9 @@ function cmdPrune(paths: StagerActionPaths): void {
     warnStuck: true,
     keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
   });
+  // After pruneJobs, which marks a killed promote failed: neither touches one that may still run.
+  const promotionsRecovered = recoverInterruptedPromotions(paths);
+  const rootsRemoved = expiredRoots + dropPromoteLeftovers(paths);
 
   const vhostsRecovered = recoverCarriedVhosts(paths);
   try {
