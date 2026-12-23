@@ -2317,6 +2317,23 @@ function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
 }
 
+/** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
+export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
+  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-m", "--", path]).stdout.trim();
+  const release = real(ctx.stageRoot);
+  for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
+    const found = real(join(ctx.stageRoot, folder));
+    if (!release || (found !== release && !found.startsWith(`${release}/`))) {
+      failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
+    }
+  }
+  for (const relative of relatives) {
+    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
+      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
+    }
+  }
+}
+
 /** The staging copy's uploads, which a promote drops for the live site's own: in the site's directory and in its root directory. */
 export function stagingUploads(root: string, domain: string): string[] {
   const sub = removePathPrefix(root, domain).replace(/^\/+|\/+$/g, "");
@@ -2370,23 +2387,6 @@ export function rollbackPromote(ctx: PromoteContext): void {
       jobSet(ctx.dir, "error", `promote failed during '${ctx.step}'`);
       jobSet(ctx.dir, "state", "failed");
     } catch {
-    }
-  }
-}
-
-/** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
-export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
-  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-m", "--", path]).stdout.trim();
-  const release = real(ctx.stageRoot);
-  for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
-    const found = real(join(ctx.stageRoot, folder));
-    if (!release || (found !== release && !found.startsWith(`${release}/`))) {
-      failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
-    }
-  }
-  for (const relative of relatives) {
-    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
     }
   }
 }
