@@ -1141,6 +1141,8 @@ export class DnsRun {
       // then wildcard-blocked explicit sites, then wildcard-covered sites that delete redundant records.
       const ordered = after.filter((candidate) => planZoneKey(candidate) === key)
         .sort((a, b) => (this.writeOrder(a) - this.writeOrder(b)) || (b.domain.length - a.domain.length));
+      // Once a write gets no answer, the zone's other sites would each wait as long for theirs.
+      let unanswered: ProviderError | null = null;
       for (const plan of ordered) {
         try {
           // Re-planned against live zone records only so subdomain sites hand off only when a wildcard is already published and unobstructed.
@@ -1157,8 +1159,10 @@ export class DnsRun {
                 return allowed;
               })
             : scoped;
+          if (unanswered && ops.length) throw unanswered;
           await this.applyRecords(state, ops, plan.domain, diff);
         } catch (error) {
+          if (error instanceof ProviderError && error.unanswered) unanswered = error;
           this.fail(plan.domain, error);
         }
       }

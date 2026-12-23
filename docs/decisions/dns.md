@@ -356,7 +356,8 @@ even on PowerDNS Native zones that immediately report `status: "active"`. With
 `--ssl`, `provision` records an automatic SSL request; the 15-minute pass
 retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
 15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. Real certificates end the request; unassigned sites drop it.
+`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs. Real
+certificates end the request; unassigned sites drop it.
 
 A site's SSL/TLS tab fetches `GET /addons/dns/api/site`, answering from cached
 state with zero provider calls or lock waits, and displays
@@ -425,7 +426,8 @@ Repair queues transient `clp-addon-dns-reconcile` via `queueAddonPass` with a
 holding the global operation lock across provider calls. Writing actions take
 `dns.lock`; page reads use the last saved check. Zones process in parallel with
 ordered writes per zone. HTTP calls enforce a 15-second deadline, 8 MiB body
-cap, and no redirects. Any 429 persists `Retry-After`, defaulting to five
+cap, and no redirects. When a write gets no reply, the zone's remaining writes
+wait for the next check. Any 429 persists `Retry-After`, defaulting to five
 minutes, blocking further calls to that provider across runs until expiry.
 Paginated Cloudflare lists whose count drifts or repeats or misses entries
 retry after 0.5s and 1.5s, then fail if still inconsistent.

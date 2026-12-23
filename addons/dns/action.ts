@@ -45,7 +45,7 @@ import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./p
 import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
-import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, retryCertificates, type Issue, type SslRequest } from "./ssl";
+import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
@@ -143,6 +143,11 @@ const DEFAULT_DNS_PATHS: DnsPaths = {
 // ---------------------------------------------------------------------------
 
 /** A manual Let's Encrypt retry between its checks and the certificate request. */
+interface SslAttempt {
+  siteId: number;
+  alternativeNames: string[];
+}
+
 interface SslRetry {
   site: PanelSite;
   policy: Policy;
@@ -921,7 +926,7 @@ class Action {
   }
 
   /** Every site: read, write what Automatic writes, and record the result. */
-  async check(retrySsl: boolean): Promise<void> {
+  async check(): Promise<SitePlan[]> {
     const before = this.files.policy();
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
@@ -938,7 +943,7 @@ class Action {
     await run.enforce(planned);
     const plans = run.planAll(undefined, true);
     await this.record(run, plans, "all");
-    if (retrySsl) await this.retrySsl(plans);
+    return plans;
   }
 
   /**
@@ -1565,7 +1570,7 @@ class Action {
   }
 
   /** Requests the certificate for a prepared retry; runs outside the DNS lock, since CloudPanel's CLI may take minutes. */
-  issueSslRetry(domain: string, retry: SslRetry): Promise<boolean> {
+  issueSslRetry(domain: string, retry: Pick<SslRetry, "alternativeNames">): Promise<boolean> {
     const issue = this.options.issue ?? clpctlIssue(this.paths.clpctl);
     return issue(domain, retry.alternativeNames);
   }
@@ -1720,14 +1725,33 @@ class Action {
     });
   }
 
-  async retrySsl(plans: SitePlan[]): Promise<void> {
+  /** Sites whose certificate the scheduled check should request now. */
+  dueSsl(plans: SitePlan[]): string[] {
     const requests = this.files.ssl();
-    if (!Object.keys(requests).length) return;
-    await retryCertificates(
-      requests, plans, () => this.sites(true), this.options.issue ?? clpctlIssue(this.paths.clpctl), this.now,
-      () => this.files.saveSsl(requests),
-      (domain) => tryAcquireFileLockSync(sslLockPath(this.paths.lockFile, domain)),
-    );
+    if (!Object.keys(requests).length) return [];
+    const due = dueRequests(requests, plans, this.sites(true), this.now);
+    this.files.saveSsl(requests);
+    return due;
+  }
+
+  /** Records an attempt for `domain`, or answers null when a change since the check means it is not due any more. */
+  beginSslAttempt(domain: string, plans: SitePlan[]): SslAttempt | null {
+    const policy = this.files.policy();
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (!request || !policy.automatic || !policy.assignments[domain]?.http) return null;
+    if (!dueRequests({ [domain]: request }, plans, this.sites(true), this.now).length) return null;
+    beginAttempt(request, this.now);
+    this.files.saveSsl(requests);
+    const names = plans.find((plan) => plan.domain === domain)!.certificateNames;
+    return { siteId: request.siteId, alternativeNames: names.filter((name) => name !== domain) };
+  }
+
+  endSslAttempt(domain: string, attempt: SslAttempt, issued: boolean): void {
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (request?.siteId !== attempt.siteId) return;
+    endAttempt(request, issued && !this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned);
     this.files.saveSsl(requests);
   }
 
@@ -2588,13 +2612,14 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
     return action.siteDetail(provision!.domain, Boolean(delegatedUser), provision!.cached);
   }
   if (verb === "site-retry-ssl") return retrySiteSsl(action, paths, provision!);
+  if (verb === "reconcile") return reconcile(action, paths);
   // Every certificate CloudPanel writes wakes this, renewals included, so nothing waits for the lock unless there is work.
   if (verb === "sync-panel-host" && (!existsSync(paths.configFile) || !action.panelHostDue())) return { line: null };
 
   // Long enough for a check of the whole fleet; a page action waits less and says so.
-  const wait = verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
+  const wait = verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
   return underDnsLock(action, paths, wait, async () => {
-    if ((verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
+    if ((verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
     action.noticeConnections();
     return perform(action, verb, body, provision);
   });
@@ -2630,6 +2655,34 @@ export function sslLockPath(lockFile: string, domain: string): string {
 }
 
 /**
+ * The scheduled check, then the certificates it found due. As in a manual
+ * retry, CloudPanel's CLI runs with only the site's own lock held.
+ */
+async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
+  const { checked, plans, due } = await underDnsLock(action, paths, 240, async () => {
+    if (!existsSync(paths.configFile)) return { checked: 0, plans: [], due: [] };
+    action.noticeConnections();
+    const plans = await action.check();
+    return { checked: action.sites().length, plans, due: action.dueSsl(plans) };
+  });
+  for (const domain of due) {
+    const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
+    if (!lock) continue;
+    try {
+      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain, plans) : null));
+      if (!attempt) continue;
+      const issued = await action.issueSslRetry(domain, attempt);
+      await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
+    } catch (error) {
+      log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`);
+    } finally {
+      lock.release();
+    }
+  }
+  return { checked };
+}
+
+/**
  * A manual Let's Encrypt retry. CloudPanel's CLI may take minutes, so the DNS
  * lock is held only to check and record the attempt and then to record its
  * outcome; a lock of the site's own keeps manual and automatic retries of one
@@ -2658,11 +2711,8 @@ async function perform(
   switch (verb) {
     case "check":
       action.cause = "Check now";
-      await action.check(false);
+      await action.check();
       return action.reply({ notice: "Checked every site." });
-    case "reconcile":
-      await action.check(true);
-      return { checked: action.sites().length };
     case "sync-sites":
       action.cause = "New site";
       return { joined: await action.syncSites() };
