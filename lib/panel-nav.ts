@@ -3,6 +3,7 @@ import { SITE_EMBED_SCRIPT, SITE_EMBED_STYLE } from "./shadow-embed";
 import { esc, escJs } from "./app-http";
 import { RELEASES_URL, UPDATE_STYLE, updateNoticeHtml } from "./update-ui";
 import HEADER_UPDATE_SCRIPT from "./assets/header-update.client.js" with { type: "text" };
+import ADDONS_BADGE_STYLE from "./assets/addons-badge.css" with { type: "text" };
 import SETUP_GUIDE_LOADER from "./assets/setup-guide-loader.client.js" with { type: "text" };
 
 export function headerUpdateScript(addonsUrl = "/addons/"): string {
@@ -69,8 +70,11 @@ function updateSnippet(url: string): string {
       <script>${headerUpdateScript(url)}</script>`;
 }
 
-/** Asks on each of CloudPanel's pages whether the Setup guide has a pop-up or a way back to show; the guide itself loads only then. */
+/** Asks on each of CloudPanel's pages for the Addons link's badge and whether the Setup guide has a pop-up or a way back to show; the guide itself loads only then. */
 const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>`;
+
+/** Who CloudPanel drew the page for, so the loader draws no other administrator's badge. */
+const VIEWER = "{{ app.user.userName|e('html_attr') }}";
 
 export function headerTarget(): AddonTarget {
   return {
@@ -80,7 +84,8 @@ export function headerTarget(): AddonTarget {
     required: true,
     snippet: (url) => `
       {% if is_granted('ROLE_ADMIN') %}
-      <a href="${esc(url)}" class="clp-addon-nav" title="Addons">Addons</a>
+      <a href="${esc(url)}" class="clp-addon-nav" data-user="${VIEWER}" title="Addons">Addons</a>
+      <style>${ADDONS_BADGE_STYLE}</style>
       ${updateSnippet(url)}
       ${GUIDE_SNIPPET}
       {% endif %}`,

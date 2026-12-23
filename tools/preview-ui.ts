@@ -55,7 +55,7 @@ import { tokenTemplate as dnsTokenTemplate, tokenTemplates as cloudflareTokenTem
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
-import { siteLayoutTarget } from "../lib/panel-nav";
+import { headerTarget, siteLayoutTarget } from "../lib/panel-nav";
 import { sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
@@ -91,7 +91,7 @@ import { setupPanelHtml, setupShows } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
-import { applyRequestOrigin, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
@@ -1721,6 +1721,24 @@ function withPanelGuide(html: string): string {
   return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
 }
 
+/**
+ * CloudPanel's own header with the Addons link and its badge, on a page that
+ * loads the panel's stylesheets. ?action=mixed makes the badge amber,
+ * ?setup=done&share=on clears it, ?setup=done&unread leaves the dot for
+ * release notices, and ?update adds the update notice.
+ */
+function withPanelHeader(html: string): string {
+  const target = headerTarget();
+  return html.replace(/<body[^>]*>/, (body) => `${body}
+<header class="header d-flex">
+  <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
+  <div class="navbar-right-container d-flex w-100">
+    <div class="nav-link-container"><a href="/dashboard">Dashboard</a><a href="/sites">Sites</a>${unwrapTwig(target.snippet("/addons/"))}</div>
+    <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
+  </div>
+</header>`);
+}
+
 /** Admin → Settings, down to the Custom Domain card a Setup link points at. */
 function panelSettingsStub(dark: boolean): string {
   return panelPageStub("Settings", "", [], `<main class="main-container"><div class="container-fluid container-limited-width">
@@ -1759,7 +1777,7 @@ function twigForSite(block: string, domain: string): string {
 const STAGER_SITES_STYLE = STAGER_TARGETS.find((target) => target.slug === "site-list-style")!;
 
 function unwrapTwig(block: string): string {
-  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "");
+  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
 }
 
 /**
@@ -2634,6 +2652,8 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
   return (params.get("enabled") ?? DEFAULT_PREVIEW_ENABLED).split(",").filter(Boolean);
 }
 
+const SETUP_PREVIEW_RELEASE = "2.2.0";
+const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
   skipped: Set<string>;
   hidden: boolean | null;
@@ -2651,8 +2671,10 @@ const setupPreviewPrefs: {
  * switch off. ?action=mixed adds Action needed, ?action=only with every
  * suggestion done, ?action=hidden with Setup hidden. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
- * ?firstrun opens the pop-up a release opens with on any page, and a link out of
- * Setup, or ?clp-setup=<step> by hand, the bar back to it.
+ * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
+ * alone; ?firstrun=update the one after an update, which asks about usage
+ * sharing first unless ?share=on|off or it was answered. A link out of Setup,
+ * or ?clp-setup=<step> by hand, opens the bar back to it.
  */
 function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupView {
   const action = page.get("action");
@@ -2735,6 +2757,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     enabledAddons,
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
+    news: { since: page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE, seen: [] },
     context: {
       customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : null,
       dnsConnected: !fresh,
@@ -2771,9 +2794,10 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, "2.2.0") : "";
-    if (!popup && !bar) return Response.json({ ok: true });
-    return Response.json({ ok: true, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
+    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
+    const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
+    if (!popup && !bar) return Response.json({ ok: true, badge });
+    return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
   }
   if (url.pathname !== "/addons/api/setup") return null;
   if (req.method === "POST") {
@@ -2794,7 +2818,8 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     data: {
       show: setupShows(view),
       attention: view.actions.length > 0,
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view) }),
+      badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
+      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
     },
   });
 }
@@ -2985,6 +3010,9 @@ const server = Bun.serve({
       return terminalHandle(req, path.slice("/addons/terminal".length));
     }
     if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"))));
+    if (path === "/addons/api/update") {
+      return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true } : null });
+    }
     if (path === "/admin/settings") return htmlReply(withPanelGuide(panelSettingsStub(url.searchParams.has("dark"))));
     if (path === "/site/new/wordpress" || path === "/site/new/wordpress/installed") {
       const dark = url.searchParams.has("dark");
@@ -2995,7 +3023,7 @@ const server = Bun.serve({
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelGuide(panelSecurityStub(dark)));
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelHeader(panelSecurityStub(dark)));
     }
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);
@@ -3087,7 +3115,7 @@ const server = Bun.serve({
         } : null,
       }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token" }), url);
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
     if (path === "/addons/access" || path === "/addons/access/") return themedPage(accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access/preview") {
       const data = accessPreviewData(url);

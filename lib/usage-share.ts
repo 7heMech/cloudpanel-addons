@@ -22,7 +22,7 @@ const ID_RE = /^[0-9a-f]{32}$/;
 const LOCK_WAIT_S = 15;
 const LOCK_BUSY = "another usage-sharing update is still running";
 /** Shown in place of the ID until one exists. */
-export const ID_PLACEHOLDER = "(a random ID, made when you turn this on)";
+export const ID_PLACEHOLDER = "a random ID";
 
 export interface UsagePaths {
   file?: string;
