@@ -188,7 +188,10 @@ export async function syncProviders(options: ServerAccessOptions = {}): Promise<
  * running, as it reads Panel access again before it touches 8443.
  */
 export function stopProviderSync(options: ServerAccessOptions = {}): void {
-  const stop = () => { tryRun("systemctl", ["stop", "clp-addon-firewall-provider-sync"]); };
+  const unit = "clp-addon-firewall-provider-sync";
+  // The caller holds the operation lock, without which none is queued.
+  if (!tryRun("systemctl", ["is-active", "--quiet", unit]).ok) return;
+  const stop = () => { tryRun("systemctl", ["stop", unit]); };
   holdHetznerLockSync(() => holdNetcupLockSync(stop, options.netcup), options.hetzner);
 }
 

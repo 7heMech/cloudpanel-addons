@@ -36,6 +36,8 @@ export const HETZNER_ROLES = CLOUD_ROLES;
 const MAX_FIREWALLS = 5;
 /** Kept back from a gate change's deadline for putting back what a failed one did. */
 const ROLLBACK_MS = 20_000;
+/** For repair's change to 8443, which holds the Panel gate's lock; others wait up to five minutes for that. */
+const REPAIR_FOLLOW_MS = 180_000;
 const OWNER_KEY = "managed-by";
 const OWNER_VALUE = "clp-addons";
 export const OWNER_SELECTOR = `${OWNER_KEY}=${OWNER_VALUE}`;
@@ -846,7 +848,7 @@ export async function syncHetzner(mode: "repair" | "rules", options: HetznerOpti
   let followed: string | null = null;
   // The gate's lock comes before Hetzner's, so it is taken only now, and only when 8443 has to change.
   if (behind) {
-    try { followed = await withPanelGateLock(() => followGateHetzner(options), options.gate); }
+    try { followed = await withPanelGateLock(() => followGateHetzner(options, (options.now ?? Date.now)() + REPAIR_FOLLOW_MS), options.gate); }
     catch (error) { problems.push(errorMessage(error)); }
   }
   const lines = formatSyncSummary("Hetzner firewall", "Hetzner firewalls", counts, [rulesLine, followed]);

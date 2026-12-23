@@ -64,7 +64,7 @@ export async function connectionFor(
   const ready = held.findIndex((entry) => entry.status === "fulfilled" && !entry.value.missing.length);
   const chosen = ready !== -1 ? ready : held.findIndex((entry) => entry.status === "rejected");
   if (chosen !== -1) return matching[chosen]!;
-  return { lacks: matching.length === 1 ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing : names.map((name) => PERMISSIONS[name].label) };
+  return { lacks: matching.length === 1 ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing : names.map((name) => PERMISSIONS[name].label), unanswered };
 }
 
 /** Which of `names` the token lacks for this zone, or why that cannot be told. */
