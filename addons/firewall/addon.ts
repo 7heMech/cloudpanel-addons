@@ -22,12 +22,17 @@ import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
 
-async function protectNewSites(options?: Record<string, unknown>): Promise<string | null> {
+async function limitNewSites(options?: Record<string, unknown>): Promise<string | null> {
   const paths = { ...DEFAULT_CLOUDFLARE_ACTION_PATHS, ...(options?.paths as Partial<CloudflareActionPaths> | undefined) };
   const result = await reconcileNewSites(paths);
   for (const failure of result.failed) log.warn(`Firewall: ${failure.error}`);
+  return result.enabled ? `${result.enabled} new site${result.enabled === 1 ? "" : "s"} allow Cloudflare only` : null;
+}
+
+async function protectNewSites(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
-  if (result.enabled) lines.push(`${result.enabled} new site${result.enabled === 1 ? "" : "s"} allow Cloudflare only`);
+  const limited = await limitNewSites(options);
+  if (limited) lines.push(limited);
   try {
     const edgeLine = await reconcileCloudflareEdge(undefined, "New zone");
     if (edgeLine) lines.push(edgeLine);
@@ -57,7 +62,7 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
   const lines: string[] = [];
   const failures: string[] = [];
   try {
-    const line = await protectNewSites(options);
+    const line = await limitNewSites(options);
     if (line) lines.push(line);
   } catch (error) { failures.push(`Cloudflare-only sites: ${errorMessage(error)}`); }
   try {
