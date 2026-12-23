@@ -1,6 +1,6 @@
 // Which database a staging copy really uses, asked of PHP and WP-CLI rather
 // than read from the text of its configuration.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { commandOutput, runCommand } from "../../lib/command";
 
 const CHECK_TIMEOUT_MS = 60_000;
@@ -9,17 +9,17 @@ const CHECK_TIMEOUT_MS = 60_000;
  * Runs a `wp-config.php` as `wp-load.php` would, in the global scope and with
  * its `ABSPATH`, and prints the credentials it has set where it loads
  * WordPress, which is replaced by that answer. Nothing is connected to.
- * `__FILE__` and `__DIR__` are the file's own, as WP-CLI does it.
+ * `__FILE__` and `__DIR__` are the file's own, as WP-CLI does it. The copy's
+ * password comes on stdin and is compared here, so no answer holds one.
  */
 const CONFIG_CHECK_PHP = `
 function clp_addons_answer() {
   global $argv;
-  static $mark = null;
-  if ($mark === null) { $mark = $argv[4]; return 0; }
+  static $mark = null, $own = null;
+  if ($mark === null) { $mark = $argv[4]; $own = file_get_contents("php://stdin"); return 0; }
   while (ob_get_level() > 0 && @ob_end_clean());
   $value = static function ($name) { return defined($name) ? constant($name) : null; };
-  $password = $value("DB_PASSWORD");
-  echo "\\n", $mark, json_encode([$value("DB_NAME"), $value("DB_USER"), $password === null ? null : hash("sha256", (string) $password)]), "\\n";
+  echo "\\n", $mark, json_encode([$value("DB_NAME"), $value("DB_USER"), $value("DB_PASSWORD") === $own]), "\\n";
   return 0;
 }
 function clp_addons_config() {
@@ -78,8 +78,7 @@ exit(1);
 /** `wp eval` takes no arguments of its own, so the mark, which is hex, is in the code. */
 const connectionCheckPhp = (mark: string) => `global $wpdb; echo "\\n${mark}", json_encode([$wpdb->get_var("SELECT DATABASE()")]), "\\n";`;
 
-/** `password` is a SHA-256, so the password itself is in no output. */
-export type DatabaseCheck = { ok: true; name: string | null; user: string | null; password: string | null } | { ok: false; reason: string };
+export type DatabaseCheck = { ok: true; name: string | null; user: string | null; ownPassword: boolean } | { ok: false; reason: string };
 
 /**
  * One line of what a failed command said, for a job that people who may only
@@ -96,26 +95,26 @@ function reply(result: ReturnType<typeof runCommand>, mark: string): DatabaseChe
   if (!result.ok) return { ok: false, reason: failureReason(result) };
   const line = result.stdout.split("\n").findLast((text) => text.startsWith(mark));
   try {
-    const [name, user, password] = (JSON.parse(line!.slice(mark.length)) as unknown[]).map((value) => typeof value === "string" ? value : null);
-    return { ok: true, name: name ?? null, user: user ?? null, password: password ?? null };
+    const [name, user, ownPassword] = JSON.parse(line!.slice(mark.length)) as unknown[];
+    return { ok: true, name: typeof name === "string" ? name : null, user: typeof user === "string" ? user : null, ownPassword: ownPassword === true };
   } catch {
     return { ok: false, reason: "it ended without an answer" };
   }
 }
 
 /** Runs a command as the site's user with nothing of root's environment. The checks and the rewrite share it, so they see the same configuration. */
-export function runForSite(user: string, args: string[], timeoutMs?: number): ReturnType<typeof runCommand> {
-  return runCommand("runuser", ["-u", user, "--", "env", "-i", `PATH=${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, `HOME=/home/${user}`, ...args], timeoutMs);
+export function runForSite(user: string, args: string[], timeoutMs?: number, input?: string): ReturnType<typeof runCommand> {
+  return runCommand("runuser", ["-u", user, "--", "env", "-i", `PATH=${process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin"}`, `HOME=/home/${user}`, ...args], timeoutMs, undefined, input);
 }
 
 /**
  * The database a `wp-config.php` gives a visitor of `host` whose site is served
- * from `root`, by running it as the site's user. This is PHP's command line, so
+ * from `root`, and whether its password is `password`, by running it as the site's user. This is PHP's command line, so
  * a file that asks for `PHP_SAPI` can still answer a web request differently.
  */
-export function evaluatedDatabase(user: string, php: string, file: string, root: string, host: string): DatabaseCheck {
+export function evaluatedDatabase(user: string, php: string, file: string, root: string, host: string, password: string): DatabaseCheck {
   const mark = randomBytes(12).toString("hex");
-  return reply(runForSite(user, [php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", file, root, host, mark], CHECK_TIMEOUT_MS), mark);
+  return reply(runForSite(user, [php, "-d", "display_errors=stderr", "-r", CONFIG_CHECK_PHP, "--", file, root, host, mark], CHECK_TIMEOUT_MS, password), mark);
 }
 
 /** The database WP-CLI's own connection is on, with the flags `runWpSearchReplace` uses. A drop-in can pick another than `wp-config.php` does. */
@@ -125,13 +124,13 @@ export function connectedDatabase(user: string, path: string): DatabaseCheck {
 }
 
 /** Why a copy may not go on, unless its configuration was seen to use the copy's own database. */
-export function databaseProblem(file: string, check: DatabaseCheck, own: { name: string; user: string; pass: string }): string | null {
+export function databaseProblem(file: string, check: DatabaseCheck, own: { name: string; user: string }): string | null {
   const advice = "Set DB_NAME, DB_USER and DB_PASSWORD once each in wp-config.php itself, with define() and a quoted value";
   if (!check.ok) return `could not tell which database the clone's ${file} uses (${check.reason}). ${advice}`;
   const used = [
     check.name === own.name ? "" : `the database ${check.name ?? "(none)"}`,
     check.user === own.user ? "" : `the database user ${check.user ?? "(none)"}`,
-    check.password === createHash("sha256").update(own.pass).digest("hex") ? "" : "another database password",
+    check.ownPassword ? "" : "another database password",
   ];
   if (!used.some(Boolean)) return null;
   return `the clone's ${file} still uses ${used.filter(Boolean).join(" and ")} after it was rewritten. ${advice}`;

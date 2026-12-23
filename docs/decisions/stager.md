@@ -27,7 +27,7 @@ included file, a condition or another way of defining a constant can decide it.
 So after rewriting it, `addons/stager/clone-database.ts` has the site's own PHP
 version run it, as the copy's user and up to the line that loads WordPress, and
 the clone fails unless `DB_NAME`, `DB_USER` and `DB_PASSWORD` are then the
-copy's own; the password is only compared as a hash. The file runs in the global
+copy's own; PHP compares the password itself and answers only yes or no. The file runs in the global
 scope with WordPress's `ABSPATH` and a visitor's request, but on PHP's command
 line, so one that asks for `PHP_SAPI` can still answer a visitor differently. WP-CLI
 is asked the same of its open connection before any URL is rewritten, because a

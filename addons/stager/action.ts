@@ -1478,7 +1478,7 @@ function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string): 
     failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
   }
   if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
-  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, file, webRoot, ctx.target), own);
+  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, file, webRoot, ctx.target, own.pass), own);
   if (problem) failJob(ctx, `${problem}. The clone was removed before it could change ${ctx.source}'s database`);
   return rewritten;
 }

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -637,9 +636,8 @@ describe("the clone's wp-config.php", () => {
 describe("a clone is pointed at its own database before anything writes to one", () => {
   const LIVE = "<?php\ndefine( 'DB_NAME', 'live' );\ndefine( 'DB_USER', 'live' );\ndefine( 'DB_PASSWORD', 'x' );\n";
   const SETTINGS = "require_once __DIR__ . '/wp-settings.php';\n";
-  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
   // Stand-ins answer as the real ones do: the mark they were given, then JSON.
-  const php = (name: string, user = "stg_u", pass = "secret") => `for last; do :; done; echo "$last[\\"${name}\\",\\"${user}\\",\\"${sha(pass)}\\"]"`;
+  const php = (name: string, user = "stg_u", ownPassword = true) => `for last; do :; done; echo "$last[\\"${name}\\",\\"${user}\\",${ownPassword}]"`;
   const wp = (name: string) => `echo "$*" >> "$(dirname "$0")/calls"
 case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a-f]\\{24\\}')";; *) echo "Success: Made 1 replacement.";; esac`;
 
@@ -681,7 +679,7 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
     expect(done.error).toContain("still uses the database live and the database user live after it was rewritten");
     expect(done.replaced).toBe(false);
     expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "live"), wp: wp("stg_db") }).error).toContain("still uses the database user live");
-    expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "stg_u", "old"), wp: wp("stg_db") }).error).toContain("still uses another database password");
+    expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "stg_u", false), wp: wp("stg_db") }).error).toContain("still uses another database password");
   });
 
   test("a configuration PHP cannot run fails the clone", () => {
@@ -761,7 +759,7 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
       const file = join(web, "wp-config.php");
       const uses = (config: string, path = file) => {
         writeFileSync(path, config);
-        const check = evaluatedDatabase("stg", "php", path, web, "stg.shop.test");
+        const check = evaluatedDatabase("stg", "php", path, web, "stg.shop.test", "secret");
         return check.ok ? `${check.name}/${check.user}` : `? ${check.reason}`;
       };
       writeFileSync(join(web, "wp-load.php"), "<?php");
@@ -786,7 +784,8 @@ case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a
       expect(uses(`<?php\nclass Parts { function include($x) { return $x; } static function require($x) { return $x; } }\n(new Parts)->include('wp-settings.php'); Parts::require('wp-settings.php');\n${own}${settings}`)).toBe("stg_db/stg_u");
       expect(uses(`<?php\nob_start(function ($out) { return strtoupper(strrev($out)); });\n${own}${settings}`)).toBe("stg_db/stg_u");
       writeFileSync(file, `<?php\n${own}define('DB_PASSWORD', 'secret');\n${settings}`);
-      expect(evaluatedDatabase("stg", "php", file, web, "stg.shop.test")).toMatchObject({ ok: true, password: sha("secret") });
+      expect(evaluatedDatabase("stg", "php", file, web, "stg.shop.test", "secret")).toMatchObject({ ok: true, ownPassword: true });
+      expect(evaluatedDatabase("stg", "php", file, web, "stg.shop.test", "other")).toMatchObject({ ok: true, ownPassword: false });
     });
   });
 });
