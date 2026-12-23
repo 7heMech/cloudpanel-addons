@@ -2317,13 +2317,43 @@ function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
 }
 
+/** Where `path` in `root` really is, from `root`; null when a link on the way leads out of it. */
+function placeIn(user: string, root: string, path: string): string | null {
+  const [base, found] = asSiteUser(user, "realpath", ["-mz", "--", root, join(root, path)]).stdout.split("\0");
+  if (!base || !found) return null;
+  if (found === base) return ".";
+  return found.startsWith(`${base}/`) ? found.slice(base.length + 1) : null;
+}
+
+/**
+ * The real places of the live site's own files that a promote moves, each once
+ * however many links lead to it. Refuses a site whose links lead elsewhere than
+ * the release's: a move through them could leave files behind or delete them.
+ */
+export function movedPlaces(ctx: PromoteContext, copied: string[], moved: string[]): string[] {
+  const places = new Set<string>();
+  for (const relative of [...copied, ...moved]) {
+    if (!pathExists(join(ctx.dstRoot, relative))) continue;
+    const folder = dirname(relative);
+    const place = placeIn(ctx.dstUser, ctx.dstRoot, folder);
+    if (place === null || place !== placeIn(ctx.dstUser, ctx.stageRoot, folder)) {
+      failJob(ctx, `a link has ${relative} in another place on ${ctx.target} than in the staging copy, or outside the site, so it could be lost; nothing was changed`);
+    }
+    if (moved.includes(relative)) places.add(join(place, basename(relative)));
+  }
+  for (const place of places) {
+    const target = placeIn(ctx.dstUser, ctx.dstRoot, place);
+    if (target !== null && !places.has(target) && pathExists(join(ctx.dstRoot, target))) {
+      failJob(ctx, `${ctx.target}'s ${place} is a link to ${target}, which a promote would replace; nothing was changed`);
+    }
+  }
+  return [...places];
+}
+
 /** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
 export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
-  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-m", "--", path]).stdout.trim();
-  const release = real(ctx.stageRoot);
   for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
-    const found = real(join(ctx.stageRoot, folder));
-    if (!release || (found !== release && !found.startsWith(`${release}/`))) {
+    if (placeIn(ctx.dstUser, ctx.stageRoot, folder) === null) {
       failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
     }
   }
@@ -2435,6 +2465,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   // after the switch, so the release that goes live never contains the staging
   // site's database credentials even for an instant.
   clearFromRelease(ctx, [...copied, ...moved]);
+  const places = movedPlaces(ctx, copied, moved);
 
   // Then the live site's own copies go in, so the root that becomes live has
   // them from its first served request. lstat rather than stat: a symlink at
@@ -2455,7 +2486,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
     logLine(`kept the live site's own ${relative}`);
   }
 
-  switchOver(ctx, moved);
+  switchOver(ctx, places);
   if (ctx.copiedPreserved.length === 0) {
     ctx.notes.push(`${ctx.target} had neither a wp-config.php nor a .env of its own, so the promoted release has none either; if the application needs one, write it with the live database's credentials`);
   }
@@ -2708,6 +2739,12 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   return recovered;
 }
 
+/** The replaced document root a promote's record names, while it is there. */
+function retiredRoot(dir: string): string | null {
+  const prevRoot = jobGet(dir, "prevRoot");
+  return prevRoot.includes("/.clp-stager-prev-") && isDirectory(prevRoot) ? prevRoot : null;
+}
+
 /**
  * Driven from the records, not a directory scan, because the record is what
  * says which path this addon put there; so it runs before pruneJobs.
@@ -2718,9 +2755,8 @@ export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
     // An unfinished switch may still have the site's uploads there.
     if (jobGet(dir, "swap") === "moved") continue;
-    const prevRoot = jobGet(dir, "prevRoot");
-    if (!prevRoot || !prevRoot.includes("/.clp-stager-prev-")) continue;
-    if (!isDirectory(prevRoot)) continue;
+    const prevRoot = retiredRoot(dir);
+    if (!prevRoot) continue;
     try {
       removeNoFollow(prevRoot);
       removed++;
@@ -2935,7 +2971,7 @@ function cmdPrune(paths: StagerActionPaths): void {
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
-    keep: (dir) => jobGet(dir, "kind") === "promote" && (jobGet(dir, "swap") === "moved" || promoteLeftovers(basename(dir), dir).length > 0),
+    keep: (dir) => jobGet(dir, "kind") === "promote" && (jobGet(dir, "swap") === "moved" || retiredRoot(dir) !== null || promoteLeftovers(basename(dir), dir).length > 0),
   });
   // After pruneJobs, which marks a killed promote failed.
   const promotionsRecovered = recoverInterruptedPromotions(paths);

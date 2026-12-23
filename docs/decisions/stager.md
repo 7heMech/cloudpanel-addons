@@ -147,7 +147,10 @@ gigabytes, so the staging copy's is never copied, and the live site's is moved
 onto the new root after the switch: the cost is a rename rather than a second
 copy, and a moment without it costs images. A staging copy in which one of these
 paths lies behind a link that leads out of it, as a shared `wp-content` does, is
-refused: clearing it there would delete the live site's own.
+refused: clearing it there would delete the live site's own. So is a live site
+whose links put them elsewhere than the staging copy's do, or whose uploads are a
+link to another folder of the site; what is moved is then the real place, once,
+whatever links lead to it.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -177,7 +180,7 @@ the release it was assembling, or the one its rollback took off unless that
 holds the live site's uploads, and the retained roots once their records
 expire. A failing promote is recorded as failed before it has rolled back, so
 repair takes the target's lock, which the runner holds until it ends, before it
-touches any of these. A record is kept while such a release is still there.
+touches any of these. A record is kept while a release or root it names is still there.
 
 ## Mail
 

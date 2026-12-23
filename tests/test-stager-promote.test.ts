@@ -18,7 +18,7 @@ import {
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
-import { clearFromRelease, dropPromoteLeftovers, runTarCopy, stagingUploads } from "../addons/stager/action";
+import { clearFromRelease, dropPromoteLeftovers, movedPlaces, runTarCopy, stagingUploads } from "../addons/stager/action";
 import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
@@ -349,6 +349,57 @@ test("a release whose link leads to the live site's own files is refused before 
   }
 });
 
+test("uploads are moved from where they really are, and a promote whose links disagree with the live site's is refused", () => {
+  type Layout = { live?: Record<string, string>; stage?: Record<string, string> };
+  const at = (root: string) => join(root, "htdocs", "live.example.test");
+  const layouts: [(root: string) => Layout, string[] | string][] = [
+    [() => ({}), UPLOADS],
+    // One set of uploads under two names, in both.
+    [() => ({ live: { "public/wp-content": "../wp-content" }, stage: { "public/wp-content": "../wp-content" } }), ["wp-content/uploads"]],
+    // An absolute link into the live site, which points into the release once that takes its place.
+    [(root) => ({ live: { "public/wp-content": join(at(root), "wp-content") }, stage: { "public/wp-content": "../wp-content" } }), ["wp-content/uploads"]],
+    // The release has as one what the live site has as two.
+    [() => ({ stage: { "public/wp-content": "../wp-content" } }), "a link has public/wp-content/uploads in another place"],
+    [() => ({ live: { "public/wp-content": "../wp-content" } }), "a link has public/wp-content/uploads in another place"],
+    [(root) => ({ live: { "wp-content": join(root, "shared") } }), "a link has wp-content/uploads in another place"],
+    [() => ({ live: { "wp-content/uploads": "../media" } }), "wp-content/uploads is a link to media"],
+    // Leads out of the site, so it still leads there after the switch.
+    [(root) => ({ live: { "wp-content/uploads": join(root, "shared", "uploads") } }), UPLOADS],
+  ];
+  for (const [layout, expected] of layouts) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+    try {
+      withRunuser(root, () => {
+        const { ctx, read } = assembled(root);
+        const { live = {}, stage = {} } = layout(root);
+        mkdirSync(join(root, "shared", "uploads"), { recursive: true });
+        mkdirSync(join(ctx.dstRoot, "media"));
+        for (const folder of ["wp-content", "public/wp-content"]) mkdirSync(join(ctx.stageRoot, folder), { recursive: true });
+        for (const [base, links] of [[ctx.dstRoot, live], [ctx.stageRoot, stage]] as const) {
+          for (const [name, target] of Object.entries(links)) {
+            rmSync(join(base, name), { recursive: true });
+            symlinkSync(target, join(base, name));
+          }
+        }
+        if (typeof expected === "string") {
+          expect(() => movedPlaces(ctx, [], UPLOADS)).toThrow();
+          expect(jobGet(ctx.dir, "error")).toContain(expected);
+          return;
+        }
+        const places = movedPlaces(ctx, [], UPLOADS);
+        expect(places).toEqual(expected);
+        switchOver(ctx, places);
+        expect(ctx.movedPreserved).toEqual(expected);
+        if (!live["wp-content/uploads"]) expect(read("wp-content/uploads/a.jpg")).toBe("a");
+        const second = live["public/wp-content"] ? "a" : "b";
+        expect(read(`public/wp-content/uploads/${second}.jpg`)).toBe(second);
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test("repair leaves a failed promote alone until its runner has let go of the target", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   try {
@@ -401,6 +452,18 @@ test("a promote's record outlives its retention while a copy it names is still t
       expect(readdirSync(paths.jobsDir)).toEqual([copied]);
       expect(existsSync(join(root, "elsewhere"))).toBe(true);
       expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 0 });
+
+      // Its replaced root cannot go while another job of the site holds the target.
+      const retired = "20260801T090000Z-aabbc3";
+      const prevRoot = join(htdocs, `.clp-stager-prev-live.example.test-${retired}`);
+      mkdirSync(prevRoot);
+      writeJob(join(paths.jobsDir, retired), { kind: "promote", target: "live.example.test", state: "done", swap: "done", prevRoot });
+      utimesSync(join(paths.jobsDir, retired), old, old);
+      const busy = tryAcquireFileLockSync(join(paths.lockDir, "stager-live.example.test.lock"))!;
+      expect(prune()).toMatchObject({ removed: 0, rootsRemoved: 0 });
+      busy.release();
+      expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 1 });
+      expect(existsSync(prevRoot)).toBe(false);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
