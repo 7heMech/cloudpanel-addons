@@ -297,7 +297,7 @@ function logAge(name: string): number {
 function migrateLogs(nginxFd: number, siteLogDir: string, owner: Owner): void {
   let left = MAX_LOG_MIGRATE_BYTES;
   const names = readdirSync(at(nginxFd, ".")).filter((name) => NGINX_LOG_NAME.test(name));
-  for (const name of names.sort((a, b) => logAge(a) - logAge(b) || a.localeCompare(b)).slice(0, MAX_LOG_MIGRATE_FILES)) {
+  for (const name of names.sort((a, b) => logAge(a) - logAge(b) || (a < b ? -1 : 1)).slice(0, MAX_LOG_MIGRATE_FILES)) {
     if (left <= 0) return;
     const path = at(nginxFd, name);
     // The end of a gzip file cannot be read without its start.
