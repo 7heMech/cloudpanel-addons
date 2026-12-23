@@ -12,6 +12,7 @@ import {
   parseTerminalRequest, resolveTerminalTarget, runTerminalAction, type TerminalActionPaths,
 } from "../addons/terminal/action";
 import { MAX_INPUT_LINE_BYTES, parsePtyMessage, parsePtySize, shellEnvironment } from "../addons/terminal/pty";
+import { handle as handleTerminal } from "../addons/terminal/app/index";
 import {
   ownerOf, parseHelperLine, RING_BYTES, TerminalSessions, type OpenRequest, type StreamOpener,
 } from "../addons/terminal/app/sessions";
@@ -522,5 +523,48 @@ describe("the manager's sessions", () => {
     expect(seen.map((item) => item.event)).toEqual(["session", "reset", "ended"]);
     expect(JSON.parse(seen[2]!.data)).toEqual({ reason: "exit", code: 2 });
     expect(store.size).toBe(0);
+  });
+
+  test("serves vendored xterm and WebGL scripts with immutable cache and Vary headers", async () => {
+    for (const [assetPath, marker] of [
+      ["/assets/xterm-6.0.0/xterm.js", "xterm.js"],
+      ["/assets/addon-webgl-0.19.0/addon-webgl.js", "WebglAddon"],
+    ] as const) {
+      for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
+        const res = await handleTerminal(
+          new Request(`https://panel.example.test:8443/addons/terminal${assetPath}`, { headers }),
+          assetPath,
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Type")).toContain("text/javascript");
+        expect(res.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+        expect(res.headers.get("Vary")).toBe("Accept-Encoding");
+        expect(res.headers.get("Content-Encoding")).toBeNull();
+        const body = await res.text();
+        expect(body).toContain(marker);
+      }
+    }
+
+    const fit = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/addon-fit-0.11.0/addon-fit.js"),
+      "/assets/addon-fit-0.11.0/addon-fit.js",
+    );
+    expect(fit.status).toBe(200);
+    expect(fit.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+    expect(await fit.text()).toContain("FitAddon");
+
+    const css = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/xterm-6.0.0/xterm.css"),
+      "/assets/xterm-6.0.0/xterm.css",
+    );
+    expect(css.status).toBe(200);
+    expect(css.headers.get("Content-Type")).toContain("text/css");
+    expect(css.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+
+    const missing = await handleTerminal(
+      new Request("https://panel.example.test:8443/addons/terminal/assets/missing.js"),
+      "/assets/missing.js",
+    );
+    expect(missing.status).toBe(404);
   });
 });

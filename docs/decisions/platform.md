@@ -544,11 +544,19 @@ identifier-mangled because HTML inline handlers call top-level functions by
 name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
 scripts and bundles and minifies CSS so `@import` works across shared
 stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. `tools/dev-assets.ts`,
-preloaded via `bunfig.toml`, bundles CSS unminified for preview and tests and
-emits `?watch` imports for `bun --watch`. Dynamic values use bare identifiers
-or string tokens substituted at import time; only function-body fragments and
-Twig-indented `<script>` blocks remain in TypeScript.
+parses minified assets as tags, and strips all comments. Three large vendored
+scripts (`addons/terminal/app/vendor/xterm.js`,
+`addons/terminal/app/vendor/addon-webgl.js`, and
+`addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
+`tools/browser-assets.ts` gzip-compresses them at level 9 into `$bunfs`.
+`staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
+serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
+decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.
+`tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles CSS unminified for
+preview and tests and emits `?watch` imports for `bun --watch`. Dynamic values
+use bare identifiers or string tokens substituted at import time; only
+function-body fragments and Twig-indented `<script>` blocks remain in
+TypeScript.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.

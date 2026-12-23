@@ -12,10 +12,12 @@ const MAX_BINARY_BYTES = 58 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
 // shared subsystems (e.g. fetch tagging s3, DecompressionStream("deflate-raw")
-// tagging brotli), even though the removed feature is unused.
+// tagging brotli, Bun.serve with development: false tagging bun-info per
+// oven-sh/bun#51674), even though the removed feature is unused.
 const ALLOWED_REMOVED_FALSE_POSITIVES = new Set([
   "s3@cli/release.ts",
   "brotli@addons/wp-tools/plugin-zip.ts",
+  "bun-info@manager/server.ts",
 ]);
 const REPO_PREFIXES = ["addons/", "cli/", "lib/", "manager/"];
 
@@ -29,7 +31,7 @@ function fail(message: string): never {
  * Verifies the compiled module graph has only the expected `bun:ffi.dlopen`
  * trim blocker and that no repo file uses a feature listed in `TRIM_OPTIONS.remove`.
  */
-async function checkTrimGate(workDir: string): Promise<void> {
+async function checkTrimGate(workDir: string, assetsPlugin: BunPlugin): Promise<void> {
   const version = process.env.VERSION;
   const define: Record<string, string> = version
     ? { "process.env.CLP_ADDONS_VERSION": JSON.stringify(version) }
@@ -46,7 +48,7 @@ async function checkTrimGate(workDir: string): Promise<void> {
       explain: "trim",
     },
     define,
-    plugins: [await minifyAssetsPlugin(), noopDebugPlugin()],
+    plugins: [assetsPlugin, noopDebugPlugin()],
     throw: true,
   });
 
@@ -81,12 +83,12 @@ async function checkTrimGate(workDir: string): Promise<void> {
 
 const SERVER_INTL_CALL_RE = /\b(?:Intl\s*\.|localeCompare\s*\(|toLocale(?:String|DateString|TimeString|LowerCase|UpperCase)\s*\()/g;
 
-/** Replaces embedded browser text assets so only server-executed JS is scanned for removed Intl APIs. */
+/** Replaces embedded browser assets so only server-executed JS is scanned for removed Intl APIs. */
 function stubBrowserAssetsPlugin(): BunPlugin {
   return {
     name: "stub-browser-assets",
     setup(build) {
-      build.onLoad({ filter: /(?:\.client\.js|\.css|\/vendor\/.*)$/ }, () => ({
+      build.onLoad({ filter: /(?:\.client\.js|\.css|\/vendor\/.*|\/ace-mode-html\.js)$/ }, () => ({
         contents: "",
         loader: "text",
       }));
@@ -112,7 +114,8 @@ async function checkNoServerIntl(): Promise<void> {
     plugins: [stubBrowserAssetsPlugin(), noopDebugPlugin()],
     throw: true,
   });
-  const code = await result.outputs[0]!.text();
+  const entry = result.outputs.find((output) => output.kind === "entry-point") ?? result.outputs[0]!;
+  const code = await entry.text();
   const hits: string[] = [];
   for (const match of code.matchAll(SERVER_INTL_CALL_RE)) {
     const start = Math.max(0, match.index! - 40);
@@ -184,18 +187,22 @@ function assertRun(
  * without ICU/Intl, and disabled `.env` autoload) work under non-English
  * locales in the trimmed AOT runtime.
  */
-async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>): Promise<void> {
+async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>, assetsPlugin: BunPlugin): Promise<void> {
   const probeSrc = join(workDir, "probe.ts");
   const probeBin = join(workDir, "probe");
   const lockFile = join(workDir, "probe.lock");
   const comparePath = resolve("lib/compare.ts");
   const timezonePath = resolve("lib/timezone.ts");
+  const appHttpPath = resolve("lib/app-http.ts");
+  const aceModePath = resolve("addons/maintenance/app/ace-mode-html.js");
   writeFileSync(
     probeSrc,
     `import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
 import { compareAscii, compareNatural } from ${JSON.stringify(comparePath)};
 import { systemTimezone } from ${JSON.stringify(timezonePath)};
+import { staticAssetResponse } from ${JSON.stringify(appHttpPath)};
+import ACE_MODE_HTML_PATH from ${JSON.stringify(aceModePath)} with { type: "file" };
 
 if (process.env.CLP_ADDONS_SMOKE_POISON !== undefined) {
   throw new Error("dotenv poisoned process.env");
@@ -216,6 +223,48 @@ const tz = systemTimezone();
 if (tz !== "Europe/Berlin") throw new Error("unexpected timezone: " + tz);
 if (compareAscii("b", "a") <= 0) throw new Error("compareAscii failed");
 if (compareNatural("PHP 8.2", "PHP 8.10") >= 0) throw new Error("compareNatural failed");
+
+const rawAsset = await Bun.file(ACE_MODE_HTML_PATH).bytes();
+if (rawAsset.byteLength < 2 || rawAsset[0] !== 0x1f || rawAsset[1] !== 0x8b) {
+  throw new Error("embedded vendor asset is not gzipped");
+}
+const gzRes = await staticAssetResponse(
+  new Request("https://panel.test/ace/mode-html.js", { headers: { "Accept-Encoding": "gzip, br" } }),
+  ACE_MODE_HTML_PATH,
+  "text/javascript; charset=utf-8",
+);
+if (gzRes.headers.get("Content-Encoding") !== "gzip" || gzRes.headers.get("Vary") !== "Accept-Encoding") {
+  throw new Error("gzip asset response missing expected headers");
+}
+const gzBytes = new Uint8Array(await gzRes.arrayBuffer());
+const gunzipped = new TextDecoder().decode(Bun.gunzipSync(gzBytes));
+if (!gunzipped.includes('ace.define("ace/mode/html"')) throw new Error("gunzipped asset content invalid");
+const plainRes = await staticAssetResponse(
+  new Request("https://panel.test/ace/mode-html.js"),
+  ACE_MODE_HTML_PATH,
+  "text/javascript; charset=utf-8",
+);
+if (plainRes.headers.get("Content-Encoding") !== null || await plainRes.text() !== gunzipped) {
+  throw new Error("plain asset fallback response invalid");
+}
+
+const server = Bun.serve({
+  port: 0,
+  hostname: "127.0.0.1",
+  development: false,
+  fetch: () => new Response("SERVE_OK"),
+});
+try {
+  for (const target of [server.url, new URL("/bun:info", server.url)]) {
+    const res = await fetch(target);
+    const body = await res.text();
+    if (res.status !== 200 || body !== "SERVE_OK") {
+      throw new Error("unexpected serve response for " + target + ": " + res.status + " " + body);
+    }
+  }
+} finally {
+  server.stop(true);
+}
 console.log("PROBE_OK");
 `,
   );
@@ -230,6 +279,7 @@ console.log("PROBE_OK");
       autoloadDotenv: false,
       trim: TRIM_OPTIONS,
     },
+    plugins: [assetsPlugin],
     throw: true,
   });
 
@@ -238,7 +288,7 @@ console.log("PROBE_OK");
       return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
     });
   }
-  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi flock/getsockopt, intl-free timezone/sort, dotenv isolated)");
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi, intl-free timezone/sort, dotenv isolated, Bun.serve without bun-info, pre-gzipped asset)");
 }
 
 async function main(): Promise<void> {
@@ -247,7 +297,8 @@ async function main(): Promise<void> {
   const workDir = mkdtempSync(join(tmpdir(), "clp-addons-smoke-"));
 
   try {
-    await checkTrimGate(workDir);
+    const assetsPlugin = await minifyAssetsPlugin();
+    await checkTrimGate(workDir, assetsPlugin);
     await checkNoServerIntl();
     checkBinarySize(binaryPath);
 
@@ -316,7 +367,7 @@ async function main(): Promise<void> {
       (stdout) => stdout.includes("12345") ? "BUN_BE_BUN executed JavaScript" : null,
     );
 
-    await checkTrimmedRuntimeProbe(workDir, baseEnv);
+    await checkTrimmedRuntimeProbe(workDir, baseEnv, assetsPlugin);
 
     console.log("[smoke:binary] runtime smoke checks ok (hostile .env/bunfig, de_DE locale, BUN_BE_BUN stripped)");
   } finally {

@@ -198,7 +198,10 @@ can start after.
 `@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-webgl` are vendored
 unmodified under `addons/terminal/app/vendor/` with their licence and the
 tarball's integrity hash, and served from versioned paths with a year-long
-cache; the build minifies `xterm.css` like every other stylesheet. The popup is
+cache. The build pre-gzips `xterm.js` and `addon-webgl.js` at level 9 into
+`$bunfs`, keeps `addon-fit.js` as inline text, and minifies `xterm.css` like
+every other stylesheet. `staticAssetResponse` sends the gzipped bytes when
+`Accept-Encoding` allows gzip and decompresses them on demand otherwise. The popup is
 the one page whose content security policy allows `'self'` scripts and styles.
 Its xterm scripts load at the end of the body, so the window and its
 Connecting badge draw while they download; the stylesheet stays in the head.

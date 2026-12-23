@@ -1,10 +1,10 @@
 import {
-  actionReply, authContext, clientIp, contentSecurityPolicy, decodedDomain, guardMutation, jsonResponse, policyResponse,
-  readBody, readMutation, type RequestAuth,
+  actionReply, authContext, clientIp, contentSecurityPolicy, decodedDomain, guardMutation, jsonResponse,
+  readBody, readMutation, staticAssetResponse, type RequestAuth,
 } from "../../../lib/app-http";
 import { fleetView, fragment, layout, siteView } from "./views";
 import { createSitePages } from "../../../lib/site-pages";
-import ACE_MODE_HTML from "./ace-mode-html.js" with { type: "text" };
+import ACE_MODE_HTML_PATH from "./ace-mode-html.js" with { type: "file" };
 import { maintenanceService } from "./service";
 import { MAX_BYPASS_IPS, MAX_TEMPLATE_BYTES } from "../action";
 
@@ -67,7 +67,7 @@ export async function handle(
   // The Ace module the panel does not ship, matching the core that it does.
   // Immutable: it is one pinned file, and the editor asks for it on every open.
   if (method === "GET" && path === "/ace/mode-html.js") {
-    return policyResponse(ACE_MODE_HTML, "text/javascript; charset=utf-8", {
+    return staticAssetResponse(req, ACE_MODE_HTML_PATH, "text/javascript; charset=utf-8", {
       headers: { "Cache-Control": "public, max-age=31536000, immutable" },
     });
   }

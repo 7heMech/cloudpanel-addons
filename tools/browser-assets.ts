@@ -9,6 +9,16 @@ import { resolve } from "node:path";
 export const ROOT = resolve(import.meta.dir, "..");
 const transpiler = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
 
+/** Large vendored browser scripts embedded via `with { type: "file" }` and pre-gzipped at level 9. */
+export const PREGZIPPED_VENDOR_ASSETS = [
+  "addons/terminal/app/vendor/xterm.js",
+  "addons/terminal/app/vendor/addon-webgl.js",
+  "addons/maintenance/app/ace-mode-html.js",
+] as const;
+
+const PREGZIPPED_VENDOR_PATHS = new Set(PREGZIPPED_VENDOR_ASSETS.map((rel) => resolve(ROOT, rel)));
+const PREGZIPPED_VENDOR_FILTER = /addons\/(?:terminal\/app\/vendor\/(?:xterm|addon-webgl)|maintenance\/app\/ace-mode-html)\.js$/;
+
 /** Most of these land in CloudPanel's Twig templates, where `{{`, `{%` and `{#` open a tag. */
 const TWIG_OPENER = /\{(?=[{%#])/;
 
@@ -70,6 +80,11 @@ export async function minifyAssetsPlugin(): Promise<BunPlugin> {
     name: "minify-assets",
     setup(build) {
       build.onLoad({ filter: /\.client\.js$/ }, async ({ path }) => ({ contents: minifyScript(await Bun.file(path).text()), loader: "text" }));
+      build.onLoad({ filter: PREGZIPPED_VENDOR_FILTER }, async ({ path }) => {
+        if (!PREGZIPPED_VENDOR_PATHS.has(resolve(path))) return undefined;
+        const gz = Bun.gzipSync(await Bun.file(path).bytes(), { level: 9 });
+        return { contents: gz, loader: "file" };
+      });
       build.onLoad({ filter: /\.css$/ }, ({ path }) => {
         const contents = styles.get(path);
         if (contents === undefined) throw new Error(`${path} was not bundled before the build`);
