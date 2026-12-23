@@ -19,6 +19,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   changed: [
     { in: "2.2.0", note: "Switching a protection or automatic updates (or their Nginx, MySQL or CloudPanel option) off, moving the panel's PHP to an older version or disabling System Tweaks now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
     { in: "2.2.0", note: "Cloudflare visitor IPs moved to Firewall." },
+    { in: "2.2.0", note: "With site Nginx values checked, a site's Varnish server must be an IP address or localhost. A site that names another host is served without Varnish until you enter its IP address, and Hardening lists it." },
     { in: "2.2.0", note: "System Tweaks now splits into Updates, Hardening, Failed logins, Remote backups and SSH login tabs. Setup's port 8443 certificate step is titled Port 8443 certificate." },
     { in: "2.2.0", note: "Automatic updates now offer a schedule choice of every hour (default), every 6 hours, or once a day." },
     { in: "2.2.0", note: "Setup shows Action needed when the sites' Nginx answers hostnames it has no site for." },

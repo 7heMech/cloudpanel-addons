@@ -113,7 +113,14 @@
                 || (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) === 1 && (int) $parts[1] <= ($v6 ? 128 : 32));
         };
         $pattern = static fn (string $regex): \Closure => static fn (string $value): bool => preg_match($regex, $value) === 1;
-        $port = $pattern('/\A[0-9]{1,5}\z/');
+        $port = static fn (string $value): bool => preg_match('/\A[0-9]{1,5}\z/', $value) === 1 && (int) $value >= 1 && (int) $value <= 65535;
+        // No host name: nginx looks one up while loading, and refuses every site's configuration when one does not resolve.
+        $varnishServer = static function (string $value) use ($port): bool {
+            if (preg_match('/\A(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.]+))(?::([0-9]+))?\z/', trim($value, '/'), $match, PREG_UNMATCHED_AS_NULL) !== 1) return false;
+            if (($match[3] ?? null) !== null && !$port($match[3])) return false;
+            if ($match[1] !== null) return filter_var($match[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+            return strtolower($match[2]) === 'localhost' || filter_var($match[2], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        };
         $url = $pattern('~\Ahttps?://[A-Za-z0-9._\~:/?\[\]@!&()*+,=%-]+\z~i');
 
         // form => field => [check, message]; CloudPanel names each form after its type.
@@ -139,14 +146,14 @@
             'site_php_settings' => ['additionalConfiguration' => [$pattern('/\A[^"\\\\{}$\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*\z/'),
                 'Additional configuration directives cannot contain double quotes, backslashes, braces or $.']],
             // CloudPanel trims slashes from it before it writes proxy_pass http://<server>;.
-            'site_varnish_cache_settings' => ['server' => [static fn (string $value): bool => preg_match('/\A(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\z/', trim($value, '/')) === 1,
-                'The Varnish server must be a host or IP address with an optional :port.']],
+            'site_varnish_cache_settings' => ['server' => [$varnishServer,
+                'The Varnish server must be an IP address or localhost, with an optional :port.']],
             'site_reverse_proxy_settings' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
             'site_new_reverse_proxy' => ['reverseProxyUrl' => [$url, 'The reverse proxy URL must be an http:// or https:// URL without spaces, quotes, semicolons, braces or $.']],
-            'site_nodejs_settings' => ['port' => [$port, 'The port must be a number.']],
-            'site_python_settings' => ['port' => [$port, 'The port must be a number.']],
-            'site_new_nodejs' => ['port' => [$port, 'The port must be a number.']],
-            'site_new_python' => ['port' => [$port, 'The port must be a number.']],
+            'site_nodejs_settings' => ['port' => [$port, 'The port must be a number from 1 to 65535.']],
+            'site_python_settings' => ['port' => [$port, 'The port must be a number from 1 to 65535.']],
+            'site_new_nodejs' => ['port' => [$port, 'The port must be a number from 1 to 65535.']],
+            'site_new_python' => ['port' => [$port, 'The port must be a number from 1 to 65535.']],
         ];
         foreach ($rules as $form => $fields) {
             if (!array_key_exists($form, $_POST)) continue;

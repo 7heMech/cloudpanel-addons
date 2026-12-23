@@ -23,6 +23,19 @@ function ip(value: string): boolean {
   return parts.length === 1 || (/^[0-9]{1,3}$/.test(parts[1]!) && Number(parts[1]) <= (v6 ? 128 : 32));
 }
 
+const port = (value: string): boolean => /^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65_535;
+
+/**
+ * An IP address or `localhost`, with an optional port. No other name: Nginx
+ * looks one up while loading, and refuses every site's configuration when one
+ * does not resolve.
+ */
+function varnishServer(value: string): boolean {
+  const match = /^(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.]+))(?::([0-9]+))?$/.exec(value.replace(/^\/+|\/+$/g, ""));
+  if (!match || (match[3] !== undefined && !port(match[3]))) return false;
+  return match[1] !== undefined ? isIP(match[1]) === 6 : match[2]!.toLowerCase() === "localhost" || isIP(match[2]!) === 4;
+}
+
 // Byte-for-byte the patterns in vhost-guard.php; JavaScript strings stand in
 // for PHP's bytes, so non-ASCII is any code point above 0x7F.
 export const VHOST_VALUE_RULES: Record<VhostValueRule, (value: string) => boolean> = {
@@ -32,9 +45,9 @@ export const VHOST_VALUE_RULES: Record<VhostValueRule, (value: string) => boolea
   blockedIp: ip,
   allowedIps: (value) => value === "" || value.split(",").every((part) => ip(part.replace(/^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g, ""))),
   additionalConfiguration: (value) => /^[^"\\{}$\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*$/.test(value),
-  varnishServer: (value) => /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/.test(value.replace(/^\/+|\/+$/g, "")),
+  varnishServer,
   reverseProxyUrl: (value) => /^https?:\/\/[A-Za-z0-9._~:/?[\]@!&()*+,=%-]+$/i.test(value),
-  port: (value) => /^[0-9]{1,5}$/.test(value),
+  port,
 };
 
 export interface StoredVhostValue {

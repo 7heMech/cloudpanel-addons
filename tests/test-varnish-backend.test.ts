@@ -99,6 +99,10 @@ test("the backend line is CloudPanel's, unless the server would add nginx direct
   expect(varnishBackend(true, null)).toEqual({ line: "proxy_pass http://127.0.0.1:8080;", refused: false });
   expect(varnishBackend(true, { enabled: true, server: "127.0.0.1:6081; } location /dav/ { alias /; dav_methods PUT; } location /x {" }))
     .toEqual({ line: "proxy_pass http://127.0.0.1:8080;", refused: true });
+  // Nginx looks a name up while loading, and one site's must not stop the others.
+  for (const server of ["cache.example.com:6081", "127.0.0.1:99999", "[:::]"]) {
+    expect(varnishBackend(true, { enabled: true, server })).toEqual({ line: "proxy_pass http://127.0.0.1:8080;", refused: true });
+  }
   expect(varnishBackend(true, { enabled: true, server: 6081 })).toEqual({ line: "proxy_pass http://127.0.0.1:8080;", refused: true });
 });
 
