@@ -1735,23 +1735,25 @@ class Action {
   }
 
   /** Records an attempt for `domain`, or answers null when a change since the check means it is not due any more. */
-  beginSslAttempt(domain: string, plans: SitePlan[]): SslAttempt | null {
+  beginSslAttempt(domain: string): SslAttempt | null {
+    // Earlier certificates may have taken minutes, so neither the plans nor the time of the check still hold.
+    const now = this.options.now?.() ?? Date.now();
     const policy = this.files.policy();
+    const plan = this.files.status().plans[domain];
     const requests = this.files.ssl();
     const request = requests[domain];
-    if (!request || !policy.automatic || !policy.assignments[domain]?.http) return null;
-    if (!dueRequests({ [domain]: request }, plans, this.sites(true), this.now).length) return null;
-    beginAttempt(request, this.now);
+    if (!request || !policy.automatic || !plan?.httpProfileId || plan.httpProfileId !== policy.assignments[domain]?.http) return null;
+    if (!dueRequests({ [domain]: request }, [plan], this.sites(true), now).length) return null;
+    beginAttempt(request, now);
     this.files.saveSsl(requests);
-    const names = plans.find((plan) => plan.domain === domain)!.certificateNames;
-    return { siteId: request.siteId, alternativeNames: names.filter((name) => name !== domain) };
+    return { siteId: request.siteId, alternativeNames: plan.certificateNames.filter((name) => name !== domain) };
   }
 
   endSslAttempt(domain: string, attempt: SslAttempt, issued: boolean): void {
     const requests = this.files.ssl();
     const request = requests[domain];
     if (request?.siteId !== attempt.siteId) return;
-    endAttempt(request, issued && !this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned);
+    endAttempt(request, issued && this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned === false);
     this.files.saveSsl(requests);
   }
 
@@ -2659,22 +2661,24 @@ export function sslLockPath(lockFile: string, domain: string): string {
  * retry, CloudPanel's CLI runs with only the site's own lock held.
  */
 async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
-  const { checked, plans, due } = await underDnsLock(action, paths, 240, async () => {
-    if (!existsSync(paths.configFile)) return { checked: 0, plans: [], due: [] };
+  const { checked, due } = await underDnsLock(action, paths, 240, async () => {
+    if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
     action.noticeConnections();
     const plans = await action.check();
-    return { checked: action.sites().length, plans, due: action.dueSsl(plans) };
+    return { checked: action.sites().length, due: action.dueSsl(plans) };
   });
   for (const domain of due) {
     const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
     if (!lock) continue;
     try {
-      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain, plans) : null));
+      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain) : null));
       if (!attempt) continue;
-      const issued = await action.issueSslRetry(domain, attempt);
+      let issued = false;
+      try { issued = await action.issueSslRetry(domain, attempt); }
+      catch (error) { log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`); }
       await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
     } catch (error) {
-      log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`);
+      log.warn(`DNS automatic SSL for ${domain} could not be recorded: ${errorMessage(error)}`);
     } finally {
       lock.release();
     }

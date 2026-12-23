@@ -1158,14 +1158,21 @@ describe("automatic SSL", () => {
     expect(state.sites.find((entry) => entry.domain === "brand-new.example.com")!.ssl).toContain("No certificate after 5 attempts");
   });
 
-  test("is requested without holding the DNS lock, and not once DNS stopped managing the site meanwhile", async () => {
+  const second = "brand-newer.example.com";
+  /** Two sites whose certificates are both due at the next check. */
+  async function twoDue() {
     const env = await pending();
-    const second = "brand-newer.example.com";
     env.sites.push(site(10, second, { createdAt: START - 60_000, selfSigned: true }));
-    await env.act("assign", { domains: [second], profileId: "web" });
+    const { review } = await env.act("assign", { domains: [second], profileId: "web" });
+    await env.act("confirm", { token: review!.token });
     await env.act("provision", undefined, [`--domain=${second}`, "--ssl"]);
     env.cf.zones[0]!.status = "active";
     env.clock.now += 3 * 60_000;
+    return env;
+  }
+
+  test("is requested without holding the DNS lock, and not once DNS stopped managing the site meanwhile", async () => {
+    const env = await twoDue();
     const free: boolean[] = [];
     env.onIssue = async (domain) => {
       const lock = tryAcquireFileLockSync(join(env.dir, "dns.lock"));
@@ -1178,6 +1185,32 @@ describe("automatic SSL", () => {
     expect(free).toEqual([true]);
     expect(env.issued.map((entry) => entry.domain)).toEqual(["brand-new.example.com"]);
     expect((await env.act("list")).automatic).toBe(false);
+  });
+
+  test("goes by what DNS knows when its turn comes, not by the check that found it due", async () => {
+    const env = await twoDue();
+    const web = (await env.act("list")).profiles.find((entry) => entry.id === "web")!;
+    env.onIssue = async (domain) => {
+      if (domain === second) return;
+      const { review } = await env.act("save-profile", { ...web, records: [...web.records, { type: "A", name: "www.{domain}", content: "{ipv4}", proxied: true, ttl: 1 }] });
+      await env.act("confirm", { token: review!.token });
+    };
+    await env.act("reconcile");
+    expect(env.issued).toEqual([
+      { domain: "brand-new.example.com", alternatives: [] },
+      { domain: second, alternatives: [`www.${second}`] },
+    ]);
+  });
+
+  test("counts the wait for the next attempt from this one, and records one that could not even start", async () => {
+    const env = await twoDue();
+    const started = env.clock.now;
+    env.onIssue = async () => { env.clock.now += 4 * 60_000; throw new Error("clpctl is missing"); };
+    await env.act("reconcile");
+    expect(env.issued).toHaveLength(2);
+    const requests = JSON.parse(readFileSync(join(env.dir, "state", "ssl.json"), "utf8")) as Record<string, SslRequest>;
+    expect(requests["brand-new.example.com"]).toMatchObject({ attempts: 1, nextAttemptAt: started + 5 * 60_000, state: "Attempt 1 of 5 failed; trying again later" });
+    expect(requests[second]).toMatchObject({ attempts: 1, nextAttemptAt: started + 9 * 60_000, state: "Attempt 1 of 5 failed; trying again later" });
   });
 
   test("ends without trying once a real certificate is installed", async () => {

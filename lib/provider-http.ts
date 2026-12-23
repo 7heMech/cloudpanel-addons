@@ -67,7 +67,7 @@ export class ProviderHttp {
         redirect: "error",
       });
       if (response.status === 429) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         this.backoff.until = Math.max(this.backoff.until, retryTime(response.headers.get("retry-after"), Date.now()));
         throw new ProviderError(this.provider, `asked to wait until ${new Date(this.backoff.until).toISOString()}`, 429, this.backoff.until);
       }

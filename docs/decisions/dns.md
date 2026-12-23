@@ -356,7 +356,8 @@ even on PowerDNS Native zones that immediately report `status: "active"`. With
 `--ssl`, `provision` records an automatic SSL request; the 15-minute pass
 retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
 15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs. Real
+`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs, so each
+site is judged again, by its last saved plan, when its turn comes. Real
 certificates end the request; unassigned sites drop it.
 
 A site's SSL/TLS tab fetches `GET /addons/dns/api/site`, answering from cached
