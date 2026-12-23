@@ -1,6 +1,9 @@
 // The DNS lookups behind the provider firewalls' review, against nameservers
 // this file runs.
+import { dlopen, FFIType } from "bun:ffi";
 import { afterEach, expect, test } from "bun:test";
+import { readdirSync, readlinkSync } from "node:fs";
+import { connect } from "node:net";
 import { decodeAnswer, nameservers, resolveAddresses } from "../addons/firewall/resolve";
 
 type Reply = (query: Buffer) => { answer: Buffer; pieces?: number } | "silence" | "hang up";
@@ -163,6 +166,62 @@ test("addresses of one type do not hide that the other could not be looked up", 
       const { port } = await nameserver({ udp: reply, tcp: reply });
       expect(await failure(ask("example.com", port, { timeoutMs: 100 }))).toMatch(/answered with error 2|did not answer in time/);
     }
+  }
+});
+
+/** The sockets this process has open, whatever they are connected to. */
+function openSockets(): number {
+  return readdirSync("/proc/self/fd").filter((fd) => {
+    try { return readlinkSync(`/proc/self/fd/${fd}`).startsWith("socket:"); } catch { return false; }
+  }).length;
+}
+
+test("one type failing stops the other's lookup and closes its socket", async () => {
+  const refuse: Reply = (query) => ({ answer: answer(query, [], 2), pieces: 9 });
+  const only = (type: string, reply: Reply, others: Reply): Reply => (query) => (typeOf(query) === type ? reply(query) : others(query));
+  const stages: [asked: string[], replies: { udp: Reply; tcp: Reply }][] = [
+    [["udp example.com A", "udp example.com AAAA"], { udp: only("A", () => "silence", refuse), tcp: () => "silence" }],
+    [["udp example.com A", "udp example.com AAAA"], { udp: only("AAAA", () => "silence", refuse), tcp: () => "silence" }],
+    [["tcp example.com A", "tcp example.com AAAA", "udp example.com A", "udp example.com AAAA"], { udp: truncated, tcp: only("A", () => "silence", refuse) }],
+  ];
+  for (const [expected, replies] of stages) {
+    const { port, asked } = await nameserver(replies);
+    const before = openSockets();
+    const started = performance.now();
+    // The silent type could wait four seconds here, and then ask the other nameserver.
+    expect(await failure(ask("example.com", port, { timeoutMs: 2_000, servers: [LOOPBACK, "::1"], tries: 1 }))).not.toContain("resolved to");
+    expect(performance.now() - started).toBeLessThan(1_000);
+    await Bun.sleep(50);
+    expect(openSockets()).toBe(before);
+    expect(asked.sort()).toEqual(expected);
+  }
+});
+
+test("a connection that never opens is closed when its time is up", async () => {
+  const libc = dlopen("libc.so.6", {
+    socket: { args: [FFIType.i32, FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    bind: { args: [FFIType.i32, FFIType.pointer, FFIType.u32], returns: FFIType.i32 },
+    listen: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    getsockname: { args: [FFIType.i32, FFIType.pointer, FFIType.pointer], returns: FFIType.i32 },
+    close: { args: [FFIType.i32], returns: FFIType.i32 },
+  });
+  // A listener that never accepts: once its queue is full, further connections wait for a reply.
+  const listener = libc.symbols.socket(2, 1, 0);
+  const address = Buffer.from([2, 0, 0, 0, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(libc.symbols.bind(listener, address, 16)).toBe(0);
+  expect(libc.symbols.listen(listener, 0)).toBe(0);
+  expect(libc.symbols.getsockname(listener, address, new Uint32Array([16]))).toBe(0);
+  const port = address.readUInt16BE(2);
+  const queue = Array.from({ length: 3 }, () => connect(port, LOOPBACK).on("error", () => {}));
+  try {
+    await Bun.sleep(50);
+    const before = openSockets();
+    expect(await failure(ask("example.com", port, { timeoutMs: 100 }))).toBe("the nameserver did not answer in time");
+    expect(openSockets()).toBe(before);
+  } finally {
+    for (const socket of queue) socket.destroy();
+    libc.symbols.close(listener);
+    libc.close();
   }
 });
 

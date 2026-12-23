@@ -5,7 +5,7 @@
 // is c-ares, which `TRIM_OPTIONS` leaves out of the binary.
 import { randomInt } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { isIP } from "node:net";
+import { connect, isIP } from "node:net";
 
 const TYPE_A = 1;
 const TYPE_AAAA = 28;
@@ -117,8 +117,19 @@ export function decodeAnswer(query: Buffer, answer: Buffer, type: RecordType): s
   return addresses;
 }
 
+/** Fails a wait after `timeoutMs`, or once `signal` aborts. Returns what ends the watch. */
+function limit(fail: (error: unknown) => void, timeoutMs: number, signal: AbortSignal): () => void {
+  const timer = setTimeout(() => fail(new Error("the nameserver did not answer in time")), timeoutMs);
+  const abort = () => fail(signal.reason);
+  signal.addEventListener("abort", abort);
+  return () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  };
+}
+
 /** Sends one datagram and returns the first that answers it. A connected socket takes none from anyone else. */
-async function overUdp(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
+async function overUdp(hostname: string, port: number, query: Buffer, timeoutMs: number, signal: AbortSignal): Promise<Buffer> {
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
   const socket = await Bun.udpSocket({
     hostname: hostname.includes(":") ? "::" : "0.0.0.0",
@@ -132,62 +143,52 @@ async function overUdp(hostname: string, port: number, query: Buffer, timeoutMs:
       error() { reject(new Error("the nameserver cannot be reached over UDP")); },
     },
   });
-  const timer = setTimeout(() => reject(new Error("the nameserver did not answer in time")), timeoutMs);
+  const release = limit(reject, timeoutMs, signal);
   try {
+    signal.throwIfAborted();
     socket.send(query);
     return await promise;
   } finally {
-    clearTimeout(timer);
+    release();
     socket.close();
   }
 }
 
 /** Sends one length-prefixed message and returns the one that comes back. */
-function overTcp(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
+async function overTcp(host: string, port: number, query: Buffer, timeoutMs: number, signal: AbortSignal): Promise<Buffer> {
+  signal.throwIfAborted();
   const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-  let settled = false;
-  let connection: { terminate(): void } | null = null;
   let received: Buffer = Buffer.alloc(0);
-  const finish = (settle: () => void) => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    connection?.terminate();
-    settle();
-  };
-  const fail = (message: string) => finish(() => reject(new Error(message)));
-  const timer = setTimeout(() => fail("the nameserver did not answer in time"), timeoutMs);
   const prefix = Buffer.alloc(2);
   prefix.writeUInt16BE(query.byteLength);
-  Bun.connect({
-    hostname,
-    port,
-    socket: {
-      open(socket) {
-        connection = socket;
-        if (settled) socket.terminate();
-        else socket.write(Buffer.concat([prefix, query]));
-      },
-      data(_socket, chunk) {
-        received = Buffer.concat([received, chunk]);
-        const length = received.byteLength < 2 ? Infinity : received.readUInt16BE(0);
-        if (received.byteLength >= length + 2) finish(() => resolve(received.subarray(2, length + 2)));
-      },
-      close() { fail("the nameserver closed the connection"); },
-      error(_socket, error) { fail(error.message); },
-    },
-  }).catch((error: Error) => fail(error.message));
-  return promise;
+  // `Bun.connect` has no way to give up on a connection that is still opening.
+  const socket = connect({ host, port }, () => { socket.write(Buffer.concat([prefix, query])); });
+  socket.on("data", (chunk: Buffer) => {
+    received = Buffer.concat([received, chunk]);
+    const length = received.byteLength < 2 ? Infinity : received.readUInt16BE(0);
+    if (received.byteLength >= length + 2) resolve(received.subarray(2, length + 2));
+  });
+  socket.on("error", reject);
+  socket.on("close", () => reject(new Error("the nameserver closed the connection")));
+  const release = limit(reject, timeoutMs, signal);
+  try {
+    return await promise;
+  } finally {
+    release();
+    socket.destroy();
+  }
 }
 
 /** Asks one nameserver: over TCP too when UDP brings no answer, or one too long for a datagram. */
-async function ask(server: string, query: Buffer, type: RecordType, { port, timeoutMs }: Required<ResolveOptions>): Promise<string[]> {
-  const reply = await overUdp(server, port, query, timeoutMs).catch(() => null);
+async function ask(
+  server: string, query: Buffer, type: RecordType, { port, timeoutMs }: Required<ResolveOptions>, signal: AbortSignal,
+): Promise<string[]> {
+  const reply = await overUdp(server, port, query, timeoutMs, signal).catch(() => null);
   if (reply && !(reply.readUInt16BE(2) & TRUNCATED)) return decodeAnswer(query, reply, type);
-  return decodeAnswer(query, await overTcp(server, port, query, timeoutMs), type);
+  return decodeAnswer(query, await overTcp(server, port, query, timeoutMs, signal), type);
 }
 
-async function lookup(name: Buffer, type: RecordType, options: Required<ResolveOptions>): Promise<string[]> {
+async function lookup(name: Buffer, type: RecordType, options: Required<ResolveOptions>, signal: AbortSignal): Promise<string[]> {
   const suffix = Buffer.alloc(4);
   suffix.writeUInt16BE(type, 0);
   suffix.writeUInt16BE(CLASS_IN, 2);
@@ -196,8 +197,9 @@ async function lookup(name: Buffer, type: RecordType, options: Required<ResolveO
   for (let round = 0; round < options.tries; round++) {
     for (const server of options.servers) {
       try {
-        return await ask(server, encodeQuery(randomInt(0x10000), question), type, options);
+        return await ask(server, encodeQuery(randomInt(0x10000), question), type, options, signal);
       } catch (error) {
+        signal.throwIfAborted();
         failure = error;
       }
     }
@@ -214,6 +216,12 @@ export async function resolveAddresses(host: string, options: ResolveOptions = {
   const name = encodeName(host);
   if (!name) return [];
   const settings = { servers: options.servers ?? systemNameservers(), port: 53, timeoutMs: 2_000, tries: 2, ...options };
-  const [v4, v6] = await Promise.all([lookup(name, TYPE_A, settings), lookup(name, TYPE_AAAA, settings)]);
-  return [...v4, ...v6];
+  const stop = new AbortController();
+  const lookups = ([TYPE_A, TYPE_AAAA] as const).map((type) => lookup(name, type, settings, stop.signal).catch((error) => {
+    stop.abort(error);
+    throw error;
+  }));
+  // One failure ends both, and this returns only once neither has a socket open.
+  await Promise.allSettled(lookups);
+  return (await Promise.all(lookups)).flat();
 }
