@@ -316,7 +316,7 @@ for (const verb of ["create", "run"]) test(`${verb} provisions the site-home lay
     if (verb === "run") {
       const dir = join(f.paths.jobsDir, job);
       mkdirSync(dir, { recursive: true });
-      for (const [field, value] of Object.entries({ domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
+      for (const [field, value] of Object.entries({ state: "queued", domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
     }
     const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "1.0.0"]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });

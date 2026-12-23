@@ -26,7 +26,9 @@ async function takeSnapshot(domain) {
 }
 
 async function snapshotFinished(domain, job) {
-  if (!CLP_ROOT.querySelector('dialog[open]')) paintWorking(await call('/api/dashboard'));
+  // The outcome is told whether or not the rows can be read again.
+  const reply = await call('/api/dashboard').catch(function () { return {}; });
+  if (!CLP_ROOT.querySelector('dialog[open]')) paintWorking(reply);
   if (job.state !== 'done') return notify('Snapshot of ' + domain + ' failed: ' + (job.error || job.step), 'error');
   const path = job.archive || '';
   if (CLP_ROOT.querySelector('dialog[open]')) return notify('Snapshot of ' + domain + ' saved to ' + path, 'ok');

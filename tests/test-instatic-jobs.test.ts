@@ -31,6 +31,12 @@ test("a snapshot from the web only queues a job, whose runner makes it and recor
     expect(action(f, [name!, "--domain", domain, ...rest, "--async"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
   }
 
+  // Nor do the page's other buttons wait for it; the log is still shown.
+  for (const verb of ["start", "stop", "restart", "recreate"]) {
+    expect(action(f, [verb, "--domain", domain]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
+  }
+  expect(action(f, ["logs", "--domain", domain]).reply).toMatchObject({ ok: true });
+
   const run = action(f, ["run", "--job", id]);
   expect(run.code, run.stderr).toBe(0);
   const [archive] = archives(f);
@@ -49,6 +55,23 @@ test("a deletion from the web is queued only when confirmed, and its runner arch
   const job = jobOf(f, id);
   expect(job).toMatchObject({ kind: "delete", state: "done" });
   expect(existsSync(job.archive)).toBe(true);
+}));
+
+test("a deletion runs once, and never on another instance made at its domain", withFixture((f) => {
+  const queue = () => action(f, ["delete", "--domain", domain, "--confirm", domain, "--async"]).reply.data.job as string;
+  const failed = queue();
+  expect(action(f, ["run", "--job", failed], { FAIL_RM: "1" }).code).not.toBe(0);
+  expect(action(f, ["run", "--job", failed]).reply).toMatchObject({ ok: false, error: "the job is already failed" });
+
+  const id = queue();
+  const meta = join(f.state, "meta.json");
+  writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), createdAt: "20991231T000000Z" }));
+  const before = action(f, ["jobs"]).calls.length;
+  const run = action(f, ["run", "--job", id]);
+  expect(run.reply).toMatchObject({ ok: false, error: `${domain} is not the instance this was asked for; nothing was changed` });
+  expect(run.calls.slice(before).filter((call) => call[0] === "docker" && ["stop", "rm"].includes(call[1]!))).toEqual([]);
+  expect(jobOf(f, id)).toMatchObject({ state: "failed" });
+  expect(existsSync(f.dbFile)).toBe(true);
 }));
 
 test("a deletion that fails keeps the data and says why in its job", withFixture((f) => {

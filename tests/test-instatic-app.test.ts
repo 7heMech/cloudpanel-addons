@@ -144,6 +144,9 @@ describe("snapshots and deletions as jobs", () => {
       expect(html).toContain("data-working");
       expect(html).toMatch(/aria-label="Select pages\.example\.com" disabled/);
       expect(html).not.toContain(">View</a>");
+      // Root would refuse these until the job ends.
+      expect(html).not.toMatch(/askDelete|askStop|askUpdate|takeSnapshot|act\('/);
+      expect(html).toContain("showLogs('pages.example.com'");
       expect(instaticView([instance], available, [job(kind, "failed")])).toContain(failed);
       expect(instaticView([], available, [job(kind, "failed")])).not.toContain("pages.example.com");
     }

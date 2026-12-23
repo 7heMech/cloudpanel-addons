@@ -117,13 +117,14 @@ export function dashboardView(
       const update = !canWrite || running ? ""
         : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
-      const actions = !canWrite
+      // While a job holds the site, root refuses anything that changes it.
+      const actions = !canWrite || (running && !missing)
         ? `${missing ? "" : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>`}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>`
         : missing
           ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${deleteButton}`
+    ${running ? "" : deleteButton}`
           : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>
     ${
@@ -137,7 +138,7 @@ export function dashboardView(
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
       // A phone has no room for the menu, so the row carries the common buttons.
-      const phoneActions = !canWrite || missing ? actions
+      const phoneActions = !canWrite || missing || running ? actions
         : `${i.state === "running"
           ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
           : `<button class="btn" onclick="act('${d}','start')">Start</button>`}

@@ -167,9 +167,8 @@ function jobConflict(domain: string): (dir: string, state: string) => string | n
 function refuseWhileJobRuns(domain: string, paths: InstaticActionPaths): void {
   for (const id of listJobIds(paths.jobsDir)) {
     const dir = jobDir(paths.jobsDir, id);
-    const state = jobGet(dir, "state");
-    const refusal = jobIsLive("instatic", paths.jobsDir, id) ? jobConflict(domain)(dir, state) : null;
-    if (refusal) failAction(refusal);
+    const refusal = jobConflict(domain)(dir, jobGet(dir, "state"));
+    if (refusal && jobIsLive("instatic", paths.jobsDir, id)) failAction(refusal);
   }
 }
 
@@ -1477,7 +1476,8 @@ function queueArchiveJob(kind: "snapshot" | "delete", domain: string, paths: Ins
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
-    fields: { kind, domain, port: readMeta("port", meta), tag: readMeta("tag", meta) },
+    // The instance's own creation time, so the job never acts on another one made at this domain meanwhile.
+    fields: { kind, domain, port: readMeta("port", meta), tag: readMeta("tag", meta), instanceCreatedAt: readMeta("createdAt", meta) },
     step: "queued",
     conflict: jobConflict(domain),
     description: `clp-addons: ${kind === "delete" ? "deleting" : "taking a snapshot of"} Instatic site ${domain}`,
@@ -1494,6 +1494,9 @@ function runArchiveJob(jDir: string, kind: "snapshot" | "delete", paths: Instati
   markJobRunning(jDir);
   const step = (text: string) => setStep(jDir, text);
   try {
+    if (readMeta("createdAt", join(instanceDir(domain, paths), "meta.json")) !== jobGet(jDir, "instanceCreatedAt")) {
+      failAction(`${domain} is not the instance this was asked for; nothing was changed`);
+    }
     jobSet(jDir, "archive", kind === "delete"
       ? deleteInstaticInstance({ domain, confirm: domain }, paths, step)
       : takeSnapshot(domain, paths, step));
@@ -2158,6 +2161,9 @@ function cmdLogs(action: ParsedInstaticAction): void {
 async function cmdRun(action: ParsedInstaticAction, paths: InstaticActionPaths): Promise<void> {
   const id = action.job;
   const jDir = requireJobDir(paths.jobsDir, id);
+  // A job runs once: by a second run, the domain can hold another instance.
+  const state = jobGet(jDir, "state");
+  if (state !== "queued") failAction(`the job is already ${state || "gone"}`);
   const kind = jobKind(jDir);
   if (kind === "update") return runUpdateJob(jDir, paths);
   if (kind !== "create") return runArchiveJob(jDir, kind, paths);
@@ -2203,6 +2209,9 @@ function cmdPrune(paths: InstaticActionPaths): void {
 const INSTATIC_WRITE_VERBS = new Set<InstaticVerb>([
   "create", "update", "delete", "start", "stop", "restart", "recreate", "snapshot",
 ]);
+
+/** Answered within a page request, which waiting for a job's lock would outlast. */
+const LIFECYCLE_VERBS = new Set<InstaticVerb>(["start", "stop", "restart", "recreate"]);
 
 function authorizeInstaticAction(
   action: ParsedInstaticAction,
@@ -2278,8 +2287,9 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
     const owned = authorizeInstaticAction(action, paths, options);
 
     // `job` and `watch-job` read a log the running job is still appending to,
-    // so they never take the job lock `run` holds for the whole creation.
-    if (action.verb === "list" || action.verb === "jobs" || action.verb === "job" || action.verb === "watch-job" || action.verb === "prune" || action.verb === "backup") {
+    // so they never take the job lock `run` holds for the whole creation. The
+    // container's log is read whatever else is running.
+    if (action.verb === "logs" || action.verb === "list" || action.verb === "jobs" || action.verb === "job" || action.verb === "watch-job" || action.verb === "prune" || action.verb === "backup") {
       await dispatch(action, paths, owned);
     } else if (action.verb === "run") {
       const lock = join(paths.lockDir, `job-${action.job}.lock`);
@@ -2292,7 +2302,7 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
           `another operation is already running for ${domain}`, () => dispatch(action, paths, owned));
       });
     } else {
-      if (action.isAsync) refuseWhileJobRuns(action.domain, paths);
+      if (action.isAsync || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
       const lock = join(paths.lockDir, `${action.domain}.lock`);
       await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths, owned));
     }
