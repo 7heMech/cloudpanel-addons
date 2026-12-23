@@ -104,21 +104,24 @@
     }
 
     if ($_POST !== []) {
-        $ip = static function (string $value): bool {
+        // Nginx refuses its whole configuration for two forms PHP accepts: seven groups before a "::", and 255.255.255.255 at the end.
+        $ipv6 = static fn (string $value): bool => filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false
+            && preg_match('/\A(?:[^:]+:){7}:\z|:255\.255\.255\.255\z/', $value) !== 1;
+        $ip = static function (string $value) use ($ipv6): bool {
             $parts = explode('/', $value);
             if (count($parts) > 2) return false;
             $v6 = str_contains($parts[0], ':');
-            if (filter_var($parts[0], FILTER_VALIDATE_IP, $v6 ? FILTER_FLAG_IPV6 : FILTER_FLAG_IPV4) === false) return false;
+            if ($v6 ? !$ipv6($parts[0]) : filter_var($parts[0], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) return false;
             return count($parts) === 1
                 || (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) === 1 && (int) $parts[1] <= ($v6 ? 128 : 32));
         };
         $pattern = static fn (string $regex): \Closure => static fn (string $value): bool => preg_match($regex, $value) === 1;
         $port = static fn (string $value): bool => preg_match('/\A[0-9]{1,5}\z/', $value) === 1 && (int) $value >= 1 && (int) $value <= 65535;
         // No host name: nginx looks one up while loading, and refuses every site's configuration when one does not resolve.
-        $varnishServer = static function (string $value) use ($port): bool {
+        $varnishServer = static function (string $value) use ($ipv6, $port): bool {
             if (preg_match('/\A(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.]+))(?::([0-9]+))?\z/', trim($value, '/'), $match, PREG_UNMATCHED_AS_NULL) !== 1) return false;
             if (($match[3] ?? null) !== null && !$port($match[3])) return false;
-            if ($match[1] !== null) return filter_var($match[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+            if ($match[1] !== null) return $ipv6($match[1]);
             return strtolower($match[2]) === 'localhost' || filter_var($match[2], FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
         };
         $url = $pattern('~\Ahttps?://[A-Za-z0-9._\~:/?\[\]@!&()*+,=%-]+\z~i');
