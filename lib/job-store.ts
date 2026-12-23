@@ -5,7 +5,7 @@
 import { errorMessage } from "./errors";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
+  closeSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
   statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
@@ -29,6 +29,9 @@ const JOB_LOG_CHUNK_BYTES = 64 * 1024;
 const MAX_JOB_LOG_READ_BYTES = 256 * 1024;
 /** Every change resends the log's whole tail, so output alone is sent less often than a step or a state. */
 const JOB_LOG_EMIT_INTERVAL_MS = 500;
+/** A command that prints without end must not fill the disk. */
+export const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const LOG_CUT_NOTICE = Buffer.from("[earlier output was removed: a job's log keeps its newest output, up to 8 MiB]\n");
 
 function pad(value: number): string {
   return String(value).padStart(2, "0");
@@ -93,7 +96,7 @@ export interface JobTranscript {
 }
 
 export function startJobTranscript(path: string, options: { ownerOnly?: boolean } = {}): JobTranscript {
-  const fd = openSync(path, "a", 0o600);
+  const fd = openSync(path, "a+", 0o600);
   if (options.ownerOnly !== false) {
     try {
       fchmodSync(fd, 0o600);
@@ -115,8 +118,32 @@ export function startJobTranscript(path: string, options: { ownerOnly?: boolean 
   };
 }
 
+/** The end of `bytes` that fits in `max`, from the start of a line where there is one. */
+function newestOutput(bytes: Buffer, max: number): Buffer {
+  if (bytes.length <= max) return bytes;
+  let start = bytes.length - max;
+  const newline = bytes.indexOf(10, start - 1);
+  if (newline !== -1 && newline < bytes.length - 1) return bytes.subarray(newline + 1);
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return bytes.subarray(start);
+}
+
+/** Cuts a full log to its newest half, so that this is rare, and returns what of `bytes` goes after it. */
+function makeRoom(fd: number, bytes: Buffer): Buffer {
+  const { size } = fstatSync(fd);
+  if (size + bytes.length <= MAX_JOB_LOG_BYTES) return bytes;
+  const max = MAX_JOB_LOG_BYTES / 2;
+  const added = newestOutput(bytes, max);
+  const length = Math.min(size, max - added.length);
+  const kept = Buffer.alloc(length);
+  const read = length ? readSync(fd, kept, 0, length, size - length) : 0;
+  ftruncateSync(fd, 0);
+  return Buffer.concat([LOG_CUT_NOTICE, newestOutput(kept.subarray(0, read), read - 1), added]);
+}
+
 function writeTranscript(fd: number, text: string): void {
-  const bytes = Buffer.from(text);
+  let bytes: Buffer = Buffer.from(text);
+  try { bytes = makeRoom(fd, bytes); } catch { return; }
   let offset = 0;
   while (offset < bytes.length) {
     try {

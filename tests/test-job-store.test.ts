@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   createJobDir, createJobLog, diagnostic, failJob, JobFailure, jobCommonFields, jobDir, jobGet, jobSet,
   jobTimestamp, JOB_ID_RE, listJobIds, newJobId, pruneJobs, queueAddonPass, queueJob, readJobLog,
-  recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
+  MAX_JOB_LOG_BYTES, recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
 } from "../lib/job-store";
 import { stdio } from "../lib/stdio";
 
@@ -301,6 +301,33 @@ describe("what a runner writes", () => {
       expect(readFileSync(log, "utf8")).toBe("[stager] copying files\n");
       expect(jobGet(dir, "step")).toBe("copying files");
       expect(written).toEqual(["after\n"]);
+    });
+  });
+
+  it("keeps the newest output of a job that prints without end, in whole lines", () => {
+    withJobsDir((jobsDir) => {
+      const log = createJobLog(createJobDir(jobsDir, "20260911T160031Z-35e759"));
+      const transcript = startJobTranscript(log);
+      const lines = 700_000;
+      try {
+        for (let from = 0; from < lines; from += 5_000) {
+          diagnostic(Array.from({ length: 5_000 }, (_, i) => `✓ line ${from + i}\n`).join(""));
+          expect(statSync(log).size).toBeLessThanOrEqual(MAX_JOB_LOG_BYTES);
+        }
+        const kept = readFileSync(log, "utf8").trimEnd().split("\n");
+        expect(kept.shift()).toContain("earlier output was removed");
+        expect(kept.length).toBeGreaterThan(200_000);
+        expect(kept).toEqual(Array.from({ length: kept.length }, (_, i) => `✓ line ${lines - kept.length + i}`));
+
+        // One write larger than the whole log, without a line break to cut at.
+        diagnostic("✓".repeat(MAX_JOB_LOG_BYTES));
+        const text = readFileSync(log, "utf8");
+        expect(statSync(log).size).toBeLessThanOrEqual(MAX_JOB_LOG_BYTES);
+        expect(text.endsWith("✓✓✓")).toBe(true);
+        expect(text).not.toContain("\ufffd");
+      } finally {
+        transcript.stop();
+      }
     });
   });
 
