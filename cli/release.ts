@@ -5,7 +5,7 @@ import { bundleFromJSON } from "@sigstore/bundle";
 import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
-import { RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
+import { packedName, RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
 import { RELEASE_KEYS } from "../lib/release-keys";
 import { SIGNATURE_ASSET, releaseMessage, verifyReleaseSignature } from "../lib/release-signature";
 import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
@@ -372,9 +372,6 @@ async function verifyProvenance(
   for (const name of verifiedNames) log.ok(`${name} provenance verified`);
   return null;
 }
-
-/** The gzipped copy a release may publish beside a file. */
-export const packedName = (name: string) => `${name}.gz`;
 
 /** `names` out of verified `artifacts`; one that came gzipped is checked against the plain file's own SHA256SUMS line. */
 export function unpackArtifacts(rel: ResolvedRelease, artifacts: FetchedArtifact[], names: string[], sums: Map<string, string>): FetchedArtifact[] {

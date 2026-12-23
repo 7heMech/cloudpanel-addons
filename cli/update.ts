@@ -11,14 +11,14 @@ import { reconcilePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, keepNewsSince, recordNewsSince } from "../manager/action";
 import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
-import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, RECONCILE_SERVICE } from "../lib/paths";
+import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, packedName, RECONCILE_SERVICE } from "../lib/paths";
 import {
   ensureAuthHelperReady, ensureDirs, ensureServiceUser, installUnits, reconcilePanelIdentity, removeLegacyUnits,
   startUnits, writeConfig,
 } from "./provision";
 import { unitActive } from "../lib/systemd";
 import { CLI_VERSION } from "../lib/version";
-import { type FetchedArtifact, fetchVerified, packedName, resolveRelease, unpackArtifacts, verifyAttestation } from "./release";
+import { type FetchedArtifact, fetchVerified, resolveRelease, unpackArtifacts, verifyAttestation } from "./release";
 import type { OnProgress } from "../lib/log";
 import { fatal, log, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";

@@ -18,6 +18,8 @@ export function cliArtifactForArch(arch: string = process.arch): string {
 }
 
 export const CLI_ARTIFACT = cliArtifactForArch();
+/** The gzipped copy a release publishes beside a binary. */
+export const packedName = (artifact: string) => `${artifact}.gz`;
 export const CLI_BIN = "/usr/local/bin/clp-addons";
 export const LIBEXEC_DIR = "/usr/local/libexec/clp-addons";
 /** Sigstore's trusted keys, cached where only root can write. */

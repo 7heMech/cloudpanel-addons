@@ -78,22 +78,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           # tools/build.ts: the compile options, the browser scripts and
-          # stylesheets minified on the way in, and cloudpanel.json, the
-          # CloudPanel versions this release supports.
+          # stylesheets minified on the way in, the gzipped copy of the binary,
+          # and cloudpanel.json, the CloudPanel versions this release supports.
           bun run build
 
       - name: Smoke check the compiled binary
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: bun run smoke:binary
-
-      - name: Pack the binary
-        # What updates and install.sh download. The plain one stays for versions
-        # from before the packed one, which look for no other name.
-        run: |
-          set -euo pipefail
-          cd dist
-          for binary in clp-addons-linux-*; do gzip -9 -n -k "$binary"; gzip -dc "$binary.gz" | cmp - "$binary"; done
 
       - name: Stage the bootstrap installer
         # install.sh is part of the release, not just a file in the repo. Being

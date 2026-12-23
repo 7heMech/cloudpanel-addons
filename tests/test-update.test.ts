@@ -194,7 +194,7 @@ mock.module("../lib/cloudpanel-version", () => ({
   panelVersion: () => installedPanel,
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
-const { packedName, unpackArtifacts } = await import("../cli/release");
+const { unpackArtifacts } = await import("../cli/release");
 mock.module("../cli/release", () => ({
   resolveRelease: async () => {
     calls.push("resolveRelease");
@@ -219,7 +219,7 @@ mock.module("../cli/release", () => ({
     calls.push(`verifyAttestation:${artifacts.map((artifact) => artifact.name).join(",")}`);
     calls.push("verifyAttestation");
   },
-  packedName, unpackArtifacts,
+  unpackArtifacts,
   loadLocal: (_dir: string, names: string[]) => {
     calls.push("loadLocal");
     return names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") }));

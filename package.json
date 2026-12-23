@@ -20,6 +20,7 @@
     "build": "bun tools/build.ts",
     "build:dev": "bun tools/build.ts --dev",
     "smoke:binary": "bun tools/smoke-binary.ts",
+    "sizes": "bun tools/sizes.ts",
     "lint:install": "shellcheck -S warning install.sh",
     "test": "bun test --isolate --max-concurrency=1 --parallel --timeout=20000 --timings=tests/timings.json",
     "test:app": "bun test ./tests/test-app.test.ts",

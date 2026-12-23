@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { fetchVerified, packedName, unpackArtifacts, verifyAttestation } from "../cli/release";
+import { fetchVerified, unpackArtifacts, verifyAttestation } from "../cli/release";
+import { packedName } from "../lib/paths";
 
 const NAME = "clp-addons-linux-x64";
 const plain = Buffer.concat([Buffer.from("\x7fELF"), Buffer.alloc(3_000_000, "clp addons ")]);
