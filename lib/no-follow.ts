@@ -58,6 +58,15 @@ export function withDirNoFollow<T>(path: string, body: (dirFd: number) => T, mod
   }
 }
 
+/** Whether `path` is a directory with no link anywhere in it. */
+export function isDirNoFollow(path: string): boolean {
+  try {
+    return withDirNoFollow(path, () => true);
+  } catch {
+    return false;
+  }
+}
+
 /** Opens regular file `path` with no link anywhere in it; null when it does not exist. */
 export function openFileNoFollow(path: string): number | null {
   let fd: number;
