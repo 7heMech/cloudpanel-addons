@@ -87,6 +87,14 @@ jobs:
           VERSION: ${{ steps.version.outputs.value }}
         run: bun run smoke:binary
 
+      - name: Pack the binary
+        # What updates and install.sh download. The plain one stays for versions
+        # from before the packed one, which look for no other name.
+        run: |
+          set -euo pipefail
+          cd dist
+          for binary in clp-addons-linux-*; do gzip -9 -n -k "$binary"; gzip -dc "$binary.gz" | cmp - "$binary"; done
+
       - name: Stage the bootstrap installer
         # install.sh is part of the release, not just a file in the repo. Being
         # a release asset gets it into SHA256SUMS, under the same provenance
@@ -154,8 +162,8 @@ jobs:
             echo "::error::the x64 and arm64 builds differ on: $disagree"
             exit 1
           fi
-          cp builds/dist-x64/clp-addons-linux-x64 builds/dist-x64/install.sh builds/dist-x64/cloudpanel.json \
-            builds/dist-arm64/clp-addons-linux-arm64 dist/
+          cp builds/dist-x64/clp-addons-linux-x64{,.gz} builds/dist-x64/install.sh builds/dist-x64/cloudpanel.json \
+            builds/dist-arm64/clp-addons-linux-arm64{,.gz} dist/
           cat dist/SHA256SUMS
 
       - name: Attest build provenance
@@ -165,6 +173,8 @@ jobs:
           subject-path: |
             dist/clp-addons-linux-x64
             dist/clp-addons-linux-arm64
+            dist/clp-addons-linux-x64.gz
+            dist/clp-addons-linux-arm64.gz
             dist/install.sh
             dist/cloudpanel.json
 
@@ -255,6 +265,8 @@ jobs:
             "${release_args[@]}" \
             dist/clp-addons-linux-x64 \
             dist/clp-addons-linux-arm64 \
+            dist/clp-addons-linux-x64.gz \
+            dist/clp-addons-linux-arm64.gz \
             dist/install.sh \
             dist/cloudpanel.json \
             dist/attestations.jsonl \

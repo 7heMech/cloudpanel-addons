@@ -8,7 +8,7 @@ import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/pat
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { run } from "../lib/command";
-import { jsonResponse, newCsrfToken, redirectResponse, validateDomain } from "../lib/app-http";
+import { compressedResponse, jsonResponse, newCsrfToken, redirectResponse, validateDomain } from "../lib/app-http";
 import { ADDONS_BASE_PATH, mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
@@ -233,7 +233,7 @@ export function serveOptions(unix: string) {
       console.error("[clp-addons] request failed:", error);
       return jsonResponse({ ok: false, error: "internal error" }, { status: 500 });
     },
-    fetch: handleRequest,
+    fetch: async (req: Request, server: Bun.Server<undefined>) => compressedResponse(req, await handleRequest(req, server)),
   };
 }
 

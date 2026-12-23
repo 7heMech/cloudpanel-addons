@@ -373,6 +373,27 @@ async function verifyProvenance(
   return null;
 }
 
+/** The gzipped copy a release may publish beside a file. */
+export const packedName = (name: string) => `${name}.gz`;
+
+/** `names` out of verified `artifacts`; one that came gzipped is checked against the plain file's own SHA256SUMS line. */
+export function unpackArtifacts(rel: ResolvedRelease, artifacts: FetchedArtifact[], names: string[], sums: Map<string, string>): FetchedArtifact[] {
+  return names.map((name) => {
+    const plain = artifacts.find((artifact) => artifact.name === name);
+    if (plain) return plain;
+    const packed = artifacts.find((artifact) => artifact.name === packedName(name));
+    if (!packed) fatal(`release ${rel.tag} did not contain ${name}`);
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(Bun.gunzipSync(new Uint8Array(packed.bytes)));
+    } catch (error) {
+      fatal(`could not unpack ${packed.name}: ${errorMessage(error)}`);
+    }
+    if (sha256(bytes) !== sums.get(name)) fatal(`checksum mismatch for ${name} unpacked from ${packed.name}`);
+    return { name, bytes };
+  });
+}
+
 export function loadLocal(dir: string, names: string[]): FetchedArtifact[] {
   const sumsPath = `${dir}/SHA256SUMS`;
   if (!existsSync(sumsPath)) fatal(`${sumsPath} not found`);
