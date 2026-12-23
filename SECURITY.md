@@ -132,7 +132,12 @@ ran. Cloudflare adds the country and network operator. No domains, site names,
 user names or addresses are sent, nothing is shared with third parties, and
 turning sharing off stops further reports. Installs and updates download from
 GitHub, and from the same Worker only when GitHub cannot answer, with the same
-checksum and provenance checks.
+checksum and provenance checks. Instatic lists versions and pulls its image
+through the same Worker only when `ghcr.io` cannot answer (such as on servers
+without IPv4); the Worker passes through only that image's anonymous token,
+tags, manifests and redirects to GitHub's layer storage, so Docker still
+verifies every layer against the manifest and trusts the Worker for the
+manifest as it does for `install.sh`.
 [Update checks and usage sharing](docs/decisions/releases.md#daily-update-check)
 
 ### Can I uninstall, and what happens when CloudPanel updates?

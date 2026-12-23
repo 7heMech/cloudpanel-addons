@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeSnapshot, parseInstaticAction, pruneSnapshots, sqliteBackup, validateInstaticDomain } from "../addons/instatic/action";
+import { makeSnapshot, parseInstaticAction, pruneSnapshots, pullImage, sqliteBackup, validateInstaticDomain } from "../addons/instatic/action";
 import { dashboardView, jobView, newInstanceView, pendingCreations } from "../addons/instatic/app/views";
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
 import { isNewerThan } from "../addons/instatic/app/tags";
@@ -214,8 +214,8 @@ describe("version awareness", () => {
   test("the offline fallback never claims an update", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
     expect(html).not.toInclude("0.0.18 available");
-    expect(html).toInclude("Can't reach ghcr.io");
-    expect(html).toInclude('<button class="btn" disabled title="Can\'t reach ghcr.io">Update</button>');
+    expect(html).toInclude("Can't reach the Instatic registry (ghcr.io or clp.7he.dev)");
+    expect(html).toInclude('<button class="btn" disabled title="Can\'t reach the Instatic registry">Update</button>');
     expect(html).not.toInclude("(latest)");
     expect(newInstanceView({ tags: ["0.0.18"], source: "fallback", latest: null })).not.toInclude("(latest)");
   });
@@ -330,6 +330,34 @@ describe("the TLS certificate option", () => {
     for (const bad of ["maybe", "true", ""]) {
       expect(() => validateFlag(bad, "test"), bad).toThrow();
     }
+  });
+});
+
+describe("pullImage fallback", () => {
+  const result = (ok: boolean, stderr = "") => ({ ok, code: ok ? 0 : 1, stdout: "", stderr });
+
+  test("falls back to clp.7he.dev and tags under ghcr.io when ghcr.io is unreachable", () => {
+    const calls: string[][] = [];
+    const ok = pullImage("1.0.0", (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return args[0] === "pull" && args[1]?.startsWith("ghcr.io/") ? result(false, "network is unreachable") : result(true);
+    });
+    expect(ok).toBe(true);
+    expect(calls).toEqual([
+      ["docker", "pull", "ghcr.io/corebunch/instatic:1.0.0"],
+      ["docker", "pull", "clp.7he.dev/corebunch/instatic:1.0.0"],
+      ["docker", "tag", "clp.7he.dev/corebunch/instatic:1.0.0", "ghcr.io/corebunch/instatic:1.0.0"],
+    ]);
+  });
+
+  test("skips the fallback on definitive registry or local Docker errors", () => {
+    const calls: string[][] = [];
+    const ok = pullImage("9.9.9", (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return result(false, "Error response from daemon: manifest unknown");
+    });
+    expect(ok).toBe(false);
+    expect(calls).toEqual([["docker", "pull", "ghcr.io/corebunch/instatic:9.9.9"]]);
   });
 });
 

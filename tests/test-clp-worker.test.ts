@@ -1165,3 +1165,86 @@ test("runtimeDeps calls globalThis.fetch with globalThis as `this`, not `deps`",
     else (globalThis as Record<string, unknown>).caches = originalCaches;
   }
 });
+
+describe("the Instatic image passthrough", () => {
+  const DIGEST = `sha256:${"a".repeat(64)}`;
+  const BLOB_URL = "https://pkg-containers.githubusercontent.com/ghcr1/blobs/signed";
+
+  test("serves /token for the pinned repo, rewrites WWW-Authenticate, proxies manifests/tags, and redirects blobs", async () => {
+    const t = setup({
+      upstream: (url, init) => {
+        if (url === "https://ghcr.io/token?scope=repository:corebunch/instatic:pull&service=ghcr.io") {
+          return Response.json({ token: "tok" });
+        }
+        if (url === "https://ghcr.io/v2/") {
+          return new Response('{"errors":[{"code":"UNAUTHORIZED"}]}', {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+              "Docker-Distribution-Api-Version": "registry/2.0",
+              "WWW-Authenticate": 'Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:user/image:pull"',
+            },
+          });
+        }
+        if (url === "https://ghcr.io/v2/corebunch/instatic/tags/list?n=100") {
+          expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+          return Response.json({ tags: ["1.0.0"] }, {
+            headers: { Link: '<https://ghcr.io/v2/corebunch/instatic/tags/list?last=1.0.0&n=100>; rel="next"' },
+          });
+        }
+        if (url === "https://ghcr.io/v2/corebunch/instatic/manifests/1.0.0") {
+          return new Response('{"schemaVersion":2}', {
+            headers: {
+              "Content-Type": "application/vnd.oci.image.index.v1+json",
+              "Docker-Content-Digest": DIGEST,
+              "Content-Length": "19",
+            },
+          });
+        }
+        if (url === `https://ghcr.io/v2/corebunch/instatic/blobs/${DIGEST}`) {
+          return new Response(null, { status: 307, headers: { Location: BLOB_URL } });
+        }
+        return new Response("unexpected", { status: 500 });
+      },
+    });
+
+    const probe = await t.call("/v2/");
+    expect(probe.status).toBe(401);
+    expect(probe.headers.get("WWW-Authenticate")).toContain('realm="https://clp.7he.dev/token"');
+
+    // Query params on /token are ignored so callers cannot mint tokens for another image.
+    const tokenRes = await t.call("/token?scope=repository:other/image:pull&service=evil");
+    expect(tokenRes.status).toBe(200);
+    expect(await tokenRes.json()).toEqual({ token: "tok" });
+
+    const tagsRes = await t.call("/v2/corebunch/instatic/tags/list?n=100", { headers: { Authorization: "Bearer tok" } });
+    expect(tagsRes.status).toBe(200);
+    expect(tagsRes.headers.get("Link")).toBe('</v2/corebunch/instatic/tags/list?last=1.0.0&n=100>; rel="next"');
+    expect(await tagsRes.json()).toEqual({ tags: ["1.0.0"] });
+
+    const manifest = await t.call("/v2/corebunch/instatic/manifests/1.0.0", { headers: { Authorization: "Bearer tok" } });
+    expect(manifest.status).toBe(200);
+    expect(manifest.headers.get("Docker-Content-Digest")).toBe(DIGEST);
+    expect(await manifest.text()).toBe('{"schemaVersion":2}');
+
+    const blob = await t.call(`/v2/corebunch/instatic/blobs/${DIGEST}`, { headers: { Authorization: "Bearer tok" } });
+    expect(blob.status).toBe(307);
+    expect(blob.headers.get("Location")).toBe(BLOB_URL);
+    expect(blob.headers.get("Cache-Control")).toBe("no-store");
+  });
+
+  test("refuses other images, write methods, unexpected blob redirects, and direct layer bodies", async () => {
+    const t = setup({
+      upstream: (url) => {
+        if (url.endsWith(`/blobs/${DIGEST}`)) return new Response("layer-bytes", { status: 200 });
+        return new Response(null, { status: 307, headers: { Location: "https://evil.example/layer" } });
+      },
+    });
+    expect((await t.call("/v2/other/image/tags/list")).status).toBe(404);
+    expect((await t.call("/v2/corebunch/instatic/manifests/1.0.0", { method: "PUT" })).status).toBe(405);
+    expect((await t.call("/token", { method: "POST" })).status).toBe(405);
+    expect((await t.call(`/v2/corebunch/instatic/blobs/${DIGEST}`)).status).toBe(502);
+    expect((await t.call(`/v2/corebunch/instatic/blobs/sha256:${"b".repeat(64)}`)).status).toBe(502);
+    expect(t.calls.every((call) => call.url.startsWith("https://ghcr.io/v2/corebunch/instatic/"))).toBe(true);
+  });
+});

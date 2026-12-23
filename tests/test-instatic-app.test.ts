@@ -82,7 +82,31 @@ describe("an unreachable registry", () => {
     try {
       expect((await tags.listAvailableTags()).source).toBe("fallback");
       expect((await tags.listAvailableTags()).latest).toBeNull();
-      expect(calls).toBe(1);
+      expect(calls).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+      tags.resetTagCache();
+    }
+  });
+
+  test("falls back to clp.7he.dev when ghcr.io cannot be reached", async () => {
+    tags.resetTagCache();
+    const seen: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (input: string | URL | Request) => {
+      const url = String(input);
+      seen.push(url);
+      if (url.startsWith("https://ghcr.io/")) throw new Error("no ipv4");
+      if (url.startsWith("https://clp.7he.dev/token?")) return Response.json({ token: "tok" });
+      if (url === "https://clp.7he.dev/v2/corebunch/instatic/tags/list?n=100") return Response.json({ tags: ["1.0.0", "1.1.0"] });
+      return new Response("not found", { status: 404 });
+    }) as unknown as typeof fetch);
+    try {
+      expect(await tags.listAvailableTags()).toEqual({ tags: ["1.1.0", "1.0.0"], source: "registry", latest: "1.1.0" });
+      expect(seen).toEqual([
+        "https://ghcr.io/token?scope=repository:corebunch/instatic:pull&service=ghcr.io",
+        "https://clp.7he.dev/token?scope=repository:corebunch/instatic:pull&service=ghcr.io",
+        "https://clp.7he.dev/v2/corebunch/instatic/tags/list?n=100",
+      ]);
     } finally {
       fetchSpy.mockRestore();
       tags.resetTagCache();

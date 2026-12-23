@@ -51,9 +51,9 @@ creation that is queued, running, or failed with no instance to show for it is a
 row at the top, linking to its job page. An instance is deleted from the panel
 when the action's `list` says `panelSite: false`; such a row offers only Logs and
 Delete. Update appears only when the registry has a newer version and offers only
-newer versions. When ghcr.io cannot be reached, Update is disabled and no tag is
+newer versions. When neither ghcr.io nor the Worker can be reached, Update is disabled and no tag is
 called the latest; the failure is remembered for a minute, so repaints do not each
-wait out the 8 s timeout. Delete asks for the domain to be typed, and removes the
+wait out the 8 s timeouts. Delete asks for the domain to be typed, and removes the
 CloudPanel site only when the addon created it. The New site form reads only the
 tag list: the port is chosen when the site is created. Its Back link returns to
 CloudPanel's site chooser (`/site/new`) when entered through the New Site tile,
@@ -108,6 +108,18 @@ Addons UI -- provisions Docker itself when it is missing: download
 (`ensureRequiredUnits` in `cli/provision.ts`). Enabling instatic
 never fails just because Docker was never installed; it only fails if that
 provisioning itself does not bring the unit up.
+
+ghcr.io has no IPv6, so a server without IPv4 cannot reach it, while
+`pkg-containers.githubusercontent.com`, where it sends each layer's download,
+has. When ghcr.io does not answer, the version list and the pull use the
+clp.7he.dev Worker instead: `/token` and `/v2/corebunch/instatic/` pass through
+that one image's anonymous pull token, tags, manifests and layer redirects, and
+never a layer (`image` in `worker/index.ts`). `pullImage` gives the image its
+ghcr.io name, leaves the fallback alias in place so concurrent pulls do not
+race, and skips the fallback on definitive registry or local Docker errors.
+`recreate` also pulls through `pullImage` when the image is missing locally.
+Docker checks every layer against the manifest, and the Worker is trusted for
+the manifest as it is for `install.sh`.
 
 Upstream publishes `ghcr.io/corebunch/instatic` for `linux/arm64` from 1.0.0;
 earlier tags are `linux/amd64` only. On arm64 the version list leaves those

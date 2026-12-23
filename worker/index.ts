@@ -465,6 +465,69 @@ async function releaseFile(request: Request, env: Env, ctx: Context, deps: Deps,
   return request.method === "HEAD" ? new Response(null, { headers: hit.headers }) : hit;
 }
 
+// ---- Instatic's image, for servers that cannot reach ghcr.io ----
+
+const GHCR = "https://ghcr.io";
+/** The one image served, so the route is no open proxy. */
+const IMAGE = "corebunch/instatic";
+const IMAGE_PATH_RE = new RegExp(`^/v2/${IMAGE}/(?:tags/list|manifests/(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|sha256:[0-9a-f]{64})|blobs/sha256:[0-9a-f]{64})$`);
+const IMAGE_TOKEN_URL = `${GHCR}/token?scope=repository:${IMAGE}:pull&service=ghcr.io`;
+/** Where ghcr.io sends a layer's download; it has IPv6, which ghcr.io does not. */
+const IMAGE_BLOBS = "https://pkg-containers.githubusercontent.com/";
+const IMAGE_HEADERS = ["Content-Type", "Content-Length", "Docker-Content-Digest", "Docker-Distribution-Api-Version", "ETag"];
+
+/** Passthrough for that one image's registry API. Clients fetch their own token via /token, and layers redirect to GitHub's IPv6 storage. */
+async function image(request: Request, deps: Deps): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return text(405, "GET only\n", { Allow: "GET, HEAD" });
+  const { pathname, search } = new URL(request.url);
+  const isToken = pathname === "/token";
+  if (!isToken && pathname !== "/v2/" && !IMAGE_PATH_RE.test(pathname)) return text(404, "not found\n");
+  const isBlob = pathname.includes("/blobs/");
+  const upstreamHeaders: Record<string, string> = {
+    Accept: request.headers.get("Accept") ?? "*/*",
+    "Accept-Encoding": "identity",
+    "User-Agent": "clp-addons-worker",
+  };
+  const auth = !isToken ? request.headers.get("Authorization") : null;
+  if (auth) upstreamHeaders.Authorization = auth;
+  const target = isToken ? IMAGE_TOKEN_URL : `${GHCR}${pathname}${pathname.endsWith("/tags/list") ? search : ""}`;
+  let upstream: Response;
+  try {
+    upstream = await deps.fetch(target, {
+      method: request.method, redirect: "manual", headers: upstreamHeaders, signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+  } catch {
+    return text(502, "ghcr.io unavailable\n");
+  }
+  const location = upstream.headers.get("Location");
+  if (isBlob && upstream.status >= 300 && upstream.status < 400) {
+    await upstream.body?.cancel().catch(() => {});
+    if (!location?.startsWith(IMAGE_BLOBS)) return text(502, "ghcr.io did not say where the layer is\n");
+    return new Response(null, {
+      status: upstream.status,
+      headers: { "Docker-Distribution-Api-Version": "registry/2.0", Location: location, "Cache-Control": "no-store" },
+    });
+  }
+  if (isBlob && request.method === "GET" && upstream.ok) {
+    await upstream.body?.cancel().catch(() => {});
+    return text(502, "ghcr.io did not say where the layer is\n");
+  }
+  const headers = new Headers();
+  for (const name of IMAGE_HEADERS) {
+    const value = upstream.headers.get(name);
+    if (value) headers.set(name, value);
+  }
+  const link = pathname.endsWith("/tags/list") ? upstream.headers.get("Link") : null;
+  if (link) headers.set("Link", link.replaceAll(`${GHCR}/`, "/"));
+  const wwwAuth = upstream.headers.get("WWW-Authenticate");
+  if (wwwAuth) headers.set("WWW-Authenticate", wwwAuth.replace(`${GHCR}/token`, "https://clp.7he.dev/token"));
+  if (request.method === "HEAD") {
+    await upstream.body?.cancel().catch(() => {});
+    return new Response(null, { status: upstream.status, headers });
+  }
+  return new Response(upstream.body, { status: upstream.status, headers });
+}
+
 // ---- Counting servers without identifying them ----
 
 const hex = (bytes: ArrayBuffer | Uint8Array) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -1115,6 +1178,7 @@ export async function handle(request: Request, env: Env, ctx: Context, deps: Dep
     if (rest.length || !RELEASE_TAG_RE.test(tag) || !RELEASE_FILE_RE.test(file)) return text(404, "not found\n");
     return releaseFile(request, env, ctx, deps, tag, file);
   }
+  if (pathname.startsWith("/v2/") || pathname === "/token") return image(request, deps);
   switch (pathname) {
     case "/install.sh":
       return installScript(request, env, ctx, deps);

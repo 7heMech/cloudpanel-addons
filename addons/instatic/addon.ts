@@ -25,6 +25,7 @@ export const INSTATIC_ADDON = defineAddon({
     { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
     { in: "2.2.0", note: "systemd now starts Instatic containers again after a crash or a reboot, one clp-instatic@<domain> unit per site, instead of Docker. Stop a site from the panel or with clp-addons: one stopped with docker stop comes back. A site whose data or uploads folder is a link no longer starts." },
     { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
+    { in: "2.2.0", note: "Instatic sites can be created and updated on servers without IPv4: when ghcr.io cannot be reached, versions and images come through clp.7he.dev." },
   ],
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,

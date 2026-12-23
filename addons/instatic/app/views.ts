@@ -107,7 +107,7 @@ export function dashboardView(
       // A failed update leaves the instance on its old version.
       const failedUpdate = job?.kind === "update" && job.state === "failed" && job.tag !== i.tag ? job : null;
       const update = !canWrite || updating ? ""
-        : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
+        : latest === null ? `<button class="btn" disabled title="Can't reach the Instatic registry">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
       const actions = !canWrite
         ? `${missing ? "" : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
@@ -166,9 +166,9 @@ export function dashboardView(
   // a policy if something tells the operator a release happened.
   const versionNotice =
     available.source === "fallback"
-      ? `<div class="notice">Can't reach ghcr.io, so updates cannot be checked or installed.</div>`
+      ? `<div class="notice">Can't reach the Instatic registry (ghcr.io or clp.7he.dev), so updates cannot be checked or installed.</div>`
       : available.source === "cache"
-        ? `<div class="notice">ghcr.io is unreachable right now; version information is from the
+        ? `<div class="notice">The Instatic registry (ghcr.io and clp.7he.dev) is unreachable right now; version information is from the
            last successful check and may be out of date.</div>`
         : "";
   const updatesLine = outdated > 0
@@ -317,7 +317,7 @@ export function newInstanceView(available: AvailableTags, fromNewSite = false): 
   const notice =
     available.source === "registry"
       ? ""
-      : `<div class="notice">Could not reach ghcr.io${
+      : `<div class="notice">Could not reach the Instatic registry (ghcr.io or clp.7he.dev)${
           available.source === "cache" ? " right now, so this list is from the last successful check" : ""
         }. ${
           available.source === "fallback"

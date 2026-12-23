@@ -5,6 +5,8 @@ export const PANEL_IDENTITY_PATH = "/etc/clp-addons/panel-identity.conf";
 export const REPO = "7heMech/cloudpanel-addons";
 /** The clp.7he.dev Worker's copies of REPO's releases, for when GitHub cannot answer. */
 export const RELEASE_FALLBACK = "https://clp.7he.dev/releases";
+/** The Worker as a registry for Instatic's image, for when ghcr.io cannot answer. */
+export const IMAGE_FALLBACK = "clp.7he.dev";
 const CLI_ARTIFACTS: Partial<Record<NodeJS.Architecture, string>> = {
   x64: "clp-addons-linux-x64",
   arm64: "clp-addons-linux-arm64",

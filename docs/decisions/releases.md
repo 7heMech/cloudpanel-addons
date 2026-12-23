@@ -490,6 +490,7 @@ log of each request; the Worker itself stores no IP address.
 | `/install.sh` | The repository's `install.sh`, a static asset. |
 | `/releases/latest` | The newest stable tag as text, such as `v2.2.0`; with `?channel=prerelease` the newest of any. |
 | `/releases/<tag>/<file>` | That release asset, from R2 or GitHub, for servers that cannot reach GitHub. |
+| `/token`, `/v2/corebunch/instatic/…` | Instatic's anonymous pull token and image API for servers that cannot reach ghcr.io; see [Instatic](instatic.md#docker-dependency). |
 | `/check` | `POST`: the daily update check, with or without opt-in usage. |
 | `/stats` | The usage dashboard and the release policy form, behind Cloudflare Access. |
 | `/stats/policy` | `POST`: saves the release policy from that form. |

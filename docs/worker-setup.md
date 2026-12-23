@@ -17,7 +17,7 @@ declared; set them in the dashboard in this order. The design is in
 4. **Access:** Zero Trust → Access → Applications → a self-hosted application
    for the public hostname `clp.7he.dev` with path `stats`, and an Allow policy
    for the maintainers. Only `/stats` and the release policy form under it go
-   behind Access: `install.sh`, `/check` and `/releases` must stay open. Note
+   behind Access: `install.sh`, `/check`, `/releases`, `/v2` and `/token` must stay open. Note
    its Application Audience (AUD) tag; the Worker checks it, and refuses
    `/stats` until it is set.
 5. **Secrets** (Worker → Settings → Variables and Secrets): `CF_ACCOUNT_ID`,

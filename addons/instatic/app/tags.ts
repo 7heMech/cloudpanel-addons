@@ -2,11 +2,13 @@
 // upstream tags a release. The registry is the one the action pins; only the
 // tag crosses the privilege boundary.
 
+import { IMAGE_FALLBACK } from "../../../lib/paths";
 import { compareSemver } from "../../../lib/semver";
 
 const REGISTRY = "https://ghcr.io";
+const FALLBACK_REGISTRY = `https://${IMAGE_FALLBACK}`;
 const REPOSITORY = "corebunch/instatic";
-const TOKEN_URL = `${REGISTRY}/token?scope=repository:${REPOSITORY}:pull&service=ghcr.io`;
+const TAGS_PATH = `/v2/${REPOSITORY}/tags/list`;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 // An unreachable registry costs every page an 8 s timeout, so a failure is
@@ -67,23 +69,39 @@ export function isNewerThan(candidate: string, current: string): boolean {
  * page limit the newest releases are on the last page. Ignoring Link would
  * keep offering an old version labelled "(latest)".
  */
-function nextPageUrl(res: Response): string | null {
+function nextPageUrl(res: Response, registry: string): string | null {
   const link = res.headers.get("link");
   if (!link) return null;
   const m = link.match(/<([^>]+)>\s*;\s*rel="?next"?/i);
   if (!m) return null;
+  const expected = new URL(registry);
+  let next: URL;
   try {
-    return new URL(m[1]!, REGISTRY).toString();
+    next = new URL(m[1]!, expected);
   } catch {
-    return null;
+    throw new Error("registry returned an invalid Link header");
   }
+  if (next.origin !== expected.origin || next.pathname !== TAGS_PATH) {
+    throw new Error(`registry Link header pointed outside ${expected.origin}${TAGS_PATH}`);
+  }
+  return next.toString();
 }
 
-async function fetchAllTags(token: string): Promise<string[]> {
-  let url: string | null = `${REGISTRY}/v2/${REPOSITORY}/tags/list?n=100`;
+async function fetchFromRegistry(registry: string): Promise<string[]> {
+  const tokenRes = await fetch(`${registry}/token?scope=repository:${REPOSITORY}:pull&service=ghcr.io`, {
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!tokenRes.ok) throw new Error(`token endpoint returned ${tokenRes.status}`);
+  const { token } = (await tokenRes.json()) as { token?: string };
+  if (!token) throw new Error("token endpoint returned no token");
+
+  let url: string | null = `${registry}${TAGS_PATH}?n=100`;
   const all: string[] = [];
+  const seen = new Set<string>();
 
   for (let page = 0; url && page < MAX_PAGES; page++) {
+    if (seen.has(url)) break;
+    seen.add(url);
     const res: Response = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(8000),
@@ -92,7 +110,7 @@ async function fetchAllTags(token: string): Promise<string[]> {
 
     const { tags } = (await res.json()) as { tags?: string[] };
     all.push(...(tags ?? []));
-    url = nextPageUrl(res);
+    url = nextPageUrl(res, registry);
   }
   return all;
 }
@@ -103,12 +121,8 @@ export async function listAvailableTags(): Promise<AvailableTags> {
   if (Date.now() - failedAt < FAILURE_TTL_MS) return unreachable();
 
   try {
-    const tokenRes = await fetch(TOKEN_URL, { signal: AbortSignal.timeout(8000) });
-    if (!tokenRes.ok) throw new Error(`token endpoint returned ${tokenRes.status}`);
-    const { token } = (await tokenRes.json()) as { token?: string };
-    if (!token) throw new Error("token endpoint returned no token");
-
-    const versions = (await fetchAllTags(token)).filter((t) => VERSION_RE.test(t) && !tagArchRefusal(t)).sort(byVersionDesc);
+    const all = await fetchFromRegistry(REGISTRY).catch(() => fetchFromRegistry(FALLBACK_REGISTRY));
+    const versions = all.filter((t) => VERSION_RE.test(t) && !tagArchRefusal(t)).sort(byVersionDesc);
     if (versions.length === 0) throw new Error("registry listed no version-shaped tags");
 
     cache = { at: Date.now(), tags: versions };

@@ -1,5 +1,5 @@
 import { errorMessage } from "../../lib/errors";
-import { CLI_BIN, LOCK_DIR, PANEL_DB, SYSTEMD_DIR, addonStateDir, PANEL_IDENTITY_PATH } from "../../lib/paths";
+import { CLI_BIN, IMAGE_FALLBACK, LOCK_DIR, PANEL_DB, SYSTEMD_DIR, addonStateDir, PANEL_IDENTITY_PATH } from "../../lib/paths";
 import { hasSite, readPanelSiteDomains, withPanelDb } from "../../lib/panel-db";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -781,6 +781,28 @@ function runContainer(name: string, port: number, tag: string, domain: string, s
   startContainer(name, domain, storage, createContainer(name, port, tag, domain, storage, paths, fresh), paths);
 }
 
+const DEFINITIVE_PULL_ERROR_RE = /manifest unknown|no matching manifest|cannot connect to the docker daemon|no space left on device/i;
+
+/**
+ * The image under its ghcr.io name. A server without IPv4 cannot reach ghcr.io,
+ * so what that refuses is asked of our Worker, which answers for it.
+ */
+export function pullImage(tag: string, run: typeof runCommand = runCommand): boolean {
+  const image = `${REGISTRY_IMAGE}:${tag}`;
+  const direct = run("docker", ["pull", image]);
+  forwardCommandOutput(direct);
+  if (direct.ok) return true;
+  if (DEFINITIVE_PULL_ERROR_RE.test(`${direct.stderr}\n${direct.stdout}`)) return false;
+  const fallback = `${IMAGE_FALLBACK}/${image.slice(image.indexOf("/") + 1)}`;
+  diagnostic(`[instatic] trying ${fallback}\n`);
+  const pulled = run("docker", ["pull", fallback]);
+  forwardCommandOutput(pulled);
+  if (!pulled.ok) return false;
+  const named = run("docker", ["tag", fallback, image]);
+  forwardCommandOutput(named);
+  return named.ok;
+}
+
 /**
  * Once per instance: the first time its Instatic has mail tables, an empty
  * mail setup gets the bridge as its connector. A connector the admin later
@@ -1213,9 +1235,7 @@ async function provisionInstance(
     chmodSync(join(dir, "snapshots"), 0o700);
 
     step(`pulling ${REGISTRY_IMAGE}:${tag}`);
-    const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
-    forwardCommandOutput(pull);
-    if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
+    if (!pullImage(tag)) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
 
     step(`starting ${name} on 127.0.0.1:${port}`);
     try {
@@ -1331,11 +1351,9 @@ async function replaceInstance(
   const keepStopped = updating && !wasSupervised && (stateBefore === "exited" || stateBefore === "created");
   if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
 
-  if (updating) {
+  if (updating || (!present && !runCommand("docker", ["image", "inspect", `${REGISTRY_IMAGE}:${tag}`]).ok)) {
     step(`pulling ${REGISTRY_IMAGE}:${tag}`);
-    const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
-    forwardCommandOutput(pull);
-    if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
+    if (!pullImage(tag)) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
   }
 
   let snapshot = "";
@@ -1862,9 +1880,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
     const wasRunning = present && containerState(name) === "running";
     const wasSupervised = isSupervised(domain, paths.systemdDir);
     if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve it before restoring`);
-    const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
-    forwardCommandOutput(pull);
-    if (!pull.ok) failAction(`could not pull the backed-up version ${tag}; current data preserved`);
+    if (!pullImage(tag)) failAction(`could not pull the backed-up version ${tag}; current data preserved`);
     const previous = { dataDir: join(stage, "previous", "data"), envFile: join(stage, "previous", "instatic.env"), uploadsDir: join(stage, "previous", "uploads") };
     const oldMeta = isRegularFile(meta) ? readFileSync(meta, "utf8") : "";
     let renamed = false;
