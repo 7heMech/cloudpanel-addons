@@ -650,13 +650,10 @@ CSS unminified for preview and tests and emits `?watch` imports for `bun
 import time; only function-body fragments and Twig-indented `<script>` blocks
 remain in TypeScript.
 
-The manager gzips HTML, JSON, CSS, scripts and other text it answers with
-(`compressedResponse` in `lib/app-http.ts`). It leaves alone event streams,
-redirects and errors, small answers, anything already encoded, and any answer
-marked `Cache-Control: no-transform`. CloudPanel's Nginx gzips what the manager
-leaves plain. A page that shows a lasting secret beside text an outsider can
-choose must not be compressed, since the length would then leak the secret
-(BREACH). It is sent with `UNCOMPRESSED`: `Content-Encoding: identity` stops
+The manager sends its pages and JSON plain, and CloudPanel's Nginx gzips them. A
+page that shows a lasting secret beside text an outsider can choose must not be
+compressed, since the length would then leak the secret (BREACH). It is sent
+with `UNCOMPRESSED` from `lib/app-http.ts`: `Content-Encoding: identity` stops
 Nginx, which ignores `no-transform`, and `no-transform` stops Cloudflare.
 [Git's site page](git.md) does this.
 

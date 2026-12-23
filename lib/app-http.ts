@@ -189,12 +189,6 @@ async function readStaticAssetBytes(assetPath: string): Promise<Uint8Array<Array
   return bytes;
 }
 
-function varyOnEncoding(headers: Headers): void {
-  const vary = headers.get("Vary");
-  if (!vary) headers.set("Vary", "Accept-Encoding");
-  else if (!vary.split(",").some((token) => token.trim().toLowerCase() === "accept-encoding")) headers.set("Vary", `${vary}, Accept-Encoding`);
-}
-
 /**
  * Serves a `with { type: "file" }` asset, caching only its raw embedded bytes.
  * Release builds pre-gzip large vendor scripts into `$bunfs`, so gzip-capable
@@ -210,7 +204,12 @@ export async function staticAssetResponse(
   const bytes = await readStaticAssetBytes(assetPath);
   const gzipped = bytes.byteLength >= 2 && bytes[0] === GZIP_MAGIC_0 && bytes[1] === GZIP_MAGIC_1;
   const headers = new Headers(policy.headers);
-  varyOnEncoding(headers);
+  const vary = headers.get("vary");
+  if (!vary) {
+    headers.set("Vary", "Accept-Encoding");
+  } else if (!vary.split(",").some((token) => token.trim().toLowerCase() === "accept-encoding")) {
+    headers.set("Vary", `${vary}, Accept-Encoding`);
+  }
   if (gzipped && acceptsGzip(req)) {
     headers.set("Content-Encoding", "gzip");
     return policyResponse(bytes, contentType, { ...policy, headers });
@@ -219,9 +218,6 @@ export async function staticAssetResponse(
   return policyResponse(gzipped ? Bun.gunzipSync(bytes) : bytes, contentType, { ...policy, headers });
 }
 
-const COMPRESSIBLE_RE = /^(?:text\/(?:html|css|plain|javascript)|application\/(?:json|javascript))\b/;
-const MIN_COMPRESSED_BYTES = 1024;
-
 /**
  * For an answer that shows a lasting secret beside text a stranger can choose:
  * compressed, its size would tell someone watching the connection how alike the
@@ -229,19 +225,6 @@ const MIN_COMPRESSED_BYTES = 1024;
  * `Content-Encoding` and ignores `no-transform`, which is for Cloudflare.
  */
 export const UNCOMPRESSED = { "Cache-Control": "no-store, no-transform", "Content-Encoding": "identity" };
-
-/** Gzips a finished 200 page or JSON answer for a browser that takes it. The login redirect must stay byte for byte the panel's. */
-export async function compressedResponse(req: Request, response: Response): Promise<Response> {
-  const { headers } = response;
-  if (response.status !== 200 || req.method === "HEAD" || headers.has("Content-Encoding")
-    || headers.get("Cache-Control")?.includes("no-transform") || !COMPRESSIBLE_RE.test(headers.get("Content-Type") ?? "")) return response;
-  varyOnEncoding(headers);
-  if (!acceptsGzip(req)) return response;
-  const body = new Uint8Array(await response.arrayBuffer());
-  if (body.byteLength < MIN_COMPRESSED_BYTES) return new Response(body, { headers });
-  headers.set("Content-Encoding", "gzip");
-  return new Response(Bun.gzipSync(body, { level: 6 }), { headers });
-}
 
 export function htmlResponse(body: string, policy: ResponsePolicy | number = {}): Response {
   return policyResponse(body, "text/html; charset=utf-8", policy);
