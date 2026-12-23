@@ -40,7 +40,10 @@ clp-addons action instatic backup
 clp-addons action instatic backup --domain example.com
 ```
 
-The command returns a nonzero status if any requested backup fails. Check that
+A backup fails, and keeps the previous archive, when a restore would refuse the
+new one: over 512 MiB compressed, a database over 1 GiB, or metadata or a key
+file over 64 KiB. The command returns a nonzero status if any requested backup
+fails. Check that
 the archive timestamp is newer than the last successful run before restoring.
 
 ## Restore
@@ -49,8 +52,9 @@ the archive timestamp is newer than the last successful run before restoring.
    port. Install CloudPanel Addons with Instatic enabled and make sure Docker is
    running.
 2. Restore the site's home directory, including its `uploads/` directory and
-   recovery archive. Stop an existing Instatic container before replacing
-   files.
+   recovery archive. Stop an existing instance before replacing files, with
+   `clp-addons action instatic stop --domain example.com`; one stopped with
+   `docker stop` starts again.
 3. Run as root:
 
    ```sh
@@ -59,6 +63,7 @@ the archive timestamp is newer than the last successful run before restoring.
 
 The command validates the archive, restores the database and key, fixes
 ownership for the current site user, starts the recorded version, and runs a
-health check. Uploads must already be present. On success, the command reports a
+health check. It refuses an archive larger than 512 MiB or a database larger than
+1 GiB. Uploads must already be present. On success, the command reports a
 `previousData` directory when older local data was preserved; remove it after
 you verify the restored site.

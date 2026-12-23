@@ -304,9 +304,10 @@ The commands that act on one addon are only `enable` and `disable`. Removing
 the installation is `self-uninstall`, named so that it cannot be mistaken for
 removing one addon. It refuses while any addon is enabled, so every addon's own
 withdrawal has already run through disable. It deletes no data and leaves every
-site serving: Instatic containers run under Docker's own restart policy behind
-CloudPanel reverse-proxy sites, and neither disable nor `self-uninstall` stops
-them. Their daily recovery archive stops with Instatic's backup cron.
+site serving: neither disable nor `self-uninstall` stops Instatic's containers.
+After `self-uninstall` nothing starts them again when they crash or the server
+reboots ([Restarts](instatic.md#restarts)), and it names those sites. Their daily
+recovery archive stops with Instatic's backup cron.
 `/var/lib/clp-addons` stays, since sites created before 1.1.3 keep their data
 there.
 

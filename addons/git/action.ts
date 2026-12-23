@@ -521,7 +521,7 @@ function asSiteUser(paths: GitActionPaths, user: string, command: string, args: 
 function runAsSiteUser(
   paths: GitActionPaths, user: string, command: string, args: string[], keyPath?: string,
 ): { ok: boolean; stdout: string; stderr: string } {
-  return runCommand(paths.runuser, asSiteUser(paths, user, command, args, keyPath));
+  return runCommand(paths.runuser, asSiteUser(paths, user, command, args, keyPath), undefined, undefined, undefined, "/");
 }
 
 function shellQuote(value: string): string {
@@ -534,16 +534,20 @@ function shellQuote(value: string): string {
  *
  * A fetch of a large repository says nothing for a minute or two otherwise, and
  * a log that appears only at the end cannot be watched.
+ *
+ * Root enters the working directory before `runuser` drops its privileges, so
+ * it is never one the site user could point elsewhere: a command that needs the
+ * site's directory changes to it itself.
  */
 async function streamAsSiteUser(
   paths: GitActionPaths, user: string, command: string, args: string[],
-  options: { keyPath?: string; cwd?: string } = {},
+  options: { keyPath?: string } = {},
 ): Promise<boolean> {
   const child = Bun.spawn([paths.runuser, ...asSiteUser(paths, user, command, args, options.keyPath)], {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    ...(options.cwd ? { cwd: options.cwd } : {}),
+    cwd: "/",
     env: process.env,
     timeout: GIT_TIMEOUT_MS,
   });
@@ -727,7 +731,7 @@ async function readCommit(paths: GitActionPaths, user: string, path: string): Pr
   let stdout: string;
   try {
     const child = Bun.spawn([paths.runuser, ...asSiteUser(paths, user, "timeout", ["--signal=KILL", String(COMMIT_READ_SECONDS), "git", "-C", path, "log", "-1", `--pretty=format:${COMMIT_FORMAT}`])],
-      { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      { cwd: "/", stdin: "ignore", stdout: "pipe", stderr: "ignore" });
     stdout = await new Response(child.stdout).text();
     if (await child.exited !== 0) return null;
   } catch {
@@ -1172,9 +1176,11 @@ async function cmdRun(
       logLine(`$ ${config.postDeploy}`);
       // A login shell loads the site's configured PATH, which is where user
       // installs such as Bun, Composer or custom toolchains are normally
-      // exposed.
-      const postDeployScript = `cd -- ${shellQuote(target)} && ${config.postDeploy}`;
-      if (!await streamAsSiteUser(paths, site.user, "bash", ["-lc", postDeployScript], { cwd: target })) {
+      // exposed. The profile can change directory, so the command enters its own
+      // again, and nothing in it runs when either cd fails.
+      const postDeployScript = `cd -- ${shellQuote(target)} || exit; ${config.postDeploy}`;
+      if (!await streamAsSiteUser(paths, site.user, "bash",
+        ["-c", 'cd -- "$1" || exit; exec bash -lc "$2"', "bash", target, postDeployScript])) {
         failJob(dir, "the post-deploy command failed; the files are deployed and the command did not finish");
       }
       postDeployRan = true;

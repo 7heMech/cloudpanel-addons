@@ -38,6 +38,22 @@ then transfers pages and media through Instatic's export and import APIs. The
 operator must publish the clone once to build its runtime assets. Exported
 content is limited to what the supplied Instatic account can access.
 
+`clpctl` takes passwords as arguments, which any local account can read in
+`/proc` while it runs. The copy's site user is therefore given another password
+through `chpasswd` on stdin as soon as its site exists, which is also how
+CloudPanel changes one; CloudPanel stores no copy of it, and nobody is shown it.
+When that password cannot be replaced the clone fails and CloudPanel is asked to
+delete the copy, as after any other failure; the job's error says when it could
+not. For an Instatic site the Instatic addon does the same.
+
+The copy's database password stays the one `clpctl db:add` was given, and this
+exposure is accepted. CloudPanel keeps its own encrypted copy, which the
+phpMyAdmin link on the Databases page signs in with, so changing it in MySQL
+alone would break that link, and `clpctl` has no command that changes both. An
+account that watches the process list while a clone runs can read it. It opens
+only the staging database, which holds a copy of the live site's data. Changing
+it on CloudPanel's Databases page and in the copy's configuration ends that.
+
 ## Promote
 
 Promote is the return leg of a clone: it puts a staging site back onto the live
