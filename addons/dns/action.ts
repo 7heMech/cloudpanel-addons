@@ -1046,17 +1046,17 @@ class Action {
     return entry;
   }
 
-  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string> }> {
+  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string>; plans: SitePlan[] }> {
     const before = this.files.policy();
     const known = new Set(before.knownSiteIds);
     const added = this.sites().filter((site) => !known.has(site.id) || before.domains.includes(site.domain));
     const current = new Set([...this.domainsOf(before), ...this.edgeStandIns()]);
     const removed = Object.keys(before.assignments).some((domain) => !current.has(domain));
-    if (!added.length && !removed) return { joined: [], createdZones: new Set() };
+    if (!added.length && !removed) return { joined: [], createdZones: new Set(), plans: [] };
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const joined = this.joined(before, policy);
-    if (!joined.length) return { joined: [], createdZones: new Set() };
+    if (!joined.length) return { joined: [], createdZones: new Set(), plans: [] };
     const joinedDomains = joined.map((site) => site.domain);
     const domains = this.wildcardAffected(policy, policy, joinedDomains);
     const run = this.run(policy);
@@ -1064,8 +1064,9 @@ class Action {
     await run.load(domains);
     this.hold(run, policy, joinedDomains);
     await run.enforce(domains);
-    await this.record(run, run.planAll(domains, true), domains);
-    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()) };
+    const plans = run.planAll(domains, true);
+    await this.record(run, plans, domains);
+    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()), plans };
   }
 
   async syncSites(): Promise<string[]> {
@@ -1115,7 +1116,9 @@ class Action {
     }
     // A site owner's call reaches the DNS provider only for a site made in the last
     // few minutes, the moment it is for; for any other the last check answers.
-    let plan: SitePlan | undefined;
+    // A new site was brought in line just above; one that is not ready yet is tried once more.
+    let plan = synced.joined.includes(domain) ? synced.plans.find((candidate) => candidate.domain === domain) : undefined;
+    const settled = readiness(plan).ready;
     const createdInCall = new Set(synced.createdZones);
     const checkedLive = !(asUser && site && this.now - site.createdAt > NEW_SITE_WINDOW);
     if (!checkedLive) {
@@ -1125,15 +1128,17 @@ class Action {
         const requests = this.files.ssl();
         if (site && requestSsl(requests, site, this.now)) this.files.saveSsl(requests);
       }
-      const domains = this.wildcardAffected(policy, policy, [domain]);
-      const run = this.run(policy);
-      await run.discover();
-      await run.load(domains);
-      await run.enforce(domains);
-      for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
-      const plans = run.planAll(domains, true);
-      await this.record(run, plans, domains);
-      plan = plans.find((candidate) => candidate.domain === domain);
+      if (!settled) {
+        const domains = this.wildcardAffected(policy, policy, [domain]);
+        const run = this.run(policy);
+        await run.discover();
+        await run.load(domains);
+        await run.enforce(domains);
+        for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
+        const plans = run.planAll(domains, true);
+        await this.record(run, plans, domains);
+        plan = plans.find((candidate) => candidate.domain === domain);
+      }
     }
     const ready = readiness(plan);
     // A plan's problems can name other customers' sites and quote provider
