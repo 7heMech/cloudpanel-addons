@@ -367,7 +367,7 @@ function paintDefaultResults() {
   const results = CLP_ROOT.getElementById('wp-default-results');
   const search = CLP_ROOT.getElementById('wp-default-search');
   if (!results || !search) return;
-  const chosen = defaultPlugins().map(function (plugin) { return plugin.slug; });
+  const chosen = defaultPlugins().map(function (plugin) { return plugin.slug.toLowerCase(); });
   const automaticSlugs = defaultAutomatic();
   results.textContent = '';
   defaultFound.forEach(function (plugin) {

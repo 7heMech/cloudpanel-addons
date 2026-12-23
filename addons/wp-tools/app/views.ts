@@ -427,7 +427,7 @@ function panelPagesCard(data: WpDashboard): string {
     ["The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site.", "Off, a WP Login link sits beside it."],
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    ["Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default.", "Zip uploads stay with administrators."],
+    ["Site managers get the New WordPress Site form's Plugins row too, with WordPress.org plugins and the server's default plugins, and can save their own default.", "Zip uploads stay with administrators."],
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
     ["The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation.", "WP Login works without it."],

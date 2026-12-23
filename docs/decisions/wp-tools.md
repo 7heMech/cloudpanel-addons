@@ -331,7 +331,7 @@ placeholder, as does an icon that fails to load.
 
 Browsers upload up to 32 MiB to the manager, forwarded to root in ordered
 704 KiB base64 chunks under the 1 MiB gateway cap into root-only
-`/var/lib/clp-addons/wp-tools/uploads/<id>/`, max 20 staged uploads. Unclaimed
+`/var/lib/clp-addons/wp-tools/uploads/<id>/`, max 20 not yet claimed by a job. Unclaimed
 uploads expire after 6 hours, claimed ones after 2 days via repair upkeep, and
 finished jobs delete theirs immediately.
 
@@ -382,15 +382,15 @@ deleted accounts' defaults unless the panel lists zero accounts. Defaults naming
 plugins later claimed by automation render as **Automatic** and are omitted from
 recorded choices and subsequent saves.
 
-A server default may be a ZIP. Saving copies the finished upload into root-only
+A server default may be a ZIP. Saving links the finished upload into root-only
 `/var/lib/clp-addons/wp-tools/default-plugins/<upload id>.zip` and records the
 folder and name root read from it, never the browser's. Browsers name one only
 by that id, in `new-site --defaults`, which root looks up in the server's list
 alone, so site managers may use one without being able to add one. Each job gets
-its own copy as a claimed upload, so replacing or removing the default cannot
-break a waiting job. An account's default may keep a ZIP the server has; it
+its own hard link as a claimed upload, so replacing or removing the default
+cannot break a waiting job and waiting jobs take no space. An account's default may keep a ZIP the server has; it
 follows a replacement and drops a removal. ZIPs no default names are deleted
-after a successful save. ZIP defaults do not update themselves.
+after a successful save and by repair. ZIP defaults do not update themselves.
 
 ### Two-factor sign-in for new sites
 

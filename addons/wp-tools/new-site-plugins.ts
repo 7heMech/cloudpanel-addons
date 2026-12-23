@@ -13,7 +13,7 @@
 
 import { errorMessage } from "../../lib/errors";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { readBoundedBytes, readBoundedText } from "../../lib/app-http";
@@ -157,7 +157,8 @@ export async function stageUploadPart(
   if (!id) {
     if (request.part !== 0) throw new Error("an upload starts with part 0");
     pruneUploads(uploadsDir, now);
-    if (stagedIds(uploadsDir).length >= MAX_STAGED_UPLOADS) {
+    // A claimed one waits for its job, not for a site to be created.
+    if (stagedIds(uploadsDir).filter((entry) => !readMeta(uploadDir(uploadsDir, entry))?.claimed).length >= MAX_STAGED_UPLOADS) {
       throw new Error("too many plugin uploads are waiting for a site; create the site, or try again later");
     }
     mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
@@ -248,20 +249,22 @@ export function uploadedZip(uploadsDir: string, id: string): string {
   return join(uploadDir(uploadsDir, id), "plugin.zip");
 }
 
-/** A default plugin's zip as an upload its job already claimed, so it is installed and deleted as any other. */
-export function claimCopy(uploadsDir: string, zip: Uint8Array, plugin: PluginZip, now = new Date()): StagedUpload {
+/** A default plugin's zip, hard-linked as an upload its job already claimed, so it is installed and deleted as any other and takes no space. */
+export function claimLink(uploadsDir: string, zip: string, name: { slug: string; name: string }, now = new Date()): StagedUpload {
   const id = randomBytes(16).toString("hex");
   const dir = uploadDir(uploadsDir, id);
   mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
   mkdirSync(dir, { mode: 0o700 });
   try {
-    writeFileSync(uploadedZip(uploadsDir, id), zip, { mode: 0o600 });
-    saveMeta(dir, { createdAt: now.toISOString(), parts: 1, received: zip.byteLength, plugin, claimed: true });
+    linkSync(zip, uploadedZip(uploadsDir, id));
+    const size = statSync(zip).size;
+    const plugin = { ...name, version: "", size };
+    saveMeta(dir, { createdAt: now.toISOString(), parts: 1, received: size, plugin, claimed: true });
+    return { id, ...plugin };
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;
   }
-  return { id, ...plugin };
 }
 
 export function removeUploads(uploadsDir: string, ids: string[]): void {

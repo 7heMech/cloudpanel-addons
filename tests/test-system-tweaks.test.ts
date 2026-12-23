@@ -2521,8 +2521,8 @@ test("remote backup compression saves only after validation, survives repair, an
   const tarSource = "<?php tar();";
   const helper = panelCodeFingerprint(tarSource);
   b.options.backupCompression = {
-    paths: { remoteCommand, tarCommand, command: tarCommand, commandExecutor: tarCommand, process: tarCommand },
-    checkedCode: { remoteCommand: panelCodeFingerprint(original), tarCommand: helper, command: helper, commandExecutor: helper, process: helper },
+    paths: { remoteCommand, tarCreator: tarCommand, tarCommand, command: tarCommand, commandExecutor: tarCommand, process: tarCommand },
+    checkedCode: { remoteCommand: panelCodeFingerprint(original), tarCreator: helper, tarCommand: helper, command: helper, commandExecutor: helper, process: helper },
     run: () => ({ ok: true, stdout: "", stderr: "" }),
   };
   const on = { enabled: true, level: 3, threads: 1 };

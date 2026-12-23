@@ -23,7 +23,7 @@ import { PANEL_USER_NAME_RE, panelUserOwnsSite, panelUserRole } from "../../lib/
 import { createHash, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { normalizeMappedIpv4 } from "../../lib/ip-address";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { REPLIED, replyToAction, emitActionOk, failAction, parseJsonRequest } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
@@ -51,14 +51,14 @@ import {
   type WpJobs, type WpJobView,
 } from "./jobs";
 import {
-  MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE, claimCopy, claimUploads, discardUpload, parsePluginList, pruneUploads, releaseUploads, removeUploads,
+  MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE, claimLink, claimUploads, discardUpload, parsePluginList, pruneUploads, releaseUploads, removeUploads,
   runNewSitePlugins, stageUploadPart, stagedUploads, type NewSiteLookup, type NewSiteOptions, type NewSitePlugin, type StagedUpload,
 } from "./new-site-plugins";
 import { DIRECTORY_SLUG_RE } from "./plugin-zip";
 import { DEFAULT_NEW_SITE_ACCESS, isPasswordManager, readNewSiteAccess, saveNewSiteAccess, type WpNewSiteAccess } from "./new-site-access";
 import { TWO_FACTOR_PLUGIN, TOTP_SECRET_RE, WP_ADMIN_USER_RE, totpSecret, twoFactorSetup, type TwoFactorPlan, type TwoFactorSetup } from "./two-factor";
 import {
-  accountDefault, adoptUploads, defaultPluginList, followServerZips, pruneDefaultZips, readDefaultZip, readPluginDefaults, savePluginDefaults,
+  accountDefault, adoptUploads, defaultPluginList, defaultZip, followServerZips, pruneDefaultZips, readPluginDefaults, savePluginDefaults,
   withAccountDefault, withKeptZips, type DefaultPlugin, type PluginDefaults,
 } from "./new-site-defaults";
 import {
@@ -1186,28 +1186,25 @@ async function recordNewSite(
       try { staged = stagedUploads(paths.uploadsDir, uploads.map((upload) => upload.key), released); }
       catch (error) { failAction(errorMessage(error)); }
       const server = defaults.length ? storedDefaults(paths).server : [];
-      const zips = defaults.map(({ key }) => server.find((plugin) => plugin.zip === key)
-        ?? failAction("a default plugin is no longer on the server; remove it from the list, or reload the page"));
+      const gone = "a default plugin is no longer on the server; remove it from the list, or reload the page";
+      const zips = defaults.map(({ key }) => server.find((plugin) => plugin.zip === key) ?? failAction(gone));
       const slugs = [...directory.map((plugin) => plugin.key), ...zips.map((plugin) => plugin.slug), ...staged.map((upload) => upload.slug)].map((slug) => slug.toLowerCase());
       if (new Set(slugs).size !== slugs.length) failAction("the same plugin is chosen twice");
       const automatic = automaticPlugins(paths).find((slug) => slugs.includes(slug));
       if (automatic) failAction(`${automatic} is installed on new sites by WordPress Tools' automation; remove it from the list`);
       try {
-        for (const { slug, name, zip } of zips) {
-          const bytes = readDefaultZip(paths.defaultZipsDir, zip!);
-          copies.push(claimCopy(paths.uploadsDir, bytes, { slug, name, version: "", size: bytes.byteLength }));
-        }
+        for (const { slug, name, zip } of zips) copies.push(claimLink(paths.uploadsDir, defaultZip(paths.defaultZipsDir, zip!), { slug, name }));
       } catch (error) {
         removeUploads(paths.uploadsDir, copies.map((copy) => copy.id));
-        failAction(`a default plugin's zip could not be read: ${errorMessage(error)}`);
+        // An administrator may have removed it since the list was read.
+        failAction((error as NodeJS.ErrnoException).code === "ENOENT" ? gone : `a default plugin's zip could not be read: ${errorMessage(error)}`);
       }
     }
     for (const view of replaced) jobSet(jobDir(paths.jobsDir, view.id), "superseded", "1");
+    // What the new choice does not take over has no job left to delete it.
+    removeUploads(paths.uploadsDir, released.filter((id) => !uploads.some((upload) => upload.key === id)));
     releaseUploads(paths.uploadsDir, released);
-    if (!total) {
-      removeUploads(paths.uploadsDir, released);
-      return { job: null };
-    }
+    if (!total) return { job: null };
     let claimed;
     try { claimed = claimUploads(paths.uploadsDir, uploads.map((upload) => upload.key)); }
     catch (error) {
@@ -1394,12 +1391,18 @@ function saveMyNewSiteDefaults(paths: WpToolsActionPaths, rest: string[], input:
   return withFileLockSync(paths.pluginDefaultsLockFile, 15, "another default is being saved", () => {
     const stored = storedDefaults(paths);
     let own = plugins;
-    try { own = plugins && defaultPluginList(withKeptZips(plugins, stored.server)); }
+    try { own = plugins && defaultsToSave(paths, withKeptZips(plugins, stored.server)); }
     catch (error) { failAction(errorMessage(error)); }
     const state = withAccountDefault(stored, user, own);
     savePluginDefaults(paths.pluginDefaultsState, state);
     return accountView(paths, state, user);
   });
+}
+
+/** The default is saved by now, so what cannot be deleted is left for repair. */
+function deleteLeftovers(remove: () => void): void {
+  try { remove(); }
+  catch (error) { stdio.err(`[wp-tools] WARN: old plugin zips were not deleted: ${errorMessage(error)}\n`); }
 }
 
 /**
@@ -1426,11 +1429,17 @@ function saveServerDefaults(paths: WpToolsActionPaths, rest: string[], input: st
     const fresh = wanted.flatMap((plugin) => plugin.zip && !known.has(plugin.zip) ? [plugin.zip] : []);
     try {
       const saved = fresh.length ? withFileLockSync(paths.pluginsLockFile, 15, "a plugin upload is still being saved", () => {
-        const done = save(adoptUploads(wanted, before.server, paths.uploadsDir, paths.defaultZipsDir));
-        removeUploads(paths.uploadsDir, fresh);
-        return done;
+        const adopted = adoptUploads(wanted, before.server, paths.uploadsDir, paths.defaultZipsDir);
+        try {
+          const done = save(adopted);
+          deleteLeftovers(() => removeUploads(paths.uploadsDir, fresh));
+          return done;
+        } catch (error) {
+          for (const { zip } of adopted) rmSync(defaultZip(paths.defaultZipsDir, zip!), { force: true });
+          throw error;
+        }
       }) : save([]);
-      pruneDefaultZips(paths.defaultZipsDir, saved.pluginDefaults.server);
+      deleteLeftovers(() => pruneDefaultZips(paths.defaultZipsDir, saved.pluginDefaults.server));
       return saved;
     } catch (error) {
       failAction(errorMessage(error));
@@ -1443,6 +1452,7 @@ function pruneAccountDefaults(paths: WpToolsActionPaths): void {
   if (!existsSync(paths.pluginDefaultsState)) return;
   withFileLockSync(paths.pluginDefaultsLockFile, 15, "another default is being saved", () => {
     const state = readPluginDefaults(paths.pluginDefaultsState);
+    pruneDefaultZips(paths.defaultZipsDir, state.server);
     if (!state.accounts.length) return;
     const db = openPanelDatabase(paths.panelDb, true, 1000);
     let users: Set<string>;

@@ -15,7 +15,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    **Connect PowerDNS**.
    - **Cloudflare.** The token asks for everything DNS, Redirects and Firewall
      can use, so you never have to come back and edit it; uncheck what you do
-     not want it to reach. **Create token in Cloudflare** opens Cloudflare's
+     not want it to reach. Redirects and Cloudflare Tunnel edit DNS too, so
+     either one keeps that permission. **Create token in Cloudflare** opens Cloudflare's
      token form with those permissions selected. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard

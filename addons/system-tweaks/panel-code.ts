@@ -25,14 +25,15 @@ function unescape(sequence: string): string {
   return ESCAPES[sequence] ?? `\\${sequence}`;
 }
 
-const SPACE = /\s+/y;
-const COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/y;
+/** What PHP takes for space; `\s` would also take a byte that belongs to a name. */
+const SPACE = /[ \t\r\n]+/y;
+const COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/y;
 const SINGLE = /'((?:[^'\\]|\\[\s\S])*)'/y;
 const DOUBLE = /"((?:[^"\\$]|\\[\s\S])*)"/y;
 const TOKEN = /\$?[A-Za-z_\\][\w\\]*|\d[\w.]*|<=>|===|!==|\?\?=|\?->|\.\.\.|->|::|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\*\*|[.+*/-]=|[-+*/%=<>!.,;:?&|^~@$()[\]{}]/y;
 
 function tokens(source: string): string[] {
-  if (!source.startsWith("<?php") || source.includes("?>") || source.includes("<<<")) throw new Error("not PHP this can read");
+  if (!/^<\?php(?:[ \t\r\n]|$)/.test(source) || source.includes("?>") || source.includes("<<<")) throw new Error("not PHP this can read");
   // One character for one byte, so an escaped byte and the byte itself are the same.
   const php = Buffer.from(source, "utf8").toString("latin1");
   const found: string[] = [];

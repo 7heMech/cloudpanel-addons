@@ -45,3 +45,14 @@ test("PHP it cannot read is refused, never guessed at", () => {
     expect(() => panelCode(source), source).toThrow();
   }
 });
+
+test("code PHP would run, or would not read, is never passed over as space or a comment", () => {
+  const same = (one: string, two: string) => {
+    try { return panelCodeFingerprint(one) === panelCodeFingerprint(two); } catch { return false; }
+  };
+  expect(same("<?php a(); // note\rb();", "<?php a();")).toBe(false);
+  expect(same("<?php a(); // note\rb();", "<?php a(); b();")).toBe(true);
+  expect(same("<?phpa();", "<?php a();")).toBe(false);
+  // Part of the name in PHP, a space to JavaScript.
+  expect(same("<?php f($a\u00a0);", "<?php f($a);")).toBe(false);
+});

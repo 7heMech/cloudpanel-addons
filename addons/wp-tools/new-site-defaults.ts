@@ -7,7 +7,7 @@
 // Accounts are a list rather than an object keyed by name, since a panel user
 // name may be `__proto__`.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { MAX_NEW_SITE_PLUGINS, UPLOAD_ID_RE, stagedUploads, uploadedZip } from "./new-site-plugins";
@@ -80,7 +80,7 @@ export function withAccountDefault(state: PluginDefaults, user: string, plugins:
 
 // --- zips --------------------------------------------------------------------
 
-const defaultZip = (zipsDir: string, id: string): string => {
+export const defaultZip = (zipsDir: string, id: string): string => {
   if (!UPLOAD_ID_RE.test(id)) throw new Error("that is not an uploaded plugin");
   return join(zipsDir, `${id}.zip`);
 };
@@ -95,13 +95,14 @@ export function withKeptZips(plugins: DefaultPlugin[], kept: DefaultPlugin[]): D
   });
 }
 
-/** Copies the finished uploads a new list names and `kept` does not have, and returns those plugins. The uploads stay until the list is saved. */
+/** Links the finished uploads a new list names and `kept` does not have, and returns those plugins. The uploads stay until the list is saved. */
 export function adoptUploads(plugins: DefaultPlugin[], kept: DefaultPlugin[], uploadsDir: string, zipsDir: string): DefaultPlugin[] {
   const ids = plugins.flatMap((plugin) => plugin.zip && !kept.some((entry) => entry.zip === plugin.zip) ? [plugin.zip] : []);
   const adopted = stagedUploads(uploadsDir, ids, []);
   if (adopted.length) mkdirSync(zipsDir, { recursive: true, mode: 0o700 });
   return adopted.map(({ id, slug, name, version }) => {
-    copyFileSync(uploadedZip(uploadsDir, id), defaultZip(zipsDir, id));
+    rmSync(defaultZip(zipsDir, id), { force: true });
+    linkSync(uploadedZip(uploadsDir, id), defaultZip(zipsDir, id));
     return { slug, name: cleanLabel(`${name} ${version}`).slice(0, MAX_NAME), activate: true, zip: id };
   });
 }
@@ -110,7 +111,7 @@ export function adoptUploads(plugins: DefaultPlugin[], kept: DefaultPlugin[], up
 export function followServerZips(plugins: DefaultPlugin[], server: DefaultPlugin[]): DefaultPlugin[] {
   return plugins.flatMap((plugin) => {
     if (!plugin.zip) return [plugin];
-    const now = server.find((entry) => entry.zip && entry.slug === plugin.slug);
+    const now = server.find((entry) => entry.zip && entry.slug.toLowerCase() === plugin.slug.toLowerCase());
     return now ? [{ ...now, activate: plugin.activate }] : [];
   });
 }
@@ -122,8 +123,4 @@ export function pruneDefaultZips(zipsDir: string, server: DefaultPlugin[]): void
     const id = file.replace(/\.zip$/, "");
     if (file.endsWith(".zip") && UPLOAD_ID_RE.test(id) && !server.some((plugin) => plugin.zip === id)) rmSync(join(zipsDir, file), { force: true });
   }
-}
-
-export function readDefaultZip(zipsDir: string, id: string): Uint8Array {
-  return readFileSync(defaultZip(zipsDir, id));
 }

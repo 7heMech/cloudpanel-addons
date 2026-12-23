@@ -212,7 +212,6 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-// `scopes`, for a new token, ticks what the control that asked for one needs.
 function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;

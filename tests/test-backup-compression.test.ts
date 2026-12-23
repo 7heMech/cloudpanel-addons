@@ -34,14 +34,16 @@ function fixture() {
   writeFileSync(tarCommand, TAR);
   const executor = join(dir, "CommandExecutor.php");
   writeFileSync(executor, TAR);
+  const creator = join(dir, "TarCreator.php");
+  writeFileSync(creator, TAR);
   const tar = panelCodeFingerprint(TAR);
   const calls: string[][] = [];
   const options: BackupCompressionOptions = {
-    paths: { remoteCommand, tarCommand, command: tarCommand, commandExecutor: executor, process: tarCommand },
-    checkedCode: { remoteCommand: panelCodeFingerprint(ORIGINAL), tarCommand: tar, command: tar, commandExecutor: tar, process: tar },
+    paths: { remoteCommand, tarCreator: creator, tarCommand, command: tarCommand, commandExecutor: executor, process: tarCommand },
+    checkedCode: { remoteCommand: panelCodeFingerprint(ORIGINAL), tarCreator: tar, tarCommand: tar, command: tar, commandExecutor: tar, process: tar },
     run: (command, args) => { calls.push([command, ...args]); return { ok: true, stdout: "", stderr: "" }; },
   };
-  return { dir, remoteCommand, tarCommand, executor, calls, options, read: () => readFileSync(remoteCommand, "utf8") };
+  return { dir, remoteCommand, creator, tarCommand, executor, calls, options, read: () => readFileSync(remoteCommand, "utf8") };
 }
 const ON = { ...DEFAULT_BACKUP_COMPRESSION, enabled: true };
 
@@ -102,7 +104,7 @@ test("a block from before long mode is upgraded by repair and restored by disabl
 
 test("modified source and changed code behind it are refused before writes", () => {
   const f = fixture();
-  for (const file of [f.tarCommand, f.executor]) {
+  for (const file of [f.creator, f.tarCommand, f.executor]) {
     for (const changed of ["<?php function tar() { return 2; }", "not PHP at all"]) {
       writeFileSync(file, changed);
       expect(() => reconcileBackupCompression(ON, f.options)).toThrow("running tar has changed");

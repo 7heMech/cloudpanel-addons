@@ -100,8 +100,8 @@ excludes, six-hour timeout, Rclone, and retention intact. Because CloudPanel's
 File Manager does not extract `.tar.zst`, the UI notes that restoration uses
 SSH.
 
-Applying requires `RemoteBackupCreateCommand`, the tar builder and the classes
-that run it to do what was checked, whatever the CloudPanel version. Their bytes
+Applying requires `RemoteBackupCreateCommand`, the `TarCreator` call it replaces
+and the classes that run `tar` to do what was checked, whatever the CloudPanel version. Their bytes
 cannot tell: CloudPanel obfuscates each distro's package separately, so the same
 code differs in each, and again in every rebuild. `panel-code.ts` decodes the
 strings, follows the `goto`s, numbers the labels and hashes the result, so one
@@ -110,9 +110,9 @@ alone. It throws on PHP it cannot read, which counts as changed. Managed sources
 are recognized only when stripping the exact generated block, or an earlier block
 without `--long`, leaves the checked code, letting disable restore exact original
 bytes without a backup copy. Enabling verifies `zstd` and lints via
-`php8.1 -n -l` before replacing, preserving ownership and mode. If CloudPanel
-changes that code while patched, repair restores the original command and keeps
-the operator's preference. On a known package rewrite,
+`php8.1 -n -l` before replacing, preserving ownership and mode. If one of
+those other classes changes while patched, repair restores the original command
+and keeps the operator's preference; a changed command itself is left in place. On a known package rewrite,
 `repair --anchors-only` reapplies it within seconds. Verified by
 `tests/integration/integration-backup-compression.ts`. See
 [System Tweaks](../system-tweaks.md#remote-backup-compression).

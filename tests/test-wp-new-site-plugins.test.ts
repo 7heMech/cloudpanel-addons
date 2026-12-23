@@ -5,7 +5,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeWpToolsAction, type WpToolsActionOptions } from "../addons/wp-tools/action";
+import { executeWpToolsAction, pruneWpJobs, type WpToolsActionOptions } from "../addons/wp-tools/action";
 import { handle } from "../addons/wp-tools/app/index";
 import { searchDirectory } from "../addons/wp-tools/app/plugin-search";
 import { wpToolsService } from "../addons/wp-tools/app/service";
@@ -756,6 +756,7 @@ test("an uploaded zip becomes a default under the folder and name root read, and
   const next = await upload();
   await expect(setDefaults([server[1], { slug: "other", name: "Other", activate: true, zip: next }])).rejects.toThrow("in the default twice");
   expect(readdirSync(uploads())).toEqual([next]);
+  expect(defaultZips()).toEqual([`${id}.zip`]);
   expect((await act<{ server: DefaultPlugin[] }>(["my-new-site-defaults", "--panel-user=admin"])).server.map((plugin) => plugin.zip)).toEqual([id]);
   await expect(setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: "0".repeat(32) }])).rejects.toThrow("no longer waiting");
   await expect(setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: "../../x" }])).rejects.toThrow("not an uploaded plugin");
@@ -771,10 +772,11 @@ test("an account's own default keeps only the server's zips, and follows them", 
   await expect(ownDefaults("admin", [{ slug: "beta-tools", name: "Beta Tools", activate: true, zip: waiting }])).rejects.toThrow("no longer among the server's default plugins");
   expect((await ownDefaults("admin", [{ ...zip, name: "Mine", activate: false }])).account).toEqual([{ ...zip!, activate: false }]);
 
-  const second = await upload();
+  // The same plugin, though its folder is now written differently.
+  const second = await upload("Acme-Payments");
   await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip: second }]);
   const own = async () => (await act<{ account: DefaultPlugin[] | null }>(["my-new-site-defaults", "--panel-user=admin"])).account;
-  expect(await own()).toEqual([{ ...zip!, zip: second, activate: false }]);
+  expect(await own()).toEqual([{ ...zip!, slug: "Acme-Payments", zip: second, activate: false }]);
   expect(defaultZips()).toEqual([`${second}.zip`]);
   await setDefaults([]);
   expect(await own()).toEqual([]);
@@ -795,6 +797,60 @@ test("a default zip is installed from the job's own copy, for a site manager too
   expect((done.result as NewSiteResult).plugins.map((plugin) => plugin.status)).toEqual(["activated", "activated"]);
   expect(installed.newsite).toEqual({ woocommerce: true, "acme-payments": true });
   expect(readdirSync(uploads())).toEqual([]);
+});
+
+test("a form sent again leaves none of the replaced choice's zips behind", async () => {
+  const zip = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip }]);
+  const dropped = await upload("beta-tools", "Beta Tools");
+  const kept = await upload("gamma-tools", "Gamma Tools");
+  const first = (await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", `--defaults=${zip}:1`, `--uploads=${dropped}:1,${kept}:1`])).job;
+  expect(readdirSync(uploads())).toHaveLength(3);
+  const second = (await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", `--defaults=${zip}:1`, `--uploads=${kept}:1`])).job;
+  expect(readdirSync(uploads()).sort()).toEqual(second.plugins.map((plugin) => plugin.upload!).sort());
+  // The first job ends without touching what the second took over.
+  await runJob(first.id);
+  expect(readdirSync(uploads())).toHaveLength(2);
+  await act(["new-site", "--domain=new.example.com"]);
+  expect(readdirSync(uploads())).toEqual([]);
+  expect(defaultZips()).toEqual([`${zip}.zip`]);
+});
+
+test("waiting jobs do not use up the room for uploads", async () => {
+  await allowSiteManagers(true);
+  const zip = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip }]);
+  for (let site = 0; site <= MAX_STAGED_UPLOADS; site++) await act(["new-site", `--domain=s${site}.example.com`, `--defaults=${zip}:1`, "--as-user=mgr"]);
+  expect(await upload("beta-tools")).toMatch(/^[a-f0-9]{32}$/);
+});
+
+test("repair deletes a zip no default names, and none while the defaults cannot be read", async () => {
+  const zip = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip }]);
+  const stray = `${"f".repeat(32)}.zip`;
+  writeFileSync(join(root, "default-plugins", stray), "");
+  const state = readFileSync(join(root, "plugin-defaults.json"), "utf8");
+  writeFileSync(join(root, "plugin-defaults.json"), "{");
+  pruneWpJobs(options());
+  expect(defaultZips()).toHaveLength(2);
+  writeFileSync(join(root, "plugin-defaults.json"), state);
+  pruneWpJobs(options());
+  expect(defaultZips()).toEqual([`${zip}.zip`]);
+});
+
+test("a default zip gone from disk is refused as one no longer on the server", async () => {
+  const zip = await upload();
+  await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip }]);
+  rmSync(join(root, "default-plugins", `${zip}.zip`));
+  await expect(act(["new-site", "--domain=new.example.com", `--defaults=${zip}:1`])).rejects.toThrow("no longer on the server");
+  expect(readdirSync(uploads())).toEqual([]);
+});
+
+test("an own default cannot hold a zip automation installs, whatever the browser calls it", async () => {
+  const zip = await upload("clp-varnish-cache", "CLP Varnish Cache");
+  await setDefaults([{ slug: "clp-varnish-cache", name: "Varnish", activate: true, zip }]);
+  writeFileSync(join(root, "varnish.json"), JSON.stringify({ enabled: true, sites: {} }));
+  await expect(ownDefaults("admin", [{ slug: "other", name: "Other", activate: true, zip }])).rejects.toThrow("cannot be a default while that is on");
 });
 
 test("--defaults names nothing but the server's default zips, and never a plugin twice", async () => {

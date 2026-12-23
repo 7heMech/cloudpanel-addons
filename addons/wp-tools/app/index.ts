@@ -174,8 +174,7 @@ export async function handle(
   if (denied) return denied;
 
   // Choosing plugins for a new site: an administrator, or a site manager for
-  // whom root re-checks the switch and the role, and allows directory plugins
-  // only. Nothing here is narrowed by site, since the site does not exist yet;
+  // whom root re-checks the switch and the role, and refuses uploads. Nothing here is narrowed by site, since the site does not exist yet;
   // root refuses a domain CloudPanel already has.
   if (path === "/api/new-site") {
     const chooser = newSiteChooser(auth);

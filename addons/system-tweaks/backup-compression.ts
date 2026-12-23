@@ -37,15 +37,17 @@ export function validBackupCompression(value: unknown): value is BackupCompressi
 
 export const DEFAULT_BACKUP_COMPRESSION_PATHS = {
   remoteCommand: "/home/clp/htdocs/app/files/src/Command/RemoteBackupCreateCommand.php",
+  tarCreator: "/home/clp/htdocs/app/files/src/Backup/TarCreator.php",
   tarCommand: "/home/clp/htdocs/app/files/src/System/Command/TarCreateCommand.php",
   command: "/home/clp/htdocs/app/files/src/System/Command.php",
   commandExecutor: "/home/clp/htdocs/app/files/src/System/CommandExecutor.php",
   process: "/home/clp/htdocs/app/files/src/System/Process.php",
 };
 
-/** What the code this was checked against does, by file: the backup command, then what the block below runs. */
+/** What the code this was checked against does, by file: the backup command, the call the block below stands in for, then what that block runs. */
 const CHECKED_CODE: Record<keyof typeof DEFAULT_BACKUP_COMPRESSION_PATHS, string> = {
   remoteCommand: "0398d65259cf2cdbde1a5d94e2acbcc9fd5a61a25d40db3b3c75516d71a6440b",
+  tarCreator: "2b6ac4b8a969e26d368e5c8948a23bb0cebebfc8f96c0f1d83d7e7749a72aa9a",
   tarCommand: "e1caac7d1f5cc55f89edc7e2ae36647ad25b3b1dbba90144ea0047bc7025504c",
   command: "3b4563d6a0ab80450f515a1b8fdf0bf245f20ffc18d8d99e565d24af402ac20d",
   commandExecutor: "e820b1b8909d2f97ed23563e4920038cf3c966f77cc47f5daa0dbcfab1c1800c",
@@ -128,7 +130,7 @@ function inspect(options: BackupCompressionOptions) {
 }
 
 function supportProblem(ctx: ReturnType<typeof inspect>): string {
-  const helpers = ["tarCommand", "command", "commandExecutor", "process"] as const;
+  const helpers = ["tarCreator", "tarCommand", "command", "commandExecutor", "process"] as const;
   return helpers.every((name) => unchanged(readSource(ctx.paths[name]).text, ctx.checked[name]))
     ? "" : "CloudPanel's code for running tar has changed; compression is paused";
 }
@@ -228,7 +230,7 @@ export const BACKUP_COMPRESSION_TWEAK = tweak<{ backupCompression: BackupCompres
     run: ({ options, settings }) => { reconcileBackupCompression({ ...settings.backupCompression, enabled: false }, options.backupCompression); },
   },
   restore: {
-    // It refuses once CloudPanel moves past the supported version; activation must still finish.
+    // It refuses backup code it does not recognize; activation must still finish.
     run: ({ options, settings }) => { reconcileBackupCompression(settings.backupCompression, options.backupCompression); },
     warning: (error) => `remote backup compression waits for the next repair: ${error}`,
   },
