@@ -12,6 +12,7 @@ import { verifyAccountKey, runSecurityKeysAction, type SecurityKeysPaths } from 
 import { SECURITY_KEYS_TARGETS } from "../addons/security-keys/inject/targets";
 import { dashboardView } from "../addons/security-keys/app/views";
 import { decodeCbor, verifyAssertion, verifyRegistration } from "../addons/security-keys/webauthn";
+import { stdio } from "../lib/stdio";
 
 const ORIGIN = "https://panel.example.com:8443";
 const UP = 0x01;
@@ -151,15 +152,15 @@ describe("the root action", () => {
 
   async function run(argv: string[], input?: unknown): Promise<{ ok: boolean; data?: any; error?: string }> {
     let out = "";
-    const write = process.stdout.write;
-    const writeErr = process.stderr.write;
-    process.stdout.write = ((chunk: string) => { out += chunk; return true; }) as typeof process.stdout.write;
-    process.stderr.write = (() => true) as typeof process.stderr.write;
+    const write = stdio.out;
+    const writeErr = stdio.err;
+    stdio.out = ((chunk: string) => { out += chunk; }) as typeof stdio.out;
+    stdio.err = () => {};
     try {
       await runSecurityKeysAction(argv, { paths, input: input === undefined ? "{}" : JSON.stringify(input), now: () => now });
     } finally {
-      process.stdout.write = write;
-      process.stderr.write = writeErr;
+      stdio.out = write;
+      stdio.err = writeErr;
     }
     return JSON.parse(out);
   }

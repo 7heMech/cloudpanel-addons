@@ -2,12 +2,12 @@
 // request gate, and every addon mounted behind it.
 import type { Server } from "bun";
 import { chmodSync, chownSync, existsSync, readFileSync, unlinkSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { userInfo } from "node:os";
 import { ADDONS, ADDON_NAMES, addonHandler, addonEnabled } from "../addons/catalog";
 import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/paths";
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
+import { run } from "../lib/command";
 import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
 import { mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
@@ -245,7 +245,7 @@ export async function cmdServe(): Promise<never> {
   }
 
   chmodSync(SOCKET_PATH, 0o660);
-  const groupId = Number.parseInt(execFileSync("getent", ["group", PANEL_GROUP], { encoding: "utf-8" }).split(":")[2] ?? "", 10);
+  const groupId = Number.parseInt(run("getent", ["group", PANEL_GROUP]).split(":")[2] ?? "", 10);
   if (!Number.isInteger(groupId)) throw new Error(`could not resolve group ${PANEL_GROUP}`);
   chownSync(SOCKET_PATH, -1, groupId);
   chmodSync(SOCKET_PATH, 0o660);

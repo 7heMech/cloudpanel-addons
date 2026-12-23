@@ -3,6 +3,7 @@
 // 443 that rejects the TLS handshake and returns 444. Without it, the first
 // site's server block answers any name pointed at this server, PHP included.
 import type { ActionNeeded } from "../../lib/addon-definition";
+import { matchesGlob } from "../../lib/glob";
 
 export const DEFAULT_SERVER_GUIDE = "https://github.com/7heMech/cloudpanel-addons/blob/main/docs/system-tweaks.md#unknown-hostnames";
 
@@ -40,7 +41,7 @@ export function serverBlocks(dump: string): ServerBlock[] {
     if (header) {
       file = header[1]!;
       if (first) prefix = file.slice(0, file.lastIndexOf("/") + 1);
-      base = first ? [] : includes.find((include) => new Bun.Glob(include.pattern).match(file))?.context ?? null;
+      base = first ? [] : includes.find((include) => matchesGlob(file, include.pattern))?.context ?? null;
       first = false;
       stack.length = 0;
       current = null;

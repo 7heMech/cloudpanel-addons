@@ -5,13 +5,13 @@
 // UNIX domain socket. The app must never import this file.
 
 import { Database } from "bun:sqlite";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { PANEL_DB, STATE_DIR } from "./paths";
 import { STAND_INS_FILE, standInDomains } from "./stand-ins";
 import { PORT_RANGE, type PanelSnapshot, type SanitizedSite } from "./snapshot-reader";
 import { panelPublicIp, readPanelPublicIp } from "./panel-public-ip";
 import { errorMessage } from "./errors";
+import { run } from "./command";
 
 const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const PROXY_PORT_RE = /:(\d{2,5})(?:\/|$)/;
@@ -216,7 +216,7 @@ export function getLivePanelInfo(databasePath = PANEL_DB): PanelSnapshot {
   }
 
   try {
-    const ss = execFileSync("ss", ["-tlnH"], { encoding: "utf-8" });
+    const ss = run("ss", ["-tlnH"]);
     for (const m of ss.matchAll(/:(\d{2,5})\s/g)) addPort(ports, m[1] ?? null);
   } catch {
     // ss absent is survivable; the database and disk scans still apply.

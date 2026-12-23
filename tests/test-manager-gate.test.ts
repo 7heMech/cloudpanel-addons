@@ -1077,6 +1077,7 @@ test("nothing is kept while an addon is being switched, and what follows is, wit
 const { existsSync, readdirSync, rmSync } = await import("node:fs");
 const { createJob, runManagerAction, runManagerJob } = await import("./manager/action.ts");
 const { changeSetupPrefs } = await import("./manager/setup.ts");
+const { stdio } = await import("./lib/stdio.ts");
 const dir = ${JSON.stringify(dir)};
 now = new Date().getTime();
 process.getuid = () => 0;
@@ -1086,11 +1087,11 @@ changeSetupPrefs("ops", { firstRun: "seen", ids: [], release: "${CLI_VERSION}" }
 let on = false;
 const flags = [];
 setupImpl = async (user) => {
-  const write = process.stdout.write;
+  const write = stdio.out;
   let reply = "";
-  process.stdout.write = (text) => { reply = String(text); return true; };
+  stdio.out = (text) => { reply = text; };
   try { await runManagerAction(["setup", "--user=" + user], {}, options); }
-  finally { process.stdout.write = write; }
+  finally { stdio.out = write; }
   const { data } = JSON.parse(reply);
   flags.push(data.jobActive === true);
   return { ok: true, data: { ...data, usageSharing: { answered: true }, actions: on ? [] : [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }] } };

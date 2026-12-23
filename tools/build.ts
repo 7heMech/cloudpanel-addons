@@ -1,6 +1,7 @@
 import type { BunPlugin } from "bun";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { minifyAssetsPlugin } from "./browser-assets";
+import { noopDebugPlugin, packedTriePlugin, sigstorePlugin } from "./dependency-plugins";
 import { CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET } from "../lib/cloudpanel-version";
 import { CLI_ARTIFACT, cliArtifactForArch } from "../lib/paths";
 
@@ -69,42 +70,6 @@ export function parseBuildArgs(argv: string[]): BuildOptions {
   return { dev, ...(arch ? { arch } : {}) };
 }
 
-const NOOP_DEBUG_SOURCE = [
-  "function createDebug() {",
-  "  const fn = () => {};",
-  "  fn.enabled = false;",
-  "  fn.extend = () => fn;",
-  "  fn.destroy = () => true;",
-  "  return fn;",
-  "}",
-  "createDebug.enable = () => {};",
-  'createDebug.disable = () => "";',
-  "createDebug.enabled = () => false;",
-  "createDebug.formatters = {};",
-  "createDebug.names = [];",
-  "createDebug.skips = [];",
-  "createDebug.selectColor = () => 0;",
-  "module.exports = createDebug;",
-].join("\n");
-
-/**
- * Replaces the `debug` package pulled in by `tuf-js` with a no-op CJS stub so
- * it does not trigger false `eval (Function)` and `dynamic-import` trim
- * blockers (oven-sh/bun#51168).
- */
-export function noopDebugPlugin(): BunPlugin {
-  return {
-    name: "noop-debug",
-    setup(build) {
-      build.onResolve({ filter: /^debug$/ }, () => ({ path: "debug", namespace: "noop-debug" }));
-      build.onLoad({ filter: /.*/, namespace: "noop-debug" }, () => ({
-        contents: NOOP_DEBUG_SOURCE,
-        loader: "js",
-      }));
-    },
-  };
-}
-
 /**
  * `bun:ffi.dlopen` marks native-code active (oven-sh/bun#51169), so Bun keeps
  * these unused features conservatively unless listed in `remove`. `Bun.serve`
@@ -116,8 +81,26 @@ export const TRIM_OPTIONS: Bun.TrimOptions = {
     "intl", "interpreter", "test", "image", "temporal", "archive",
     "redis", "s3", "http3", "macros", "fs-router", "bun-info",
     "brotli", "web-crypto", "url-pattern", "hash", "profiler",
+    "semver", "glob", "cookie", "crypto-hasher", "native-addons",
+    "shadow-realm", "execve", "process-report", "ipc", "serialize", "udp",
+    "source-maps", "dns",
   ],
 };
+
+/** What every build of the binary does to its sources and dependencies. */
+export async function buildPlugins(): Promise<BunPlugin[]> {
+  return Promise.all([minifyAssetsPlugin(), noopDebugPlugin(), packedTriePlugin(), sigstorePlugin()]);
+}
+
+/** Outside `dist/`, whose every file is checksummed as part of the release. */
+export const SOURCE_MAP_DIR = "dist-maps";
+
+/** Bun writes the map beside the executable, with a `.map.js` only Sentry reads. */
+function moveSourceMap(outfile: string, artifact: string): void {
+  mkdirSync(SOURCE_MAP_DIR, { recursive: true });
+  renameSync(`${outfile}.map`, `${SOURCE_MAP_DIR}/${artifact}.map`);
+  rmSync(`${outfile}.map.js`, { force: true });
+}
 
 export async function buildBinary(options: BuildOptions = {}): Promise<BuildResult> {
   const version = process.env.VERSION;
@@ -141,7 +124,7 @@ export async function buildBinary(options: BuildOptions = {}): Promise<BuildResu
         autoloadDotenv: false,
       },
       define,
-      plugins: [await minifyAssetsPlugin(), noopDebugPlugin()],
+      plugins: await buildPlugins(),
       throw: true,
     });
     return { outfile, artifact, arch };
@@ -160,6 +143,8 @@ export async function buildBinary(options: BuildOptions = {}): Promise<BuildResu
   mkdirSync("dist", { recursive: true });
   await Bun.build({
     entrypoints: ["cli/index.ts"],
+    sourcemap: "external",
+    minify: { identifiers: true },
     compile: {
       target,
       outfile,
@@ -169,9 +154,10 @@ export async function buildBinary(options: BuildOptions = {}): Promise<BuildResu
       trim: TRIM_OPTIONS,
     },
     define,
-    plugins: [await minifyAssetsPlugin(), noopDebugPlugin()],
+    plugins: await buildPlugins(),
     throw: true,
   });
+  moveSourceMap(outfile, CLI_ARTIFACT);
 
   // The CloudPanel versions this release supports, published beside the binary
   // so `clp-addons update` can warn about a release before downloading it.

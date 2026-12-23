@@ -1,24 +1,41 @@
 import type { BunPlugin } from "bun";
-import { accessSync, constants, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CLI_ADDON_NAMES } from "../cli/addon-dispatch";
 import { CLI_ARTIFACT } from "../lib/paths";
 import { DEV_VERSION } from "../lib/version";
-import { minifyAssetsPlugin } from "./browser-assets";
-import { hostCompileTarget, noopDebugPlugin, TRIM_OPTIONS } from "./build";
+import { embeddedTexts, ROOT, textReportSource } from "./browser-assets";
+import { buildPlugins, hostCompileTarget, SOURCE_MAP_DIR, TRIM_OPTIONS } from "./build";
+import { noopDebugPlugin, packedTriePlugin, sigstorePlugin } from "./dependency-plugins";
+import { dependencyReport } from "./dependency-probe";
 
-const MAX_BINARY_BYTES = 58 * 1024 * 1024;
+const MAX_BINARY_BYTES = 50 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
 // shared subsystems (e.g. fetch tagging s3, DecompressionStream("deflate-raw")
 // tagging brotli, Bun.serve with development: false tagging bun-info per
-// oven-sh/bun#51674), even though the removed feature is unused.
+// oven-sh/bun#51674, a `Bun.spawn` whose options are not literal tagging
+// serialize, a value named `report` tagging process-report), even though the
+// removed feature is unused.
 const ALLOWED_REMOVED_FALSE_POSITIVES = new Set([
   "s3@cli/release.ts",
   "brotli@addons/wp-tools/plugin-zip.ts",
   "bun-info@manager/server.ts",
+  "process-report@lib/cloudflare/store.ts",
+  "serialize@cli/auth-action.ts",
 ]);
+/**
+ * Runtime modules and packages the source and tools/dependency-plugins.ts keep
+ * out of the binary. Any one use of `process.stdout`, `node:fs/promises` or a
+ * whole `fs` module object brings the first group back, about 1 MiB.
+ */
+const ABSENT_MODULES = [
+  "node:tty", "node:readline", "node:readline/promises", "internal:readline/interface", "internal:fs/glob", "internal:fs/streams",
+  "node:fs/promises", "node:stream", "node:child_process", "node:dns/promises",
+];
+const ABSENT_PACKAGES = ["minimatch", "debug"];
 const REPO_PREFIXES = ["addons/", "cli/", "lib/", "manager/"];
 
 class SmokeError extends Error {}
@@ -31,7 +48,7 @@ function fail(message: string): never {
  * Verifies the compiled module graph has only the expected `bun:ffi.dlopen`
  * trim blocker and that no repo file uses a feature listed in `TRIM_OPTIONS.remove`.
  */
-async function checkTrimGate(workDir: string, assetsPlugin: BunPlugin): Promise<void> {
+async function checkTrimGate(workDir: string, plugins: BunPlugin[]): Promise<void> {
   const version = process.env.VERSION;
   const define: Record<string, string> = version
     ? { "process.env.CLP_ADDONS_VERSION": JSON.stringify(version) }
@@ -48,7 +65,7 @@ async function checkTrimGate(workDir: string, assetsPlugin: BunPlugin): Promise<
       explain: "trim",
     },
     define,
-    plugins: [assetsPlugin, noopDebugPlugin()],
+    plugins,
     throw: true,
   });
 
@@ -111,7 +128,7 @@ async function checkNoServerIntl(): Promise<void> {
     target: "bun",
     minify: { whitespace: true, identifiers: false, syntax: false },
     define,
-    plugins: [stubBrowserAssetsPlugin(), noopDebugPlugin()],
+    plugins: [stubBrowserAssetsPlugin(), noopDebugPlugin(), await packedTriePlugin(), await sigstorePlugin()],
     throw: true,
   });
   const entry = result.outputs.find((output) => output.kind === "entry-point") ?? result.outputs[0]!;
@@ -127,6 +144,19 @@ async function checkNoServerIntl(): Promise<void> {
     fail(`server bundle references Intl/locale APIs stripped by trim.remove=["intl"]:\n${hits.map((h) => `  - ${h}`).join("\n")}`);
   }
   console.log("[smoke:binary] server bundle intl scan ok (0 Intl/localeCompare/toLocale* calls)");
+}
+
+/** The source map lists every module compiled into the binary, the runtime's own included. */
+function checkCompiledModules(): void {
+  const path = resolve(SOURCE_MAP_DIR, `${CLI_ARTIFACT}.map`);
+  if (!existsSync(path)) fail(`no source map at ${path}; run 'bun run build' first`);
+  const { sources } = JSON.parse(readFileSync(path, "utf8")) as { sources: string[] };
+  if (!sources.includes("node:fs") || !sources.includes("cli/index.ts")) fail(`${path} no longer names the runtime's modules, so what the binary leaves out cannot be checked`);
+  const present = sources.filter((source) => ABSENT_MODULES.includes(source) || ABSENT_PACKAGES.some((name) => source.includes(`node_modules/${name}/`)));
+  if (present.length > 0) {
+    fail(`the binary compiles in modules it should not need:\n${present.map((source) => `  - ${source}`).join("\n")}`);
+  }
+  console.log(`[smoke:binary] compiled modules ok (${sources.length} sources, none of ${ABSENT_MODULES.length + ABSENT_PACKAGES.length} unwanted ones)`);
 }
 
 function checkBinarySize(binaryPath: string): void {
@@ -181,13 +211,53 @@ function assertRun(
   }
 }
 
+/** Compiles a program the way `buildBinary` compiles the CLI. */
+async function compileProbe(entrypoint: string, outfile: string, plugins: BunPlugin[]): Promise<void> {
+  await Bun.build({
+    entrypoints: [entrypoint],
+    minify: { identifiers: true },
+    compile: {
+      target: hostCompileTarget(),
+      outfile,
+      aot: true,
+      functionSource: false,
+      autoloadDotenv: false,
+      trim: TRIM_OPTIONS,
+    },
+    plugins,
+    throw: true,
+  });
+}
+
+/** Every embedded text, and every changed npm package, answers in a trimmed binary as it does from source. */
+async function checkPackedProbes(workDir: string, env: Record<string, string>, plugins: BunPlugin[]): Promise<void> {
+  const textSource = join(workDir, "texts.ts");
+  writeFileSync(textSource, await textReportSource());
+  const [textBin, dependencyBin] = [join(workDir, "texts"), join(workDir, "dependencies")];
+  await Promise.all([compileProbe(textSource, textBin, plugins), compileProbe(resolve(ROOT, "tools/dependency-probe.ts"), dependencyBin, plugins)]);
+
+  const texts = Object.fromEntries([...await embeddedTexts()].map(([path, text]) => [path, createHash("sha256").update(text).digest("hex")]));
+  assertRun("embedded texts", runBinary(textBin, [], { cwd: workDir, env }), 0, (stdout) => {
+    const packed = JSON.parse(stdout) as Record<string, string>;
+    const wrong = Object.keys(texts).filter((path) => packed[path] !== texts[path]);
+    return wrong.length || Object.keys(packed).length !== Object.keys(texts).length ? `differ from their sources: ${wrong.join(", ")}` : null;
+  });
+  const published = await dependencyReport(ROOT) as Record<string, unknown>;
+  assertRun("dependencies", runBinary(dependencyBin, [ROOT], { cwd: workDir, env }), 0, (stdout) => {
+    const compiled = JSON.parse(stdout) as Record<string, unknown>;
+    const wrong = Object.keys({ ...published, ...compiled }).filter((part) => !Bun.deepEquals(compiled[part], JSON.parse(JSON.stringify(published[part])), true));
+    return wrong.length ? `differ from the published packages in: ${wrong.join(", ")}` : null;
+  });
+  console.log(`[smoke:binary] packed content ok (${Object.keys(texts).length} texts, public suffix lookups, TUF and Sigstore verification)`);
+}
+
 /**
  * Compiles and runs a small probe with the exact `TRIM_OPTIONS` to verify
  * lazy-only runtime paths (`bun:ffi` `flock`/`getsockopt`, timezone resolution
  * without ICU/Intl, and disabled `.env` autoload) work under non-English
  * locales in the trimmed AOT runtime.
  */
-async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>, assetsPlugin: BunPlugin): Promise<void> {
+async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, string>, plugins: BunPlugin[]): Promise<void> {
   const probeSrc = join(workDir, "probe.ts");
   const probeBin = join(workDir, "probe");
   const lockFile = join(workDir, "probe.lock");
@@ -195,13 +265,18 @@ async function checkTrimmedRuntimeProbe(workDir: string, env: Record<string, str
   const timezonePath = resolve("lib/timezone.ts");
   const appHttpPath = resolve("lib/app-http.ts");
   const aceModePath = resolve("addons/maintenance/app/ace-mode-html.js");
+  const resolvePath = resolve("addons/firewall/resolve.ts");
+  const stdioPath = resolve("lib/stdio.ts");
   writeFileSync(
     probeSrc,
     `import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, openSync } from "node:fs";
+import { connect } from "node:net";
 import { compareAscii, compareNatural } from ${JSON.stringify(comparePath)};
 import { systemTimezone } from ${JSON.stringify(timezonePath)};
 import { staticAssetResponse } from ${JSON.stringify(appHttpPath)};
+import { resolveAddresses } from ${JSON.stringify(resolvePath)};
+import { stdio } from ${JSON.stringify(stdioPath)};
 import ACE_MODE_HTML_PATH from ${JSON.stringify(aceModePath)} with { type: "file" };
 
 if (process.env.CLP_ADDONS_SMOKE_POISON !== undefined) {
@@ -255,40 +330,59 @@ const server = Bun.serve({
   fetch: () => new Response("SERVE_OK"),
 });
 try {
-  for (const target of [server.url, new URL("/bun:info", server.url)]) {
+  // By name as well: the binary has no c-ares, and fetch must not need it.
+  for (const target of [server.url, new URL("/bun:info", server.url), new URL("http://localhost:" + server.port)]) {
     const res = await fetch(target);
     const body = await res.text();
     if (res.status !== 200 || body !== "SERVE_OK") {
       throw new Error("unexpected serve response for " + target + ": " + res.status + " " + body);
     }
   }
+  const greeting = Promise.withResolvers();
+  const socket = connect(server.port!, "127.0.0.1", () => socket.write("GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n"));
+  socket.once("data", greeting.resolve).once("error", greeting.reject);
+  if (!String(await greeting.promise).startsWith("HTTP/1.1 200")) throw new Error("node:net connect failed");
+  socket.destroy();
 } finally {
   server.stop(true);
 }
-console.log("PROBE_OK");
+
+// One A record for whatever name is asked, and nothing for AAAA.
+const dns = Bun.listen({
+  hostname: "127.0.0.1",
+  port: 0,
+  socket: {
+    data(socket, query) {
+      const isA = query[query.length - 3] === 1;
+      const answer = Buffer.concat([query, isA ? Buffer.from("c00c00010001000000050004cb007107", "hex") : Buffer.alloc(0)]);
+      answer.writeUInt16BE(answer.length - 2, 0);
+      answer[4] = 0x81; answer[5] = 0x80; answer[9] = isA ? 1 : 0;
+      socket.write(answer);
+    },
+  },
+});
+const addresses = await resolveAddresses("www.example.test", { servers: ["127.0.0.1"], port: dns.port, timeoutMs: 2000 });
+dns.stop(true);
+if (addresses.join() !== "203.0.113.7") throw new Error("unexpected DNS answer: " + addresses);
+
+const original = { list: [{ deep: "é" }], at: new Date(0), map: new Map([["a", new Uint8Array([1, 2])]]) };
+const copy = structuredClone(original);
+if (copy === original || copy.at.getTime() !== 0 || copy.map.get("a")?.[1] !== 2 || copy.list[0]?.deep !== "é") throw new Error("structuredClone failed");
+if (Bun.spawnSync(["sh", "-c", "exit 3"]).exitCode !== 3) throw new Error("Bun.spawnSync failed");
+if (stdio.isTerminal(1) || stdio.columns(1) !== null) throw new Error("a pipe passed for a terminal");
+stdio.out("PROBE_OK " + "x".repeat(200_000) + "\\n");
+process.exit(0);
 `,
   );
 
-  await Bun.build({
-    entrypoints: [probeSrc],
-    compile: {
-      target: hostCompileTarget(),
-      outfile: probeBin,
-      aot: true,
-      functionSource: false,
-      autoloadDotenv: false,
-      trim: TRIM_OPTIONS,
-    },
-    plugins: [assetsPlugin],
-    throw: true,
-  });
+  await compileProbe(probeSrc, probeBin, plugins);
 
   for (const locale of ["de_DE.UTF-8", "tr_TR.UTF-8"]) {
     assertRun(`trimmed runtime probe (${locale})`, runBinary(probeBin, [], { cwd: workDir, env: { ...env, LANG: locale, LC_ALL: locale } }), 0, (stdout) => {
-      return stdout.trim() === "PROBE_OK" ? null : `expected PROBE_OK, got '${stdout.trim()}'`;
+      return stdout === `PROBE_OK ${"x".repeat(200_000)}\n` ? null : `expected PROBE_OK and 200 kB, got ${stdout.length} characters: '${stdout.slice(0, 200)}'`;
     });
   }
-  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi, intl-free timezone/sort, dotenv isolated, Bun.serve without bun-info, pre-gzipped asset)");
+  console.log("[smoke:binary] trimmed runtime probe ok (bun:ffi, intl-free timezone/sort, dotenv isolated, Bun.serve without bun-info, pre-gzipped asset, fetch by name, DNS over TCP, structuredClone, whole writes)");
 }
 
 async function main(): Promise<void> {
@@ -297,10 +391,11 @@ async function main(): Promise<void> {
   const workDir = mkdtempSync(join(tmpdir(), "clp-addons-smoke-"));
 
   try {
-    const assetsPlugin = await minifyAssetsPlugin();
-    await checkTrimGate(workDir, assetsPlugin);
+    const plugins = await buildPlugins();
+    await checkTrimGate(workDir, plugins);
     await checkNoServerIntl();
     checkBinarySize(binaryPath);
+    checkCompiledModules();
 
     // Hostile working directory: disabled dotenv/bunfig autoload must ignore
     // both files. CLP_ADDONS_NGINX_VHOST is read by `overview` even in release
@@ -367,7 +462,8 @@ async function main(): Promise<void> {
       (stdout) => stdout.includes("12345") ? "BUN_BE_BUN executed JavaScript" : null,
     );
 
-    await checkTrimmedRuntimeProbe(workDir, baseEnv, assetsPlugin);
+    await checkTrimmedRuntimeProbe(workDir, baseEnv, plugins);
+    await checkPackedProbes(workDir, baseEnv, plugins);
 
     console.log("[smoke:binary] runtime smoke checks ok (hostile .env/bunfig, de_DE locale, BUN_BE_BUN stripped)");
   } finally {

@@ -3,7 +3,7 @@
 // `status` read it from the binary, and the build publishes it as the
 // `cloudpanel.json` release asset so `update` can read a release's range
 // before downloading the release itself.
-import { execFileSync } from "node:child_process";
+import { run } from "./command";
 
 /**
  * Upstream versions, compared without the Debian revision: the oldest and the
@@ -63,8 +63,7 @@ export function describeRange(range: CloudPanelRange = CLOUDPANEL_RANGE): string
 
 export type PackageQuery = (args: string[]) => string;
 
-const dpkgQuery: PackageQuery = (args) =>
-  execFileSync("dpkg-query", args, { encoding: "utf-8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+const dpkgQuery: PackageQuery = (args) => run("dpkg-query", args, { timeoutMs: 10_000 });
 
 /**
  * dpkg's abbreviated status is the wanted state, the current state and an

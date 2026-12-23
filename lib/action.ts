@@ -2,6 +2,7 @@
 // stdout, the message on stderr for the gateway's journal.
 import { errorMessage } from "./errors";
 import { PANEL_USER_NAME_RE } from "./panel-users";
+import { stdio } from "./stdio";
 
 export class ActionFailure extends Error {
   readonly data?: unknown;
@@ -63,7 +64,7 @@ function jsonSafe(value: unknown): unknown {
  * ```
  */
 export function emitActionOk(data: unknown): void {
-  process.stdout.write(`${JSON.stringify(jsonSafe({ ok: true, data }))}\n`);
+  stdio.out(`${JSON.stringify(jsonSafe({ ok: true, data }))}\n`);
 }
 
 /**
@@ -116,13 +117,13 @@ export function actionErrorJson(message: string, data?: unknown): string {
 }
 
 export function emitActionError(addon: string, message: string, data?: unknown): void {
-  process.stderr.write(`[${addon}] ERROR: ${message}\n`);
-  process.stdout.write(`${actionErrorJson(message, data)}\n`);
+  stdio.err(`[${addon}] ERROR: ${message}\n`);
+  stdio.out(`${actionErrorJson(message, data)}\n`);
 }
 
 export function reportActionFailure(addon: string, error: unknown, emit = true, message = errorMessage(error)): 1 {
   if (emit) emitActionError(addon, message, error instanceof ActionFailure ? error.data : undefined);
-  else process.stderr.write(`[${addon}] ERROR: ${message}\n`);
+  else stdio.err(`[${addon}] ERROR: ${message}\n`);
   return 1;
 }
 

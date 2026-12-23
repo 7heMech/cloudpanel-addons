@@ -1,5 +1,6 @@
 # Build output
 dist/
+dist-maps/
 node_modules/
 *.tsbuildinfo
 

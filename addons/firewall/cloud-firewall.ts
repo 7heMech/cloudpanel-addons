@@ -9,7 +9,6 @@
  * its API. See "Provider firewalls" in docs/decisions/firewall.md.
  */
 import { createHash } from "node:crypto";
-import { Resolver } from "node:dns/promises";
 import { closeSync, constants, existsSync, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { failAction } from "../../lib/action";
 import { compareAscii } from "../../lib/compare";
@@ -21,6 +20,7 @@ import { addonConfigFile, CLOUDFLARE_IPS_PATH, DISTRO_NGINX_SITES_DIR, PANEL_DB,
 import { readState, writeState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { trustedText } from "../../lib/trusted-file";
+import { resolveAddresses } from "./resolve";
 import { DEFAULT_FIREWALL_PATHS, ipv4, ipv6, panelRulePorts, type PanelRulePorts } from "./protocols";
 
 export type CloudRole = "web" | "panel";
@@ -488,12 +488,6 @@ function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult):
   return ports.length ? ports : [22];
 }
 
-export async function systemResolve(host: string): Promise<string[]> {
-  const resolver = new Resolver({ timeout: 3000, tries: 2 });
-  const [v4, v6] = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
-  return [...(v4.status === "fulfilled" ? v4.value : []), ...(v6.status === "fulfilled" ? v6.value : [])];
-}
-
 /** Why a hostname would not reach this server through Cloudflare, or null when it would. */
 async function notThroughCloudflare(host: string, ranges: string[], resolve: (host: string) => Promise<string[]>): Promise<string | null> {
   const cloudflare = ranges.map(parseCidr).filter((cidr): cidr is Cidr => cidr !== null);
@@ -880,7 +874,7 @@ function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, 
 export async function enableReview<F>(
   ctx: PlanContext<F>, plan: Plan<F>, ranges: string[], paths: HostPaths, options: HostOptions, words: ProviderWords,
 ): Promise<CloudReview> {
-  const resolve = options.resolve ?? systemResolve;
+  const resolve = options.resolve ?? resolveAddresses;
   const domain = customDomain(paths);
   const stillOpen = describeOpenings(openToOthers("web", ctx.others.map(ctx.guard), ranges), words.noun);
   const warnings = stillOpen.length ? [`No effect yet: ${stillOpen.join(" ")}`] : [];

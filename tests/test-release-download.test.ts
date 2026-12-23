@@ -1,7 +1,8 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { fetchVerified, formatBytes } from "../cli/release";
 import { Fatal, fatal, log } from "../lib/log";
+import { stdio } from "../lib/stdio";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -150,29 +151,20 @@ test("quiet metadata download still rejects a checksum mismatch", async () => {
 const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
 function withMockTty(columns: number, fn: (writes: string[]) => void): void {
-  const stdout = process.stdout as NodeJS.WriteStream & { isTTY?: boolean; columns?: number };
-  const originalIsTTY = Object.getOwnPropertyDescriptor(stdout, "isTTY");
-  const originalColumns = Object.getOwnPropertyDescriptor(stdout, "columns");
-  const originalWrite = stdout.write.bind(stdout);
-  const originalTerm = process.env.TERM;
   const writes: string[] = [];
-  Object.defineProperty(stdout, "isTTY", { value: true, configurable: true });
-  Object.defineProperty(stdout, "columns", { value: columns, configurable: true });
+  const term = process.env.TERM;
+  const mocks = [
+    spyOn(stdio, "isTerminal").mockReturnValue(true),
+    spyOn(stdio, "columns").mockReturnValue(columns),
+    spyOn(stdio, "out").mockImplementation((text) => { writes.push(text); }),
+  ];
   process.env.TERM = "xterm-256color";
-  stdout.write = ((chunk: string | Uint8Array) => {
-    writes.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf-8"));
-    return true;
-  }) as typeof stdout.write;
   try {
     fn(writes);
   } finally {
-    stdout.write = originalWrite;
-    if (originalIsTTY) Object.defineProperty(stdout, "isTTY", originalIsTTY);
-    else Reflect.deleteProperty(stdout, "isTTY");
-    if (originalColumns) Object.defineProperty(stdout, "columns", originalColumns);
-    else Reflect.deleteProperty(stdout, "columns");
-    if (originalTerm === undefined) delete process.env.TERM;
-    else process.env.TERM = originalTerm;
+    for (const mock of mocks) mock.mockRestore();
+    if (term === undefined) delete process.env.TERM;
+    else process.env.TERM = term;
   }
 }
 

@@ -7,6 +7,7 @@
 // else's account.
 
 import { guardOrigin, jsonResponse, readBody } from "../../../lib/app-http";
+import { requestCookie } from "../../../lib/cookies";
 import { ADDONS_BASE_PATH, mountPath } from "../../../lib/mount";
 import { securityKeysService } from "./service";
 
@@ -36,7 +37,7 @@ export async function handleSignIn(req: Request, path: string): Promise<Response
 
   const body = await readBody(req, 16 * 1024);
   if (body instanceof Response) return body;
-  const challengeId = new Bun.CookieMap(req.headers.get("cookie") ?? "").get(CHALLENGE_COOKIE) ?? "";
+  const challengeId = requestCookie(req, CHALLENGE_COOKIE) ?? "";
   const response = typeof body.response === "object" && body.response !== null ? body.response as Record<string, unknown> : {};
   const result = await securityKeysService.signIn({
     challengeId,

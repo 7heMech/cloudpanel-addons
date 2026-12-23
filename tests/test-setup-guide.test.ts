@@ -17,6 +17,7 @@ import {
 import { runManagerAction, type ManagerOps } from "../manager/action";
 import { returnHref, setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
+import { stdio } from "../lib/stdio";
 
 const NOW = Date.UTC(2026, 11, 20, 9);
 
@@ -162,7 +163,7 @@ test("root answers with the release notices, and Got it keeps their keys for tha
   const dir = mkdtempSync(join(tmpdir(), "clp-guide-root-"));
   const getuid = process.getuid;
   Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
-  const write = spyOn(process.stdout, "write").mockImplementation(() => true);
+  const write = spyOn(stdio, "out").mockImplementation(() => {});
   try {
     const options = { setupFile: join(dir, "setup.json"), newsFile: join(dir, "news-seen.json"), sinceFile: join(dir, "news-since"), version: "2.2.0" };
     writeFileSync(options.sinceFile, "2.1.3\n");

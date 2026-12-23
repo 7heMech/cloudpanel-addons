@@ -611,7 +611,9 @@ Root computes a digested review on preview and re-verifies on confirmation:
 - **Sites and no-effect warnings.** Lists site and custom-domain hostnames
   resolving outside Cloudflare, never claiming full coverage when any fails to
   resolve, and names any other attached firewall leaving ports open past
-  Cloudflare.
+  Cloudflare. `resolve.ts` asks the nameservers in `/etc/resolv.conf` for A and
+  AAAA records over TCP and leaves `/etc/hosts` out, where a site is often
+  pointed at loopback.
 
 ### The token and Setup state
 

@@ -4,12 +4,13 @@
 // that installed it. A file that no longer matches its record is left alone,
 // unless the package itself was upgraded since and the new text still takes the
 // block exactly as before (`rebaselineVerdict`).
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
 import { errorMessage } from "./errors";
 
 export function sha256(s: string | Uint8Array): string {
-  return new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  return createHash("sha256").update(s).digest("hex");
 }
 
 export class NginxReadError extends Error {}

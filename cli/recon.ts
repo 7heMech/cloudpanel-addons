@@ -11,6 +11,7 @@
 
 import { existsSync } from "node:fs";
 import { PANEL_DB } from "../lib/paths";
+import { stdio } from "../lib/stdio";
 
 async function sh(cmd: string): Promise<string> {
   const proc = Bun.spawn(["sh", "-c", cmd], { stdin: "ignore", stdout: "pipe", stderr: "inherit" });
@@ -50,7 +51,7 @@ async function block(header: string, cmd: string): Promise<string> {
 }
 
 export async function runRecon(): Promise<void> {
-  const out = (s: string) => process.stdout.write(s);
+  const out = (s: string) => stdio.out(s);
 
   const date = (await sh("date -Is")).trimEnd();
   const host = (await sh("hostname")).trimEnd();

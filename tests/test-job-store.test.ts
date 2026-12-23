@@ -7,6 +7,7 @@ import {
   jobTimestamp, JOB_ID_RE, listJobIds, newJobId, pruneJobs, queueAddonPass, queueJob, readJobLog,
   recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
 } from "../lib/job-store";
+import { stdio } from "../lib/stdio";
 
 function withJobsDir<T>(fn: (jobsDir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "clp-jobs-"));
@@ -266,12 +267,12 @@ describe("queueing an addon's periodic pass", () => {
 
 function silencingStderr<T>(fn: (written: string[]) => T): T {
   const written: string[] = [];
-  const origWrite = process.stderr.write;
-  process.stderr.write = ((text: string) => { written.push(text); return true; }) as typeof process.stderr.write;
+  const origWrite = stdio.err;
+  stdio.err = ((text: string) => { written.push(text); }) as typeof stdio.err;
   try {
     return fn(written);
   } finally {
-    process.stderr.write = origWrite;
+    stdio.err = origWrite;
   }
 }
 

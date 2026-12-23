@@ -19,6 +19,7 @@ import {
 import { ActionFailure } from "../lib/action";
 import { acquireFileLock } from "../lib/file-lock";
 import { isTerminalJobState } from "../lib/job-id";
+import { stdio } from "../lib/stdio";
 
 const DOMAIN = "app.example.test";
 const USER = userInfo().username;
@@ -114,15 +115,15 @@ async function action(
   fx: Fixture, argv: string[], input?: string,
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
   const chunks: string[] = [];
-  const write = process.stdout.write.bind(process.stdout);
-  process.stdout.write = ((chunk: string) => { chunks.push(String(chunk)); return true; }) as never;
-  const errorWrite = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (() => true) as never;
+  const write = stdio.out;
+  stdio.out = ((chunk: string) => { chunks.push(String(chunk)); return true; }) as never;
+  const errorWrite = stdio.err;
+  stdio.err = () => {};
   try {
     await runGitAction(argv, { ...fx.options, ...(input === undefined ? {} : { input }) });
   } finally {
-    process.stdout.write = write;
-    process.stderr.write = errorWrite;
+    stdio.out = write;
+    stdio.err = errorWrite;
   }
   return JSON.parse(chunks.join("").trim().split("\n").at(-1)!);
 }

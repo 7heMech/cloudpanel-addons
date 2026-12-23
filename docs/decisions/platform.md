@@ -130,12 +130,20 @@ action on demand so `--version`, `help`, and gateway `action` calls avoid
 evaluating the catalog and manager. `tests/test-addon-catalog.test.ts` checks
 dispatch tables against `ADDONS`.
 
-`paint` in `lib/log.ts` colors per stream only when `stream.isTTY &&
-stream.hasColors(16)`, honoring `NO_COLOR`, `TERM=dumb`, missing `TERM`, and
-plain output in pipes, journald, and job logs even under `FORCE_COLOR`.
-`Bun.color` is avoided because it ignores the target stream. Log helpers write
-via `console.*` so pipe output flushes before exit, unlike
-`process.stdout.write`. The menu clips lines with `Bun.sliceAnsi`.
+Replies and diagnostics are written by `lib/stdio.ts`, straight to the file
+descriptor and in full: it goes on after a short write, waits for a full
+non-blocking pipe, and ignores a reader that has gone, as `console.*` does.
+`process.stdout.write` would lose what a slow reader had not taken when the
+process exits, and naming a standard stream at all costs the binary
+[Node's tty modules](releases.md#toolchain). Whether a descriptor is a terminal
+comes from `isatty` and its width from `ioctl`, through `bun:ffi`, asked only of
+a character device.
+
+`paint` in `lib/log.ts` colors only text for a terminal, honoring `NO_COLOR`,
+`TERM=dumb` and a missing `TERM`, so pipes, journald and job logs stay plain
+even under `FORCE_COLOR`. The menu reads one key at a time with the terminal in
+raw mode through `stty`, and gives it back, as it was, before each command it
+runs and when it ends.
 
 ## Enable and disable apply a delta
 
@@ -592,11 +600,15 @@ identifier-mangled because HTML inline handlers call top-level functions by
 name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
 scripts and bundles and minifies CSS so `@import` works across shared
 stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. Three large vendored
+parses minified assets as tags, and strips all comments. The binary holds every
+text import (`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22`
+file, unpacked when the first of them is imported and dropped once they are
+read; source runs and tests import the files themselves. Three large vendored
 scripts (`addons/terminal/app/vendor/xterm.js`,
 `addons/terminal/app/vendor/addon-webgl.js`, and
 `addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
-`tools/browser-assets.ts` gzip-compresses them at level 9 into `$bunfs`.
+`tools/browser-assets.ts` gzip-compresses them with libdeflate's level 12 into
+`$bunfs`.
 `staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
 serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
 decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.

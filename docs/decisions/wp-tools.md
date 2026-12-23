@@ -390,18 +390,18 @@ WordPress.org `two-factor` plugin so no custom auth code lives in customer
 sites and 2FA survives addon removal.
 
 Root generates the 160-bit TOTP secret on `new-site --two-factor-user`, returns
-the secret, `otpauth://` URI, and QR module rows (via `qrcode-generator`) to
-the submitting browser once, and stores the secret in the root-only `0600` job
-record until the job ends. Start failure (`queueJob` `secrets`), normal
-completion, and stuck-job pruning (`pruneWpJobs`) all scrub the secret (leaving
-only `{ user }`). The browser keeps the setup in `sessionStorage`, blocks
-submission and clears the waiting server job if storage fails, shows the code
-only after the job reports `status: "on"`, and scrubs `twoFactor` on `pagehide`
-once displayed. WP-CLI receives the secret on stdin (with `sensitive: true`),
-runs with `--skip-plugins`, writes `_two_factor_totp_key`,
-`_two_factor_enabled_providers`, and `_two_factor_provider` only for an
-administrator, and reads all three back before returning `ok`. Job views and
-`new-site-status` never expose the secret.
+the secret, `otpauth://` URI, and QR module rows (from `qr.ts`, always byte mode
+at level M) to the submitting browser once, and stores the secret in the
+root-only `0600` job record until the job ends. Start failure (`queueJob`
+`secrets`), normal completion, and stuck-job pruning (`pruneWpJobs`) all scrub
+the secret (leaving only `{ user }`). The browser keeps the setup in
+`sessionStorage`, blocks submission and clears the waiting server job if storage
+fails, shows the code only after the job reports `status: "on"`, and scrubs
+`twoFactor` on `pagehide` once displayed. WP-CLI receives the secret on stdin
+(with `sensitive: true`), runs with `--skip-plugins`, writes
+`_two_factor_totp_key`, `_two_factor_enabled_providers`, and
+`_two_factor_provider` only for an administrator, and reads all three back
+before returning `ok`. Job views and `new-site-status` never expose the secret.
 
 **Password manager** (`none` or `bitwarden`, stored alongside `siteManagers` in
 `new-site-access.json`) controls whether the landing page offers a client-side

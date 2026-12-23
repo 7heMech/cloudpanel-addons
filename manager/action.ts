@@ -56,6 +56,7 @@ import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
 import { runDailyCheck } from "../lib/update-check";
+import { stdio } from "../lib/stdio";
 
 const MANAGER_STATE_DIR = addonStateDir("manager");
 const MANAGER_JOBS_DIR = `${MANAGER_STATE_DIR}/jobs`;
@@ -147,12 +148,12 @@ export function parseManagerFlags(argv: string[]): Record<string, string> {
 }
 
 function reply(body: unknown, emit = true): number {
-  if (emit) process.stdout.write(`${JSON.stringify(body)}\n`);
+  if (emit) stdio.out(`${JSON.stringify(body)}\n`);
   return 0;
 }
 
 function failReply(error: string, data?: unknown, emit = true): number {
-  if (emit) process.stdout.write(`${JSON.stringify({ ok: false, error, ...(data !== undefined ? { data } : {}) })}\n`);
+  if (emit) stdio.out(`${JSON.stringify({ ok: false, error, ...(data !== undefined ? { data } : {}) })}\n`);
   return 1;
 }
 
@@ -715,7 +716,7 @@ export async function runManagerAction(
           dir: jobDir(jobsDir, wanted),
           read: () => ({ ok: true, data: readManagerJob(wanted, jobsDir) }),
           emit: (line) => {
-            if (options.emitReply !== false) process.stdout.write(`${JSON.stringify(line)}\n`);
+            if (options.emitReply !== false) stdio.out(`${JSON.stringify(line)}\n`);
           },
         });
         return 0;

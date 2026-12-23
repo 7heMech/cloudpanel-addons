@@ -17,6 +17,7 @@ import { addonConfigFile, addonStateDir, LOCK_DIR, STATE_DIR } from "../../lib/p
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../../lib/trusted-file";
 import { DEFAULT_SECURITY_KEYS_PATHS, verifyAccountKey } from "./action";
 import { WebAuthnError } from "./webauthn";
+import { stdio } from "../../lib/stdio";
 
 /** `securityKeys` is the addon's enabled marker: passkeys count only while it exists, as at sign-in. */
 export interface FactorStorage { dir: string; lock: string; securityKeys: string }
@@ -267,7 +268,7 @@ export function checkProof(state: FactorState, save: () => void, request: ProofR
     const wrong = error instanceof WrongProof || error instanceof WebAuthnError;
     if (wrong) state.attempts.push(now);
     save();
-    process.stderr.write(`[${purpose}] ${user} failed ${request.what}: ${errorMessage(error).replace(/\s+/g, " ")}\n`);
+    stdio.err(`[${purpose}] ${user} failed ${request.what}: ${errorMessage(error).replace(/\s+/g, " ")}\n`);
     if (wrong || error instanceof ActionFailure) throw error;
     failAction("Verification is unavailable right now. Try again.");
   }

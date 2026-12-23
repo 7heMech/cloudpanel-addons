@@ -1,0 +1,172 @@
+// What a hostname resolves to in public DNS: A and AAAA records from the
+// nameservers in /etc/resolv.conf, asked over TCP (RFC 1035). /etc/hosts is
+// deliberately not read, since a panel or site name pointed at loopback there
+// says nothing about where visitors arrive. Bun's own resolver is c-ares, which
+// `TRIM_OPTIONS` leaves out of the binary.
+import { randomInt } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
+
+const TYPE_A = 1;
+const TYPE_AAAA = 28;
+const CLASS_IN = 1;
+const HEADER_BYTES = 12;
+const NO_ERROR = 0;
+const NO_SUCH_NAME = 3;
+/** As the C library: further nameservers in the file are ignored. */
+const MAX_SERVERS = 3;
+
+type RecordType = typeof TYPE_A | typeof TYPE_AAAA;
+
+export interface ResolveOptions {
+  servers?: string[];
+  port?: number;
+  timeoutMs?: number;
+  tries?: number;
+}
+
+/** The nameservers of a resolv.conf; like the C library, this server itself when it names none. */
+export function nameservers(resolvConf: string): string[] {
+  const servers = [...resolvConf.matchAll(/^nameserver[ \t]+([^\s#;]+)/gm)]
+    .map((match) => match[1]!)
+    .filter((address) => isIP(address.replace(/%[\w.-]+$/, "")) !== 0);
+  return servers.length ? servers.slice(0, MAX_SERVERS) : ["127.0.0.1"];
+}
+
+function systemNameservers(): string[] {
+  try {
+    return nameservers(readFileSync("/etc/resolv.conf", "utf8"));
+  } catch {
+    return nameservers("");
+  }
+}
+
+/** The name as length-prefixed labels, or null for one DNS cannot carry. */
+function encodeName(host: string): Buffer | null {
+  const name = host.replace(/\.$/, "");
+  if (name.length > 253 || !/^[\x21-\x7e]+$/.test(name)) return null;
+  const labels = name.split(".");
+  if (labels.some((label) => label.length < 1 || label.length > 63)) return null;
+  return Buffer.concat([...labels.flatMap((label) => [Buffer.of(label.length), Buffer.from(label, "latin1")]), Buffer.of(0)]);
+}
+
+/** A recursive query for one name and type, without TCP's length prefix. */
+function encodeQuery(id: number, question: Buffer): Buffer {
+  const header = Buffer.alloc(HEADER_BYTES);
+  header.writeUInt16BE(id, 0);
+  header.writeUInt16BE(0x0100, 2);
+  header.writeUInt16BE(1, 4);
+  return Buffer.concat([header, question]);
+}
+
+/** Where the name at `at` ends. Its target does not matter, so a compression pointer is not followed. */
+function skipName(message: Buffer, at: number): number {
+  for (;;) {
+    const length = message.readUInt8(at);
+    if (length === 0) return at + 1;
+    if (length >= 0xc0) return at + 2;
+    if (length > 63) throw new Error("the answer has a malformed name");
+    at += length + 1;
+  }
+}
+
+function addressText(data: Buffer): string {
+  if (data.byteLength === 4) return data.join(".");
+  const groups = Array.from({ length: 8 }, (_, index) => data.readUInt16BE(index * 2).toString(16));
+  return new URL(`http://[${groups.join(":")}]/`).hostname.slice(1, -1);
+}
+
+/** The addresses in an answer to `query`. Throws for one that is malformed, not its answer, or a server failure. */
+export function decodeAnswer(query: Buffer, answer: Buffer, type: RecordType): string[] {
+  const flags = answer.readUInt16BE(2);
+  if (answer.readUInt16BE(0) !== query.readUInt16BE(0) || !(flags & 0x8000)) throw new Error("not the answer to this query");
+  const code = flags & 0x0f;
+  if (code === NO_SUCH_NAME) return [];
+  if (code !== NO_ERROR) throw new Error(`the nameserver answered with error ${code}`);
+  const question = query.subarray(HEADER_BYTES);
+  const asked = answer.subarray(HEADER_BYTES, HEADER_BYTES + question.byteLength);
+  if (answer.readUInt16BE(4) !== 1 || asked.toString("latin1").toLowerCase() !== question.toString("latin1").toLowerCase()) {
+    throw new Error("the answer is to another question");
+  }
+  const size = type === TYPE_A ? 4 : 16;
+  const addresses: string[] = [];
+  let at = HEADER_BYTES + question.byteLength;
+  for (let left = answer.readUInt16BE(6); left > 0; left--) {
+    at = skipName(answer, at);
+    const length = answer.readUInt16BE(at + 8);
+    const data = answer.subarray(at + 10, at + 10 + length);
+    if (data.byteLength !== length) throw new Error("the answer is cut short");
+    // The CNAMEs that lead to an address come in the same answer.
+    if (answer.readUInt16BE(at) === type && answer.readUInt16BE(at + 2) === CLASS_IN) {
+      if (length !== size) throw new Error("the answer has a malformed address");
+      addresses.push(addressText(data));
+    }
+    at += 10 + length;
+  }
+  return addresses;
+}
+
+/** Sends one length-prefixed message and returns the one that comes back. */
+function exchange(hostname: string, port: number, query: Buffer, timeoutMs: number): Promise<Buffer> {
+  const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
+  let settled = false;
+  let connection: { terminate(): void } | null = null;
+  let received: Buffer = Buffer.alloc(0);
+  const finish = (settle: () => void) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    connection?.terminate();
+    settle();
+  };
+  const fail = (message: string) => finish(() => reject(new Error(message)));
+  const timer = setTimeout(() => fail("the nameserver did not answer in time"), timeoutMs);
+  const prefix = Buffer.alloc(2);
+  prefix.writeUInt16BE(query.byteLength);
+  Bun.connect({
+    hostname,
+    port,
+    socket: {
+      open(socket) {
+        connection = socket;
+        if (settled) socket.terminate();
+        else socket.write(Buffer.concat([prefix, query]));
+      },
+      data(_socket, chunk) {
+        received = Buffer.concat([received, chunk]);
+        const length = received.byteLength < 2 ? Infinity : received.readUInt16BE(0);
+        if (received.byteLength >= length + 2) finish(() => resolve(received.subarray(2, length + 2)));
+      },
+      close() { fail("the nameserver closed the connection"); },
+      error(_socket, error) { fail(error.message); },
+    },
+  }).catch((error: Error) => fail(error.message));
+  return promise;
+}
+
+async function lookup(name: Buffer, type: RecordType, options: Required<ResolveOptions>): Promise<string[]> {
+  const suffix = Buffer.alloc(4);
+  suffix.writeUInt16BE(type, 0);
+  suffix.writeUInt16BE(CLASS_IN, 2);
+  const question = Buffer.concat([name, suffix]);
+  for (let round = 0; round < options.tries; round++) {
+    for (const server of options.servers) {
+      const query = encodeQuery(randomInt(0x10000), question);
+      try {
+        return decodeAnswer(query, await exchange(server, options.port, query, options.timeoutMs), type);
+      } catch {
+        // The next nameserver may answer.
+      }
+    }
+  }
+  return [];
+}
+
+/** Every address of a hostname, IPv4 first; none when it does not resolve or no nameserver answers. */
+export async function resolveAddresses(host: string, options: ResolveOptions = {}): Promise<string[]> {
+  const name = encodeName(host);
+  if (!name) return [];
+  const settings = { servers: options.servers ?? systemNameservers(), port: 53, timeoutMs: 3_000, tries: 2, ...options };
+  const [v4, v6] = await Promise.all([lookup(name, TYPE_A, settings), lookup(name, TYPE_AAAA, settings)]);
+  return [...v4, ...v6];
+}

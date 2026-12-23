@@ -24,6 +24,7 @@ import {
 import { isTrustedDirectory, isTrustedFile, OWNER_ONLY } from "../lib/trusted-file";
 import { accountPasskeys, type Passkey } from "../addons/security-keys/sign-ins";
 import { migrateRootGrants } from "../addons/terminal/root-access";
+import { stdio } from "../lib/stdio";
 
 export const STEP_UP_TTL_MS = 5 * 60_000;
 /** How long a factor or an administrator must have been seen before it counts. */
@@ -431,7 +432,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       : accountPasskeys(paths.securityKeys, user, found.record!.id, paths.rootUid).find((key) => key.id === input.id && found.keys.includes(key.pin))!.pin;
     state.held![signIn] = { expires: until, id: found.record!.id, factor };
     save();
-    process.stderr.write(`[step-up] ${user} confirmed with ${method}\n`);
+    stdio.err(`[step-up] ${user} confirmed with ${method}\n`);
     return { until };
   });
 }

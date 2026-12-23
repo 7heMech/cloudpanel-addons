@@ -19,6 +19,7 @@ import {
   ALGORITHMS, fromB64url, normalizeOrigin, verifyAssertion, verifyRegistration, type StoredPublicKey,
   WebAuthnError,
 } from "./webauthn";
+import { stdio } from "../../lib/stdio";
 
 /**
  * `keys`, `register-options`, `register` and `remove` act on the caller's own
@@ -408,7 +409,7 @@ function mintPanelToken(paths: SecurityKeysPaths, user: string, now: number): st
 
 /** One line in the gateway's journal, where CloudPanel's own log has nothing for a key sign-in. */
 function audit(line: string): void {
-  process.stderr.write(`[security-keys] ${line.replace(/\s+/g, " ")}\n`);
+  stdio.err(`[security-keys] ${line.replace(/\s+/g, " ")}\n`);
 }
 
 function keyProof(key: StoredKey, challenge: string, input: Record<string, unknown>): number {

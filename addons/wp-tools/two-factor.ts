@@ -7,7 +7,7 @@
 // until it has written it into WordPress, and gives it to WP-CLI on stdin.
 
 import { randomBytes } from "node:crypto";
-import qrcode from "qrcode-generator";
+import { qrRows } from "./qr";
 import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 
 export const TWO_FACTOR_PLUGIN = "two-factor";
@@ -53,15 +53,6 @@ export function totpSecret(bytes: Uint8Array = randomBytes(20)): string {
 export function totpUri(domain: string, user: string, secret: string): string {
   const label = encodeURIComponent(`${domain}:${user}`);
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(domain)}`;
-}
-
-export function qrRows(text: string): string[] {
-  const code = qrcode(0, "M");
-  code.addData(text, "Byte");
-  code.make();
-  const size = code.getModuleCount();
-  return Array.from({ length: size }, (_, row) =>
-    Array.from({ length: size }, (_, column) => (code.isDark(row, column) ? "1" : "0")).join(""));
 }
 
 export function twoFactorSetup(domain: string, plan: TwoFactorPlan): TwoFactorSetup {
