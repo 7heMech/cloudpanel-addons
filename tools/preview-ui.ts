@@ -3068,6 +3068,14 @@ const server = Bun.serve({
         html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((s) => s.configured)),
       });
     }
+    if (path === "/addons/git/api/jobs") {
+      for (const { lastJob } of previewDeployments.values()) {
+        if (lastJob!.finishedAt) continue;
+        lastJob!.state = "done";
+        lastJob!.finishedAt = new Date().toISOString();
+      }
+      return Response.json({ ok: true, jobs: gitPreviewSites(refererUrl(req, url)).flatMap(({ lastJob }) => lastJob ?? []) });
+    }
     if (path.startsWith("/addons/git/api/jobs/")) {
       const deployment = Array.from(previewDeployments.entries()).find(([id]) => path.includes(id))?.[1];
       if (deployment?.lastJob) {
