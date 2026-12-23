@@ -1,6 +1,7 @@
 import { errorMessage } from "../../lib/errors";
 import { LOCK_DIR, PANEL_DB, addonConfigFile, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { hasSite, readPanelSiteDomains, withPanelDb, withoutStandIns } from "../../lib/panel-db";
+import { connectedDatabase, databaseProblem, evaluatedDatabase } from "./clone-database";
 import { STAGER_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -1450,6 +1451,70 @@ function rewriteDotenv(file: string, ctx: RunContext): void {
   if (problem) failJob(ctx, `${problem}, so the clone was removed before it could reach ${ctx.source}'s database`);
   const content = rewriteDotenvContent(original, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass });
   if (!writeAsSiteUser(ctx.stgUser, file, content)) failJob(ctx, `could not write the clone's .env`);
+  // `php artisan config:cache` keeps the live credentials here, and Laravel then never reads the .env.
+  const cached = join(dirname(file), "bootstrap/cache/config.php");
+  if (!pathExists(cached)) return;
+  if (!asSiteUser(ctx.stgUser, "rm", ["-f", "--", cached]).ok) failJob(ctx, "could not remove the clone's cached Laravel configuration, which names the live database, so the clone was removed");
+  ctx.notes.push("the clone's cached Laravel configuration named the live database, so it was removed; run php artisan config:cache on the clone if you want it cached");
+}
+
+/** Points one `wp-config.php` at the clone's database, and sees that PHP agrees. Returns what was written. */
+function rewriteClonedWpConfig(file: string, ctx: RunContext): string {
+  let rewritten: string;
+  try {
+    const original = readAsSiteUser(ctx.stgUser, file);
+    if (original === null) failAction("could not read the clone's wp-config.php");
+    rewritten = rewriteWpConfig(original, ctx.target, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass });
+  } catch (error) {
+    failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
+  }
+  if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
+  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, file, ctx.target), { name: ctx.stgDbName, user: ctx.stgDbUser });
+  if (problem) failJob(ctx, `${problem}. The clone was removed before it could change ${ctx.source}'s database`);
+  return rewritten;
+}
+
+/**
+ * Points the clone at its own database, then rewrites a WordPress's URLs there.
+ * The copied files name the live database until this is done, so nothing here
+ * writes to a database that PHP, and then WP-CLI's own connection, did not
+ * first say is the clone's.
+ */
+export function repointClone(ctx: RunContext, destination: string): void {
+  setStep(ctx, "rewriting the application's database credentials");
+  // WordPress also reads wp-config.php from one level above a `public` root.
+  const folders = configFolders(destination, ctx.srcRoot, ctx.source);
+  const webRoot = folders[0]!;
+  const found = (["wp-config.php", ".env"] as const).flatMap((name) => folders.map((dir) => ({ name, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
+  const main = found[0];
+  if (!main) failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
+  // The application reads the first; any other that names the live database is code's to read too.
+  for (const { name, file } of found.slice(1)) {
+    if (configuredDatabase(name, readAsSiteUser(ctx.stgUser, file) ?? "") !== ctx.srcDb) continue;
+    if (name === "wp-config.php") rewriteClonedWpConfig(file, ctx);
+    else rewriteDotenv(file, ctx);
+  }
+  if (main.name === ".env") return rewriteDotenv(main.file, ctx);
+
+  const rewritten = rewriteClonedWpConfig(main.file, ctx);
+  if (!Bun.which("wp", { PATH: process.env.PATH ?? "" })) {
+    ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
+    return;
+  }
+  setStep(ctx, "rewriting URLs with wp-cli");
+  const connected = connectedDatabase(ctx.stgUser, webRoot);
+  if (!connected.ok) {
+    ctx.notes.push(`wp-cli could not load the clone (${connected.reason}), so URLs inside the database still name ${ctx.source}`);
+    return;
+  }
+  if (connected.name !== ctx.stgDbName) {
+    failJob(ctx, `the clone's WordPress connects to the database ${connected.name ?? "(none)"} instead of its own, so the clone was removed before it could change ${ctx.source}'s database. Look for a wp-content/db.php that chooses the database`);
+  }
+  const network = rewritten.includes("DOMAIN_CURRENT_SITE");
+  const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(ctx.paths, domain));
+  const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
+  if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
+  else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
 }
 
 /**
@@ -2149,40 +2214,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       );
     }
 
-    if (ctx.srcDb) {
-      setStep(ctx, "rewriting the application's database credentials");
-      // WordPress also reads wp-config.php from one level above a `public` root.
-      const folders = configFolders(destination, ctx.srcRoot, ctx.source);
-      const webRoot = folders[0]!;
-      const found = (name: string) => folders.map((dir) => join(dir, name)).find(isRegularFile);
-      const wpConfig = found("wp-config.php");
-      const dotenv = found(".env");
-      if (wpConfig) {
-        let rewritten: string;
-        try {
-          const original = readAsSiteUser(ctx.stgUser, wpConfig);
-          if (original === null) failAction("could not read the clone's wp-config.php");
-          rewritten = rewriteWpConfig(original, ctx.target, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass });
-        } catch (error) {
-          failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
-        }
-        if (!writeAsSiteUser(ctx.stgUser, wpConfig, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
-        if (Bun.which("wp")) {
-          setStep(ctx, "rewriting URLs with wp-cli");
-          const network = rewritten.includes("DOMAIN_CURRENT_SITE");
-          const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(paths, domain));
-          const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
-          if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
-          else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
-        } else {
-          ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
-        }
-      } else if (dotenv) {
-        rewriteDotenv(dotenv, ctx);
-      } else {
-        failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
-      }
-    }
+    if (ctx.srcDb) repointClone(ctx, destination);
 
     if (ctx.vhostCarried && vhostDiffers(paths, ctx.source, ctx.target, ctx.srcUser, ctx.stgUser)) {
       ctx.notes.push(`${ctx.source}'s vhost still differs from the clone's after carrying it across. Compare them in Site -> Vhost`);

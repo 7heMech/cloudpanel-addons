@@ -22,6 +22,18 @@ file is found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD`
 as anything but one quoted value, or when a `.env` sets `DATABASE_URL` or
 `DB_URL` or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`.
 
+The text of a `wp-config.php` does not settle which database it uses: an
+included file, a condition or another way of defining a constant can decide it.
+So after rewriting it, `addons/stager/clone-database.ts` has the site's own PHP
+version run it, as the copy's user and up to the line that loads WordPress, and
+the clone fails unless `DB_NAME` and `DB_USER` are then the copy's own. WP-CLI
+is asked the same of its open connection before any URL is rewritten, because a
+`wp-content/db.php` can choose another database; when WP-CLI cannot load the
+copy, the URLs are left as they are and a note says so. A second `wp-config.php`
+or `.env` that names the live database is rewritten too. Laravel's
+`bootstrap/cache/config.php` beside a rewritten `.env` is removed, because
+Laravel reads that instead of the `.env` and it holds the live credentials.
+
 The site's database is the one its `wp-config.php` or `.env` names. When neither
 names one, a site's only database is used. A clone or promote is refused when
 the named database is not among the site's in CloudPanel, or when there are
