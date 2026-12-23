@@ -149,7 +149,7 @@ const htmlReply = (body: string, csrf = false): Response => {
   return new Response(body, { headers: csrf ? withCsrfCookie(headers, "preview-token") : headers });
 };
 const themedPage = async (page: Response, url: URL): Promise<Response> =>
-  new Response(previewTheme(await page.text(), url), { headers: page.headers });
+  new Response(previewTheme(await page.text(), url), { status: page.status, headers: page.headers });
 const previewSiteContext = (
   domain: string, user: string, type: string, url: URL, isAdmin: boolean, addonSlugs: string[],
 ): SiteContext => ({

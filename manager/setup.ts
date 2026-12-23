@@ -304,7 +304,7 @@ export async function setupSteps(
       return "error" in result ? { state: "todo", reason: `Could not be checked: ${result.error}` } : result.value;
     };
     const found = off && !step.whileOff && !step.hostSpecific ? off : await checked();
-    const result = off && found.state === "todo" ? off : found;
+    const result = off && (found.state === "todo" || (step.whileOff === "na" && found.state !== "na")) ? off : found;
     if (step.hostSpecific && result.state === "na" && !result.listed) return null;
     const item: SetupItem = {
       id: step.id, level: step.level, title: step.title, href: result.href ?? step.href,

@@ -141,9 +141,11 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
+    const problem = 'How the panel can be reached could not be read: ' + error.message;
     const lines = card.querySelectorAll('.pa-pending');
-    lines.forEach(function (line) { line.textContent = 'How the panel can be reached could not be read: ' + error.message; });
-    const more = lines.length && lines[0].closest('details');
+    if (!lines.length) return notify(problem, 'error');
+    lines.forEach(function (line) { line.textContent = problem; });
+    const more = lines[0].closest('details');
     if (more) more.open = true;
   }
 }
@@ -500,14 +502,21 @@ function setCloud(input, provider) {
   });
 }
 
-// Root reads how this request came in, which Only through its domain locks to.
-function choosePanelAccess(level) {
-  return oneReview(function () {
+/** A change to Panel access; one that was refused or called off dropped the card's read, so it starts again. */
+function changePanelGate(path, body) {
+  return oneReview(async function () {
     forgetPanelGate();
-    return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+    const seq = repaintSeq;
+    await reviewedSwitch(path, body, async function (review) {
       return await showReview(review) ? {} : null;
     });
+    if (seq === repaintSeq) loadPanelGate();
   });
+}
+
+// Root reads how this request came in, which Only through its domain locks to.
+function choosePanelAccess(level) {
+  return changePanelGate('/api/panel-gate', { level: level });
 }
 
 function setPanelAccess(input) {
@@ -523,12 +532,7 @@ function applyPanelDetection() {
 }
 
 function setPanelTunnel(enabled) {
-  return oneReview(function () {
-    forgetPanelGate();
-    return reviewedSwitch('/api/panel-tunnel', { enabled: enabled }, async function (review) {
-      return await showReview(review) ? {} : null;
-    });
-  });
+  return changePanelGate('/api/panel-tunnel', { enabled: enabled });
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------

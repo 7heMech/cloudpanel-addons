@@ -1,11 +1,11 @@
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
 import { listCloudflareSecrets } from "../../lib/cloudflare/store";
-import { withPanelDb } from "../../lib/panel-db";
+import { tableColumns, withPanelDb } from "../../lib/panel-db";
 import { PANEL_DB } from "../../lib/paths";
 import type { CloudSetupState } from "./cloud-firewall";
 import { hetznerSetupState } from "./hetzner";
 import { netcupSetupState } from "./netcup";
-import { edgeActionNeeded, edgeSetupCheck, type EdgeOptions } from "./edge";
+import { edgeActionNeeded, edgeSetupCheck, NOT_BEHIND_CLOUDFLARE, type EdgeOptions } from "./edge";
 import { panelTunnelActionNeeded, type TunnelOptions } from "./panel-tunnel";
 import { panelGateActionNeeded, panelGateSummary, type GateOptions, type PanelGateView } from "./panel-gate";
 
@@ -25,12 +25,13 @@ interface ProviderText { absent: string; noCredential: string; provider: string 
  */
 export function usesCloudflare(panelDb = PANEL_DB): boolean {
   if (listCloudflareSecrets().length) return true;
-  return withPanelDb(panelDb, (db) => db.query("SELECT 1 FROM site WHERE allow_traffic_from_cloudflare_only = 1 LIMIT 1").get() !== null);
+  return withPanelDb(panelDb, (db) => tableColumns(db, "site").has("allow_traffic_from_cloudflare_only")
+    && db.query("SELECT 1 FROM site WHERE allow_traffic_from_cloudflare_only = 1 LIMIT 1").get() !== null);
 }
 
 function providerCheck(state: CloudSetupState, text: ProviderText, cloudflare: () => boolean): SetupCheck {
   if (!state.cloud) return { state: "na", reason: text.absent };
-  if (!state.seen.web && !cloudflare()) return { state: "na", listed: true, reason: "Only for sites behind Cloudflare, which is not connected" };
+  if (!state.seen.web && !cloudflare()) return { state: "na", listed: true, reason: NOT_BEHIND_CLOUDFLARE };
   if (!state.token) return { state: "todo", reason: text.noCredential };
   if (state.seen.web === undefined) return { state: "todo", reason: `Open Firewall to read ${text.provider}'s switch` };
   if (state.seen.web) return { state: "done", reason: "Only Cloudflare reaches the sites" };
@@ -91,7 +92,7 @@ export const FIREWALL_SETUP: SetupStep[] = [
     check: () => netcupCheck(netcupSetupState()),
   },
   {
-    id: "cloudflare-edge", level: "sites", title: "Cloudflare edge defaults", href: EDGE_CARD,
+    id: "cloudflare-edge", level: "sites", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
     why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once so new Cloudflare zones inherit them automatically.",
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },

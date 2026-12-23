@@ -309,7 +309,7 @@ function customDomainLine(jails: LoginJailsReady): string {
     });
   }
   if (!domain.logged || !jails.running.includes(DOMAIN_JAIL)) {
-    return taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: RUN_REPAIR });
+    return taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: "Run this as root:", command: "clp-addons repair" });
   }
   return `<p class="hint st-suggest">Logins through ${esc(domain.name)} count too. A block for those covers HTTPS on port 443 for every site on this server, because the firewall cannot tell sites apart.</p>`;
 }

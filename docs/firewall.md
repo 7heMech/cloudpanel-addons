@@ -103,8 +103,9 @@ sign-in:
   Cloudflare, after an Access sign-in that emails a one-time code to a panel
   user.
 
-The card shows the one in use and, at Open, the strongest one this server is
-ready for, marked **Recommended**. The rest are under **Other choices**.
+The card shows the one in use and, at Open, one marked **Recommended**:
+Cloudflare Access when this server is ready for it, otherwise **Only through its
+domain**, with whatever it still needs. The rest are under **Other choices**.
 
 To choose **Only through its domain**, open this page at that domain, not at
 the server's IP: the request shows that the domain reaches this panel, and how.

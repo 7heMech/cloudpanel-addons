@@ -39,6 +39,7 @@
 .st-fold[open] > summary { margin-bottom: 10px; }
 .st-fold > .hint { margin: 0 0 10px; font-size: 13px; }
 .card > .task-notice + .tweak-list { margin-top: 20px; }
+.card > .tweak-list:last-child > .tweak-row:last-child { padding-bottom: 0; }
 .card > .tweak-list + .st-fold { margin-top: 0; }
 .card > .st-fold { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--row-border); }
 #panel-php-status:empty { display: none; }

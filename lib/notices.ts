@@ -3,25 +3,29 @@ import { CLIPBOARD } from "./clipboard";
 
 /** A command inside a line of text; a click copies it. */
 export function commandHtml(command: string): string {
-  return chip(esc(command));
-}
-
-function chip(command: string): string {
-  return `<button class="copy-chip" type="button" onclick="copyText(this, 'Command')" title="Copy command" aria-label="Copy command ${command}"><code>${command}</code>${CLIPBOARD}</button>`;
+  const shown = esc(command);
+  return `<button class="copy-chip" type="button" onclick="copyText(this, 'Command')" title="Copy command" aria-label="Copy command ${shown}"><code>${shown}</code>${CLIPBOARD}</button>`;
 }
 
 export const RUN_REPAIR = `Run ${commandHtml("clp-addons repair")} as root.`;
 
-const COMMANDS = new RegExp([
-  "clp-addons (?:step-up (?:reset|trust (?:&lt;user&gt;|[^\\s;,]+?))(?=[;,.]?(?:\\s|$))|firewall panel-gate off|repair --rebaseline|(?:repair|update)\\b)",
+/** Whole commands only: a quoted message can hold anything, and what is offered here gets pasted into a root shell. */
+const COMMANDS = new RegExp(`(?<![\\w./-])(?:${[
+  "clp-addons (?:step-up(?: reset| trust (?:<user>|[\\w.@-]{0,63}[\\w@-])|(?! (?:reset|trust)))|firewall panel-gate off|repair --rebaseline|repair|update)",
   "dpkg --configure -a",
   "(?:dpkg -l|apt-get install --reinstall) [a-z0-9][a-z0-9.+-]*[a-z0-9+]",
   "apt upgrade",
-].join("|"), "g");
+].join("|")})(?! -)(?=[;,.:)"']*(?:\\s|$))`, "g");
 
 /** Plain text, such as root's own words for a problem, with the commands it names ready to copy. */
 export function commandsHtml(text: string): string {
-  return esc(text).replace(COMMANDS, chip);
+  let html = "";
+  let end = 0;
+  for (const match of text.matchAll(COMMANDS)) {
+    html += esc(text.slice(end, match.index)) + commandHtml(match[0]);
+    end = match.index + match[0].length;
+  }
+  return html + esc(text.slice(end));
 }
 
 /** Every field but `command` is HTML. */

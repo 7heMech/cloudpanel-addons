@@ -68,7 +68,7 @@ interface AccessLevel { id: PanelLevel; title: string; text: string; on: boolean
 
 function accessLevels(levels: AccessLevel[]): string {
   return `
-      <div class="pa-list" role="radiogroup" aria-label="Panel access">${levels.map((level) => `
+      <div class="pa-list">${levels.map((level) => `
         <div class="pa-row${level.can ? "" : " is-unavailable"}">
           <label class="pa-pick"><input type="radio" id="panel-access-${level.id}" name="panel-access" value="${level.id}"${level.on ? " checked data-current" : ""}${level.can ? "" : " disabled"} onchange="setPanelAccess(this)">
             <span class="pa-text"><strong>${level.title}${level.recommended ? ` ${badgeHtml("Recommended", "info")}` : ""}</strong><span class="hint">${level.text}</span></span></label>${level.note}
@@ -160,8 +160,8 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
 /**
  * Panel access: who can reach the panel's sign-in, as one choice of three; the
  * third is Cloudflare Access, the gate. Shown is the one in force and, at Open,
- * the strongest that can be chosen now; the rest, and the offer of a tunnel,
- * wait under Other choices.
+ * the one recommended: Access when it can be chosen, else the domain, with what
+ * it still needs. The rest, and the offer of a tunnel, wait under Other choices.
  */
 export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
@@ -192,9 +192,10 @@ export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const rest = levels.filter((level) => !level.on && level.id !== next);
   const reading = view.level === "open" && view.pending ? '<p class="hint pa-pending" role="status">Checking how this page reached the panel…</p>' : "";
   const offer = view.tunnel?.state === "off";
-  return card(`${leftover}${accessLevels(shown)}${reading}${offer ? "" : tunnelRow(view.tunnel)}
+  return card(`${leftover}
+      <div role="radiogroup" aria-label="Panel access">${accessLevels(shown)}${reading}${offer ? "" : tunnelRow(view.tunnel)}
       <details class="pa-more" id="panel-access-more"><summary>Other choices</summary>${accessLevels(rest)}${offer ? tunnelRow(view.tunnel) : ""}
-      </details>`, view.on);
+      </details></div>`, view.on);
 }
 
 /** Hetzner has no prefilled token form, and a project's token page needs the project's id, which neither the API nor the metadata service gives. */

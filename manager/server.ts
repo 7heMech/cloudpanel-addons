@@ -8,7 +8,7 @@ import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/pat
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { run } from "../lib/command";
-import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
+import { jsonResponse, newCsrfToken, redirectResponse, validateDomain } from "../lib/app-http";
 import { ADDONS_BASE_PATH, mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
@@ -145,8 +145,13 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
   if (managerRoute) return managerRoute;
 
   const hit = splitMount(path, candidateMountedAddons(path));
-  if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   const user = gate.auth?.user;
+  const browser = page && Boolean(req.headers.get("accept")?.includes("text/html"));
+  const missing = async () => notFoundPage(notice, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+  if (hit) {
+    const answer = await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
+    return browser && answer?.status === 404 && answer.headers.get("content-type")?.startsWith("application/json") ? await missing() : answer;
+  }
   if (path === "/update" && req.method === "GET") {
     return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
@@ -200,12 +205,12 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       user,
     });
   }
-  if (page && req.headers.get("accept")?.includes("text/html")) {
+  if (browser) {
     const name = path.split("/")[1] ?? "";
     const spec = Object.hasOwn(ADDONS, name) ? ADDONS[name]! : null;
     // Its row on the Addons page, highlighted, is where it is switched on.
-    if (spec?.handler && !addonEnabled(spec)) return new Response(null, { status: 303, headers: { Location: `${ADDONS_BASE_PATH}/#addon-${name}`, "Cache-Control": "no-store" } });
-    return notFoundPage(notice, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+    if (spec?.handler && !addonEnabled(spec)) return redirectResponse(`${ADDONS_BASE_PATH}/#addon-${name}`, { status: 303 });
+    return await missing();
   }
   return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
 }

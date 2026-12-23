@@ -11,6 +11,16 @@ test("commands named in plain text become ones to copy, and the rest is escaped"
   expect(commandHtml("ssh root@<server>")).toContain("<code>ssh root@&lt;server&gt;</code>");
 });
 
+test("only a whole command is offered to copy, never what a quoted message adds to it", () => {
+  const chips = (text: string) => [...commandsHtml(text).matchAll(/<code>(.*?)<\/code>/g)].map((match) => match[1]);
+  expect(commandsHtml('Run "clp-addons step-up trust alice" as root.')).toEndWith("</button>&quot; as root.");
+  expect(chips('Run "clp-addons step-up trust alice" as root.')).toEqual(["clp-addons step-up trust alice"]);
+  expect(chips("check it with clp-addons step-up and make it count with clp-addons step-up trust a.b@c.d.")).toEqual(["clp-addons step-up", "clp-addons step-up trust a.b@c.d"]);
+  for (const text of ["clp-addons step-up trust $(id)", "clp-addons step-up trust a|sh", "apt upgradeable", "clp-addons repair --anchors-only", "clp-addons repair;id", "dpkg -l x`id`"]) {
+    expect(chips(text), text).toEqual([]);
+  }
+});
+
 test("a notice says what is wrong, what to do, then gives the command, escaped", () => {
   const html = taskNotice({ title: "Wrong", items: ["a", "b"], text: "Do this:", command: "echo '<x>'" });
   const at = ["<strong>Wrong</strong>", "<li>a</li><li>b</li>", "<p>Do this:</p>", "<pre>echo"].map((part) => html.indexOf(part));

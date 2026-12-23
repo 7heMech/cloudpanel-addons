@@ -1360,10 +1360,12 @@ export async function chooseCloudflareEdgeZone(
 // Setup checklist & Action needed (strictly local reads, zero network calls)
 // ---------------------------------------------------------------------------
 
+export const NOT_BEHIND_CLOUDFLARE = "Only for sites behind Cloudflare, which is not connected";
+
 export function edgeSetupCheck(options?: EdgeOptions): SetupCheck {
   const paths = resolvePaths(options);
   const connected = listCloudflareSecrets(cfPathsOf(paths)).length > 0;
-  if (!connected) return { state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
+  if (!connected) return { state: "na", reason: NOT_BEHIND_CLOUDFLARE };
   const config = readEdgeConfig(options);
   if (isApprovedActive(config)) {
     return { state: "done", reason: describeEdgeDefaults(config.defaults) };

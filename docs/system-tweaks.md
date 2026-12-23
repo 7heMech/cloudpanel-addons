@@ -382,6 +382,11 @@ KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 ```
 
+sshd keeps the first value it reads, so a line in an earlier file, or higher up
+in that one, still wins. Before you close the session, reload the page: the
+warning is gone once the new values win. If it stays, find the other line
+with `grep -rniE 'PasswordAuth|KbdInteractive|PermitRootLogin' /etc/ssh/sshd_config*`.
+
 ## clpctl restrictions
 
 **Restrict clpctl for site users** is on by default. It restricts `clpctl` calls

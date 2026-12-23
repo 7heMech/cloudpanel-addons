@@ -209,6 +209,8 @@ describe("collecting the checklist", () => {
           step("never-run", "secure", () => { throw new Error("must not run"); }),
           step("hand-made", "domain", () => ({ state: "done", reason: "by hand" }), { whileOff: true }),
           step("hand-missing", "domain", () => ({ state: "todo", reason: "no" }), { whileOff: true }),
+          step("no-use", "sites", () => ({ state: "na", reason: "not used here" }), { whileOff: "na" }),
+          step("left-done", "sites", () => ({ state: "done", reason: "before" }), { whileOff: "na" }),
         ] },
       ],
     });
@@ -221,6 +223,8 @@ describe("collecting the checklist", () => {
       ["hand-missing", "todo", "Addon B is off"],
       ["core", "todo", "core"],
       ["late", "done", "ok"],
+      ["no-use", "na", "not used here"],
+      ["left-done", "todo", "Addon B is off"],
     ]);
     expect(items.find((item) => item.id === "never-run")!.addon).toEqual({ name: "b", title: "Addon B", enabled: false });
     expect(items.find((item) => item.id === "core")!.addon).toBeNull();
@@ -664,6 +668,8 @@ describe("Hetzner", () => {
     expect(usesCloudflare(file)).toBe(false);
     db.run("INSERT INTO site VALUES ('b.example.com', 1)");
     expect(usesCloudflare(file)).toBe(true);
+    db.run("ALTER TABLE site DROP COLUMN allow_traffic_from_cloudflare_only");
+    expect(usesCloudflare(file)).toBe(false);
     db.close();
   });
 

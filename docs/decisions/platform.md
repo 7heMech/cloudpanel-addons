@@ -64,10 +64,11 @@ found again.
 
 ### Addresses with no page
 
-An administrator's browser, one that accepts `text/html`, never gets JSON for a
-page: the address of an addon that is off redirects to its highlighted row on
-the Addons page, where Enable is, and any other is a Page not found. Scripts still read `{"ok":false,"error":"not found"}`, and the gate
-answers everyone else first.
+For an administrator's browser, one that accepts `text/html`, the address of an
+addon that is off redirects to its highlighted row on the Addons page, where
+Enable is, and any other is a Page not found, under an addon that is on too.
+Scripts still read `{"ok":false,"error":"not found"}`, and the gate answers
+everyone else first.
 
 ## One catalog, compiled in
 
@@ -502,7 +503,7 @@ notice about the viewer's own account is shown in their own words.
 Every check re-runs from local state, so completed steps can regress to `todo`
 and restore the header link without undoing skips or Hide. Skips and Hide are
 stored per administrator. Disabled addons offer inline Enable buttons unless
-marked `whileOff`. `/addons/setup` also provides inline flows for one-click
+marked `whileOff`; with `whileOff: "na"`, only not applying counts while off. `/addons/setup` also provides inline flows for one-click
 hardening toggles, panel hostname setup, and origin-aware passkey checks. When
 accessed through an external HTTPS reverse proxy or tunnel without a CloudPanel
 custom domain, `applyRequestOrigin` in `manager/setup.ts` detects the forwarded

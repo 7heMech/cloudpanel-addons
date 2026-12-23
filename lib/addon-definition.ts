@@ -125,8 +125,8 @@ export interface SetupStep {
    * something merely optional belongs on the addon's page, never here.
    */
   check: (options?: Record<string, unknown>) => SetupCheck | Promise<SetupCheck>;
-  /** Also checked while the addon is off, for a step that can be done without it. */
-  whileOff?: true;
+  /** Also checked while the addon is off, for a step that can be done without it; `na` when only not applying counts then. */
+  whileOff?: true | "na";
 }
 
 /** Something an administrator must fix now, such as a token missing a permission a release needs. */

@@ -296,6 +296,9 @@ test("a browser asking for an addon that is off lands on its row, an unknown add
     expect(answer.status).toBe(403);
     expect(answer.html).toBe(false);
   }
+  // An addon that is on answers for its own addresses; a miss there is the same page.
+  const under = [{ path: "/addons/git/no-such-page/x", headers }, { path: "/addons/git/no-such-page/x" }];
+  expect(probe({ user: "admin", roles: ["ROLE_ADMIN"] }, under, true).map((answer) => [answer.status, answer.html])).toEqual([[404, true], [404, false]]);
   // A script's request, and a changing one, still read JSON.
   expect(probe({ user: "admin", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/dns/" }])[0]!.body).toEqual({ ok: false, error: "not found" });
 });
