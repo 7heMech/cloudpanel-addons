@@ -1449,7 +1449,7 @@ function saveServerDefaults(paths: WpToolsActionPaths, rest: string[], input: st
 
 /** Accounts CloudPanel no longer has lose their own default, so a new account of that name starts from the server's. */
 function pruneAccountDefaults(paths: WpToolsActionPaths): void {
-  if (!existsSync(paths.pluginDefaultsState)) return;
+  if (!existsSync(paths.pluginDefaultsState) && !existsSync(paths.defaultZipsDir)) return;
   withFileLockSync(paths.pluginDefaultsLockFile, 15, "another default is being saved", () => {
     const state = readPluginDefaults(paths.pluginDefaultsState);
     pruneDefaultZips(paths.defaultZipsDir, state.server);

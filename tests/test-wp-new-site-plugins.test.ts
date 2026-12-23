@@ -838,6 +838,17 @@ test("repair deletes a zip no default names, and none while the defaults cannot 
   expect(defaultZips()).toEqual([`${zip}.zip`]);
 });
 
+test("a save that fails keeps no zip it had started to keep, nor does repair before any default is saved", async () => {
+  const [one, two] = [await upload(), await upload("beta-tools", "Beta Tools")];
+  rmSync(join(uploads(), two, "plugin.zip"));
+  await expect(setDefaults([{ slug: "a", name: "A", activate: true, zip: one }, { slug: "b", name: "B", activate: true, zip: two }])).rejects.toThrow("ENOENT");
+  expect(defaultZips()).toEqual([]);
+  expect(existsSync(join(root, "plugin-defaults.json"))).toBe(false);
+  writeFileSync(join(root, "default-plugins", `${one}.zip`), "");
+  pruneWpJobs(options());
+  expect(defaultZips()).toEqual([]);
+});
+
 test("a default zip gone from disk is refused as one no longer on the server", async () => {
   const zip = await upload();
   await setDefaults([{ slug: "acme-payments", name: "Acme", activate: true, zip }]);

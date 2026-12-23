@@ -100,11 +100,16 @@ export function adoptUploads(plugins: DefaultPlugin[], kept: DefaultPlugin[], up
   const ids = plugins.flatMap((plugin) => plugin.zip && !kept.some((entry) => entry.zip === plugin.zip) ? [plugin.zip] : []);
   const adopted = stagedUploads(uploadsDir, ids, []);
   if (adopted.length) mkdirSync(zipsDir, { recursive: true, mode: 0o700 });
-  return adopted.map(({ id, slug, name, version }) => {
-    rmSync(defaultZip(zipsDir, id), { force: true });
-    linkSync(uploadedZip(uploadsDir, id), defaultZip(zipsDir, id));
-    return { slug, name: cleanLabel(`${name} ${version}`).slice(0, MAX_NAME), activate: true, zip: id };
-  });
+  try {
+    for (const { id } of adopted) {
+      rmSync(defaultZip(zipsDir, id), { force: true });
+      linkSync(uploadedZip(uploadsDir, id), defaultZip(zipsDir, id));
+    }
+  } catch (error) {
+    for (const { id } of adopted) rmSync(defaultZip(zipsDir, id), { force: true });
+    throw error;
+  }
+  return adopted.map(({ id, slug, name, version }) => ({ slug, name: cleanLabel(`${name} ${version}`).slice(0, MAX_NAME), activate: true, zip: id }));
 }
 
 /** An account's own default follows a zip the server's replaced with another of the same plugin, and drops one it removed. */
