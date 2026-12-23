@@ -107,7 +107,8 @@ function newsRecord(options: CreateJobOptions): { since: string; seen: string[] 
 
 /** Setup with the release notices the pop-up and the header badge are made from. */
 async function setupWithNews(user: string, options: CreateJobOptions, fresh = false): Promise<SetupView> {
-  return { ...await setupView(user, options.setupFile, undefined, undefined, undefined, { fresh }), news: newsRecord(options) };
+  const cache = { file: options.checksFile, fresh, jobActive: togglingAddon(options.jobsDir) };
+  return { ...await setupView(user, options.setupFile, undefined, undefined, undefined, cache), news: newsRecord(options) };
 }
 
 /** Setup as the administrator saw it, through the tunnel or proxy the web server names. */
@@ -254,6 +255,11 @@ export function activeManagerJob(jobsDir = MANAGER_JOBS_DIR): string | null {
   return listJobIds(jobsDir).find((id) => jobIsLive("manager", jobsDir, id)) ?? null;
 }
 
+function togglingAddon(jobsDir?: string): boolean {
+  const id = activeManagerJob(jobsDir);
+  return id !== null && jobGet(jobDir(jobsDir ?? MANAGER_JOBS_DIR, id), "kind") !== "update";
+}
+
 export function latestManagerJob(jobsDir = MANAGER_JOBS_DIR): string | null {
   return listJobIds(jobsDir)[0] ?? null;
 }
@@ -319,6 +325,7 @@ export interface CreateJobOptions {
   jobsDir?: string;
   newsFile?: string;
   setupFile?: string;
+  checksFile?: string;
   sinceFile?: string;
   version?: string;
   stateDir?: string;
@@ -532,6 +539,9 @@ export async function runManagerJob(
   const kind = jobGet(dir, "kind");
   const addon = jobGet(dir, "addon");
 
+  // Before the job reads as ended, so no answer after it comes from the old checks.
+  const dropChecks = () => { if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile); };
+
   markJobRunning(dir);
   try {
     if (kind === "enable") {
@@ -559,14 +569,14 @@ export async function runManagerJob(
       throw new Fatal(`job '${id}' has no kind this binary knows how to run`);
     }
   } catch (error) {
+    dropChecks();
     jobSet(dir, "event", "");
     jobSet(dir, "error", errorMessage(error));
     jobSet(dir, "finishedAt", jobTimestamp());
     jobSet(dir, "state", "failed");
     return 1;
-  } finally {
-    if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile);
   }
+  dropChecks();
   jobSet(dir, "event", "");
   jobSet(dir, "step", kind === "update" ? "updated" : `${kind}d ${addon}`);
   markJobDone(dir);
@@ -738,7 +748,7 @@ export async function runManagerAction(
       case "run": {
         if (!id) return failReply("'run' needs --job", undefined, options.emitReply !== false);
         const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
-        const code = await runManagerJob(id, ops, jobsDir, options.locks);
+        const code = await runManagerJob(id, ops, jobsDir, options.locks, options.checksFile);
         return code === 0 ? reply({ ok: true, data: { jobId: id } }, options.emitReply !== false) : code;
       }
       default:

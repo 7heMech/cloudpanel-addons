@@ -21,8 +21,9 @@ interface HeaderState { show: boolean; attention: boolean; badge: ViewerBadge }
 /**
  * Administrators with no pop-up due, and what their headers showed then, so
  * every page can ask on every load without a root call each time. Kept as long
- * as root keeps its checks, and renewed by every answer from root. A new
- * release restarts this server.
+ * as root keeps its checks, and renewed by every answer from root. Per proxy
+ * hostname too, which decides whether Panel hostname is done. A new release
+ * restarts this server.
  */
 const quiet = new Map<string, HeaderState & { until: number }>();
 const QUIET_MS = CACHE_MS;
@@ -32,34 +33,41 @@ export function currentQuietEpoch(): number {
   return quietEpoch;
 }
 
+function quietKey(user: string, req: Request): string {
+  return `${user}\0${proxyHostFromRequest(req) ?? ""}`;
+}
+
+/** Also stops answers root is still working on from being kept. */
 function clearQuiet(user?: string): void {
   quietEpoch++;
   if (user === undefined) quiet.clear();
-  else quiet.delete(user);
+  else for (const key of quiet.keys()) if (key.startsWith(`${user}\0`)) quiet.delete(key);
 }
 
 function headerState(user: string, view: SetupView): HeaderState {
   return { show: setupShows(view), attention: view.actions.length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
 }
 
-function quietState(user: string, now = Date.now()): HeaderState | null {
-  const kept = quiet.get(user);
+function quietState(user: string, req: Request, now = Date.now()): HeaderState | null {
+  const key = quietKey(user, req);
+  const kept = quiet.get(key);
   if (!kept) return null;
   if (kept.until <= now) {
-    quiet.delete(user);
+    quiet.delete(key);
     return null;
   }
   return { show: kept.show, attention: kept.attention, badge: kept.badge };
 }
 
-function keepQuiet(user: string, view: SetupView, epoch?: number, now = Date.now()): void {
+function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): void {
   if (epoch !== undefined && epoch !== quietEpoch) return;
+  const key = quietKey(user, req);
   const until = typeof view.checkedAt === "number" ? Math.min(now + QUIET_MS, view.checkedAt + CACHE_MS) : now + QUIET_MS;
-  if (until <= now) {
-    quiet.delete(user);
+  if (view.jobActive || until <= now) {
+    quiet.delete(key);
     return;
   }
-  quiet.set(user, { until, ...headerState(user, view) });
+  quiet.set(key, { until, ...headerState(user, view) });
 }
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
@@ -71,8 +79,8 @@ function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Reques
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
 function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): boolean {
   const due = firstRunPending(view, CLI_VERSION, now);
-  if (due) quiet.delete(user);
-  else keepQuiet(user, view, epoch, now);
+  if (due) quiet.delete(quietKey(user, req));
+  else keepQuiet(user, view, req, epoch, now);
   if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
   return due;
 }
@@ -85,10 +93,10 @@ function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number
  */
 export function setupOpened(user: string, view: SetupView, req: Request, epoch?: number): void {
   if (!view.off && !view.hidden && updateEntries(view, CLI_VERSION).length) {
-    quiet.delete(user);
+    clearQuiet(user);
     return;
   }
-  keepQuiet(user, view, epoch);
+  keepQuiet(user, view, req, epoch);
   if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
     void setupAction(user, firstRunArgs("seen", req)).catch(() => {});
   }
@@ -135,17 +143,27 @@ export async function handleManagerRoute(
     const url = new URL(req.url);
     const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
     const fresh = req.method === "GET" && url.searchParams.get("fresh") === "1";
-    const kept = headerOnly && !fresh ? quietState(user) : null;
+    const kept = headerOnly && !fresh ? quietState(user, req) : null;
     if (kept) return jsonResponse({ ok: true, data: { ...kept, firstRun: false } });
     const epoch = currentQuietEpoch();
     const result = await setupAction(user, change, fresh);
-    if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
+    if (!result.ok || !result.data) {
+      // Root may have saved the change before it failed.
+      if (change.length) clearQuiet(user);
+      return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
+    }
     const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
-    if (change[0] === "--first-run=reset") clearQuiet(user);
-    else if (change[0]?.startsWith("--first-run=")) keepQuiet(user, view, epoch);
-    else if (change[0] === "--hidden=false") setupOpened(user, view, req, epoch);
-    else if (firstRunPending(view, CLI_VERSION)) quiet.delete(user);
-    else if (quietState(user) !== null) keepQuiet(user, view, epoch);
+    const wasQuiet = quietState(user, req) !== null;
+    let current = epoch;
+    if (change.length) {
+      // A change outdates every answer root began before it, this one too when another change got in first.
+      const superseded = epoch !== quietEpoch;
+      clearQuiet(user);
+      if (!superseded) current = quietEpoch;
+    }
+    if (change[0] === "--hidden=false") setupOpened(user, view, req, current);
+    else if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
+    else if (wasQuiet || change[0]?.startsWith("--first-run=")) keepQuiet(user, view, req, current);
     return jsonResponse({
       ok: true,
       data: {
@@ -165,7 +183,7 @@ export async function handleManagerRoute(
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
     const asked = new URL(req.url).searchParams.get("bar") ?? "";
     const bar = RETURN_ID_RE.test(asked) ? asked : "";
-    const kept = bar ? null : quietState(user);
+    const kept = bar ? null : quietState(user, req);
     if (kept) return jsonResponse({ ok: true, badge: kept.badge });
     const epoch = currentQuietEpoch();
     const result = await setupAction(user);

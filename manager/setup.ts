@@ -90,6 +90,8 @@ export interface SetupView {
   news?: { since: string; seen: string[] };
   /** When root computed `actions` and `steps` (Unix ms), so the manager's quiet cache never outlives root's. */
   checkedAt?: number;
+  /** An addon was being switched on or off, so this answer may not be kept. */
+  jobActive?: true;
 }
 
 /** The pop-up after an install or update, per administrator. */
@@ -356,10 +358,31 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
 }
 
 const CACHE_VERSION = 3;
-interface Checked { v?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
+interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
+const generationFile = (file: string): string => `${file}.gen`;
+
+function checksGeneration(file: string): number {
+  try {
+    const generation = Number(readFileSync(generationFile(file), "utf-8"));
+    return Number.isSafeInteger(generation) && generation > 0 ? generation : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The generation goes first, so checks still running in another process never bring the old answer back. */
 export function clearSetupChecksCache(file = CACHE_FILE): void {
+  try { writeFileAtomic(generationFile(file), `${checksGeneration(file) + 1}\n`, { mode: 0o600, createParent: true }); } catch {}
   try { rmSync(file, { force: true }); } catch {}
+}
+
+interface SetupCacheOptions {
+  file?: string;
+  now?: number;
+  fresh?: boolean;
+  /** An addon is being switched on or off: what the checks find is not kept. */
+  jobActive?: boolean;
 }
 
 /**
@@ -367,15 +390,16 @@ export function clearSetupChecksCache(file = CACHE_FILE): void {
  * `fresh`: opening Setup asks fresh, so what it lists then is current.
  */
 export async function cachedChecks(
-  compute: () => Promise<Omit<Checked, "at" | "v">>,
-  cache: { file?: string; now?: number; fresh?: boolean } = {},
-): Promise<Omit<Checked, "v">> {
+  compute: () => Promise<Omit<Checked, "at" | "v" | "gen">>,
+  cache: SetupCacheOptions = {},
+): Promise<Omit<Checked, "v" | "gen">> {
   const file = cache.file ?? CACHE_FILE;
   const now = cache.now ?? Date.now();
+  const gen = checksGeneration(file);
   if (!cache.fresh) {
     try {
       const stored = JSON.parse(readFileSync(file, "utf-8")) as Checked;
-      if (stored.v === CACHE_VERSION && now - stored.at >= 0 && now - stored.at < CACHE_MS && Array.isArray(stored.actions) && Array.isArray(stored.steps)) {
+      if (stored.v === CACHE_VERSION && stored.gen === gen && now - stored.at >= 0 && now - stored.at < CACHE_MS && Array.isArray(stored.actions) && Array.isArray(stored.steps)) {
         return {
           at: stored.at,
           actions: stored.actions,
@@ -387,9 +411,11 @@ export async function cachedChecks(
     } catch { /* none yet, or unreadable: check again */ }
   }
   const checked = await compute();
-  try {
-    writeFileAtomic(file, `${JSON.stringify({ v: CACHE_VERSION, at: now, ...checked })}\n`, { mode: 0o600, createParent: true });
-  } catch { /* the answer stands without a cache */ }
+  if (!cache.jobActive && checksGeneration(file) === gen) {
+    try {
+      writeFileAtomic(file, `${JSON.stringify({ v: CACHE_VERSION, gen, at: now, ...checked })}\n`, { mode: 0o600, createParent: true });
+    } catch { /* the answer stands without a cache */ }
+  }
   return { at: now, ...checked };
 }
 
@@ -399,11 +425,10 @@ export async function setupView(
   source?: SetupSource,
   options?: Record<string, unknown>,
   offFile = SETUP_OFF_FILE,
-  cache: { file?: string; now?: number; fresh?: boolean } = {},
+  cache: SetupCacheOptions = {},
 ): Promise<SetupView> {
-  const prefs = readSetupPrefs(file)[user] ?? {};
-  const hidden = prefs.hidden === true;
-  if (setupOff(offFile)) return { off: true, hidden, actions: [], steps: [] };
+  const jobActive = cache.jobActive ? { jobActive: true as const } : {};
+  if (setupOff(offFile)) return { off: true, hidden: readSetupPrefs(file)[user]?.hidden === true, actions: [], steps: [], ...jobActive };
   const compute = async () => {
     const [actions, steps] = await Promise.all([actionItems(source, options), setupSteps({}, source, options)]);
     const enabled = source
@@ -418,19 +443,22 @@ export async function setupView(
   };
   // A source given in place of the catalog is a test's, which the shared cache must not answer for.
   const checked = source ? { at: cache.now ?? Date.now(), ...await compute() } : await cachedChecks(compute, cache);
+  // After the checks, which can take seconds: a change saved meanwhile counts.
+  const prefs = readSetupPrefs(file)[user] ?? {};
   const skipped = new Set(prefs.skipped ?? []);
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
   const actions = checked.actions.map((item) => forViewer(item, user));
   return {
-    off: false, hidden, actions: personal ? [personal, ...actions] : actions, steps,
+    off: false, hidden: prefs.hidden === true, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
     ...(usageSharing ? { usageSharing } : {}),
     ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
     checkedAt: checked.at,
+    ...jobActive,
   };
 }
 

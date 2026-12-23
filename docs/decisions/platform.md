@@ -538,19 +538,33 @@ header has no Addons link, so it shows none. Each guide reply carries the badge
 state, as do Setup's own replies, and the tab keeps the last one in
 `sessionStorage`, drawn as the header is parsed. The state names its
 administrator and the link carries CloudPanel's own `app.user.userName` in
-`data-user`, so a second administrator signing in on the same tab never sees
-the first one's badge, nor their cached Setup link (including after an Admin
-Area page without the Addons link, or on a direct manager page load); a refused
-reply clears both.
+`data-user`, as the Setup link on every administrator page, the manager's and
+the addons' alike, carries the signed-in account. So a second administrator
+signing in on the same tab never sees the first one's badge, nor a cached Setup
+link that is not known to be their own; a refused reply clears both.
+
 The web server remembers who has no pop-up due, with their badge and Setup
 link, up to the age of root's checks cache (at most one minute), so most page
 loads, `?header=1` included, need no root call; `?fresh=1` and replies with the
-checklist always ask root. Every non-pending Setup answer for that administrator
-renews it up to root's cache expiry, expired entries are evicted on read, and
-invalidations carry an epoch so an in-flight root check cannot overwrite them.
-Marking notices read, a usage-sharing answer, switching an addon on or off and
-that job's end drop it for everyone; finishing an enable or disable job also
-clears root's `setup-checks.json`.
+checklist always ask root. It keeps one entry per administrator and proxy
+hostname, since `applyRequestOrigin` can finish Panel hostname through a tunnel
+but not on port 8443. Every non-pending Setup answer renews an existing entry up
+to root's cache expiry, and expired entries are evicted on read. A Setup change,
+even one whose answer fails, drops all of that administrator's entries before
+its own answer may be kept; opening Setup while an update summary is due drops
+them too. Marking notices read, a usage-sharing answer, switching an addon on or
+off and reading that job's end drop everyone's. Each of these advances an epoch,
+so a root answer begun before it is never kept; of two changes at once, the
+later answer is not kept either.
+
+While an enable or disable job is queued or running with a live runner, root
+marks its Setup answers `jobActive` and neither root nor the web server keeps
+them. The job clears root's `setup-checks.json` before it reads as ended, so the
+next request keeps the new state even when no page watched the job. Clearing
+also advances `setup-checks.json.gen`: checks begun under an older generation
+are not written, and a cached answer from one is not read. Root reads the
+administrator's skips and Hide after the checks, so a change saved meanwhile
+counts.
 
 While root has not answered the usage-sharing prompt, where `answered ===
 false`, `/addons/setup` shows a card with the exact payload for this server

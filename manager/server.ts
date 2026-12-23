@@ -15,6 +15,7 @@ import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../li
 import { isDelegatableAddon } from "../lib/delegated-addons";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
+import { requestUser } from "../lib/request-user";
 import { savedUpdate } from "../lib/update-check";
 import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
@@ -68,7 +69,8 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
   const gate = await authenticateRequest(req);
   // Sent as the gate built it, so a refusal here looks like the panel's own.
   if (gate.response) return gate.response;
-  return gatewaySession.run(panelSessionId(req), () => handleSignedIn(req, server, url, path, gate));
+  return gatewaySession.run(panelSessionId(req), () =>
+    requestUser.run(gate.auth?.user, () => handleSignedIn(req, server, url, path, gate)));
 }
 
 async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {

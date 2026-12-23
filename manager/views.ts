@@ -291,6 +291,7 @@ export function accessPreviewPage(
     base: "/addons",
     css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
     script: "",
+    user: options.user,
     updateNotice: update,
   }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
 }

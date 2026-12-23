@@ -8,6 +8,7 @@ import { ADDONS, addonNoticeKeys } from "../addons/catalog";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import SETUP_GUIDE_SCRIPT from "../lib/assets/setup-guide.client.js" with { type: "text" };
 import SETUP_CLIENT_JS from "../lib/assets/setup.client.js" with { type: "text" };
+import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
 import {
   changeSetupPrefs, FIRST_RUN_LATER_MS, firstRunHasItems, firstRunIds, firstRunNeedsClosing, firstRunPending, headerBadge, nextFirstRun,
   readSetupPrefs, setupView, updateEntries,
@@ -467,6 +468,56 @@ describe("the badge on CloudPanel's Addons link", () => {
     expect(chip.hidden).toBe(false);
     expect(storage["clp-setup-shown"]).toBe("1");
     expect(JSON.parse(storage["clp-addons-badge"]!)).toEqual({ actions: 0, setup: true, news: false, user: "second" });
+  });
+
+  /** An administrator's page with the loader and setup.client.js running for real, `extra` after them. */
+  function setupPage(options: { storage: Record<string, string>; viewer: string; current?: boolean; reply?: () => unknown; stateNode?: { textContent: string }; extra?: string }) {
+    const { storage } = options;
+    const chip = {
+      hidden: true, classList: { toggle() {} },
+      getAttribute: (name: string) => name === "data-user" ? options.viewer : name === "aria-current" && options.current ? "page" : null,
+    };
+    const sessionStorage = { getItem: (key: string) => storage[key] ?? null, setItem: (key: string, value: string) => { storage[key] = value; }, removeItem: (key: string) => { delete storage[key]; } };
+    const workspace = { dataset: {}, querySelectorAll: () => [], querySelector: () => null };
+    const root = {
+      getElementById: (id: string) => id === "setup-page-root" ? { addEventListener() {} } : id === "clp-setup-state" ? options.stateNode ?? null : null,
+      querySelector: (selector: string) => selector === "[data-setup-workspace]" ? workspace : null,
+    };
+    const globals = {
+      window: { addEventListener() {}, matchMedia: () => ({ matches: true }) },
+      document: { getElementById: (id: string) => id === "clp-setup-chip" ? chip : null, querySelector: () => null },
+      location: { href: "https://panel.example/addons/", pathname: "/addons/", hostname: "panel.example", port: "", protocol: "https:", hash: "", origin: "https://panel.example" },
+      Element: { prototype: { attachShadow() {} } },
+      history: {}, sessionStorage, CLP_ROOT: root,
+      repaintView: (_holder: unknown, html: string) => { options.stateNode!.textContent = html; },
+      fetch: async () => options.reply ? { ok: true, json: async () => options.reply!() } : new Promise(() => {}),
+    };
+    const api = new Function(...Object.keys(globals), `${SETUP_GUIDE_LOADER}\n${SETUP_CLIENT_JS}\n${options.extra ?? "return {};"}`)(...Object.values(globals)) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    return { chip, api };
+  }
+
+  test("a Setup link kept for no one or for someone else is never painted, and their badge goes too", () => {
+    const badge = (user: string) => JSON.stringify({ actions: 0, setup: true, news: false, user });
+    const paint = (storage: Record<string, string>) => ({ shown: !setupPage({ storage, viewer: "second" }).chip.hidden, storage });
+    expect(paint({ "clp-setup-shown": "1", "clp-addons-badge": badge("second") }))
+      .toEqual({ shown: true, storage: { "clp-setup-shown": "1", "clp-addons-badge": badge("second") } });
+    expect(paint({ "clp-setup-shown": "1" })).toEqual({ shown: false, storage: {} });
+    expect(paint({ "clp-setup-shown": "1", "clp-addons-badge": badge("ops") })).toEqual({ shown: false, storage: {} });
+    expect(paint({ "clp-setup-shown": "1", "clp-addons-badge": JSON.stringify({ actions: 1, setup: true, news: false }) }))
+      .toEqual({ shown: false, storage: {} });
+  });
+
+  test("refreshing Setup after another administrator signed in keeps the new one's link", async () => {
+    const state = (user: string) => JSON.stringify({ show: true, attention: false, badge: { actions: 0, setup: true, news: false, user } });
+    const storage: Record<string, string> = {};
+    const { api } = setupPage({
+      storage, viewer: "ops", current: true, stateNode: { textContent: state("ops") },
+      reply: () => ({ ok: true, data: { show: true, attention: true, html: state("second") } }),
+      extra: `${SETUP_PAGE_JS}\nreturn { setupRefresh };`,
+    });
+    expect(storage).toEqual({ "clp-setup-shown": "1", "clp-addons-badge": JSON.stringify({ actions: 0, setup: true, news: false, user: "ops" }) });
+    await api.setupRefresh!(null, true);
+    expect(storage).toEqual({ "clp-setup-shown": "attention", "clp-addons-badge": JSON.stringify({ actions: 0, setup: true, news: false, user: "second" }) });
   });
 
   test("bfcache pageshow refreshes the badge from the server", async () => {

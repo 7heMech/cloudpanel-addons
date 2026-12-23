@@ -6,6 +6,7 @@ import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./
 import { UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
 import { mountPath } from "./mount";
 import { rootShellLink, rootShellScript } from "./root-shell";
+import { requestUser } from "./request-user";
 
 /**
  * Gravatar's own default, the image the panel itself shows for an account with
@@ -368,7 +369,7 @@ interface Chrome extends AddonChrome {
   /** Highlights the Setup header link instead of Addons on /addons/setup. */
   activeNav?: "addons" | "setup";
   setupNav?: SetupNavState;
-  /** Signed-in administrator name, so the client drops another admin's cached Setup chip. */
+  /** Signed-in administrator, so the client drops another one's cached Setup link; the request's own when left out. */
   user?: string;
   site?: SiteContext & { activeSlug: string };
 }
@@ -431,6 +432,8 @@ export interface AddonLayoutOptions {
   notice?: Chrome["updateNotice"];
   site?: SiteContext;
   admin: boolean;
+  /** Left out, the request's own account. */
+  user?: string;
 }
 
 export type AddonLayout = (title: string, content: string, options: AddonLayoutOptions) => string;
@@ -453,11 +456,12 @@ export function createAddonChrome(chrome: AddonChrome, activeSlug?: string): {
   fragment: (title: string, content: string) => EmbedFragment;
 } {
   return {
-    layout: (title, content, { notice, site, admin }) =>
+    layout: (title, content, { notice, site, admin, user }) =>
       renderLayout(title, content, {
         ...chrome,
         updateNotice: notice,
         admin,
+        user,
         ...(site && activeSlug ? { site: { ...site, activeSlug } } : {}),
       }),
     fragment: (title, content) => renderFragment(title, content, chrome),
@@ -522,7 +526,7 @@ ${primaryNav}
     </nav>
     ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest, undefined, chrome.updateNotice.urgent === true) : ""}
     <div class="clp-addon-header-tools">
-      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav, chrome.user) : ""}
+      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav, chrome.user ?? requestUser.getStore()) : ""}
       <button class="clp-addon-tool" id="theme-switch" type="button" onclick="toggleTheme()" aria-label="Switch to dark mode" aria-pressed="false">
         ${THEME_SWITCH_ICONS}
       </button>
