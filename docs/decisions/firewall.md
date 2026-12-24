@@ -158,8 +158,10 @@ prior, or tracked endpoints are read so rule-only tokens avoid 403 errors.
 zone ID independently of reachable zones and clears only after a live read
 proves removal, preserving cleanup across transient outages. A run
 tracks the rules it is about to write before it writes any, so one cut short
-leaves none unknown. Turning a rule off tracks it on every reachable zone until
-a read settles it.
+leaves none unknown. Rules turned off, paused or moved from DNS
+are noted as `cleanupKeys` before the change takes effect, and tracked on every
+zone the next run reaches until a read settles them. They stay noted while a
+connection cannot be read, as its zones may hold them.
 
 ### Approve-once flow and destructive/conflict guards
 
@@ -210,7 +212,7 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
    nothing; the review stays open to confirm later, with its full 15 minutes after
-   the wait, and closes once it has ended.
+   the wait, also when it expired up to 15 minutes before, and closes once it has ended.
    A wait that starts between writes is not a zone's error: the next check
    applies the safe ones left, and destructive ones have to be confirmed again.
    A review of a single zone of which nothing was written yet stays open too.
