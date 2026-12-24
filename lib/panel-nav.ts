@@ -41,7 +41,7 @@ function updateSnippet(url: string): string {
 }
 
 /** Asks on each of CloudPanel's pages for the Addons link's badge and whether the Setup guide has a pop-up or a way back to show; the guide itself loads only then. */
-const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>`;
+const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>`;
 
 /** Who CloudPanel drew the page for, so the loader draws no other administrator's badge. */
 const VIEWER = "{{ app.user.userName|e('html_attr') }}";

@@ -62,7 +62,8 @@ html.dark .clp-addon-logo-dark { display: block; }
 .clp-addon-brand picture { min-width: 0; }
 /* Theme & Branding's logos keep the panel logo's height, at any width, on every screen. */
 .clp-addon-brand .clp-addon-logo-custom { width: auto; height: 31px; max-width: 100%; object-fit: contain; }
-.clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14px; }
+/* The panel's links are inline: 10px margins and the space between them. */
+.clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14.45px; }
 .clp-addon-primary-link { display: flex; align-items: center; padding: 0 15px; margin-left: 0;
   color: var(--header-link); font-size: 16px; font-weight: 700; white-space: nowrap; }
 .clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 10px; }
@@ -91,6 +92,7 @@ html.dark #theme-switch .sun { display: inline; }
    space rounds on its own and the cell comes out a sixty-fourth wider, enough
    to move its divider a pixel. */
 @media (min-width: 941px) {
+  .clp-addon-primary-link { padding-top: 1px; }
   .clp-addon-tool { display: block; line-height: 75px; }
   .clp-addon-tool > svg, #clp-account-button > .clp-addon-avatar { vertical-align: middle; }
   #theme-switch > svg { margin-top: -2px; }
@@ -499,7 +501,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
     padding: 10px 20px; justify-content: flex-end; border-top: 1px solid var(--border); }
   .clp-addon-header-inner:has(#clp-root-shell:not([hidden])) > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: auto; }
 }
-/* A desktop narrower than the header with Setup or the root terminal in it,
+/* A desktop narrower than the header with the root terminal in it,
    such as a browser with vertical tabs, keeps one row: the tools drop their
    labels, as on a tablet, and narrow. Their titles still name them. */
 @media (min-width: 941px) and (max-width: 1199px) {

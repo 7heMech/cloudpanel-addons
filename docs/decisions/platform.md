@@ -399,9 +399,9 @@ toggle, Admin Area link, and account menu. Its logo and icons are inline SVGs
 so navigation never blinks while loading an image; the avatar is generic
 because the manager never receives the panel user's gravatar. Below 940px the
 header matches Panel Tweaks' two-row phone layout. From 941 to 1199px, or to
-1279px with the root terminal shown, the tools drop their labels so Setup and
-the root terminal fit on one row; the update notice takes a row of its own
-below 1440px, or 1600px with the root terminal.
+1279px with the root terminal shown, the tools drop their labels so the root
+terminal fits on one row; the update notice takes a row of its own below
+1440px, or 1600px with the root terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
@@ -523,9 +523,14 @@ stands in the control's place: after Skip or Mark as done the guide's next open
 step, after undoing either that step, and once a guide ended its row in the
 list.
 
-The header shows a Setup link, replacing the root shell shortcut on phones,
-only while a started guide has an open step or something needs action. The
-Addons page always has a Setup button, and names Setup when no addon is on.
+The header has no Setup link, so it never gains or loses an item: the badge on
+its Addons link leads to the Addons page, whose Setup button, beside the title and
+so below that link, says why while
+there is a reason. That is what needs action with the amber mark, else the
+steps left with the dot, counted as the guides' own progress counts them and
+once where several started guides list a step. Unread release notices leave the
+button plain, since the addon's row shows them. The page also names Setup when
+no addon is on.
 
 Steps are declared on `AddonDefinition.setup` with `id`, `title`, optional
 `why`, `requires`, `hostSpecific`, `whileOff`, `href`, and `check` returning
@@ -547,16 +552,15 @@ step that opens later was already in sight.
 An **Action needed** card above the guides surfaces urgent problems declared on
 `AddonDefinition.actionNeeded`, such as missing Cloudflare permissions or Nginx
 answering unknown hostnames. Only enabled addons and the manager raise them.
-They cannot be skipped, show the header link with an amber badge, and need no
-started guide. One is only listed there: the suggestion to set up 2FA to an
-administrator without any that counts, as nothing is broken and the refusal
-that needs it says so. It is `quiet`, which leaves it out of the badge, the
-header link and the pop-up. Failed or timed-out checks never raise Action
-needed items. Each names the addon that raised it, or Addons for the manager's
-own, and links the page and card that fixes it as Fix, or under its own `label`
-when the link is a guide or another account's page; one only a root shell fixes
-has no link. A step-up notice about the viewer's own account is shown in their
-own words.
+They cannot be skipped, turn the badge amber, and need no started guide. One is
+only listed there: the suggestion to set up 2FA to an administrator without any
+that counts, as nothing is broken and the refusal that needs it says so. It is
+`quiet`, which leaves it out of the badge, the Setup button and the pop-up.
+Failed or timed-out checks never raise Action needed items. Each names the
+addon that raised it, or Addons for the manager's own, and links the page and
+card that fixes it as Fix, or under its own `label` when the link is a guide or
+another account's page; one only a root shell fixes has no link. A step-up
+notice about the viewer's own account is shown in their own words.
 
 Every check re-runs from local state, so a done step can go back to `todo`
 without undoing skips. `setup.json` in the manager's state directory keeps each
@@ -571,28 +575,23 @@ HTTPS hostname, marks CloudPanel's domain done for the session, unblocks Passkey
 and leaves Panel access Open with a reminder to protect direct port 8443.
 Refocusing the tab refreshes the page after a throttle.
 
-Root verbs `manager setup` and `setup-pref` back the page and the guide. Every
-addon page calls `/addons/api/setup?header=1` after paint and caches
-visibility, hidden included, in `sessionStorage` to prevent header jumps; what
-appears only after the answer fades in. `/addons/setup` renders the link's real
-state, and stopping the last guide there hides it at once unless something
-needs action. Checks read local files, SQLite, and local services only, never external networks or DNS, with a
-10-second limit per check and a one-minute pre-skip server cache; opening
-`/addons/setup` checks fresh. `clp-addons setup off` writes
-`/etc/clp-addons/setup-off`, which ends the checks, the guides, the header link
-and the pop-up for everyone; `setup on` removes it. The Addons page keeps its
-Setup button, which then opens a page saying how to turn Setup on, and unread
-release notices still light the badge. CloudPanel's own pages show no
-Setup link, only the badge and the pop-up below.
+Root verbs `manager setup` and `setup-pref` back the page and the guide. Checks
+read local files, SQLite, and local services only, never external networks or
+DNS, with a 10-second limit per check and a one-minute pre-skip server cache;
+opening `/addons/setup` checks fresh. `clp-addons setup off` writes
+`/etc/clp-addons/setup-off`, which ends the checks, the guides and the pop-up
+for everyone; `setup on` removes it. The Addons page keeps its Setup button,
+which then opens a page saying how to turn Setup on, and unread release notices
+still light the badge.
 
 The pop-up and the bar back to Setup are a shadow root mounted on addon pages
 and, through the header snippets, on CloudPanel's own pages. Its loader, inline
-in both, asks `GET /addons/api/setup/guide` on each of CloudPanel's pages, and
-on an addon page only when the header check says the pop-up is due or a Setup
-link opened it. It mounts what comes back only when the reply carries either,
-so neither stylesheet reaches the other and normal loads carry only the loader.
-That reply sets the CSRF cookie, which an administrator who has opened only
-CloudPanel's pages lacks.
+in both headers, makes one request to `GET /addons/api/setup/guide` on each
+page an administrator opens except Setup, for the badge, the pop-up when it is
+due and the bar when a Setup link opened the page. It mounts what comes back
+only when the reply carries either, so neither stylesheet reaches the other and
+normal loads carry only the loader. That reply sets the CSRF cookie, which an
+administrator who has opened only CloudPanel's pages lacks.
 
 - **After a fresh install** the pop-up asks each administrator about usage
   sharing while root has not answered, and nothing else. Share usage, Don't
@@ -640,37 +639,44 @@ the Addons page, clears the record and opens it. A fresh install has none, and
 Setup asks about usage sharing itself. If usage sharing was answered in it, Setup refreshes before a link
 in it jumps to its step.
 
-**The Addons badge.** The loader also draws a badge on the Addons link in
-CloudPanel's main header, inside the same `ROLE_ADMIN` block: amber while
-Action needed has items, else a dot while a guide this administrator started has
-an open step or an enabled addon has an unread release notice. Nothing else
-lights it. Its title and accessible name say which. It is absolutely placed in the link's own side
-padding, so the header keeps its width and never wraps for it. The Admin Area's
-header has no Addons link, so it shows none. Each guide reply carries the badge
-state, as do Setup's own replies, and the tab keeps the last one in
-`sessionStorage`, drawn as the header is parsed. The state names its
-administrator and the link carries CloudPanel's own `app.user.userName` in
-`data-user`, as the Setup link on every administrator page, the manager's and
-the addons' alike, carries the signed-in account. So a second administrator
-signing in on the same tab never sees the first one's badge, nor a cached Setup
-link that is not known to be their own; a refused reply clears both.
+**The Addons badge.** The loader also draws a badge on the Addons link in the
+header, with the same script and stylesheet on CloudPanel's pages, inside the
+same `ROLE_ADMIN` block, and on administrators' addon pages: amber while Action
+needed has items, else a dot while a guide this administrator started has an
+open step or an enabled addon has an unread release notice. Nothing else lights
+it, and opening the Addons page does not clear it. Its title and accessible
+name say which, and so does the text of the Addons page's Setup button. It is
+absolutely placed in the link's own side padding, so the header keeps its width
+and never wraps for it. The Admin Area's header has no Addons link, so it shows
+none.
 
-The web server remembers each administrator's badge, Setup link and any pop-up
-that is due up to the age of root's checks cache (at most one minute), so most
-page loads, `?header=1` included, need no root call; `?fresh=1`, `?bar=` and
-replies with the page always ask root. Pages asking while root still
-answers the same administrator share that answer, except `?fresh=1` and
-changes. It keeps one entry per administrator and proxy
-hostname, since `applyRequestOrigin` can finish CloudPanel's domain through a tunnel
-but not on port 8443. Every non-pending Setup answer renews an existing entry up
-to root's cache expiry, and expired entries are evicted on read. A Setup change,
-even one whose answer fails, drops all of that administrator's entries before
-its own answer may be kept; opening Setup while an update summary is due drops
-them too, and once root has recorded a pop-up as seen, one kept as due goes.
-Marking notices read, a usage-sharing answer, switching an addon on or
-off and reading that job's end drop everyone's. Each of these, and opening Setup
-at all, advances an epoch, so a root answer begun before it is never kept or
-shared; of two changes at once, the later answer is not kept either.
+Each guide reply carries the badge state, as do Setup's own replies, and the
+tab keeps the last one in `sessionStorage`, drawn as the header is parsed. The
+Addons page also carries the state the web server remembers, so a new tab draws
+its Setup button at full width at once, and takes the notices out of it when
+the last unread ones of an enabled addon are read there or their addon is
+switched off. The state names its administrator, and the link carries in
+`data-user` the account the page was drawn for: CloudPanel's own
+`app.user.userName`, or the signed-in one on the manager's and the addons'
+pages. So a second administrator signing in on the same tab never sees the
+first one's badge or reason; a refused reply clears both.
+
+The web server remembers each administrator's badge and any pop-up that is due
+up to the age of root's checks cache (at most one minute), so most page loads
+need no root call; `?fresh=1`, `?bar=` and replies with the page always ask
+root. Pages asking while root still answers the same administrator share that
+answer, except `?fresh=1` and changes. It keeps one entry per administrator and
+proxy hostname, since `applyRequestOrigin` can finish CloudPanel's domain through a
+tunnel but not on port 8443. Every non-pending Setup answer renews an existing
+entry up to root's cache expiry, and expired entries are evicted on read. A
+Setup change, even one whose answer fails, drops all of that administrator's
+entries before its own answer may be kept; opening Setup while an update
+summary is due drops them too, and once root has recorded a pop-up as seen, one
+kept as due goes. Marking notices read, a usage-sharing answer, switching an
+addon on or off and reading that job's end drop everyone's. Each of these, and
+opening Setup at all, advances an epoch, so a root answer begun before it is
+never kept or shared; of two changes at once, the later answer is not kept
+either.
 
 While an enable or disable job is queued or running with a live runner, root
 marks its Setup answers `jobActive` and neither root nor the web server keeps
