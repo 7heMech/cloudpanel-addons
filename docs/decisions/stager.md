@@ -233,12 +233,16 @@ is held as soon as its site exists, before any of that code is copied in. What
 holds it depends on SMTP Relay, and `addons/stager/mail.ts` picks.
 
 With SMTP Relay off, Postfix refuses the copy's login: its
-`authorized_submit_users` becomes `!<site user>, <the operator's own value>`.
+`authorized_submit_users` becomes `!<site user>, <the value it had>`, and letting
+the copy send puts that value back, an empty one, which lets nobody send, included.
 `postdrop` reads that for every submission and knows the caller's Unix login, so
 it covers PHP's `mail()` in web requests, cron and the command line, `sendmail`
 run by any program, and Instatic's mail bridge, and it takes effect without a
-reload. `mail()` then returns false, which an application may show as a failed
-send. A `sendmail_path` was not used: a PHP version's conf.d is shared by all
+reload. sendmail then exits 75. Up to PHP 8.4 `mail()` returns false for that,
+which an application may show as a failed send; from 8.5 it returns true, as it
+does for any temporary failure, so the application takes the mail for sent.
+Instatic would keep trying for a day and deliver it all once the copy is let go,
+so the bridge answers this refusal as permanent. A `sendmail_path` was not used: a PHP version's conf.d is shared by all
 its sites, a pool setting does not reach the command line, and a pool setting
 would also go around SMTP Relay.
 
@@ -250,30 +254,42 @@ the whole server, as for any routed site.
 Neither covers mail an application sends itself, over SMTP (to this server's
 port 25 too while SMTP Relay is off) or through a provider's API. The clone form
 and the job say so. A hold that fails is a job note saying that the copy may
-send, not a failed clone. Without SMTP Relay it also counts as failed when the
+send, not a failed clone. It counts as failed when the copy's login is one of the
+server's own or another site's too. Without SMTP Relay it also does when the
 copy's PHP has a `sendmail_path`, in a `php.ini`, conf.d or its pool, that runs
 something other than sendmail; one set later is not noticed.
 
-`mail-holds.json` in Stager's state names each held copy by site id and site
-user, and which ones Postfix refuses; `lib/mail-hold.ts` keeps it and the
-Postfix setting in step under SMTP Relay's lock, since both change `main.cf`.
+`mail-holds.json` in Stager's state lists the copies on record by site id,
+domain and site user, held or not, and says of each whether Postfix is to refuse
+it. `lib/mail-hold.ts` keeps it and the Postfix setting in step under SMTP
+Relay's lock, since both change `main.cf`. While SMTP Relay is on, repair adds the
+finished clones that are missing, such as those an earlier release made.
+
 Enabling SMTP Relay puts the refused copies in `dont-send` and then lifts the
-refusal, unless a copy is one it cannot route; disabling it has Postfix refuse
-the copies still in `dont-send` before it withdraws anything. A copy an
+refusal, unless a copy is one it cannot route. Disabling it has Postfix refuse
+the recorded copies that are in `dont-send`, whatever was chosen for them
+before, or all of them if its policy cannot be read, and only then withdraws
+anything. Their assignment is taken out of the saved policy, so a copy let go
+while SMTP Relay is off is in no profile when it is enabled again. A copy an
 administrator moved to another profile, or to none, is left to send.
 
-Repair forgets a copy whose site is gone and puts back a refusal somebody took
-out. The record and the setting name only the copy's own login, so a promote
-carries nothing to the live site. Disabling Stager keeps the refusals, and so
-does removing `clp-addons`: lifting them would let the copies write to real
-customers. Both print which copies are still refused.
+A copy whose site is gone is forgotten when CloudPanel's sites next change, by
+the new-site watcher, and by repair at the latest, before its login can be
+another site's. Both do that with Stager disabled too, though the watcher runs
+only while an addon that uses it is enabled. Repair also puts back a refusal
+somebody took out. The record and the setting name only the copy's own login, so
+a promote carries nothing to the live site. Disabling Stager keeps the refusals,
+and so does removing `clp-addons`: lifting them would let the copies write to
+real customers. Both print which logins are still refused.
 
 Stager's page has a Mail tab once there is a copy, with each copy's state and a
 button to hold it or let it send, or a link to SMTP Relay while that decides.
 Its verbs, `mail` and `set-mail`, are for administrators only, because letting a
-copy send reaches people outside the site. A copy no hold was ever recorded for,
-such as one an earlier release made with SMTP Relay off, is not changed; the tab
-shows it as able to send for as long as its clone record exists.
+copy send reaches people outside the site. A copy SMTP Relay has blocked is shown
+as able to send, wherever it is assigned. A copy that is not on record, such as
+one an earlier release made with SMTP Relay off, is not changed; the tab shows it
+as able to send for as long as its clone record exists, which is 14 days, and
+while the site at its domain still has the login the clone gave it.
 
 ## Jobs and cleanup
 
