@@ -21,6 +21,7 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-head:not(:has(.guide-sub)) { align-items: center; }
 .guide-head:not(:has(.guide-sub)) .guide-x { margin-top: 0; }
 .guide-title:focus { outline: 0; }
+.guide-step { margin: 0 0 3px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .guide-sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
 .guide-body { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0 -30px; padding: 0 30px; }
 .guide-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
@@ -54,9 +55,16 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-actions { margin-bottom: 8px; padding: 0 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
 .guide-actions + .guide-note { margin: 0 0 8px; }
 
+.guide-picks { margin-top: -10px; }
+.guide-pick { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 12px; padding: 10px 0; cursor: pointer; }
+.guide-pick + .guide-pick { border-top: 1px solid var(--row-border); }
+.guide-pick input { margin-top: 3px; }
+.guide-pick strong { font-size: 15px; font-weight: 600; }
+.guide-pick:hover strong { color: var(--accent); }
+.guide-pick small { display: block; margin-top: 2px; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.guide-pick em { color: var(--text); font-style: normal; }
+
 .guide-foot { flex: 0 0 auto; align-items: center; }
-.guide-textbtn { margin: 0 auto 0 -4px; padding: 6px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
-.guide-textbtn:hover { color: var(--accent); text-decoration: underline; }
 
 /* The width of the page, which keeps its own last row clear of it. Below the
    pages' own menus and dropdowns, so one opened just above it is not cut off. */
@@ -75,8 +83,8 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
   .guide-body { margin: 0 -20px; padding: 0 20px; }
   .guide-head { padding-top: 16px; padding-bottom: 14px; }
   .guide-row small { -webkit-line-clamp: 2; }
-  .guide-page[data-guide-page="consent"] .guide-foot { gap: 8px; }
-  .guide-page[data-guide-page="consent"] .guide-foot .btn { padding-left: 10px; padding-right: 10px; }
+  .guide-foot { gap: 8px; }
+  .guide-foot .btn { padding-left: 12px; padding-right: 12px; }
   .guide-bar-inner { padding: 8px 6px 8px 16px; }
   .guide-bar-note { display: none; }
 }

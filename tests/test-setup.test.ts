@@ -327,8 +327,8 @@ describe("collecting the checklist", () => {
   test("guides, skips and marks are kept per administrator", async () => {
     const file = join(dir, "setup.json");
     const source = { core: [step("updates", () => ({ state: "todo", reason: "r" })), step("passkeys", () => ({ state: "todo", reason: "r" }))], addons: [] };
-    changeSetupPrefs("admin", { start: "secure", reopen: [] }, file);
-    changeSetupPrefs("ops", { start: "domain", reopen: [] }, file);
+    changeSetupPrefs("admin", { start: ["secure"], reopen: [] }, file);
+    changeSetupPrefs("ops", { start: ["domain"], reopen: [] }, file);
     changeSetupPrefs("ops", { mark: "staging-copy" }, file);
     changeSetupPrefs("ops", { skip: "updates" }, file);
     const [admin, ops, third] = [await setupView("admin", file, source), await setupView("ops", file, source), await setupView("third", file, source)];
@@ -356,7 +356,7 @@ describe("collecting the checklist", () => {
     ] }] };
     const see = () => setupView("admin", file, source);
     expect(setupShows(await see())).toBe(false);
-    changeSetupPrefs("admin", { start: "domain", reopen: [] }, file);
+    changeSetupPrefs("admin", { start: ["domain"], reopen: [] }, file);
     const open = await see();
     expect(setupShows(open)).toBe(true);
     expect(setupPanelHtml(open)).toContain('href="/dns-connection?clp-setup=dns-connection"');
@@ -394,7 +394,7 @@ describe("collecting the checklist", () => {
     expect(view).toMatchObject({ skippedIds: ["updates"], firstRun, steps: [{ state: "skipped" }] });
     expect(view.guides).toBeUndefined();
     expect(setupShows(view)).toBe(false);
-    changeSetupPrefs("ops", { start: "secure", reopen: [] }, file);
+    changeSetupPrefs("ops", { start: ["secure"], reopen: [] }, file);
     expect(setupShows(await setupView("ops", file, source))).toBe(true);
     expect(readFileSync(file, "utf8")).not.toContain("hidden");
     writeFileSync(file, "{");
@@ -407,7 +407,8 @@ describe("collecting the checklist", () => {
     const records: Record<string, [unknown, SetupView["firstRun"]]> = {
       seen: [{ release: "2.1.0", seen: 5 }, { release: "2.1.0" }],
       mixed: [{ release: "2.1.0", seen: ["dns@2.1.0", 5, null], closed: "yes", laterUntil: "soon", snoozes: {} }, { release: "2.1.0", seen: ["dns@2.1.0"] }],
-      snoozed: [{ release: "2.1.0", laterUntil: 7, snoozes: 1 }, { release: "2.1.0", laterUntil: 7, snoozes: 1 }],
+      // A release candidate's Ask later, which there is no more.
+      snoozed: [{ release: "2.2.0", seen: ["dns@2.1.0"], laterUntil: 9e15, snoozes: 2 }, { release: "2.2.0", seen: ["dns@2.1.0"] }],
       release: [{ release: 2, seen: ["dns@2.1.0"] }, undefined],
       list: [["2.1.0"], undefined],
     };
@@ -452,6 +453,21 @@ describe("collecting the checklist", () => {
     const done = setupPanelHtml({ ...base, steps: [base.steps[1]!] });
     expect(done).toContain("All 1 step done");
     expect(done).not.toContain('data-setup-start="secure"');
+  });
+
+  test("started guides come first with their steps, in Setup's order, and the rest are under Other guides", () => {
+    const layout = (guides: string[]) => {
+      const html = setupPanelHtml({ off: false, actions: [], steps: everyStep, guides, enabledAddons: [] });
+      const heads = [...html.matchAll(/<h2 id="setup-(?:guide-title-([\w-]+)|picker-title)">([^<]*)</g)].map((match) => match[1] ?? match[2]);
+      const rest = [...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1]);
+      const unfolded = [...html.matchAll(/<section class="setup-sheet setup-guide"[\s\S]*?<\/section>/g)].map(([guide]) => guide.match(/setup-step [^"]*is-open/g)?.length);
+      return { heads, rest, unfolded };
+    };
+    const all = SETUP_GUIDES.map((guide) => guide.id);
+    expect(layout([])).toEqual({ heads: ["What do you want to do?"], rest: all, unfolded: [] });
+    expect(layout(["mail"])).toEqual({ heads: ["mail", "Other guides"], rest: all.filter((id) => id !== "mail"), unfolded: [1] });
+    expect(layout(["staging", "domain"])).toEqual({ heads: ["domain", "staging", "Other guides"], rest: ["secure", "new-sites", "mail", "cloudflare"], unfolded: [1, 1] });
+    expect(layout([...all].reverse())).toEqual({ heads: all, rest: [], unfolded: all.map(() => 1) });
   });
 
   test("a step no check can judge is marked as done by hand, once its addon is on", () => {

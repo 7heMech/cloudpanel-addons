@@ -368,10 +368,11 @@ held-back release is still installed by an explicit `clp-addons update`.
 
 ## Opt-in addon usage sharing
 
-Nothing beyond the check is sent until root says yes, on the Setup page or in its pop-up
-(Share usage or Don't share) or with `clp-addons share-usage on`. Saying yes writes a random
-128-bit install ID to `/var/lib/clp-addons/manager/usage-sharing.json`
-(root-owned `0600`), and the daily check then also carries:
+Nothing beyond the check is sent until root says yes, on the Setup page or in
+the first pop-up (Share usage or Don't share) or with `clp-addons share-usage
+on`. Saying yes writes a random 128-bit install ID to
+`/var/lib/clp-addons/manager/usage-sharing.json` (root-owned `0600`), and the
+daily check then also carries:
 
 ```json
 "usage": {

@@ -105,7 +105,7 @@ describe("the badge on an addon page", () => {
     const tab = await open(index(), { kept: badge({ actions: 1 }), answer: reply(badge({ actions: 1 })) });
     expect(tab.first).toEqual({ link: "action!", label: "Addons: 1 item needs action", button: "Setup · 1 needs action", mark: "action!" });
     expect(tab.state()).toEqual(tab.first);
-    expect(tab.requests).toEqual(["/addons/api/setup/guide"]);
+    expect(tab.requests).toEqual(["/addons/api/setup/guide?addons=1"]);
     tab.answer(reply(badge()));
   });
 

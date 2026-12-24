@@ -132,10 +132,10 @@ before enabling it.
 ### What does it send?
 
 Once a day, its version, release channel and architecture to `clp.7he.dev` to
-check for updates. If you opt in on the Setup page, also a random ID, the
-enabled addons, the CloudPanel version and how often each addon action ran,
-which decides which addons get maintained. No domains, site names or user
-names, and nothing is shared with third parties. See
+check for updates. If you opt in, also a random ID, the enabled addons, the
+CloudPanel version and how often each addon action ran, which decides which
+addons get maintained. No domains, site names or user names, and nothing is
+shared with third parties. See
 [What does it send?](SECURITY.md#what-does-it-send-and-to-whom)
 
 ### Can I uninstall, and what happens when CloudPanel updates?

@@ -588,15 +588,22 @@ The pop-up and the bar back to Setup are a shadow root mounted on addon pages
 and, through the header snippets, on CloudPanel's own pages. Its loader, inline
 in both headers, makes one request to `GET /addons/api/setup/guide` on each
 page an administrator opens except Setup, for the badge, the pop-up when it is
-due and the bar when a Setup link opened the page. It mounts what comes back
-only when the reply carries either, so neither stylesheet reaches the other and
-normal loads carry only the loader. That reply sets the CSRF cookie, which an
+due and the bar when a Setup link opened the page. An addon page adds
+`addons=1`, without which a reply never asks about usage sharing. It mounts
+what comes back only when the reply carries either, so neither stylesheet
+reaches the other and normal loads carry only the loader: the pop-up's markup,
+script and styles come with that reply. It also sets the CSRF cookie, which an
 administrator who has opened only CloudPanel's pages lacks.
 
-- **After a fresh install** the pop-up asks each administrator about usage
-  sharing while root has not answered, and nothing else. Share usage, Don't
-  share and Ask later sit in one row. Once answered, there or in Setup, that
-  release never pops up again.
+- **After a fresh install** the pop-up has two steps, while root has no answer
+  about usage sharing. The first asks that, with Don't share and Share usage as
+  equal buttons. The second, **What do you want to do?**, lists the six guides
+  with a checkbox each and none picked. Start, enabled once one is picked,
+  starts those for this administrator and opens Setup; No guide, just let me
+  look around starts none. Neither step has a close button or closes with Esc.
+  It opens only on addon pages, never on CloudPanel's own, where someone may
+  need to fix a site quickly. Once usage sharing is answered, there, in Setup
+  or with `clp-addons share-usage`, no administrator is asked again.
 - **After an update** it shows **What's new in vX.Y.Z** from the unread
   [release notices](#release-notices), and opens for them only when an enabled
   addon has one: any Action needed first, then the enabled addons that changed,
@@ -611,8 +618,10 @@ administrator who has opened only CloudPanel's pages lacks.
   shows in the badge. Got it, the close button and Esc deal with the release
   for this administrator but leave the notices unread on the Addons page. Open
   Setup is there only while a started guide has an open step or something needs
-  action. While usage sharing is also unanswered, that page comes first and
-  says it is step 1 of 2 and what follows.
+  action. While usage sharing is unanswered, its question is the first of two
+  steps, the summary is the second in place of the guides, with a line that
+  links to them in Setup, and both open only on addon pages. A later summary
+  opens on CloudPanel's pages too.
 - **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. On
@@ -622,22 +631,31 @@ administrator who has opened only CloudPanel's pages lacks.
   While Setup is off the guide shows no bar. The loader holds the bar's height
   as page padding from the first paint and the bar fades in, so nothing jumps.
 
-The pop-up's answers and links, consent included, name the release and
-administrator it was shown for; one from before an update or another account's
-sign-in is refused with a reload hint. It closes, and a link in it goes on, only
-once root has kept the answer. Modified clicks open a new tab as usual. Ask
-later, the close button or Esc on the usage question waits a day, and a second
-time waits for the next release. Opening Setup closes the release unless an
-update summary is due, which Setup does not show. A release with nothing due is closed at once, or when its first wait ends,
-so enabling an addon later in it pops up nothing; root checks that again before
-keeping it, so a reset made meanwhile stays. It never shows while Setup is
-off. The record is `firstRun` in `setup.json`, updated under its lock
-so a second tab cannot reopen or snooze it again, and keeps the notices' keys so
-a later release shows only newer ones. "Show the update pop-up again" at the
-bottom of Setup, there only while an enabled addon has notices left unread on
-the Addons page, clears the record and opens it. A fresh install has none, and
-Setup asks about usage sharing itself. If usage sharing was answered in it, Setup refreshes before a link
-in it jumps to its step.
+Both steps are saved together, in one `POST /addons/api/setup` with the second
+step's answer, so a reload or a closed tab in between has answered neither and
+both are asked again. Root checks the guide names and the administrator, saves
+the guides and what the summary listed, and usage sharing last: that is what
+ends the two steps, and an answer another administrator gave first stays, which
+the pop-up then says.
+
+The answer names the release and administrator the pop-up was shown for; one
+from before an update or another account's sign-in is refused with a reload
+hint. The pop-up closes, and a link in it goes on, only once root has kept the
+answer. When it was not kept, or no reply comes within 20 seconds, it says so
+and offers Close for now, which saves nothing, so the next page it opens on
+asks again. Modified clicks open a new tab as usual. Focus moves to each step's
+heading, which "Step 1 of 2" describes, and Tab stays inside.
+
+Opening Setup answers nothing, so whatever is due stays due. A release with
+nothing due is closed at once, so enabling an addon later in it pops up
+nothing; root checks that again before keeping it, so a reset made meanwhile
+stays. It never shows while Setup is off. The record is `firstRun` in
+`setup.json`, updated under its lock, and keeps the notices' keys so a later
+release shows only newer ones. "Show the update pop-up again" at the bottom of
+Setup, there only while an enabled addon has notices left unread on the Addons
+page, clears the record and opens it. A fresh install has none, and Setup lists
+the guides and asks about usage sharing itself. If usage sharing was answered
+in the pop-up, Setup refreshes before a link in it jumps to its step.
 
 **The Addons badge.** The loader also draws a badge on the Addons link in the
 header, with the same script and stylesheet on CloudPanel's pages, inside the
@@ -666,17 +684,16 @@ up to the age of root's checks cache (at most one minute), so most page loads
 need no root call; `?fresh=1`, `?bar=` and replies with the page always ask
 root. Pages asking while root still answers the same administrator share that
 answer, except `?fresh=1` and changes. It keeps one entry per administrator and
-proxy hostname, since `applyRequestOrigin` can finish CloudPanel's domain through a
-tunnel but not on port 8443. Every non-pending Setup answer renews an existing
-entry up to root's cache expiry, and expired entries are evicted on read. A
-Setup change, even one whose answer fails, drops all of that administrator's
-entries before its own answer may be kept; opening Setup while an update
-summary is due drops them too, and once root has recorded a pop-up as seen, one
-kept as due goes. Marking notices read, a usage-sharing answer, switching an
-addon on or off and reading that job's end drop everyone's. Each of these, and
-opening Setup at all, advances an epoch, so a root answer begun before it is
-never kept or shared; of two changes at once, the later answer is not kept
-either.
+proxy hostname, since `applyRequestOrigin` can finish CloudPanel's domain
+through a tunnel but not on port 8443. Every Setup answer with no pop-up due
+renews an existing entry up to root's cache expiry, opening Setup replaces it,
+and expired entries are evicted on read. A Setup change, even one whose answer
+fails, drops all of that administrator's entries before its own answer may be
+kept. One that answers usage sharing drops everyone's, as do marking notices
+read, a usage-sharing answer in Setup, switching an addon on or off and reading
+that job's end. Each of these, and opening Setup, advances an epoch, so a root
+answer begun before it is never kept or shared; of two changes at once, the
+later answer is not kept either.
 
 While an enable or disable job is queued or running with a live runner, root
 marks its Setup answers `jobActive` and neither root nor the web server keeps

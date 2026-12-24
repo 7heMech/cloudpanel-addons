@@ -93,7 +93,7 @@ import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
-import { applyRequestOrigin, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { applyRequestOrigin, asksUsageSharing, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
 import { requestUser } from "../lib/request-user";
@@ -2699,9 +2699,10 @@ const setupPreviewPrefs: {
  * switch off. ?action=mixed adds Action needed, ?action=only with every
  * checked step done, ?action=2fa only the suggestion to set up 2FA. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
- * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
- * alone; ?firstrun=update the one after an update, which asks about usage
- * sharing first unless ?share=on|off or it was answered. A link out of Setup,
+ * ?firstrun opens the pop-up of a fresh install on any addon page: usage
+ * sharing, then the guides; ?firstrun=update the one after an update, which asks
+ * about usage sharing first unless ?share=on|off or it was answered. ?fail
+ * refuses its answer. A link out of Setup,
  * or ?clp-setup=<step> by hand, opens the bar back to it.
  */
 function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupView {
@@ -2817,7 +2818,9 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
+    // Usage sharing is asked on addon pages only, as the manager's route does.
+    const asks = url.searchParams.get("addons") === "1" || !asksUsageSharing(view);
+    const popup = asks && (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
     const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
     if (!popup && !bar) return Response.json({ ok: true, badge });
     return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
@@ -2825,20 +2828,26 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname !== "/addons/api/setup") return null;
   if (req.method === "POST") {
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const page = guidePageParams(req);
+    if (page.has("fail")) return Response.json({ ok: false, error: "the gateway did not answer" }, { status: 502 });
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
     if (typeof body.mark === "string") setupPreviewPrefs.marked.add(body.mark);
     if (typeof body.unmark === "string") setupPreviewPrefs.marked.delete(body.unmark);
-    const before = setupPreviewView(guidePageParams(req));
-    const guide = typeof body.start === "string" ? setupGuide(body.start) : undefined;
+    const before = setupPreviewView(page);
+    const started = [body.start].flat().flatMap((id) => typeof id === "string" ? setupGuide(id) ?? [] : []);
     const guides = setupPreviewPrefs.guides = new Set(before.guides);
-    if (guide) {
+    for (const guide of started) {
       const items = guideItems(before, guide);
       if (!hasOpenStep(items)) for (const { id } of items) { setupPreviewPrefs.skipped.delete(id); setupPreviewPrefs.marked.delete(id); }
       guides.add(guide.id);
     }
     if (typeof body.stop === "string") guides.delete(body.stop);
-    for (const id of finishedGuides(before)) if (id !== guide?.id) guides.delete(id);
+    for (const id of finishedGuides(before)) if (!started.some((guide) => guide.id === id)) guides.delete(id);
+    if (typeof body.share === "boolean") {
+      setupPreviewPrefs.usageSharingParam = page.get("share");
+      setupPreviewPrefs.usageSharing ??= { answered: true, enabled: body.share };
+    }
     if (typeof body.firstRun === "string") {
       setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
       setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
@@ -2850,6 +2859,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     data: {
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
       html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
+      sharing: view.usageSharing?.enabled,
     },
   });
 }

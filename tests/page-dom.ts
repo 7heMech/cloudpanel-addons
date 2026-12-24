@@ -12,10 +12,13 @@ export class El {
   attrs = new Map<string, string>();
   listeners: Record<string, ((event: unknown) => unknown)[]> = {};
   constructor(readonly tag: string, readonly page: Page) {}
+  type = "";
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   getAttribute(name: string) { return this.attrs.get(name) ?? null; }
   setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); }
+  hasAttribute(name: string) { return this.attrs.has(name); }
   removeAttribute(name: string) { this.attrs.delete(name); }
+  get id() { return this.attrs.get("id") ?? ""; }
   get title() { return this.attrs.get("title") ?? ""; }
   set title(value: string) { this.attrs.set("title", value); }
   get className() { return this.attrs.get("class") ?? ""; }
@@ -24,8 +27,22 @@ export class El {
   get data() { return this.text; }
   set data(value: string) { this.text = value; }
   get value() { return this.attrs.get("value") ?? ""; }
+  get checked() { return this.attrs.has("checked"); }
+  set checked(on: boolean) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
   get firstChild(): El | null { return this.children[0] ?? null; }
+  get firstElementChild(): El | null { return this.children.find((child) => child.tag !== "#text") ?? null; }
+  get isConnected(): boolean { return this.page.body.contains(this); }
   appendChild(child: El) { child.remove(); child.parentNode = this; this.children.push(child); return child; }
+  insertBefore(child: El, next: El | null) {
+    this.appendChild(child);
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, this.children.pop()!);
+    return child;
+  }
+  replaceChildren(...next: El[]) { for (const child of [...this.children]) child.remove(); for (const child of next) this.appendChild(child); }
+  /** Of a dialog. */
+  open = false;
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   remove() {
     if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
     this.parentNode = null;

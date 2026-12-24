@@ -8,16 +8,17 @@ import { ADDONS, addonNoticeKeys } from "../addons/catalog";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import SETUP_GUIDE_SCRIPT from "../lib/assets/setup-guide.client.js" with { type: "text" };
 import {
-  changeSetupPrefs, FIRST_RUN_LATER_MS, firstRunHasItems, firstRunIds, firstRunNeedsClosing, firstRunPending, headerBadge, nextFirstRun,
+  asksUsageSharing, changeSetupPrefs, closeFirstRun, firstRunHasItems, firstRunIds, firstRunNeedsClosing, firstRunPending, headerBadge,
   readSetupPrefs, setupView, updateEntries,
   type ActionItem, type SetupItem, type SetupView,
 } from "../manager/setup";
 import { runManagerAction, type ManagerOps } from "../manager/action";
+import * as usageShare from "../lib/usage-share";
+import { SETUP_GUIDES } from "../manager/setup-guides";
 import { returnHref, setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { stdio } from "../lib/stdio";
-
-const NOW = Date.UTC(2026, 11, 20, 9);
+import { El, newPage } from "./page-dom";
 
 function stepItem(id: string, state: SetupItem["state"] = "todo", over: Partial<SetupItem> = {}): SetupItem {
   return { id, title: `Title ${id}`, href: `/addons/x/#${id}`, addon: null, state, reason: `Reason ${id}`, ...over };
@@ -65,81 +66,62 @@ async function asRoot(body: (run: (...argv: string[]) => Promise<SetupView>, fil
 }
 
 describe("when the pop-up is due", () => {
-  test("a fresh install asks about usage sharing and nothing more, once", () => {
+  test("a fresh install's is due until someone answers usage sharing, and then for nobody", () => {
     const open = { steps: [stepItem("login-jails")], actions: [actionItem("x")] };
-    expect(firstRunPending(fresh(open), "2.2.0", NOW)).toBe(true);
-    expect(firstRunPending(fresh({ ...open, usageSharing: sharing(true) }), "2.2.0", NOW)).toBe(false);
+    // Whatever an administrator closed before, such as in a release candidate or by opening Setup.
+    const closed = { release: "2.2.0", seen: [], closed: true as const };
+    expect(firstRunPending(fresh({ ...open, firstRun: closed }), "2.2.0")).toBe(true);
+    expect([asksUsageSharing(fresh()), asksUsageSharing(fresh({ off: true })), asksUsageSharing(updated()), asksUsageSharing(view())]).toEqual([true, false, false, false]);
+    expect(firstRunPending(fresh(open), "2.2.0")).toBe(true);
+    expect(firstRunPending(fresh({ ...open, usageSharing: sharing(true) }), "2.2.0")).toBe(false);
     expect(updateEntries(fresh(open), "2.2.0")).toEqual([]);
     // An rc's notices are on the line a fresh install already has.
     expect(updateEntries(fresh(), "v2.2.0-rc.5")).toEqual([]);
   });
 
   test("an update is due while an enabled addon has notices, and then lists new addons that are off too", () => {
-    expect(firstRunPending(updated(), "2.2.0", NOW)).toBe(true);
+    expect(firstRunPending(updated(), "2.2.0")).toBe(true);
     expect(updateEntries(updated({ enabledAddons: ["git", "dns"] }), "2.2.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
       .toEqual([["dns", "changed", true], ["git", "changed", true], ["redirects", "new", false]]);
     // An addon that is off and only changed is news on the Addons page alone.
     expect(updateEntries(updated(), "2.2.0").map((entry) => entry.name)).toEqual(["dns", "redirects"]);
-    expect(firstRunPending(updated({ news: undefined }), "2.2.0", NOW)).toBe(false);
+    expect(firstRunPending(updated({ news: undefined }), "2.2.0")).toBe(false);
     // An addon that is new and off opens nothing by itself.
     const added = updated({ enabledAddons: ["security-keys"] });
-    expect(firstRunPending(added, "2.2.0", NOW)).toBe(false);
-    expect(firstRunNeedsClosing(added, "2.2.0", NOW)).toBe(true);
+    expect(firstRunPending(added, "2.2.0")).toBe(false);
+    expect(firstRunNeedsClosing(added, "2.2.0")).toBe(true);
     expect(firstRunHasItems(added, "2.2.0")).toBe(false);
     expect(firstRunHtml({ ...added, usageSharing: sharing(false) }, "2.2.0")).not.toInclude('data-guide-page="update"');
   });
 
   test("never while Setup is off", () => {
-    expect(firstRunPending(updated({ off: true, usageSharing: sharing(false) }), "2.2.0", NOW)).toBe(false);
+    expect(firstRunPending(updated({ off: true, usageSharing: sharing(false) }), "2.2.0")).toBe(false);
   });
 
   test("once dealt with, only a later release with a newer notice brings it back", () => {
-    const seen = updated({ firstRun: nextFirstRun(undefined, "seen", firstRunIds(updated(), "2.2.0"), "2.2.0", NOW) });
+    const seen = updated({ firstRun: closeFirstRun(undefined, firstRunIds(updated(), "2.2.0"), "2.2.0") });
     expect(seen.firstRun).toMatchObject({ release: "2.2.0", closed: true });
-    expect(firstRunPending(seen, "2.2.0", NOW)).toBe(false);
-    expect(firstRunPending(seen, "2.2.1", NOW)).toBe(false);
-    expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.2.1", NOW)).toBe(false);
+    expect(firstRunPending(seen, "2.2.0")).toBe(false);
+    expect(firstRunPending(seen, "2.2.1")).toBe(false);
+    expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.2.1")).toBe(false);
     const newer = { ...seen, enabledAddons: ["dns", "git"] };
-    expect(firstRunPending(newer, "2.2.0", NOW)).toBe(false);
-    expect(firstRunPending(newer, "2.2.1", NOW)).toBe(true);
+    expect(firstRunPending(newer, "2.2.0")).toBe(false);
+    expect(firstRunPending(newer, "2.2.1")).toBe(true);
     expect(updateEntries(newer, "2.2.1").map((entry) => entry.name)).toEqual(["git"]);
     // Dealt with is not read: it can still be shown again.
     expect(updateEntries(seen, "2.2.0", true).map((entry) => entry.name)).toEqual(["dns", "redirects"]);
     expect(firstRunHasItems(seen, "2.2.0")).toBe(true);
     // Disabling an addon across a later release close keeps its earlier seen keys.
-    const disabledClosed = nextFirstRun(seen.firstRun, "seen", ["redirects@2.2.0"], "2.2.1", NOW);
+    const disabledClosed = closeFirstRun(seen.firstRun, ["redirects@2.2.0"], "2.2.1");
     expect(disabledClosed.seen).toEqual(expect.arrayContaining(firstRunIds(updated(), "2.2.0")));
-    expect(firstRunPending(updated({ firstRun: disabledClosed }), "2.2.2", NOW)).toBe(false);
+    expect(firstRunPending(updated({ firstRun: disabledClosed }), "2.2.2")).toBe(false);
   });
 
   test("notices read on the Addons page are not news to anyone", () => {
     const read = updated({}, "2.1.3", firstRunIds(updated(), "2.2.0"));
-    expect(firstRunPending(read, "2.2.0", NOW)).toBe(false);
+    expect(firstRunPending(read, "2.2.0")).toBe(false);
     expect(firstRunHasItems(read, "2.2.0")).toBe(false);
     expect(firstRunHasItems(updated({ ...read, usageSharing: sharing(false) }, "2.1.3", read.news!.seen), "2.2.0")).toBe(false);
-  });
-
-  test("Ask later waits a day, and a second time stops it for the release", () => {
-    const open = updated();
-    const once = view({ ...open, firstRun: nextFirstRun(undefined, "later", [], "2.2.0", NOW) });
-    expect(once.firstRun).toEqual({ release: "2.2.0", laterUntil: NOW + FIRST_RUN_LATER_MS, snoozes: 1 });
-    expect(firstRunPending(once, "2.2.0", NOW + FIRST_RUN_LATER_MS - 1)).toBe(false);
-    expect(firstRunPending(once, "2.2.0", NOW + FIRST_RUN_LATER_MS)).toBe(true);
-    const twice = view({ ...open, firstRun: nextFirstRun(once.firstRun, "later", [], "2.2.0", NOW + FIRST_RUN_LATER_MS) });
-    expect(twice.firstRun?.snoozes).toBe(2);
-    expect(firstRunPending(twice, "2.2.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(false);
-    // Nor is the wait ending: closing would keep what it lists as seen.
-    expect(firstRunNeedsClosing(twice, "2.2.0", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(false);
-    // Snoozing is not seeing: the next release still lists it.
-    expect(firstRunPending(twice, "2.2.1", NOW + 10 * FIRST_RUN_LATER_MS)).toBe(true);
-    expect(nextFirstRun(twice.firstRun, "later", [], "2.3.0", NOW).snoozes).toBe(1);
-  });
-
-  test("a second tab's Ask later neither spends the second snooze nor reopens a release", () => {
-    const once = nextFirstRun(undefined, "later", [], "2.2.0", NOW);
-    expect(nextFirstRun(once, "later", [], "2.2.0", NOW + 5000)).toEqual(once);
-    const closed = nextFirstRun(once, "seen", ["a"], "2.2.0", NOW + 6000);
-    expect(nextFirstRun(closed, "later", [], "2.2.0", NOW + 7000)).toEqual(closed);
   });
 
   test("the bar names an Action needed item, not a step of the same id", () => {
@@ -150,13 +132,10 @@ describe("when the pop-up is due", () => {
 
   test("a release with nothing due is closed, so what turns up later in it waits", () => {
     const quiet = view({ usageSharing: sharing(true), steps: [stepItem("login-jails", "done")] });
-    expect(firstRunNeedsClosing(quiet, "2.2.0", NOW)).toBe(true);
-    expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.2.0", seen: [], closed: true } }, "2.2.0", NOW)).toBe(false);
-    expect(firstRunNeedsClosing(updated(), "2.2.0", NOW)).toBe(false);
-    expect(firstRunNeedsClosing(fresh(), "2.2.0", NOW)).toBe(false);
-    const snoozed = { ...quiet, firstRun: { release: "2.2.0", laterUntil: NOW + 1, snoozes: 1 } };
-    expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW)).toBe(false);
-    expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW + 2)).toBe(true);
+    expect(firstRunNeedsClosing(quiet, "2.2.0")).toBe(true);
+    expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.2.0", seen: [], closed: true } }, "2.2.0")).toBe(false);
+    expect(firstRunNeedsClosing(updated(), "2.2.0")).toBe(false);
+    expect(firstRunNeedsClosing(fresh(), "2.2.0")).toBe(false);
   });
 
   test("the record is the administrator's own, next to their skips", async () => {
@@ -164,9 +143,7 @@ describe("when the pop-up is due", () => {
     try {
       const file = join(dir, "setup.json");
       const source = { core: [{ id: "one", title: "One", href: "/one", check: () => ({ state: "todo" as const, reason: "r" }) }], addons: [] };
-      changeSetupPrefs("admin", { firstRun: "later", ids: [], release: "2.2.0", now: NOW }, file);
-      changeSetupPrefs("admin", { firstRun: "seen", ids: ["dns@2.2.0#1"], release: "2.2.0", now: NOW }, file);
-      changeSetupPrefs("admin", { firstRun: "later", ids: [], release: "2.2.0", now: NOW + 1000 }, file);
+      changeSetupPrefs("admin", { firstRun: "seen", ids: ["dns@2.2.0#1"], release: "2.2.0" }, file);
       changeSetupPrefs("admin", { skip: "one" }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"], firstRun: { release: "2.2.0", seen: ["dns@2.2.0#1"], closed: true } });
       expect((await setupView("admin", file, source)).firstRun).toEqual({ release: "2.2.0", seen: ["dns@2.2.0#1"], closed: true });
@@ -174,9 +151,9 @@ describe("when the pop-up is due", () => {
       changeSetupPrefs("admin", { firstRun: "reset" }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
       const stale = { release: "2.2.0", seen: ["one"], closed: true as const };
-      changeSetupPrefs("admin", { firstRun: "seen", ids: [], release: "2.2.0", ifUnchanged: stale }, file);
+      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.2.0", ifUnchanged: stale }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
-      changeSetupPrefs("admin", { firstRun: "seen", ids: [], release: "2.2.0", ifUnchanged: null }, file);
+      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.2.0", ifUnchanged: null }, file);
       expect(readSetupPrefs(file).admin?.firstRun).toEqual({ release: "2.2.0", seen: [], closed: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -230,20 +207,90 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
   });
 }, 20_000);
 
+test("root saves the pop-up's two answers together, and nothing of one it refuses", async () => {
+  await asRoot(async (run, { setupFile }) => {
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
+    const saved: unknown[] = [];
+    let broken = false;
+    const share = spyOn(usageShare, "saveUsageSharing").mockImplementation(((...args: unknown[]) => {
+      // Last: while it is unanswered both steps are asked again, so nothing picked may still be missing after it.
+      saved.push([args[0], args[2], readSetupPrefs(setupFile).ops?.guides]);
+      if (broken) throw new Error("disk full");
+    }) as unknown as typeof usageShare.saveUsageSharing);
+    try {
+      const answer = (...flags: string[]) => run("setup-pref", "--user=ops", "--first-run=seen", ...flags);
+      for (const wrong of [["--share=true", "--start=secure,nothing"], ["--share=true", "--start=secure,,mail"], ["--share=maybe", "--start=secure"], ["--share=", "--start=secure"]]) {
+        expect(await answer(...wrong).catch((error: Error) => error.message)).toBeString();
+      }
+      // Usage sharing is no part of any other change.
+      expect(await run("setup-pref", "--user=ops", "--start=secure", "--share=true").catch((error: Error) => error.message)).toBeString();
+      expect(readSetupPrefs(setupFile)).toEqual({});
+      expect(saved).toEqual([]);
+
+      broken = true;
+      expect(await answer("--share=true", "--start=secure,mail").catch((error: Error) => error.message)).toBe("disk full");
+      broken = false;
+      const after = await answer("--share=true", "--start=secure,mail");
+      // `true`: a prompt's answer, which keeps one another administrator gave first.
+      expect(saved).toEqual([[true, true, ["mail", "secure"]], [true, true, ["mail", "secure"]]]);
+      expect(after.guides).toEqual(["mail", "secure"]);
+      expect(after.firstRun).toMatchObject({ release: "2.2.0", closed: true });
+      expect((await run("setup", "--user=second")).guides).toBeUndefined();
+
+      // No guide, and none stopped; a later update's summary says nothing of usage.
+      expect((await answer("--share=false")).guides).toEqual(["mail", "secure"]);
+      await answer();
+      expect(saved.slice(2)).toEqual([[false, true, ["mail", "secure"]]]);
+      // A guide picked again after every step in it was skipped starts over.
+      await run("setup-pref", "--user=second", "--skip=login-jails");
+      const again = await run("setup-pref", "--user=second", "--first-run=seen", "--start=secure");
+      expect([again.guides, again.skippedIds]).toEqual([["secure"], undefined]);
+    } finally {
+      share.mockRestore();
+    }
+  });
+}, 20_000);
+
 describe("what the pop-up shows", () => {
   const footOf = (html: string, page: string) => html.slice(html.indexOf("guide-foot", html.indexOf(`data-guide-page="${page}"`))).split("</section>")[0]!;
 
-  test("a fresh install: usage sharing alone, its three answers in one row", () => {
+  const pageOf = (html: string, page: string) => html.slice(html.indexOf(`data-guide-page="${page}"`)).split("</section>")[0]!;
+  const buttonsOf = (html: string, page: string) => [...footOf(html, page).matchAll(/<button class="([^"]*)"[^>]*?( disabled)?>([^<]*)</g)].map(([, cls, disabled, text]) => [text, cls, Boolean(disabled)]);
+
+  test("a fresh install: usage sharing, then the guides, each left only by its own buttons", () => {
     const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")], actions: [actionItem("x")] }), "v2.2.0", "ops");
     expect(html).toInclude('aria-labelledby="clp-guide-consent" data-release="v2.2.0" data-user="ops"');
     expect(html).toInclude("CloudPanel Addons v2.2.0 is installed.");
-    expect(html).toInclude('data-guide-share="true"');
-    expect(html).toInclude('data-guide-share="false"');
-    expect(html.match(/data-guide-page=/g)).toHaveLength(1);
-    expect(footOf(html, "consent")).toInclude('data-guide-finish="later">Ask later</button>');
-    expect(footOf(html, "consent").match(/<(?:button|a) /g)).toHaveLength(3);
-    for (const gone of ["Step 1 of 2", "Open Setup", "check it out", "What Setup has open", "What&#x27;s new"]) expect(html).not.toInclude(gone);
+    expect([...html.matchAll(/data-guide-page="(\w+)"/g)].map((match) => match[1])).toEqual(["consent", "guides"]);
+    // Two answers as easy as each other.
+    expect(buttonsOf(html, "consent")).toEqual([["Don't share", "btn", false], ["Share usage", "btn", false]]);
+    expect(buttonsOf(html, "guides")).toEqual([["No guide, just let me look around", "btn", false], ["Start", "btn btn-primary", true]]);
+    for (const [page, step] of [["consent", "Step 1 of 2"], ["guides", "Step 2 of 2"]] as const) {
+      expect(pageOf(html, page)).toInclude(`id="clp-guide-step-${page}">${step}</p>`);
+      expect(pageOf(html, page)).toMatch(new RegExp(`<h2 class="guide-title" id="clp-guide-${page}" aria-describedby="clp-guide-step-${page}">`));
+    }
+    for (const gone of ["guide-x", "Ask later", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
+    // Answered, by whoever it was, there is nothing to show.
     expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.2.0")).toBe("");
+  });
+
+  test("the guides are Setup's six, none picked, and picking one changes nothing on the server", () => {
+    const guides = pageOf(firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.2.0"), "guides");
+    expect(guides).toInclude(">What do you want to do?</h2>");
+    expect(guides).toInclude("A guide only shows its steps: nothing on this server changes until you act on one.");
+    expect([...guides.matchAll(/<input type="checkbox" data-guide-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(SETUP_GUIDES.map((guide) => guide.id));
+    expect(guides).not.toInclude("checked");
+    for (const guide of SETUP_GUIDES) {
+      expect(guides).toInclude(`<strong id="clp-guide-pick-${guide.id}">${guide.title}</strong><small id="clp-guide-pick-${guide.id}-about">${guide.description.replaceAll("'", "&#x27;")}`);
+      expect(guides).toInclude(`aria-labelledby="clp-guide-pick-${guide.id}" aria-describedby="clp-guide-pick-${guide.id}-about"`);
+    }
+  });
+
+  test("a guide already started, or with nothing left to do, says so", () => {
+    const told = (over: Partial<SetupView>) => [...firstRunHtml(fresh(over), "2.2.0").matchAll(/id="clp-guide-pick-([\w-]+)-about">[^<]*<em>([^<]*)</g)].map((match) => [match[1], match[2]]);
+    const steps = [stepItem("login-jails", "done"), stepItem("panel-hostname")];
+    expect(told({ steps })).toEqual([["secure", "Nothing is left to do here."]]);
+    expect(told({ steps, guides: ["domain"] })).toEqual([["secure", "Nothing is left to do here."], ["domain", "You already started this one."]]);
   });
 
   test("an update: what changed, new addons last, and Got it", () => {
@@ -257,10 +304,10 @@ describe("what the pop-up shows", () => {
     // New or changed, a row leads to its notes on the Addons page.
     for (const name of ["dns", "git", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
     expect(html).toInclude('href="/addons/update#release-changes"');
-    expect(footOf(html, "update")).toInclude('data-guide-finish="seen">Got it</button>');
-    // Closing it is reading it; only the usage question is put off.
-    expect(html).toInclude('data-guide-finish="seen" aria-label="Close"');
-    expect(html).not.toInclude("later");
+    expect(footOf(html, "update")).toInclude("data-guide-finish>Got it</button>");
+    // Closing it is reading it.
+    expect(html).toInclude('data-guide-finish aria-label="Close"');
+    expect(html).not.toInclude("step-by-step guides");
   });
 
   test("enabled addons that changed come before enabled new ones, then new ones that are off", () => {
@@ -292,9 +339,20 @@ describe("what the pop-up shows", () => {
   test("usage sharing before an update's summary says a second step follows", () => {
     const html = firstRunHtml(updated({ usageSharing: sharing(false), steps: [stepItem("login-jails")] }), "2.2.0");
     expect(html.indexOf('data-guide-page="consent"')).toBeLessThan(html.indexOf('data-guide-page="update"'));
-    expect(html).toInclude("Step 1 of 2. What&#x27;s new in v2.2.0 comes next.");
-    expect(html).toInclude("Step 2 of 2");
+    expect(pageOf(html, "consent")).toInclude("Step 1 of 2");
+    expect(pageOf(html, "consent")).toInclude("What&#x27;s new in v2.2.0 comes next.");
+    expect(pageOf(html, "update")).toInclude("Step 2 of 2");
     expect(footOf(html, "consent")).not.toInclude("Open Setup");
+    // Only the question must be answered; the summary closes as it always does, and has one line on the guides.
+    expect(pageOf(html, "consent")).not.toInclude("guide-x");
+    expect(pageOf(html, "update")).toInclude('class="guide-x"');
+    expect(html).not.toInclude('data-guide-page="guides"');
+    expect(pageOf(html, "update").match(/<a href="\/addons\/setup">Setup<\/a> has step-by-step guides/g)).toHaveLength(1);
+  });
+
+  test("an update with nothing new to show offers the guides after usage sharing", () => {
+    const html = firstRunHtml(updated({ usageSharing: sharing(false), enabledAddons: [] }), "2.2.0");
+    expect([...html.matchAll(/data-guide-page="(\w+)"/g)].map((match) => match[1])).toEqual(["consent", "guides"]);
   });
 
   test("a long list keeps the new addon and says how many more there are", () => {
@@ -411,7 +469,7 @@ describe("the badge on CloudPanel's Addons link", () => {
   });
 
   /** The loader on a CloudPanel page: a stand-in link, the tab's storage, and the server's answer. */
-  async function load(answer: unknown, storage: Record<string, string> = {}, link = true, status = 200, viewer = "ops") {
+  async function load(answer: unknown, storage: Record<string, string> = {}, link = true, status = 200, viewer = "ops", pathname = "/sites") {
     let mark: { className: string; textContent: string; setAttribute(): void; remove(): void } | null = null;
     const anchor = {
       title: "Addons", label: null as string | null,
@@ -427,9 +485,10 @@ describe("the badge on CloudPanel's Addons link", () => {
     };
     const sessionStorage = { getItem: (key: string) => storage[key] ?? null, setItem: (key: string, value: string) => { storage[key] = value; }, removeItem: (key: string) => { delete storage[key]; } };
     const Element = { prototype: { attachShadow() {} } };
-    const location = { href: "https://panel.example/sites", pathname: "/sites" };
+    const location = { href: `https://panel.example${pathname}`, pathname };
+    const requests: string[] = [];
     let nextAnswer = answer;
-    const fetch = async () => ({ ok: status === 200, json: async () => nextAnswer });
+    const fetch = async (url: string) => { requests.push(url); return { ok: status === 200, json: async () => nextAnswer }; };
     const guide = new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
       window, document, sessionStorage, location, {}, Element, fetch) as { start(): Promise<unknown> };
     const before = state();
@@ -440,7 +499,7 @@ describe("the badge on CloudPanel's Addons link", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       return state();
     };
-    return { before, after: state(), storage, pageshow };
+    return { before, after: state(), storage, pageshow, requests };
   }
 
   test("is amber for Action needed, a dot for the rest, and gone once clear", async () => {
@@ -480,6 +539,14 @@ describe("the badge on CloudPanel's Addons link", () => {
     expect(late.storage).toEqual({});
   });
 
+  test("only an addon page says it is one, which the usage-sharing question waits for", async () => {
+    const badge = { actions: 0, steps: 0, news: false, user: "ops" };
+    const asked = async (pathname: string) => (await load({ ok: true, badge }, {}, true, 200, "ops", pathname)).requests;
+    expect(await asked("/addons/")).toEqual(["/addons/api/setup/guide?addons=1"]);
+    expect(await asked("/addons/dns/")).toEqual(["/addons/api/setup/guide?addons=1"]);
+    for (const native of ["/sites", "/site/example.com/settings", "/admin/settings"]) expect(await asked(native)).toEqual(["/addons/api/setup/guide"]);
+  });
+
   test("a page without the link only keeps the state", async () => {
     const page = await load({ ok: true, badge: { actions: 1, steps: 0, news: false, user: "ops" } }, {}, false);
     expect(page.after.badge).toBeNull();
@@ -502,186 +569,218 @@ describe("the badge on CloudPanel's Addons link", () => {
   });
 });
 
-describe("pop-up client transitions and busy locking", () => {
-  function runPopup(
-    pageSpecs: { id: string; closeOutcome: "later" | "seen"; closeLabel: string }[],
-    responder: (url: string, body: Record<string, unknown>) => Promise<unknown>,
-  ) {
-    type FakeEl = {
-      tag: string;
-      dataset: Record<string, string>;
-      attrs: Record<string, string>;
-      className: string;
-      textContent: string;
-      disabled: boolean;
-      hidden: boolean;
-      id: string;
-      open: boolean;
-      children: FakeEl[];
-      parent: FakeEl | null;
-      listeners: Record<string, ((event: unknown) => void)[]>;
-      classList: { add: (name: string) => void; remove: () => void };
-      setAttribute: (name: string, value: string) => void;
-      hasAttribute: (name: string) => boolean;
-      addEventListener: (type: string, fn: (event: unknown) => void) => void;
-      querySelector: (selector: string) => FakeEl | null;
-      querySelectorAll: (selector: string) => FakeEl[];
-      closest: (selector: string) => FakeEl | null;
-      appendChild: (child: FakeEl) => FakeEl;
-      replaceChildren: (...nodes: FakeEl[]) => void;
-      remove: () => void;
-      focus: () => void;
-      scrollIntoView: () => void;
-      showModal: () => void;
-      close: () => void;
-    };
-    const makeEl = (tag: string, init: Partial<Pick<FakeEl, "className" | "dataset" | "attrs" | "id" | "textContent">> = {}): FakeEl => {
-      const el: FakeEl = {
-        tag, dataset: { ...init.dataset }, attrs: { ...init.attrs }, className: init.className ?? "",
-        textContent: init.textContent ?? "", disabled: false, hidden: false, id: init.id ?? "", open: false,
-        children: [], parent: null, listeners: {},
-        classList: { add: (name) => { el.className = `${el.className} ${name}`.trim(); }, remove: () => {} },
-        setAttribute: (name, value) => { el.attrs[name] = value; },
-        hasAttribute: (name) => Object.hasOwn(el.attrs, name),
-        addEventListener: (type, fn) => { (el.listeners[type] ??= []).push(fn); },
-        querySelector: (sel) => el.querySelectorAll(sel)[0] ?? null,
-        querySelectorAll: (sel) => {
-          const matches: FakeEl[] = [];
-          const hit = (node: FakeEl) => {
-            if (sel === "[data-guide-page]") return Object.hasOwn(node.dataset, "guidePage");
-            if (sel === "[data-guide-share]") return Object.hasOwn(node.dataset, "guideShare");
-            if (sel.startsWith(".")) return node.className.split(" ").includes(sel.slice(1));
-            return false;
-          };
-          const walk = (node: FakeEl) => {
-            for (const child of node.children) {
-              if (hit(child)) matches.push(child);
-              walk(child);
-            }
-          };
-          walk(el);
-          return matches;
-        },
-        closest: (sel) => {
-          let cur: FakeEl | null = el;
-          while (cur) {
-            if (sel === "button" && cur.tag === "button") return cur;
-            if (sel === "a[href]" && cur.tag === "a" && cur.attrs.href) return cur;
-            if (sel === "[data-guide-page]" && Object.hasOwn(cur.dataset, "guidePage")) return cur;
-            cur = cur.parent;
-          }
-          return null;
-        },
-        appendChild: (child) => { child.parent = el; el.children.push(child); return child; },
-        replaceChildren: (...nodes) => { el.children = []; for (const node of nodes) el.appendChild(node); },
-        remove: () => { if (el.parent) el.parent.children = el.parent.children.filter((c) => c !== el); },
-        focus: () => {},
-        scrollIntoView: () => {},
-        showModal: () => { el.open = true; },
-        close: () => { el.open = false; },
-      };
-      return el;
-    };
+describe("the pop-up's own script", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-    const dialog = makeEl("dialog", { className: "guide-pop", dataset: { release: "2.2.0", user: "admin" } });
-    const pages = pageSpecs.map((spec) => {
-      const page = makeEl("section", { className: "guide-page", dataset: { guidePage: spec.id } });
-      page.appendChild(makeEl("h2", { className: "guide-title", id: `clp-guide-${spec.id}` }));
-      const x = makeEl("button", { className: "guide-x", dataset: { guideFinish: spec.closeOutcome }, attrs: { "aria-label": spec.closeLabel } });
-      page.appendChild(x);
-      page.appendChild(makeEl("div", { className: "guide-body" }));
-      const foot = makeEl("div", { className: "guide-foot" });
-      if (spec.id === "consent") {
-        foot.appendChild(makeEl("button", { className: "guide-textbtn", dataset: { guideFinish: "later" } }));
-        foot.appendChild(makeEl("button", { className: "btn", dataset: { guideShare: "false" } }));
-        foot.appendChild(makeEl("button", { className: "btn", dataset: { guideShare: "true" } }));
-      } else {
-        foot.appendChild(makeEl("button", { className: "btn", dataset: { guideFinish: "seen" } }));
-      }
-      page.appendChild(foot);
-      dialog.appendChild(page);
-      return { page, x, foot };
-    });
-
+  /** The pop-up the server sends for `shown`, open in a tab whose server answers with `answer`. */
+  function open(shown: SetupView, answer: (body: Record<string, unknown>) => unknown = () => ({ ok: true, data: {} })) {
+    const { page, document } = newPage();
+    const root = Object.defineProperty(new El("div", page), "activeElement", { get: () => page.active });
+    root.parentNode = page.body;
+    page.body.children.push(root);
     const posts: { url: string; body: Record<string, unknown> }[] = [];
-    const root = makeEl("div");
-    const document = {
-      cookie: "clp_addons_csrf=tok",
-      createElement: (tag: string) => {
-        if (tag === "div") {
-          const box = makeEl("div");
-          return Object.assign(box, { firstElementChild: dialog });
-        }
-        return makeEl(tag);
+    const visited: string[] = [];
+    const events: { changed: boolean }[] = [];
+    const globals = {
+      window: { __clpGuide: { root, popup: firstRunHtml(shown, "2.2.0", "ops"), bar: "", arrived: false, id: "" }, dispatchEvent: (event: { detail: { changed: boolean } }) => { events.push(event.detail); return true; } },
+      document: Object.assign(document, { cookie: "clp_addons_csrf=tok" }),
+      location: { origin: "https://panel.example", pathname: "/addons/", hash: "", href: "https://panel.example/addons/", assign: (href: string) => { visited.push(href); } },
+      CustomEvent: function (this: Record<string, unknown>, _type: string, init: { detail: unknown }) { this.detail = init.detail; },
+      fetch: async (url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body) as Record<string, unknown>;
+        posts.push({ url, body });
+        const reply = await answer(body) as { ok: boolean };
+        return { ok: reply.ok, status: reply.ok ? 200 : 502, json: async () => reply };
       },
     };
-    const window = { dispatchEvent: () => true } as Record<string, unknown>;
-    window.__clpGuide = { root, popup: "<dialog></dialog>", bar: "", arrived: false, id: "" };
-    const fetch = async (url: string, init: { body: string }) => {
-      const body = JSON.parse(init.body) as Record<string, unknown>;
-      posts.push({ url, body });
-      const data = await responder(url, body);
-      return { ok: true, status: 200, json: async () => data };
+    new Function(...Object.keys(globals), SETUP_GUIDE_SCRIPT)(...Object.values(globals));
+    const dialog = root.querySelector("dialog")!;
+    const fire = (type: string, event: Record<string, unknown> = {}) => {
+      let prevented = false;
+      for (const listener of dialog.listeners[type] ?? []) listener({ ...event, preventDefault: () => { prevented = true; } });
+      return prevented;
     };
-    const CustomEvent = function (type: string, init: { detail: unknown }) { return { type, detail: init.detail }; };
-    new Function("window", "document", "location", "fetch", "CustomEvent", SETUP_GUIDE_SCRIPT)(
-      window, document, { origin: "https://panel.example", pathname: "/sites", hash: "", href: "https://panel.example/sites" }, fetch, CustomEvent,
-    );
-    const click = (target: FakeEl) => { for (const fn of dialog.listeners.click ?? []) fn({ target, button: 0, preventDefault() {} }); };
-    const cancel = () => { for (const fn of dialog.listeners.cancel ?? []) fn({ preventDefault() {} }); };
-    return { dialog, pages, posts, click, cancel };
+    const showing = () => dialog.querySelectorAll("[data-guide-page]").filter((each) => !each.hidden).map((each) => each.dataset.guidePage).join();
+    const find = (selector: string) => {
+      const found = dialog.querySelectorAll(selector).find((each) => !each.closest("[hidden]"));
+      if (!found) throw new Error(`no ${selector}`);
+      return found;
+    };
+    return {
+      page, dialog, posts, visited, events, showing, find, fire,
+      async click(selector: string, detail = 1) {
+        const target = find(selector);
+        if (target.disabled) throw new Error(`${selector} is disabled`);
+        fire("click", { target, button: 0, detail });
+        await settle();
+      },
+      pick(guide: string, on = true) { find(`[data-guide-pick="${guide}"]`).checked = on; fire("change"); },
+      esc: () => { fire("cancel"); },
+      tab: (shiftKey = false) => fire("keydown", { key: "Tab", shiftKey }),
+    };
   }
+  const first = (over: Partial<SetupView> = {}) => fresh({ steps: [stepItem("login-jails")], ...over });
+  const answers = { url: "/addons/api/setup", body: { firstRun: "seen", release: "2.2.0", user: "ops" } };
 
-  test("blocks concurrent Ask later or Esc while usage-sharing POST is in flight, and settles close button to seen when another admin already answered", async () => {
-    let resolveShare!: (value: unknown) => void;
-    const ui = runPopup([{ id: "consent", closeOutcome: "later", closeLabel: "Ask later" }], (url) => {
-      if (url === "/addons/api/usage-sharing") return new Promise((resolve) => { resolveShare = resolve; });
-      return Promise.resolve({ ok: true });
-    });
-    const shareBtn = ui.pages[0]!.page.querySelectorAll("[data-guide-share]")[1]!;
-    ui.click(shareBtn);
-    // While usage-sharing is in flight, pressing Esc or clicking × must not fire a concurrent firstRun=later POST.
-    ui.cancel();
-    ui.click(ui.pages[0]!.x);
-    expect(ui.posts).toHaveLength(1);
-    expect(ui.posts[0]!.url).toBe("/addons/api/usage-sharing");
+  test("both steps are saved together, so leaving between them has answered neither", async () => {
+    const ui = open(first());
+    expect(ui.showing()).toBe("consent");
+    expect(ui.dialog.open).toBe(true);
+    expect(ui.page.active.attrs.get("id")).toBe("clp-guide-consent");
+    await ui.click('[data-guide-share="false"]');
+    expect(ui.posts).toEqual([]);
+    expect(ui.showing()).toBe("guides");
+    // The next step is named and has the focus.
+    expect(ui.dialog.attrs.get("aria-labelledby")).toBe("clp-guide-guides");
+    expect(ui.page.active.attrs.get("id")).toBe("clp-guide-guides");
+    await ui.click("[data-guide-finish]");
+    expect(ui.posts).toEqual([{ ...answers, body: { ...answers.body, share: false } }]);
+    expect(ui.dialog.open).toBe(false);
+    // Looking around is staying where one is.
+    expect(ui.visited).toEqual([]);
+    expect(ui.events.map((event) => event.changed)).toEqual([true]);
+  });
 
-    // Another admin already saved the opposite choice -> settle() switches × to seen/Close and replaces footer with Close.
-    resolveShare({ ok: true, data: { enabled: false } });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(ui.pages[0]!.x.dataset.guideFinish).toBe("seen");
-    expect(ui.pages[0]!.x.attrs["aria-label"]).toBe("Close");
-    expect(ui.pages[0]!.foot.children[0]!.textContent).toBe("Close");
+  test("Start waits for a pick, starts what is picked and opens Setup", async () => {
+    const ui = open(first());
+    await ui.click('[data-guide-share="true"]');
+    const start = ui.find("[data-guide-start]");
+    expect(start.disabled).toBe(true);
+    ui.pick("mail");
+    ui.pick("secure");
+    expect(start.disabled).toBe(false);
+    ui.pick("mail", false);
+    ui.pick("secure", false);
+    expect(start.disabled).toBe(true);
+    ui.pick("staging");
+    ui.pick("secure");
+    await ui.click("[data-guide-start]");
+    expect(ui.posts).toEqual([{ ...answers, body: { ...answers.body, share: true, start: ["secure", "staging"] } }]);
+    expect(ui.visited).toEqual(["https://panel.example/addons/setup"]);
+  });
 
-    // Pressing Esc now posts firstRun=seen rather than later.
-    ui.cancel();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(ui.posts).toHaveLength(2);
-    expect(ui.posts[1]).toEqual({ url: "/addons/api/setup", body: { firstRun: "seen", release: "2.2.0", user: "admin" } });
+  test("Esc leaves neither step, and a browser that closes it anyway gets it back", async () => {
+    const ui = open(first());
+    for (const step of ["consent", "guides"]) {
+      expect(ui.showing()).toBe(step);
+      expect(ui.dialog.attrs.get("closedby")).toBe("none");
+      ui.esc();
+      ui.dialog.open = false;
+      ui.fire("close");
+      await settle();
+      expect([ui.dialog.open, ui.showing(), ui.posts]).toEqual([true, step, []]);
+      if (step === "consent") await ui.click('[data-guide-share="true"]');
+    }
+  });
+
+  test("a double click on one step does not answer the next", async () => {
+    const ui = open(first());
+    await ui.click('[data-guide-share="false"]');
+    await ui.click("[data-guide-finish]", 2);
+    expect([ui.showing(), ui.posts]).toEqual(["guides", []]);
+  });
+
+  test("Tab goes round inside each step", async () => {
+    const ui = open(first());
+    const at = () => { const { active } = ui.page; return active.dataset.guidePick ?? active.textContent.trim(); };
+    ui.find('[data-guide-share="true"]').focus();
+    expect([ui.tab(), at()]).toEqual([true, "Show exactly what is sent"]);
+    expect([ui.tab(true), at()]).toEqual([true, "Share usage"]);
+    // In between, the browser moves it.
+    ui.find('[data-guide-share="false"]').focus();
+    expect(ui.tab()).toBe(false);
+    await ui.click('[data-guide-share="true"]');
+    // From the heading backwards, and past Start only once it can be used.
+    expect([ui.tab(true), at()]).toEqual([true, "No guide, just let me look around"]);
+    expect([ui.tab(), at()]).toEqual([true, "secure"]);
+    ui.pick("secure");
+    expect([ui.tab(true), at()]).toEqual([true, "Start"]);
+  });
+
+  test("an answer that cannot be saved says so, can be tried again, and can be closed for now", async () => {
+    let works = false;
+    const ui = open(first(), () => works ? { ok: true, data: {} } : { ok: false, error: "the gateway did not answer" });
+    await ui.click('[data-guide-share="true"]');
+    ui.pick("secure");
+    await ui.click("[data-guide-start]");
+    expect(ui.find(".guide-error").textContent).toBe("This could not be saved: the gateway did not answer. You can try again, or close this for now.");
+    expect(ui.find(".guide-error").attrs.get("role")).toBe("alert");
+    expect([ui.dialog.open, ui.visited]).toEqual([true, []]);
+    await ui.click("[data-guide-start]");
+    expect(ui.dialog.querySelectorAll("[data-guide-dismiss]")).toHaveLength(1);
+    works = true;
+    await ui.click("[data-guide-start]");
+    expect(ui.visited).toEqual(["https://panel.example/addons/setup"]);
+
+    const stuck = open(first(), () => ({ ok: false }));
+    await stuck.click('[data-guide-share="true"]');
+    await stuck.click("[data-guide-finish]");
+    expect(stuck.find("[data-guide-dismiss]").textContent).toBe("Close for now");
+    await stuck.click("[data-guide-dismiss]");
+    expect(stuck.dialog.open).toBe(false);
+    expect(stuck.posts).toHaveLength(1);
+    expect(stuck.events.map((event) => event.changed)).toEqual([false]);
+  });
+
+  test("a request that never ends is given up, so it cannot hold the pop-up open", () => {
+    expect(SETUP_GUIDE_SCRIPT).toInclude("signal: AbortSignal.timeout(20000)");
+  });
+
+  test("while one answer is on its way another click or Esc sends nothing", async () => {
+    let reply!: (value: unknown) => void;
+    const ui = open(updated(), () => new Promise((resolve) => { reply = resolve; }));
+    await ui.click("[data-guide-finish]");
+    ui.esc();
+    await ui.click("[data-guide-finish]");
+    expect(ui.posts).toEqual([answers]);
+    reply({ ok: true, data: {} });
+    await settle();
     expect(ui.dialog.open).toBe(false);
   });
 
-  test("two-page upgrade advances from consent to update summary and closes with seen on Got it", async () => {
-    const ui = runPopup(
-      [
-        { id: "consent", closeOutcome: "later", closeLabel: "Ask later" },
-        { id: "update", closeOutcome: "seen", closeLabel: "Close" },
-      ],
-      (_url, body) => Promise.resolve({ ok: true, data: { enabled: body.enabled } }),
-    );
-    const shareBtn = ui.pages[0]!.page.querySelectorAll("[data-guide-share]")[1]!;
-    ui.click(shareBtn);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(ui.dialog.open).toBe(true);
-    expect(ui.pages[1]!.page.hidden).toBe(false);
-    expect(ui.dialog.attrs["aria-labelledby"]).toBe("clp-guide-update");
+  test("says when another administrator answered usage sharing first, and then goes on", async () => {
+    const ui = open(first(), () => ({ ok: true, data: { sharing: false } }));
+    await ui.click('[data-guide-share="true"]');
+    ui.pick("secure");
+    await ui.click("[data-guide-start]");
+    expect(ui.find(".guide-said").textContent).toStartWith("Another administrator already answered the first step: usage is not shared.");
+    expect([ui.dialog.open, ui.visited]).toEqual([true, []]);
+    expect(ui.page.active.textContent).toBe("Continue");
+    await ui.click("[data-guide-finish]");
+    expect(ui.posts).toHaveLength(1);
+    expect(ui.visited).toEqual(["https://panel.example/addons/setup"]);
+    // The same answer needs no word.
+    const same = open(first(), () => ({ ok: true, data: { sharing: true } }));
+    await same.click('[data-guide-share="true"]');
+    await same.click("[data-guide-finish]");
+    expect(same.dialog.open).toBe(false);
+  });
 
-    ui.click(ui.pages[1]!.foot.children[0]!);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(ui.posts.map((p) => [p.url, p.body.firstRun ?? p.body.enabled])).toEqual([
-      ["/addons/api/usage-sharing", true],
-      ["/addons/api/setup", "seen"],
-    ]);
+  test("after an update the summary is the second step, and closes with the first one's answer", async () => {
+    for (const leave of ["[data-guide-finish]", ".guide-x", "esc", 'a[href="/addons/setup"]']) {
+      const ui = open(updated({ usageSharing: sharing(false) }));
+      ui.esc();
+      await settle();
+      expect([ui.showing(), ui.posts]).toEqual(["consent", []]);
+      await ui.click('[data-guide-share="true"]');
+      expect([ui.showing(), ui.dialog.attrs.get("closedby")]).toEqual(["update", "closerequest"]);
+      if (leave === "esc") { ui.esc(); await settle(); } else {
+        const link = ui.find(leave);
+        Object.assign(link, { origin: "https://panel.example", pathname: "/addons/setup", hash: "", href: "https://panel.example/addons/setup" });
+        await ui.click(leave);
+      }
+      expect([leave, ui.posts, ui.dialog.open]).toEqual([leave, [{ ...answers, body: { ...answers.body, share: true } }], false]);
+      expect(ui.visited).toEqual(leave.startsWith("a") ? ["https://panel.example/addons/setup"] : []);
+    }
+  });
+
+  test("a later update's summary is alone and closes with Esc, saying nothing of usage", async () => {
+    const ui = open(updated());
+    expect(ui.showing()).toBe("update");
+    ui.esc();
+    await settle();
+    expect(ui.posts).toEqual([answers]);
     expect(ui.dialog.open).toBe(false);
+    expect(ui.events.map((event) => event.changed)).toEqual([false]);
   });
 });
