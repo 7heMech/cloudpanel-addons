@@ -27,7 +27,12 @@ export type OnProgress = (progress: string, done: boolean) => void;
 
 let collected: string[] | null = null;
 
-/** Runs `work` and hands every `log.warn` it made to `keep`, also when it throws. They are still printed. */
+/** Adds a warning to what `collectWarnings` keeps; `log.warn` and `log.err` do it themselves. */
+export function noteWarning(message: string): void {
+  collected?.push(message);
+}
+
+/** Runs `work` and hands every warning and error it logged to `keep`, also when it throws. They are still printed. */
 export async function collectWarnings<T>(work: () => T | Promise<T>, keep: (warnings: string[]) => void): Promise<T> {
   const mine: string[] = collected = [];
   try {
@@ -41,8 +46,8 @@ export async function collectWarnings<T>(work: () => T | Promise<T>, keep: (warn
 export const log = {
   step: (m: string) => { endRedraw(); console.log(`${paint("2", "›")} ${m}`); },
   ok: (m: string) => { endRedraw(); console.log(`${paint("32", "✓")} ${m}`); },
-  warn: (m: string) => { endRedraw(); collected?.push(m); console.warn(`${paint("33", "!", 2)} ${m}`); },
-  err: (m: string) => { endRedraw(); console.error(`${paint("31", "✗", 2)} ${m}`); },
+  warn: (m: string) => { endRedraw(); noteWarning(m); console.warn(`${paint("33", "!", 2)} ${m}`); },
+  err: (m: string) => { endRedraw(); noteWarning(m); console.error(`${paint("31", "✗", 2)} ${m}`); },
   plain: (m = "") => { endRedraw(); console.log(m); },
   progress: (m: string, done: boolean) => {
     if (!stdio.isTerminal(1) || process.env.TERM === "dumb") {

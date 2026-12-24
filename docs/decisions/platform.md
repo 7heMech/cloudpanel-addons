@@ -170,24 +170,27 @@ or the armed reconcile timer are missing, preventing a delta from running on
 top of a half-finished bootstrap.
 
 An addon that changes the server the moment it is enabled declares what it
-changes in `enabling`, in one or two sentences. `enableNotice` in
+changes in `enabling`, in a few short sentences. `enableNotice` in
 `lib/addon-changes.ts` puts them together with what enabling would install
-(Docker or Postfix, when its service has no unit file) and with root's lock, if
-the addon is locked. The Addons page asks once with all of it; `clp-addons
+(Docker or Postfix, when its service has no unit file), with Site Managers'
+access where they start with Site Write, and with root's lock, if the addon is
+locked. The Addons page asks once with all of it; `clp-addons
 enable`, the menu, the installer and a panel job's output print it before
 anything changes and never wait, since scripts run them. With nothing to say,
 the page enables without asking. A test requires `enabling` from every addon
-with an `activate` hook, a `panelBlock` or a required unit, or a stated reason
-why it needs none.
+with an `activate` or `repair` hook, a `panelBlock` or a required unit, or a
+stated reason why it needs none.
 
 `disabling` declares what disabling leaves on the server, stops or sets back,
 and how to remove what stays first. `disableLines` adds what is true of every
 addon: its settings are kept and its additions to CloudPanel's pages go. The
 Addons page asks with it and `clp-addons disable` prints it. A test requires it
-from every addon with a disable hook or a `panelBlock`, or a stated reason.
+from every addon but Panel Tweaks, whose additions to those pages are all it
+has.
 
-What a hook warns about with `log.warn` while a panel job enables or disables an
-addon is kept in the job's record, and the Addons page lists it in a notice
+What `log.warn`, `log.err` and a `[addon] WARN:` diagnostic say while a panel job
+enables or disables an addon is kept in the job's record, up to 32 KB, and the
+Addons page lists it in a notice, or under the reason if the job failed,
 until someone dismisses it in their browser or a newer job replaces it: a
 Cloudflare Tunnel left running, or a port that could not be opened again.
 

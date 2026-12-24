@@ -2,6 +2,7 @@
 // Addons page asks with these lines, and the CLI, the menu, the installer and a
 // panel job's output print them without asking.
 import type { AddonDefinition } from "./addon-definition";
+import { DELEGATED_ADDONS, isDelegatableAddon } from "./delegated-addons";
 import { lockState, type LockState } from "./root-locks";
 import { serviceInstalled } from "./systemd";
 
@@ -33,19 +34,21 @@ export function enableNotice(
   const installed = facts.installed ?? serviceInstalled;
   const missing = (spec.requiresUnits ?? []).flatMap((unit) => INSTALLS[unit] && !installed(unit) ? [INSTALLS[unit]] : []);
   const lines = [...missing.map((item) => item.how), ...(spec.enabling ?? [])];
+  // "Unless", because Access may already have it off.
+  if (isDelegatableAddon(spec.name) && DELEGATED_ADDONS[spec.name].siteManagerDefault === "write") {
+    lines.push("Site Managers can use it on their own sites at once, unless you turn that off under Access.");
+  }
   const lock = facts.lock ?? lockState(spec.name);
   if (lock !== "unlocked") {
-    lines.push(`Root has locked ${spec.title}: once it is on, the panel cannot switch its protections off or disable it until root ${lock === "damaged"
-      ? "repairs the lock file, which clp-addons lock explains" : `runs clp-addons unlock ${spec.name}`}.`);
+    const damaged = lock === "damaged";
+    lines.push(`${damaged ? `Root's lock file cannot be read or trusted, so ${spec.title} counts as locked` : `Root has locked ${spec.title}`}: once it is on, the panel cannot switch its protections off or disable it until root ${
+      damaged ? "repairs the file, which clp-addons lock explains" : `runs clp-addons unlock ${spec.name}`}.`);
   }
   return { lines, installs: missing.map((item) => item.name).join(" and ") };
 }
 
-/** What disabling leaves, stops or sets back, then what is true of every addon. */
+/** What disabling leaves, stops or sets back, then in one line what is true of every addon. */
 export function disableLines(spec: Pick<AddonDefinition, "targets" | "disabling">): string[] {
-  return [
-    ...(spec.disabling ?? []),
-    "Its settings are kept and used again if you enable it.",
-    ...(spec.targets.length ? ["What it added to CloudPanel's own pages is removed."] : []),
-  ];
+  const kept = spec.disabling?.length ? "Its other settings are kept" : "Its settings are kept";
+  return [...(spec.disabling ?? []), spec.targets.length ? `${kept}, and its additions to CloudPanel's pages are removed.` : `${kept}.`];
 }

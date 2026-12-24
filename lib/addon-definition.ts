@@ -185,10 +185,11 @@ export interface AddonDefinition {
   changed?: { in: string; note: string }[];
   /**
    * What enabling changes on the server at once, before anyone sets anything
-   * up: one or two plain sentences, shown before the Addons page enables it and
+   * up: a few short, plain sentences, shown before the Addons page enables it and
    * printed by `clp-addons enable`. Leave out for an addon that changes nothing
    * until it is set up, which is then enabled without asking. A missing unit in
-   * `requiresUnits` and root's lock are added by `lib/addon-changes.ts`.
+   * `requiresUnits`, access Site Managers start with and root's lock are added
+   * by `lib/addon-changes.ts`.
    */
   enabling?: string[];
   /**

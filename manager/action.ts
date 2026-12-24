@@ -99,7 +99,7 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
-  /** What a finished enable or disable could not do, or left for the administrator to do. */
+  /** What an enable or disable could not do, or left for the administrator to do. */
   warnings?: string[];
 }
 
@@ -267,8 +267,21 @@ export function latestManagerJob(jobsDir = MANAGER_JOBS_DIR): string | null {
   return listJobIds(jobsDir)[0] ?? null;
 }
 
-/** Larger than any real set of them; the job's output has them all. */
+/** More than a page should list; the job's output has them all. */
 const MAX_WARNINGS_BYTES = 32 * 1024;
+
+/** Saves the warnings that fit whole, so the record always parses. */
+function saveWarnings(dir: string, warnings: string[]): void {
+  const kept: string[] = [];
+  let bytes = 2;
+  for (const warning of new Set(warnings)) {
+    const size = Buffer.byteLength(JSON.stringify(warning)) + 1;
+    if (bytes + size > MAX_WARNINGS_BYTES) continue;
+    bytes += size;
+    kept.push(warning);
+  }
+  if (kept.length) jobSet(dir, "warnings", JSON.stringify(kept));
+}
 
 function jobWarnings(dir: string): string[] {
   try {
@@ -556,7 +569,7 @@ export async function runManagerJob(
   const addon = jobGet(dir, "addon");
 
   // Before the job reads as ended, so no answer after it comes from the old checks.
-  const keepWarnings = (warnings: string[]) => { if (warnings.length) jobSet(dir, "warnings", JSON.stringify(warnings)); };
+  const keepWarnings = (warnings: string[]) => saveWarnings(dir, warnings);
   const dropChecks = () => { if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile); };
 
   markJobRunning(dir);

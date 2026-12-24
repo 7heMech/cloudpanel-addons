@@ -3231,6 +3231,7 @@ const server = Bun.serve({
         id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
         step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
         createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
+        warnings: state === "failed" ? ["PHP upload-progress guard not reconciled, repair will retry: php8.3-fpm did not reload"] : [],
       } : state === "warned" ? {
         id: "20260910T093000Z-abc124", kind: "disable", addon: "firewall", state: "done", step: "disabled firewall", error: "",
         createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "2026-09-10T09:30:09Z",

@@ -21,7 +21,10 @@ export const INSTATIC_ADDON = defineAddon({
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
   docs: "https://github.com/CoreBunch/Instatic",
-  disabling: ["Instatic sites keep running, but can no longer send mail through this server. To remove a site, delete it in Instatic CMS first. Docker stays installed."],
+  disabling: [
+    "Instatic sites keep running, but their nightly recovery backups stop and they can no longer send mail through this server. A backup schedule you changed is lost.",
+    "To remove a site, delete it in Instatic CMS first. Docker stays installed.",
+  ],
   changed: [
     { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
     { in: "2.2.0", note: "systemd now starts Instatic containers again after a crash or a reboot, one clp-instatic@<domain> unit per site, instead of Docker. Stop a site from the panel or with clp-addons: one stopped with docker stop comes back. A site whose data or uploads folder is a link no longer starts." },

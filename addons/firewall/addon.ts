@@ -118,10 +118,10 @@ export const FIREWALL_ADDON = defineAddon({
   docs: "docs/firewall.md",
   enabling: ["For sites behind Cloudflare, Nginx's access logs and PHP (REMOTE_ADDR) show each visitor's own IP instead of Cloudflare's. Nginx reloads; a switch on Firewall's page turns this off."],
   disabling: [
-    "Panel access is set to Open, and stays Open if you enable Firewall again: anyone can reach CloudPanel's sign-in at the server's IP on port 8443. Cloudflare visitor IPs stop, and UDP rules go back to TCP.",
-    "Hetzner firewalls and netcup policies stay attached but no longer follow Cloudflare's IP list. Turn Sites through Cloudflare only off first, so they stop limiting your sites.",
-    "A Cloudflare Tunnel that Firewall set up keeps running, as it may be your only way in. To remove it, use Remove under Panel access first.",
-    "Cloudflare edge settings stay in Cloudflare, and sites set to Cloudflare only keep refusing everyone else. Turn that off for each site first if you do not want it.",
+    "Panel access goes to Open and stays there when you enable Firewall again: anyone can reach CloudPanel's sign-in at the server's IP on port 8443. Cloudflare visitor IPs stop, and UDP rules go back to TCP.",
+    "Hetzner firewalls and netcup policies stay attached but stop following Cloudflare's IPs and CloudPanel's Firewall page, so a port you open there can stay closed. Turn Sites through Cloudflare only off first.",
+    "A Cloudflare Tunnel that Firewall set up keeps running. To remove it, use Remove under Panel access first.",
+    "Sites set to Cloudflare only, and edge settings in Cloudflare, stay as they are.",
   ],
   changed: [
     { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Sites, Cloudflare edge, Panel access and Protocols tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },

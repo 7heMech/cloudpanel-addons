@@ -15,6 +15,7 @@ import { runCommand } from "./command";
 import { ensureLockDir } from "./file-lock";
 import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
+import { noteWarning } from "./log";
 
 export { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
 import { isActiveJobState, isTerminalJobState, JOB_ID_RE, validateJobId } from "./job-id";
@@ -174,6 +175,8 @@ function writeTranscript(fd: number, text: string): void {
 }
 
 export function diagnostic(text: string): void {
+  const warning = /^\[[\w-]+\] WARN: (.+)$/s.exec(text.trimEnd());
+  if (warning) noteWarning(warning[1]!);
   if (activeTranscript !== null) writeTranscript(activeTranscript, text);
   else stdio.err(text);
 }

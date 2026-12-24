@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { ADDONS, releaseChanges } from "../addons/catalog";
 import { disableLines } from "../lib/addon-changes";
+import type { LockState } from "../lib/root-locks";
 import { indexPage, notFoundPage, updatePage } from "../manager/views";
 
 let page = "";
@@ -117,12 +118,12 @@ describe("acting on a card", () => {
     return /data-enable="([^"]*)"/.exec(button)?.[1]?.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
   };
   const available = ["instatic", "smtp", "maintenance", "system-tweaks", "stager"];
-  const rows = (installed: boolean, locks: () => "locked" | "unlocked" = () => "unlocked") =>
+  const rows = (installed: boolean, locks: () => LockState = () => "unlocked") =>
     indexPage([], null, { available, unitInstalled: () => installed, locks: (addon) => addon === "system-tweaks" ? locks() : "unlocked" }).text();
 
   test("enabling asks first only where it changes something at once", async () => {
     const html = await rows(true);
-    expect(available.filter((name) => enableData(html, name) !== undefined)).toEqual(["maintenance", "system-tweaks"]);
+    expect(available.filter((name) => enableData(html, name) !== undefined)).toEqual(["instatic", "maintenance", "system-tweaks"]);
 
     const page = cardFunctions();
     await page.enableAddon("maintenance", { dataset: { enable: enableData(html, "maintenance") } });
@@ -151,6 +152,11 @@ describe("acting on a card", () => {
     const locked = JSON.parse(enableData(html, "system-tweaks")!);
     expect(locked.lines.at(-1)).toContain("clp-addons unlock system-tweaks");
     expect(locked.lines).toHaveLength(ADDONS["system-tweaks"]!.enabling!.length + 1);
+
+    // A damaged lock file locks it too, but root locked nothing.
+    const damaged = JSON.parse(enableData(await rows(true, () => "damaged"), "system-tweaks")!).lines.at(-1);
+    expect(damaged).toStartWith("Root's lock file cannot be read or trusted, so System Tweaks counts as locked:");
+    expect(damaged).not.toContain("clp-addons unlock");
 
     const page = cardFunctions();
     await page.enableAddon("instatic", { dataset: { enable: enableData(html, "instatic") } });
@@ -210,6 +216,11 @@ test("only a successful manager update reloads its replaced script", async () =>
     expect(navigations).toBe(reloads);
     expect(repaints).toBe(reloads ? 0 : 1);
     if (!reloads) expect(notices[0]).toContain(state === "failed" ? "download failed" : "git");
+    if (reloads || state === "failed") continue;
+    // The message sends the eye to the page's notice when there is something to check.
+    expect(notices[0]).not.toContain("top of the page");
+    await run({ kind, state, addon: "git", warnings: ["The tunnel keeps running."] });
+    expect(notices[1]).toContain("See what to check at the top of the page");
   }
 });
 

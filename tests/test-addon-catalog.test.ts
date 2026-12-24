@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ADDONS, ADDON_NAMES, addonHandler, releaseLine, templateWatchPaths } from "../addons/catalog";
+import { enableNotice } from "../lib/addon-changes";
 import type { AddonSpec } from "../lib/addon-definition";
 import { dashboardUrlFor } from "../cli/addons";
 import { CLI_ACTION_LOADERS, CLI_ADDON_NAMES, CLI_ADDON_USAGE, CLI_COMMAND_SPECS, type CliAddonName } from "../cli/addon-dispatch";
@@ -45,39 +46,59 @@ test("every addon in the catalog declares its privileged action", () => {
   }
 });
 
-// Hooks that change the server while the addon is being enabled. A new addon
-// with one either says what it does or is listed here with why it need not.
+// Enabling these runs a hook, or starts repair or a required unit, and still
+// changes nothing by itself. A new addon with one says what it changes in
+// `enabling`, or is listed here with why it need not.
 const ENABLES_QUIETLY: Record<string, string> = {
-  instatic: "its hook only reconnects sites made earlier; a missing Docker is said by lib/addon-changes.ts",
-  smtp: "its hook only reapplies profiles saved earlier; a missing Postfix is said by lib/addon-changes.ts",
+  redirects: "asks first until switched to automatic, and has nothing to do without a redirect",
+  dns: "asks first until switched to automatic, and has nothing to do without a connection",
+  smtp: "only reapplies profiles saved earlier; a missing Postfix is said by lib/addon-changes.ts",
+  "wp-tools": "every automation starts switched off",
+  stager: "repair only expires job records and fixes copies it made",
+  git: "repair only expires job records and tends repositories set up earlier",
+  instatic: "only reconnects sites made earlier; a missing Docker is said by lib/addon-changes.ts",
 };
 
-test("an addon that changes the server when enabled says so in one or two sentences", () => {
+test("an addon that can change the server when enabled says what it changes, or is listed with why it need not", () => {
   const changes = ADDON_NAMES.filter((name) => {
-    const { activate, panelBlock, requiresUnits } = ADDONS[name]!;
-    return activate || panelBlock || requiresUnits?.length;
+    const { activate, panelBlock, requiresUnits, repair } = ADDONS[name]!;
+    return activate || panelBlock || requiresUnits?.length || repair;
   });
   expect(changes.filter((name) => !ADDONS[name]!.enabling?.length && !ENABLES_QUIETLY[name])).toEqual([]);
   expect(Object.keys(ENABLES_QUIETLY).filter((name) => !changes.includes(name) || ADDONS[name]!.enabling)).toEqual([]);
   for (const name of ADDON_NAMES) {
-    const lines = ADDONS[name]!.enabling;
-    if (!lines) continue;
-    expect([1, 2]).toContain(lines.length);
+    const lines = ADDONS[name]!.enabling ?? [];
+    expect(lines.length).toBeLessThanOrEqual(3);
     for (const line of lines) expect(line).toMatch(/^[A-Z].*\.$/);
   }
 });
 
-test("an addon with a disable hook of its own says what disabling leaves or sets back", () => {
-  const quiet: Record<string, string> = { "panel-tweaks": "its hook only stops a pass; everything else is said for every addon" };
-  const hooked = ADDON_NAMES.filter((name) => {
-    const { deactivate, withdraw, withdrawn, panelBlock } = ADDONS[name]!;
-    return deactivate || withdraw || withdrawn || panelBlock;
-  });
-  expect(hooked.filter((name) => !ADDONS[name]!.disabling?.length && !quiet[name])).toEqual([]);
-  expect(Object.keys(quiet).filter((name) => !hooked.includes(name) || ADDONS[name]!.disabling)).toEqual([]);
+test("every addon says what disabling leaves, stops or sets back", () => {
+  // Its additions to CloudPanel's pages are all it has, and every addon's line says those go.
+  const quiet = ["panel-tweaks"];
+  expect(ADDON_NAMES.filter((name) => !ADDONS[name]!.disabling?.length)).toEqual(quiet);
   for (const name of ADDON_NAMES) {
     for (const line of ADDONS[name]!.disabling ?? []) expect(line).toMatch(/^[A-Z].*\.$/);
   }
+});
+
+// What toggling does by an addon's name in the CLI, outside its own hooks, and
+// the words its texts say it with.
+const BY_NAME: Record<string, RegExp> = { instatic: /nightly recovery backups stop/ };
+
+test("what a toggle does by an addon's name is in that addon's text", () => {
+  const source = ["provision", "toggle", "reconcile"].map((file) => readFileSync(join(REPO, "cli", `${file}.ts`), "utf8")).join("\n");
+  const named = ADDON_NAMES.filter((name) => new RegExp(`\\.name [!=]== "${name}"`).test(source));
+  expect(named).toEqual(Object.keys(BY_NAME));
+  for (const name of named) expect(ADDONS[name]!.disabling!.join(" ")).toMatch(BY_NAME[name]!);
+  // The guard repair keeps without System Tweaks.
+  expect(source).toContain("settlePhpGuard(");
+  expect(ADDONS["system-tweaks"]!.disabling!.join(" ")).toContain("PHP upload-progress fix stays on");
+});
+
+test("Site Managers' access from the start is said where Access starts with it", () => {
+  const says = ADDON_NAMES.filter((name) => enableNotice(ADDONS[name]!, { lock: "unlocked", installed: () => true }).lines.some((line) => line.startsWith("Site Managers can use it")));
+  expect(says).toEqual(["git", "instatic"]);
 });
 
 test("new-site work runs Redirects before DNS, and DNS before SMTP Relay", () => {

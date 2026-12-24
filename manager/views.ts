@@ -105,23 +105,18 @@ function managerJobKey(job: ManagerJobView): string {
 }
 
 function managerJobOutcome(job: ManagerJobView | null): string {
-  // The job's output leaves the page once the job is done, so its warnings are shown here.
-  if (job?.state === "done" && job.warnings?.length) {
-    const title = ADDONS[job.addon]?.title ?? job.addon;
-    return `<div class="notice" id="job-failure" data-job="${esc(job.id)}">
-  <strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(title)}, but check this:</strong>
-  <ul>${job.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>
+  const failed = job?.state === "failed";
+  // The job's output leaves the page once the job ends, so its warnings are shown here.
+  const warnings = job?.warnings ?? [];
+  if (!job || !(failed || (job.state === "done" && warnings.length))) return "";
+  const heading = failed
+    ? `<strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}`
+    : `<strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(ADDONS[job.addon]?.title ?? job.addon)}, but check this:</strong>`;
+  return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
+  ${heading}
+  ${warnings.length ? `<ul>${warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
   <button class="btn" type="button" onclick="dismissFailure('${escJs(job.id)}')">Dismiss</button>
 </div>`;
-  }
-  const failure = job && job.state === "failed" ? job : null;
-  const failureBlock = failure
-    ? `<div class="alert" id="job-failure" data-job="${esc(failure.id)}">
-  <strong>${esc(describeJob(failure))} failed.</strong> ${esc(failure.error || "No reason was recorded.")}
-  <button class="btn" type="button" onclick="dismissFailure('${escJs(failure.id)}')">Dismiss</button>
-</div>`
-    : "";
-  return failureBlock;
 }
 
 type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: string };
