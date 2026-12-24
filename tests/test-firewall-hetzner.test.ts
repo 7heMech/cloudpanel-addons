@@ -1446,7 +1446,7 @@ describe("off Hetzner Cloud", () => {
       panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
-      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
+      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
       cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     });
     expect(html).not.toContain('id="hetzner-card"');
@@ -1474,7 +1474,7 @@ describe("the dashboard tabs", () => {
     panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
     hetzner,
     netcup: { state: "absent" },
-    cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
+    cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
     cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
   });
   const tabs = (html: string) => [...html.matchAll(/data-section-tab="([^"]+)">([^<]+)/g)].map((match) => `${match[1]}:${match[2]}`);

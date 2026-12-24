@@ -113,7 +113,7 @@ test("a fleet table gives the domain its own line on a phone", () => {
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
       panelGate: { error: "not read" },
-      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
+      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
       cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     }),
   ]) {

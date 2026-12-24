@@ -407,14 +407,16 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
   } catch { /* nothing is known to be in use */ }
   if (!defaults) return EMPTY_EDGE_DEFAULTS;
   let tracked: Record<string, string[]> = {};
+  let noted: string[] = [];
   try {
-    const status = readState<{ trackedManagedRules?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
+    const status = readState<{ trackedManagedRules?: unknown; cleanupKeys?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
+    if (Array.isArray(status?.cleanupKeys)) noted = status.cleanupKeys.map(String);
     const raw = status?.trackedManagedRules;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map((key) => String(key)) : []]));
     }
   } catch { /* no cleanup known */ }
-  const cleanup = pendingRuleCleanup(defaults, tracked);
+  const cleanup = pendingRuleCleanup(defaults, tracked, noted);
   return cleanup.length ? { ...defaults, cleanup } : defaults;
 }
 

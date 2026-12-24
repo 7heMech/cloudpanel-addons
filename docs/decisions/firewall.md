@@ -156,7 +156,12 @@ expression, enabled state, or parameters drifted from planning. Only active,
 prior, or tracked endpoints are read so rule-only tokens avoid 403 errors.
 `trackedManagedRules` in `cloudflare-edge-status.json` tracks managed rules by
 zone ID independently of reachable zones and clears only after a live read
-proves removal, preserving cleanup across transient outages.
+proves removal, preserving cleanup across transient outages. A run
+tracks the rules it is about to write before it writes any, so one cut short
+leaves none unknown. Rules turned off, paused or moved from DNS
+are noted as `cleanupKeys` before the change takes effect, and tracked on every
+zone the next run reaches until a read settles them. They stay noted while a
+connection cannot be read, as its zones may hold them.
 
 ### Approve-once flow and destructive/conflict guards
 
@@ -171,24 +176,46 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    Root builds a 15-minute review with random token and SHA-256 plan digest
    covering target zone, ruleset, and rule IDs plus live rule states.
    Approving needs every saved connection readable and, where they list zones,
-   at least one zone read, so no zone gets defaults its review did not show; a
-   later change to approved defaults needs one connection. Confirming re-reads Cloudflare, checks config
+   at least one zone read; a later change to approved defaults needs one
+   connection. A review plans for about 900 of Cloudflare's 1,200 calls: reading its
+   zones, reading them again on confirming, and as many again to write them.
+   Rule changes can take more; what does not fit waits as below. That is 75 zones
+   at four reads each, those waiting for a decision first. It says how many are
+   left, and the checks after it read those: they apply safe changes and hold
+   destructive ones and conflicts. Confirming re-reads the same zones, checks config
    hash and digest, applies non-blocked zones, sets `approved:
-   true` with `approvedDigest`, and logs writes. A change that protects a zone
+   true` with `approvedDigest`, and logs writes. When none of those zones can be
+   reached any more it approves nothing. After a change to the defaults, also a
+   saved draft, a zone not compared with them shows as Pending until a check does. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
    zones and to zones changed in Cloudflare since, without per-site review;
    `newSites` reads only zones no check has seen. Cloudflare allows 1,200 calls in five minutes
    for all of a user's tokens, and a zone takes up to four, so a check reads at
-   most 150 zones, new ones first and then those read longest ago. Up to 150,
+   most 150 zones, new ones first and then those read longest ago, and five at
+   a time, as Cloudflare also allows 200 calls a second from one address. Up to 150,
    each is read every 15 minutes, and up to 300 every 30; the rest keep their
    last status, and the page says how many were read earlier. Zones Cloudflare
-   did not answer for go ahead of the others but take at most half of a check,
-   so ones that keep failing never hold up the rest, and a refused permission
+   did not answer for and the others take turns, so ones that keep failing never
+   hold up the rest, also when the limit ends a check early, and a refused permission
    counts as granted only once every zone answered after the refusal. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
+   Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
+   say less than a quarter of the limit is left, which stays for DNS and other
+   servers. That limit belongs to a connection, so its zones take no place of those of
+   others in a review or check; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
+   No new zone read starts after 90 seconds, so reads that hang end well before
+   the page's four minutes. Listing the zones comes first and is not bounded by it. An operator's review of a single zone may use what is left of
+   the limit; an automatic check may not.
+   Zones not reached keep their last status, and the page shows Cloudflare's
+   wait. Saving or confirming before it ends says until when to wait and writes
+   nothing; the review stays open to confirm later, with its full 15 minutes after
+   the wait, also when it expired up to 15 minutes before, and closes once it has ended.
+   A wait that starts between writes is not a zone's error: the next check
+   applies the safe ones left, and destructive ones have to be confirmed again.
+   A review of a single zone of which nothing was written yet stays open too.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a

@@ -10,7 +10,7 @@ import {
   readCloudflareStore, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
   saveCloudflareConnection, tokenScopePicks, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
-import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest } from "../lib/cloudflare/edge";
+import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
 import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates, type TokenScope } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
@@ -512,6 +512,17 @@ test("readFirewallEdgeNeeds needs nothing until edge defaults are approved, then
   expect(required()).toEqual(["API Tokens: Read"]);
   save(edgeDefaultsDigest(defaults));
   expect(required()).toEqual(["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit", "API Tokens: Read"]);
+
+  // Noted rules need their permission before any zone is tracked for them, but not while the defaults wait for approval.
+  writeFileSync(join(dir, "cloudflare-edge-status.json"), JSON.stringify({ cleanupKeys: ["skip"], trackedManagedRules: {} }), { mode: 0o600 });
+  const saveEmpty = (approved: boolean) => writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({
+    defaults: EMPTY_EDGE_DEFAULTS, approved, approvedDigest: edgeDefaultsDigest(EMPTY_EDGE_DEFAULTS),
+  }), { mode: 0o600 });
+  saveEmpty(false);
+  expect(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }).cleanup).toBeUndefined();
+  saveEmpty(true);
+  expect(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }).cleanup).toEqual(["skip"]);
+  expect(required()).toEqual(["Zone WAF: Edit", "API Tokens: Read"]);
 });
 
 test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the managed skip rule an emptied list removes", () => {
