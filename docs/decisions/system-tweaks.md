@@ -249,8 +249,12 @@ The guard enforces three categories of checks:
 
 - **Vhost and PageSpeed inputs.** It allowlists Symfony `$_POST` fields for
   Root Directory, blocked bots excluding unquoted regex operators, IPs and
-  CIDRs, ports, Varnish host and port, reverse-proxy URLs, and PHP `PHP_VALUE`
-  overrides. It restricts `vhost-template` and PageSpeed forms to active
+  CIDRs, ports from 1 to 65535, the Varnish server, reverse-proxy URLs, and PHP
+  `PHP_VALUE` overrides. The Varnish server is an IP address or `localhost`,
+  never another name: Nginx looks names up while loading, and one that does not
+  resolve fails the configuration of every site. So do two forms of IPv6
+  address that PHP accepts, which every address field refuses, and
+  `255.255.255.255` as a blocked or allowed address. It restricts `vhost-template` and PageSpeed forms to active
   `ROLE_ADMIN` users verified via `panel-session.php`, which parses PHP's
   session format strictly with `allowed_classes => false`, rejects
   `mfaAuthenticated === false`, checks role and status in SQLite, and fails
@@ -281,7 +285,8 @@ script. Existing stored database and Varnish values are audited via
 
 **Varnish backend, site logs, and logrotate.** In `varnish-backend.ts`, because
 site users own `~/.varnish-cache/settings.json` and `~/logs/nginx/`, root Nginx
-cannot safely read or append there. Enabling replaces `{{varnish_proxy_pass}}`
+cannot safely read or append there. A Varnish server the guard would refuse is
+replaced by `127.0.0.1:8080`, so the site is served without Varnish. Enabling replaces `{{varnish_proxy_pass}}`
 with `include /etc/nginx/clp-addons-varnish/<domain>.conf;`, moves access and
 error logs to `/var/log/clp-addons-nginx/<site user>/` with mode `0750` owned
 by `root:<site user>` under `0711 root:root` symlinked back from

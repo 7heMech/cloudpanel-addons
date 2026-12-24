@@ -15,12 +15,33 @@ export type VhostValueRule =
   | "rootDirectory" | "botName" | "blockedIp" | "allowedIps" | "additionalConfiguration"
   | "varnishServer" | "reverseProxyUrl" | "port";
 
+/**
+ * An IPv6 address Nginx reads too. It refuses its whole configuration for two
+ * forms that are valid elsewhere: seven groups before a `::`, and
+ * 255.255.255.255 at the end. PHP takes no zone (`%eth0`).
+ */
+const ipv6 = (value: string): boolean => isIP(value) === 6 && !/%|^(?:[^:]+:){7}:$|:255\.255\.255\.255$/.test(value);
+
 function ip(value: string): boolean {
   const parts = value.split("/");
   if (parts.length > 2) return false;
   const v6 = parts[0]!.includes(":");
-  if (isIP(parts[0]!) !== (v6 ? 6 : 4)) return false;
+  // Nginx takes this one IPv4 address for a mistake in `allow` and `deny`, with any range.
+  if (v6 ? !ipv6(parts[0]!) : isIP(parts[0]!) !== 4 || parts[0] === "255.255.255.255") return false;
   return parts.length === 1 || (/^[0-9]{1,3}$/.test(parts[1]!) && Number(parts[1]) <= (v6 ? 128 : 32));
+}
+
+const port = (value: string): boolean => /^[0-9]{1,5}$/.test(value) && Number(value) >= 1 && Number(value) <= 65_535;
+
+/**
+ * An IP address or `localhost`, with an optional port. No other name: Nginx
+ * looks one up while loading, and refuses every site's configuration when one
+ * does not resolve.
+ */
+function varnishServer(value: string): boolean {
+  const match = /^(?:\[([0-9A-Fa-f:.]+)\]|([A-Za-z0-9.]+))(?::([0-9]+))?$/.exec(value.replace(/^\/+|\/+$/g, ""));
+  if (!match || (match[3] !== undefined && !port(match[3]))) return false;
+  return match[1] !== undefined ? ipv6(match[1]) : match[2]!.toLowerCase() === "localhost" || isIP(match[2]!) === 4;
 }
 
 // Byte-for-byte the patterns in vhost-guard.php; JavaScript strings stand in
@@ -32,9 +53,9 @@ export const VHOST_VALUE_RULES: Record<VhostValueRule, (value: string) => boolea
   blockedIp: ip,
   allowedIps: (value) => value === "" || value.split(",").every((part) => ip(part.replace(/^[ \t\n\r\0\x0B]+|[ \t\n\r\0\x0B]+$/g, ""))),
   additionalConfiguration: (value) => /^[^"\\{}$\x00-\x08\x0B\x0C\x0E-\x1F\x7F]*$/.test(value),
-  varnishServer: (value) => /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/.test(value.replace(/^\/+|\/+$/g, "")),
+  varnishServer,
   reverseProxyUrl: (value) => /^https?:\/\/[A-Za-z0-9._~:/?[\]@!&()*+,=%-]+$/i.test(value),
-  port: (value) => /^[0-9]{1,5}$/.test(value),
+  port,
 };
 
 export interface StoredVhostValue {
