@@ -23,6 +23,7 @@ import { stagerService, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { jobGet, pruneJobs } from "../lib/job-store";
+import { existsNoFollow } from "../lib/no-follow";
 
 const repo = join(import.meta.dir, "..");
 
@@ -413,6 +414,70 @@ test("uploads are moved from where they really are, and a promote whose links di
   }
 });
 
+test("uploads the live site first gets once the promote has looked for them are moved too, but not where links disagree", () => {
+  for (const linked of [false, true]) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+    try {
+      withRunuser(root, () => {
+        const { ctx, read } = assembled(root);
+        rmSync(join(ctx.dstRoot, "wp-content"), { recursive: true });
+        mkdirSync(join(ctx.stageRoot, "public/wp-content"), { recursive: true });
+        if (linked) symlinkSync("public/wp-content", join(ctx.stageRoot, "wp-content"));
+        const { moved } = preservedPlaces(ctx, [], UPLOADS);
+        expect(moved).toEqual(same(linked ? ["public/wp-content/uploads"] : ["public/wp-content/uploads", "wp-content/uploads"]));
+        mkdirSync(join(ctx.dstRoot, "wp-content/uploads"), { recursive: true });
+        writeFileSync(join(ctx.dstRoot, "wp-content/uploads/first.jpg"), "first");
+        switchOver(ctx, moved);
+        expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
+        if (!linked) expect(read("wp-content/uploads/first.jpg")).toBe("first");
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a promote is on record as switching before the live root is moved, and repair settles one that never was", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, read } = assembled(root);
+      const id = "20260916T090000Z-aabbcc";
+      ctx.dir = join(root, "jobs", id);
+      writeJob(ctx.dir, { kind: "promote", target: "live.example.test", state: "running" });
+      process.env.FAIL_MOVE = "htdocs/live.example.test";
+      expect(() => switchOver(ctx, same(UPLOADS))).toThrow("could not move");
+      expect(jobGet(ctx.dir, "swap")).toBe("moved");
+      expect(recoverInterruptedPromotions({ jobsDir: join(root, "jobs"), lockDir: join(root, "locks") } as unknown as StagerActionPaths)).toBe(0);
+      expect(jobGet(ctx.dir, "swap")).toBe("done");
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a site whose uploads are still in the root an interrupted promote replaced takes no other promote", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    const panelDb = join(root, "panel.db");
+    const paths = { panelDb, lockDir: join(root, "locks"), jobsDir: join(root, "jobs"), tempDir: root };
+    panelWith(panelDb, [["live.example.test", "php", "live"], ["stg.example.test", "php", "stg"]]);
+    const promote = () => runAction(paths, ["promote", "--source", "stg.example.test", "--target", "live.example.test"]).output;
+    const prevRoot = join(root, ".clp-stager-prev-live.example.test-20260916T090000Z-aabbcc");
+    mkdirSync(join(prevRoot, "releases/5/wp-content/uploads"), { recursive: true });
+    const preserved = JSON.stringify([{ from: "releases/5/wp-content/uploads", to: "releases/6/wp-content/uploads" }]);
+    const job = join(paths.jobsDir, "20260916T090000Z-aabbcc");
+    writeJob(job, { kind: "promote", target: "live.example.test", state: "failed", swap: "moved", prevRoot, preserved });
+    expect(promote()).toContain(`its uploads are still in ${prevRoot}`);
+    // Moved by now, by repair or by hand.
+    rmSync(join(prevRoot, "releases/5/wp-content/uploads"), { recursive: true });
+    expect(promote()).toContain("directory not found");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a site served from numbered releases keeps its configuration and uploads when the staging copy is a release further", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   try {
@@ -431,11 +496,14 @@ test("a site served from numbered releases keeps its configuration and uploads w
       writeFileSync(join(live, "wp-config.php"), "live", { mode: 0o440 });
       release(ctx.stageRoot, "6");
       const places = preservedPlaces(ctx, ["wp-config.php", "current/wp-config.php"], RELEASED);
-      expect(places.moved).toEqual([{ from: "releases/5/wp-content/uploads", to: "releases/6/wp-content/uploads" }]);
+      expect(places.moved).toEqual([{ from: "releases/5/wp-content/uploads", to: "releases/6/wp-content/uploads" }, ...same(["wp-content/uploads"])]);
       copyPreserved(ctx, places.copied);
       switchOver(ctx, places.moved);
       expect(read("current/wp-config.php")).toBe("live");
       expect(read("releases/6/wp-content/uploads/c.jpg")).toBe("c");
+      expect(ctx.movedPreserved).toEqual([places.moved[0]!]);
+      // One path where both sides agree, which 2.2.0-rc.5 can finish too.
+      expect(JSON.parse(jobGet(ctx.dir, "preserved"))).toEqual([places.moved[0], "wp-content/uploads"]);
       rollbackPromote(ctx);
       expect(read("index.php")).toBe("old");
       expect(read("releases/5/wp-content/uploads/c.jpg")).toBe("c");
@@ -605,7 +673,7 @@ test("repair leaves a failed promote alone until its runner has let go of the ta
   }
 });
 
-test("a promote's record outlives its retention while a copy it names is still there, and a link in its place is not followed", () => {
+test("a promote's record outlives its retention while a copy it names is still there, and a link in its place goes without being followed", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   try {
     withRunuser(root, () => {
@@ -624,10 +692,11 @@ test("a promote's record outlives its retention while a copy it names is still t
       mkdirSync(join(root, "elsewhere"));
       symlinkSync(join(root, "elsewhere"), record(linked));
       const prune = () => JSON.parse(runAction(paths, ["prune"]).output).data;
-      expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 1 });
-      expect(readdirSync(paths.jobsDir)).toEqual([copied]);
+      expect(prune()).toMatchObject({ removed: 0, rootsRemoved: 2 });
+      expect(readdirSync(paths.jobsDir).sort()).toEqual([copied, linked]);
+      expect(readdirSync(htdocs)).toEqual([]);
       expect(existsSync(join(root, "elsewhere"))).toBe(true);
-      expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 0 });
+      expect(prune()).toMatchObject({ removed: 2, rootsRemoved: 0 });
 
       // Its replaced root cannot go while another job of the site holds the target.
       const retired = "20260801T090000Z-aabbc3";
@@ -641,6 +710,23 @@ test("a promote's record outlives its retention while a copy it names is still t
       expect(prune()).toMatchObject({ removed: 1, rootsRemoved: 1 });
       expect(existsSync(prevRoot)).toBe(false);
     });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("what a record names counts as there when it is a link or cannot be told, but not behind a link", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    mkdirSync(join(root, "elsewhere", "dir"), { recursive: true });
+    symlinkSync(join(root, "elsewhere"), join(root, "link"));
+    expect(existsNoFollow(join(root, "elsewhere", "dir"))).toBe(true);
+    expect(existsNoFollow(join(root, "link"))).toBe(true);
+    expect(existsNoFollow(join(root, "link", "dir"))).toBe(false);
+    expect(existsNoFollow(join(root, "gone"))).toBe(false);
+    expect(existsNoFollow(join(root, "gone", "dir"))).toBe(false);
+    // Any other error, such as this name being too long to look up.
+    expect(existsNoFollow(join(root, "n".repeat(300)))).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

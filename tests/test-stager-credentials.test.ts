@@ -222,6 +222,8 @@ describe("the site user's password", () => {
       stub("chpasswd", `echo "chpasswd $*" >> '${calls}'\ncat > '${root}/stdin'\necho 'chpasswd says' >&2\nexit ${chpasswdExit}`);
       stub("getent", "exit 2");
       stub("runuser", 'shift 3\nexec "$@"');
+      // A full disk on the machine running this would refuse the clone.
+      stub("df", "exit 1");
       // The action looks under /home, so the source's user leads back here.
       const user = `..${root}/source`;
       mkdirSync(join(root, "source", "htdocs", "app.example.test"), { recursive: true });

@@ -190,9 +190,10 @@ the release it was assembling, or the one its rollback took off unless that
 holds the live site's uploads, and the retained roots once their records
 expire. A failing promote is recorded as failed before it has rolled back, so
 repair takes the target's lock, which the runner holds until it ends, before it
-touches any of these. A record is kept while a release or root it names is still
-there, but not for one behind a linked `htdocs`, which root does not follow and
-so never removes.
+touches any of these. While uploads are still in a replaced root, the site takes
+no other promote: they belong in that promote's release. A record is kept while a
+release or root it names is still there, but not for one behind a linked
+`htdocs`, which root does not follow and so never removes.
 
 ## Mail
 
