@@ -88,7 +88,7 @@ export function jobsView(
     .join("");
 
   return `
-    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn" href="/addons/access">Access</a><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>
+    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>
     <div class="card card-table">
       ${
         jobs.length === 0

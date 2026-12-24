@@ -5,9 +5,8 @@
 .redir-status .badge { margin-bottom: 4px; }
 
 .redir-tools { display: flex; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
-.redir-target { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.5 var(--mono); }
+.redir-target { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.5 var(--mono); }
 .redir-served-cell { white-space: normal; }
-.redir-status { min-width: 150px; }
 .redir-card-target { display: none; }
 
 .redir-wide-dialog { max-width: 900px; }
@@ -20,10 +19,6 @@ h3.redir-section { margin: 24px 0 12px; }
 .redir-connect-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
 .redir-connect-empty .hint { margin: 0; flex: 1 1 320px; }
 
-@media (max-width: 1200px) {
-  .redir-target { max-width: 170px; }
-  .redir-status { min-width: 0; }
-}
 @media (max-width: 940px) {
   .redir-table .redir-card-target { display: inline; font-weight: 400; overflow-wrap: anywhere; }
   .redir-table .redir-card-target > [aria-hidden] { margin-left: 4px; }

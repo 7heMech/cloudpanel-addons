@@ -14,9 +14,11 @@ const view = (over: Partial<SetupView> = {}): SetupView => ({ off: false, action
 /** Setup open in a browser tab; `click` presses a button and draws what the server answers then. */
 function open(first: SetupView) {
   const { page, document } = newPage();
+  const access = new El("a", page);
+  access.attrs.set("id", "clp-access-tab");
+  page.body.appendChild(access);
   const root = new El("div", page);
-  root.parentNode = page.body;
-  page.body.children.push(root);
+  page.body.appendChild(root);
   root.attrs.set("id", "setup-page-root");
   root.innerHTML = setupPanelHtml(first);
   const notices: string[] = [];
@@ -39,7 +41,7 @@ function open(first: SetupView) {
   new Function(...Object.keys(globals), SETUP_PAGE_JS)(...Object.values(globals));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
-    page, root, notices, posted,
+    page, root, notices, posted, access,
     async click(selector: string, then: SetupView) {
       const target = root.querySelector(selector);
       if (!target) throw new Error(`no ${selector}`);
@@ -112,7 +114,9 @@ describe("the keyboard focus on Setup", () => {
     await tab.click("[data-setup-refresh]", view());
     expect(tab.focus).toBe("refresh=");
     await tab.click("[data-setup-refresh]", view({ guides: [] }));
-    expect(tab.page.active.tag).toBe("h1");
+    // The line above the guides, since the heading is not seen.
+    expect(tab.page.active.closest(".page-lead")).not.toBeNull();
+    expect(tab.page.active.tag).toBe("p");
     const kept = open(view());
     kept.root.querySelector('[data-setup-toggle="phpmyadmin"]')!.focus();
     await kept.back(view());
@@ -128,6 +132,15 @@ describe("the keyboard focus on Setup", () => {
     await tab.click('[data-setup-share="on"]', usage(true));
     expect(tab.page.active.attrs.get("aria-label")).toBe("Share addon usage");
   });
+});
+
+test("the Access tab follows an addon switched on in Setup, and an answer that names no addons leaves it", async () => {
+  const tab = open(view({ enabledAddons: ["firewall"] }));
+  expect(tab.access.hidden).toBe(true);
+  await tab.back(view({ enabledAddons: ["firewall", "git"] }));
+  expect(tab.access.hidden).toBe(false);
+  await tab.back(view({ enabledAddons: undefined }));
+  expect(tab.access.hidden).toBe(false);
 });
 
 describe("what Setup says when a guide ends", () => {

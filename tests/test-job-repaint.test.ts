@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { JOB_WATCH_JS } from "../lib/app-ui";
+import { newPage } from "./page-dom";
 
 function client(options: { redirected?: boolean; failed?: boolean } = {}) {
   const streams: Stream[] = [];
@@ -29,6 +30,22 @@ function client(options: { redirected?: boolean; failed?: boolean } = {}) {
   );
   return { ...api, streams, result };
 }
+
+test("a repaint brings the Access tab or takes it away, as the page now has it", async () => {
+  for (const [before, after] of [[true, false], [false, true]]) {
+    const { page, document } = newPage();
+    const html = (hidden: boolean) => `<nav><a id="clp-access-tab"${hidden ? " hidden" : ""}>Access</a></nav><div id="clp-content">x</div>`;
+    page.body.innerHTML = html(before!);
+    const next = newPage();
+    next.page.body.innerHTML = html(after!);
+    const { repaintPage } = new Function("CLP_BASE", "CLP_ROOT", "location", "fetch", "DOMParser", "repaintView", "notify", "busy", `${JOB_WATCH_JS}\nreturn { repaintPage };`)(
+      "/addons", document, { href: "https://panel.test/addons/" }, async () => ({ ok: true, text: async () => "" }),
+      class { parseFromString() { return next.document; } }, () => {}, () => {}, () => {},
+    );
+    expect(await repaintPage()).toBe(true);
+    expect(document.getElementById("clp-access-tab")!.hidden).toBe(after!);
+  }
+});
 
 test("a terminal job repaints once even after repeated events and initialization", async () => {
   const page = client();

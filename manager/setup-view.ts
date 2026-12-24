@@ -1,6 +1,7 @@
 import { esc } from "../lib/app-http";
 import { actionKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type GuideItem, type SetupGuide } from "./setup-guides";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { commandsHtml } from "../lib/notices";
 import { CLI_VERSION } from "../lib/version";
 
@@ -443,11 +444,12 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
   const payload = JSON.stringify({
     context: view.context ?? null,
     badge: viewerBadge(view, release, user),
+    ...view.enabledAddons ? { access: view.enabledAddons.some(isDelegatableAddon) } : {},
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;
 
   if (view.off) {
-    return `${script}<div class="page-heading"><div><h1>Setup</h1></div></div><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
+    return `${script}<h1 class="visually-hidden">Setup</h1><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
   }
 
   const started = openGuides(view);
@@ -463,8 +465,9 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
 </section>`
     : "";
 
-  return `${script}<div class="page-heading"><div><h1>Setup</h1><p>${lead}</p></div>${started.length || view.actions.length
-    ? '<div class="page-actions"><button class="btn" type="button" data-setup-refresh>Check again</button></div>' : ""}</div>
+  return `${script}<h1 class="visually-hidden">Setup</h1>
+<div class="page-lead"><p>${lead}</p>${started.length || view.actions.length
+    ? '<button class="btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
 ${usageShareAskHtml(view.usageSharing)}
 ${actionBandHtml(view.actions)}
 ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}

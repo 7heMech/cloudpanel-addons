@@ -3,7 +3,7 @@
 import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
-import { STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
 import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -96,7 +96,7 @@ import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/
 import { applyRequestOrigin, asksUsageSharing, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
-import { requestUser } from "../lib/request-user";
+import { accessInUse, requestUser } from "../lib/request-user";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
@@ -2486,7 +2486,7 @@ function instaticDashboard(url?: URL): string {
     [...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
-    readOnly ? { canWrite: false, canCreate: false, admin: false } : {},
+    readOnly ? { canWrite: false, canCreate: false } : {},
   );
 }
 
@@ -3005,6 +3005,7 @@ const server = Bun.serve({
   async fetch(req, server) {
     requestUser.enterWith(SETUP_PREVIEW_USER);
     const url = new URL(req.url);
+    accessInUse.enterWith(() => (previewEnabled ?? initialPreviewEnabled(url.searchParams)).some(isDelegatableAddon));
     const path = url.pathname;
     if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
     const terminalReply = terminalPreview(req, url);

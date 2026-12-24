@@ -31,6 +31,7 @@ export class El {
   set checked(on: boolean) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
   get firstChild(): El | null { return this.children[0] ?? null; }
   get firstElementChild(): El | null { return this.children.find((child) => child.tag !== "#text") ?? null; }
+  get nextSibling(): El | null { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
   get isConnected(): boolean { return this.page.body.contains(this); }
   appendChild(child: El) { child.remove(); child.parentNode = this; this.children.push(child); return child; }
   insertBefore(child: El, next: El | null) {

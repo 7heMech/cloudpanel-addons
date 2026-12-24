@@ -64,7 +64,6 @@ export interface InstaticDashboardOptions {
   canCreate?: boolean;
   /** Deleting also removes the CloudPanel site, so it follows create. */
   canDelete?: boolean;
-  admin?: boolean;
 }
 
 export function dashboardView(
@@ -76,7 +75,6 @@ export function dashboardView(
   const canWrite = options.canWrite !== false;
   const canCreate = options.canCreate ?? canWrite;
   const canDelete = options.canDelete ?? canCreate;
-  const admin = options.admin !== false;
   // Badging instances against the one-version offline fallback would invent
   // updates that do not exist.
   const latest = available.source === "fallback" ? null : available.latest;
@@ -184,12 +182,7 @@ export function dashboardView(
     ? `<div class="notice" role="status">${outdated} update${outdated === 1 ? "" : "s"} available (latest ${esc(latest)})</div>`
     : "";
 
-  const headingActions = [
-    admin ? `<a class="btn" href="/addons/access">Access</a>` : "",
-    canCreate ? `<a class="btn btn-primary" href="${BASE}/new">+ New site</a>` : "",
-  ].filter(Boolean).join("");
-
-  return `<div class="page-heading"><div><h1>Instatic sites</h1><p>Host and manage static sites on CloudPanel.</p></div>${headingActions ? `<div class="actions">${headingActions}</div>` : ""}</div>${versionNotice}${updatesLine}
+  return `<div class="page-heading"><div><h1>Instatic sites</h1><p>Host and manage static sites on CloudPanel.</p></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>` : ""}</div>${versionNotice}${updatesLine}
 
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${

@@ -4,14 +4,19 @@
 // browser's confirm() in a box this project does not style.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { releaseChanges } from "../addons/catalog";
-import { indexPage, notFoundPage, updatePage } from "../manager/views";
+import { accessErrorPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "../manager/views";
+import { El, newPage } from "./page-dom";
 
 let page = "";
 let empty = "";
+let setup = "";
+let updates = "";
 
 beforeAll(async () => {
   page = await indexPage(["instatic"]).text();
   empty = await indexPage([]).text();
+  setup = await setupPage({ off: false, actions: [], steps: [], guides: [] }).text();
+  updates = await updatePage(null, "2.2.0").text();
 });
 
 /** A client function's declaration as the page ships it, to run on its own. */
@@ -152,15 +157,17 @@ describe("acting on a card", () => {
   });
 
   test("a job whose card is not on the page gets one above the cards", () => {
-    const inserted: unknown[][] = [];
-    const heading = { nextSibling: { first: "card" }, parentNode: { insertBefore: (...args: unknown[]) => inserted.push(args) } };
-    const page = cardFunctions({
-      CLP_ROOT: { querySelectorAll: () => [], querySelector: (selector: string) => selector === ".page-heading" ? heading : null },
-      document: { createElement: () => ({ attributes: {} as Record<string, string>, setAttribute(name: string, value: string) { this.attributes[name] = value; } }) },
-    });
-    const card = page.managerJobCard(null, "update", true);
-    expect(card.attributes["data-manager-job-card"]).toBe("update");
-    expect(inserted).toEqual([[card, heading.nextSibling]]);
+    for (const [html, first] of [[page, "H1 heading"], [setup, "Setup's line"], [updates, "H1 of Updates"]] as const) {
+      const { page: tab, document } = newPage();
+      tab.body.innerHTML = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
+      const card = cardFunctions({ CLP_ROOT: document, document }).managerJobCard(null, "somewhere-else", true) as unknown as El;
+      expect(card.getAttribute("data-manager-job-card")).toBe("somewhere-else");
+      const siblings = card.parentNode!.children.filter((child) => child.tag !== "#text");
+      const before = siblings[siblings.indexOf(card) - 1]!;
+      expect(before.matches(".page-lead, h1"), first).toBe(true);
+      expect(card.closest("#clp-content"), first).not.toBeNull();
+      expect(siblings.length, first).toBeGreaterThan(siblings.indexOf(card) + 1);
+    }
   });
 });
 
@@ -180,12 +187,26 @@ test("only a successful manager update reloads its replaced script", async () =>
   }
 });
 
+test("each of our own pages is named by its tab, with the heading left to screen readers and no way back beside it", async () => {
+  const pages = {
+    "Addons": [page, "Addons"], "Setup": [setup, "Setup"], "Setup's error": [await setupErrorPage("no answer").text(), "Setup"],
+    "Updates": [updates, "Updates"], "Access's error": [await accessErrorPage("no answer").text(), "Access"],
+    "a preview from Access": [await accessPreviewPage("Preview", "", "").text(), "Access"],
+  } as const;
+  for (const [name, [html, tab]] of Object.entries(pages)) {
+    const strip = /<nav class="clp-addon-tabs addons-tabs"[\s\S]*?<\/nav>/.exec(html)![0];
+    expect(strip.match(/aria-current="page">([^<]*)</)![1], name).toBe(tab);
+    expect(html, name).not.toInclude("Back to Addons");
+    if (name !== "a preview from Access") expect(html.match(/<h1[^>]*>/g), name).toEqual(['<h1 class="visually-hidden">']);
+  }
+});
+
 test("an unknown address is a page with a way back", async () => {
   const missing = notFoundPage();
   expect(missing.status).toBe(404);
   const html = await missing.text();
-  expect(html).toInclude("Page not found");
-  expect(html).toInclude('href="/addons/">Back to Addons</a>');
+  expect(html).toInclude("<h1>Page not found</h1>");
+  expect(html).toMatch(/<nav class="clp-addon-tabs addons-tabs"[^>]*><a class="clp-addon-nav-link" href="\/addons\/"/);
 });
 
 describe("what the installed release changed", () => {

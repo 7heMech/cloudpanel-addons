@@ -229,6 +229,8 @@ function setupShowTarget(id, moved) {
 function setupInitPage(before, moved) {
   const state = setupReadState();
   if (state && state.badge) clpGuide.badge(state.badge);
+  const access = CLP_ROOT.getElementById('clp-access-tab');
+  if (access && state && typeof state.access === 'boolean') access.hidden = !state.access;
   let fromHash = '';
   if (!before) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
@@ -298,7 +300,7 @@ function setupPlaceOf(control) {
 
 /** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
 function setupNextFocus(root, place, body) {
-  const heading = root.querySelector('h1');
+  const heading = root.querySelector('.page-lead p') || root.querySelector('h1');
   if (place.share) return root.querySelector('.setup-share-line input') || heading;
   const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
   if (place.guide && !guide) {
