@@ -206,8 +206,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    say less than a quarter of the limit is left, which stays for DNS and other
    servers. That limit belongs to a connection, so its zones are left out before a
    review or check is filled with those of others; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
-   They also stop after 90 seconds, so requests that hang do not hold the lock or
-   outlast the page's four minutes; listing the zones before that is not counted. An operator's review of a single zone may use what is left of
+   No new zone read starts after 90 seconds, so reads that hang end well before
+   the page's four minutes. Listing the zones comes first and is not bounded by it. An operator's review of a single zone may use what is left of
    the limit; an automatic check may not.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes

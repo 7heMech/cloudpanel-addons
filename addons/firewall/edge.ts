@@ -737,7 +737,7 @@ function reviewExpiry(backoff: Backoff, now: number): number {
 /** Each zone takes up to four calls at once, and Cloudflare allows 200 a second from one address. */
 const ZONES_AT_ONCE = 5;
 
-/** How long a run keeps starting reads, so that requests that hang do not outlast the page's four minutes or hold the lock. */
+/** How long a run keeps starting reads, so that reads that hang end well before the page's four minutes. Listing the zones is not counted. */
 const READING_MS = 90_000;
 
 /**

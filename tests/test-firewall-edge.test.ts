@@ -694,8 +694,14 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
         await confirmCloudflareEdge(cleared.review!.token, failing);
       },
     ];
-    for (const turnOff of paths) {
-      files.forEach((file, index) => writeFileSync(file, left[index]!));
+    // Also with nothing tracked for the zone, as a version that did not track first left it.
+    const untracked = left.map((text) => {
+      const { trackedManagedRules, ...rest } = JSON.parse(text);
+      return JSON.stringify(trackedManagedRules ? { ...rest, trackedManagedRules: {} } : rest);
+    });
+    expect(untracked).not.toEqual(left);
+    for (const [turnOff, saved] of paths.flatMap((path) => [[path, left], [path, untracked]] as const)) {
+      files.forEach((file, index) => writeFileSync(file, saved[index]!));
       await turnOff();
       env.advance(15 * 60_000);
       await reconcileCloudflareEdge(env.options);
@@ -795,6 +801,22 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     env.advance(72 * 3_600_000);
     writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: Date.now() + 60_000 }));
     await expect(confirmCloudflareEdge(old!.token, env.options)).rejects.toThrow("expired");
+  });
+
+  test("a review cut short by Cloudflare's wait says until when, and is confirmed after it", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 20; i++) env.cf.zone(`a${String(i).padStart(2, "0")}.example`, env.agency);
+    await env.connect();
+    env.cf.limit = { after: 40, retryAfter: "240" };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(review!.zones.length).toBeGreaterThan(0);
+    expect(review!.zones.length).toBeLessThan(20);
+    expect(review!.zones.every((zone) => zone.error === null)).toBe(true);
+    expect(review!.text).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC, so confirm after that\.$/);
+    env.cf.limit = null;
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
   });
 
   test("a review that uses up the limit says until when to wait before confirming", async () => {
