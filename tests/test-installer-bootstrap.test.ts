@@ -123,6 +123,13 @@ test("an addon name the release does not have stops before anything is installed
     expect(result.left).toEqual([]);
     expect(installs(result.events)).toEqual([]);
   }
+  // One name with a space in it, as --addons="instatic stager" gives, is not two that happen to stand together in the list.
+  for (const addons of ['"instatic stager"', '""', "stager ''"]) {
+    const result = bootstrap("latest", "good", addons);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("nothing was installed");
+    expect(result.replaced).toBe(false);
+  }
   expect(bootstrap("latest", "good", "system-tweaks").status).toBe(0);
 });
 

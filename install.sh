@@ -143,7 +143,7 @@ fi
 if (( ${#ADDON_LIST[@]} )) && [[ $("$STAGED" --help 2>/dev/null || true) =~ $'\n''Addons: '([a-z0-9, -]+) ]]; then
   known=${BASH_REMATCH[1]}
   for addon in "${ADDON_LIST[@]}"; do
-    [[ " ${known//,/} " == *" $addon "* ]] || die "unknown addon '$addon'; nothing was installed. Available: $known"
+    [[ $addon =~ ^[a-z0-9-]+$ && " ${known//,/} " == *" $addon "* ]] || die "unknown addon '$addon'; nothing was installed. Available: $known"
   done
 fi
 mv -f "$STAGED" "$CLI_TARGET"
