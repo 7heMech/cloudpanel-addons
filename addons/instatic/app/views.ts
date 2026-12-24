@@ -28,16 +28,17 @@ function stateClass(state: string): string {
   return ({ running: "tone-ok", exited: "tone-warn", created: "tone-warn", paused: "tone-warn" } as Record<string, string>)[state] ?? "tone-bad";
 }
 
+const active = (job: InstaticJobView | undefined) => job?.state === "queued" || job?.state === "running";
+
+/** One still active is always its site's last, also when both were made within a second. */
 function newestJobs(jobs: InstaticJobView[]): Map<string, InstaticJobView> {
   const newest = new Map<string, InstaticJobView>();
   for (const job of jobs) {
     const seen = newest.get(job.domain);
-    if (!seen || job.createdAt > seen.createdAt) newest.set(job.domain, job);
+    if (!seen || active(job) || (!active(seen) && job.createdAt > seen.createdAt)) newest.set(job.domain, job);
   }
   return newest;
 }
-
-const active = (job: InstaticJobView | undefined) => job?.state === "queued" || job?.state === "running";
 
 /** Every other job shows on its instance's row instead. */
 export function pendingCreations(jobs: InstaticJobView[], instances: InstanceView[]): InstaticJobView[] {

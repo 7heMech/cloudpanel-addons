@@ -152,6 +152,15 @@ describe("snapshots and deletions as jobs", () => {
     }
   });
 
+  test("a job that runs is shown over one that failed within the same second, whichever is listed first", () => {
+    const jobs = [job("snapshot", "failed"), job("update", "running")];
+    for (const listed of [jobs, jobs.toReversed()]) {
+      const html = instaticView([instance], available, listed);
+      expect(html).toContain("Updating");
+      expect(html).not.toMatch(/Snapshot failed|askDelete/);
+    }
+  });
+
   test("a later snapshot does not hide that an update was rolled back", () => {
     expect(instaticView([instance], available, [job("update", "failed"), job("snapshot", "done", "2026-10-25T13:00:00Z")])).toContain("Update to 0.0.19 failed");
   });

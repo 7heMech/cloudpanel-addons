@@ -770,6 +770,12 @@ const instaticCreationJob: InstaticJobView = {
 };
 /** Snapshots and deletions started in the preview, each done four seconds later. */
 const instaticArchiveJobs: InstaticJobView[] = [];
+const instaticFailedSnapshot: InstaticJobView = {
+  ...instaticCreationJob, kind: "snapshot", id: "preview-snapshot-failed", domain: "preview.example.com", state: "failed", step: "", error: "snapshot failed for preview.example.com",
+};
+const instaticArchiveLog = "[instatic] copying and compressing the site's data";
+const instaticArchivePath = (kind: "snapshot" | "delete", domain: string) =>
+  `/var/${kind === "delete" ? `backups/clp-addons/instatic/${domain}-deleted` : `lib/clp-addons/instatic/${domain}/snapshots/snapshot`}-20260910093000.tar.gz`;
 const instaticLogs = "[instatic] creating CloudPanel reverse-proxy site for blog.example.com\n[instatic] preparing instance storage\n[instatic] pulling ghcr.io/corebunch/instatic:0.0.19\n[instatic] starting instatic-blog.example.com on 127.0.0.1:39003\n[instatic] waiting for health check\n[instatic] requesting a Let's Encrypt certificate for blog.example.com\n[instatic] instance created successfully";
 const cloudflareSites = [
   { domain: "www.example.com", enabled: true },
@@ -2464,7 +2470,7 @@ function instaticDashboard(url?: URL): string {
     // ?archives: a snapshot being taken, one that failed, and a deletion.
     ...url?.searchParams.has("archives") ? [
       { ...instaticCreationJob, kind: "snapshot" as const, id: "preview-snapshot", domain: "docs.example.com", state: "running" as const, step: "copying and compressing the site's data" },
-      { ...instaticCreationJob, kind: "snapshot" as const, id: "preview-snapshot-failed", domain: "preview.example.com", state: "failed" as const, step: "", error: "snapshot failed for preview.example.com" },
+      instaticFailedSnapshot,
       { ...instaticCreationJob, kind: "delete" as const, id: "preview-delete", domain: "old.example.com", state: "running" as const, step: "archiving instance data before deletion" },
     ] : [],
     ...instaticArchiveJobs,
@@ -2560,7 +2566,7 @@ function instaticPreviewMutation(path: string, body: Record<string, any>): Respo
         state: "running", step: "copying and compressing the site's data", createdAt: new Date().toISOString() };
       instaticArchiveJobs.push(job);
       setTimeout(() => {
-        Object.assign(job, { state: "done", step: "", archive: `/var/lib/clp-addons/instatic/${domain}/snapshots/snapshot-20260910093000.tar.gz` });
+        Object.assign(job, { state: "done", step: "", archive: instaticArchivePath(verb, domain) });
         if (verb === "delete") instances.splice(instances.indexOf(instance), 1);
       }, 4000);
       return Response.json({ ok: true, data: { job: job.id, domain }, html: instaticDashboard() });
@@ -2877,6 +2883,25 @@ function finishedPreviewStream(job: { state: string; id: string }, log: string, 
       }, 500);
     },
     cancel() { clearTimeout(timer); },
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/** The job as it is now, and again once its own timer has finished it. */
+function instaticArchiveStream(job: InstaticJobView): Response {
+  let timer: ReturnType<typeof setInterval>;
+  const stream = new ReadableStream({
+    start(controller) {
+      const send = () => {
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ job, log: instaticArchiveLog })}\n\n`));
+        if (job.state === "running") return;
+        clearInterval(timer);
+        controller.close();
+      };
+      timer = setInterval(send, 500);
+      send();
+    },
+    cancel() { clearInterval(timer); },
   });
   return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
 }
@@ -3324,14 +3349,16 @@ const server = Bun.serve({
       return previewJobEventStream(req, server, instaticCreationJob, instaticLogs, () => finishedPreviewJobs.add(instaticCreationJob.id));
     } else if (path === "/addons/instatic/api/dashboard") {
       return Response.json({ ok: true, html: instaticDashboard(refererUrl(req, url)) });
-    } else if (path.startsWith("/addons/instatic/api/jobs/preview-archive-") && path.endsWith("/events")) {
-      const archiveJob = instaticArchiveJobs.find((job) => path.includes(`/${job.id}/`));
+    } else if (/^\/addons\/instatic\/(api\/)?jobs\/preview-(archive-\d+|snapshot-failed)(\/events)?$/.test(path)) {
+      const archiveJob = [...instaticArchiveJobs, instaticFailedSnapshot].find((job) => path.split("/").includes(job.id));
       if (!archiveJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
-      return finishedPreviewStream({ ...archiveJob, archive: "/var/lib/clp-addons/instatic/site/snapshots/snapshot-20260910093000.tar.gz" } as InstaticJobView, "", () => {});
+      if (path.endsWith("/events")) return instaticArchiveStream(archiveJob);
+      if (path.startsWith("/addons/instatic/api/")) return Response.json({ ok: true, data: { job: archiveJob, log: instaticArchiveLog } });
+      html = instaticLayout(`${archiveJob.kind === "delete" ? "Deleting" : "Snapshot of"} ${archiveJob.domain}`, instaticJobView(archiveJob, instaticArchiveLog), { notice, admin: isAdmin });
     } else if (/^\/addons\/instatic\/jobs\/preview-(snapshot|delete)$/.test(path)) {
       const kind = path.endsWith("delete") ? "delete" as const : "snapshot" as const;
-      const archiveJob: InstaticJobView = { ...instaticCreationJob, kind, domain: "docs.example.com", archive: `/var/${kind === "delete" ? "backups/clp-addons/instatic/docs.example.com-deleted" : "lib/clp-addons/instatic/docs.example.com/snapshots/snapshot"}-20260910093000.tar.gz` };
-      html = instaticLayout(`${kind === "delete" ? "Deleting" : "Snapshot of"} docs.example.com`, instaticJobView(archiveJob, "[instatic] copying and compressing the site's data"), { notice, admin: isAdmin });
+      const archiveJob: InstaticJobView = { ...instaticCreationJob, kind, domain: "docs.example.com", archive: instaticArchivePath(kind, "docs.example.com") };
+      html = instaticLayout(`${kind === "delete" ? "Deleting" : "Snapshot of"} docs.example.com`, instaticJobView(archiveJob, instaticArchiveLog), { notice, admin: isAdmin });
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job") {
       return Response.json({ ok: true, data: { job: instaticCreationJob, log: instaticLogs } });
     } else if (path === "/addons/git/" || path === "/addons/git") {
