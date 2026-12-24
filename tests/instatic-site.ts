@@ -83,7 +83,7 @@ if (command === 'id') { console.log('1500'); process.exit(0); }
 if (command === 'chown') process.exit(0);
 if (command === 'curl') { console.log('200'); process.exit(0); }
 if (command === 'ss' || command === 'ufw') process.exit(0);
-if (command === 'df') { console.log('size avail target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /'); process.exit(0); }
+if (command === 'df') { console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
 const pins = existsSync(pinFile) ? JSON.parse(readFileSync(pinFile, 'utf8')) : {};
