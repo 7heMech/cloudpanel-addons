@@ -258,9 +258,9 @@ describe("Stager SSE job monitoring", () => {
     const root = { querySelector: (selector: string) => elements[selector] ?? null };
     const location = { href: "https://panel.example.test/addons/stager/", reload: () => { throw new Error("reloaded"); } };
     const { watchJob } = new Function(
-      "EventSource", "fetch", "call", "location", "setTimeout", "CLP_BASE", "CLP_ROOT", "busy", "notify",
+      "EventSource", "fetch", "call", "pollUntil", "location", "setTimeout", "CLP_BASE", "CLP_ROOT", "busy", "notify",
       `${JOB_WATCH_JS}\nreturn { watchJob };`,
-    )(FakeEventSource, fetchStub, callStub, location, () => 0, "/addons/stager", null, () => {}, () => {});
+    )(FakeEventSource, fetchStub, callStub, (ask: () => unknown) => ask(), location, () => 0, "/addons/stager", null, () => {}, () => {});
     const finished: unknown[] = [];
     const settle = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0)); };
 

@@ -140,7 +140,12 @@ test("a terminal that has gone cannot be put back, and leaving it is no failure"
     const restore = captureKeys();
     stdio.out("ready\\n");
     const key = readKeys();
-    outcome = "key " + key + ", stty " + Bun.spawnSync(["stty", "-g"], { stdin: "inherit" }).exitCode;
+    // Linux ends the read a moment before it hangs the terminal up, and until then stty still works.
+    const stty = () => Bun.spawnSync(["stty", "-g"], { stdin: "inherit" }).exitCode;
+    const deadline = Date.now() + 10_000;
+    let exit = stty();
+    while (exit === 0 && Date.now() < deadline) exit = stty();
+    outcome = "key " + key + ", stty " + exit;
     restore();
     stdio.out("nobody sees this\\n");
     outcome += ", left";`);

@@ -501,9 +501,8 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    templates: dnsState.tokens || { dns: dnsState.token },
+    templates: dnsState.tokens,
     serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
-    scopes: { dns: true, redirects: dnsState.redirectsEnabled, edge: dnsState.firewallEnabled, panelGate: false },
   });
   if (!filled) return;
   const form = filled.form;

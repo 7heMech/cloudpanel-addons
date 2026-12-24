@@ -7,13 +7,14 @@ import { connectionPermissions } from "../lib/cloudflare/access";
 import { seededPolicy } from "../addons/dns/presets";
 import { dnsTokenHolds, executeDnsAction, panelSites, type DnsReply, type ProvisionReply, type SiteDnsStatus } from "../addons/dns/action";
 import { detectAddresses, type Addresses } from "../addons/dns/addresses";
+import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { DNS_ADDON } from "../addons/dns/addon";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
 import { readEdgeConfig } from "../addons/firewall/edge";
 import { ADDONS } from "../addons/catalog";
 import { repairTargets } from "../cli/repair";
 import type { PanelSite, SitePlan } from "../addons/dns/engine";
-import { MAX_ATTEMPTS, NEW_SITE_WINDOW, retryCertificates, type SslRequest } from "../addons/dns/ssl";
+import { MAX_ATTEMPTS, NEW_SITE_WINDOW, dueRequests, type SslRequest } from "../addons/dns/ssl";
 import { dashboardContent } from "../addons/dns/app/views";
 import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, policy, routed } from "./fixtures/dns-api";
 
@@ -49,6 +50,10 @@ function setup() {
   const fetch = routed(cf, mc);
   const addresses: Addresses = { ipv4: "203.0.113.10", ipv6: "2001:db8::10" };
   const env = {
+    /** Requests that get no reply, as when Cloudflare hangs. */
+    unanswered: undefined as ((method: string, address: string) => boolean) | undefined,
+    /** Runs while CloudPanel's CLI would. */
+    onIssue: undefined as ((domain: string) => Promise<void>) | undefined,
     dir, cf, mc, agency, church, sites, issued, clock, addresses, latency,
     setAutoSsl(addonEnabled: boolean, autoSsl: boolean, mode = 0o600): void {
       const configPath = join(dir, "panel-tweaks.conf");
@@ -71,12 +76,14 @@ function setup() {
           const token = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /, "") ?? "";
           const delay = latency.get(token);
           if (delay) await Bun.sleep(delay);
+          if (env.unanswered?.(init?.method ?? "GET", String(address))) throw new TypeError("fetch failed");
           return fetch(address, init);
         },
         sites: () => sites,
         addresses: () => ({ ...addresses }),
         issue: async (domain, alternatives) => {
           issued.push({ domain, alternatives });
+          await env.onIssue?.(domain);
           return clock.issue;
         },
         now: () => clock.now,
@@ -839,6 +846,26 @@ describe("zones and new sites", () => {
     expect(statSync(policyFile).ino).toBe(inode);
   });
 
+  test("setting up a new site lists the Cloudflare zones once, and again only while its DNS is not ready", async () => {
+    const env = setup();
+    env.cf.zone("pending.org", env.agency, "pending");
+    await env.connect();
+    await env.act("set-default", { profileId: "web" });
+    await env.automatic();
+    const listed = async (domain: string) => {
+      const calls = env.cf.calls.length;
+      const reply = await env.act<ProvisionReply>("provision", undefined, [`--domain=${domain}`]);
+      return { ready: reply.ready, lists: env.cf.calls.slice(calls).filter((call) => call.path === "/zones").length };
+    };
+    env.sites.push(site(7, "fresh.example.com", { createdAt: START }));
+    expect(await listed("fresh.example.com")).toEqual({ ready: true, lists: 1 });
+    expect(env.records()).toContain("A fresh.example.com 203.0.113.10 proxied");
+    env.sites.push(site(8, "pending.org", { createdAt: START }));
+    expect(await listed("pending.org")).toEqual({ ready: false, lists: 2 });
+    // A site known before is checked anew.
+    expect(await listed("fresh.example.com")).toEqual({ ready: true, lists: 1 });
+  });
+
   test("a new site points its own names here at once; the rest of its profile waits for an administrator", async () => {
     const env = setup();
     env.cf.zone("client.org", env.agency);
@@ -1151,6 +1178,70 @@ describe("automatic SSL", () => {
     expect(state.sites.find((entry) => entry.domain === "brand-new.example.com")!.ssl).toContain("No certificate after 5 attempts");
   });
 
+  const second = "brand-newer.example.com";
+  /** Two sites whose certificates are both due at the next check. */
+  async function twoDue() {
+    const env = await pending();
+    env.sites.push(site(10, second, { createdAt: START - 60_000, selfSigned: true }));
+    const { review } = await env.act("assign", { domains: [second], profileId: "web" });
+    await env.act("confirm", { token: review!.token });
+    await env.act("provision", undefined, [`--domain=${second}`, "--ssl"]);
+    env.cf.zones[0]!.status = "active";
+    env.clock.now += 3 * 60_000;
+    return env;
+  }
+
+  test("is requested without holding the DNS lock, and not once DNS stopped managing the site meanwhile", async () => {
+    const env = await twoDue();
+    const free: boolean[] = [];
+    env.onIssue = async (domain) => {
+      const lock = tryAcquireFileLockSync(join(env.dir, "dns.lock"));
+      free.push(lock !== null);
+      lock?.release();
+      // An administrator's change made while the first one runs takes effect, and is kept.
+      if (domain === "brand-new.example.com") await env.act("set-automatic", { automatic: false });
+    };
+    await env.act("reconcile");
+    expect(free).toEqual([true]);
+    expect(env.issued.map((entry) => entry.domain)).toEqual(["brand-new.example.com"]);
+    expect((await env.act("list")).automatic).toBe(false);
+  });
+
+  test("goes by what DNS knows when its turn comes, not by the check that found it due", async () => {
+    const env = await twoDue();
+    const web = (await env.act("list")).profiles.find((entry) => entry.id === "web")!;
+    env.onIssue = async (domain) => {
+      if (domain === second) return;
+      const { review } = await env.act("save-profile", { ...web, records: [...web.records, { type: "A", name: "www.{domain}", content: "{ipv4}", proxied: true, ttl: 1 }] });
+      await env.act("confirm", { token: review!.token });
+    };
+    await env.act("reconcile");
+    expect(env.issued).toEqual([
+      { domain: "brand-new.example.com", alternatives: [] },
+      { domain: second, alternatives: [`www.${second}`] },
+    ]);
+  });
+
+  test("counts the wait for the next attempt from this one, and records one that could not even start", async () => {
+    const env = await twoDue();
+    const started = env.clock.now;
+    env.onIssue = async () => { env.clock.now += 4 * 60_000; throw new Error("clpctl is missing"); };
+    await env.act("reconcile");
+    expect(env.issued).toHaveLength(2);
+    const requests = JSON.parse(readFileSync(join(env.dir, "state", "ssl.json"), "utf8")) as Record<string, SslRequest>;
+    expect(requests["brand-new.example.com"]).toMatchObject({ attempts: 1, nextAttemptAt: started + 5 * 60_000, state: "Attempt 1 of 5 failed; trying again later" });
+    expect(requests[second]).toMatchObject({ attempts: 1, nextAttemptAt: started + 9 * 60_000, state: "Attempt 1 of 5 failed; trying again later" });
+  });
+
+  test("a request that comes due while the check reads DNS is made in that check", async () => {
+    const env = await pending();
+    env.cf.zones[0]!.status = "active";
+    const start = env.clock.now;
+    env.unanswered = () => { env.clock.now = start + 3 * 60_000; return false; };
+    await env.act("reconcile");
+    expect(env.issued.map((entry) => entry.domain)).toEqual(["brand-new.example.com"]);
+  });
+
   test("ends without trying once a real certificate is installed", async () => {
     const env = await pending();
     env.cf.zones[0]!.status = "active";
@@ -1455,6 +1546,30 @@ describe("sites CloudPanel no longer has", () => {
 });
 
 describe("limits and failures", () => {
+  test("a write nobody answers ends its zone's writes for this check, and no other zone's", async () => {
+    const env = setup();
+    const other = env.cf.zone("example.org", env.agency);
+    const domains = ["a.example.com", "b.example.com", "c.example.com", "example.org"];
+    domains.forEach((domain, index) => env.sites.push(site(20 + index, domain)));
+    await env.connect();
+    await env.act("assign", { domains, profileId: "web" });
+    const tried: string[] = [];
+    env.unanswered = (method, address) => {
+      if (method === "GET" || address.includes(other.id)) return false;
+      tried.push(address);
+      return true;
+    };
+    const down = await env.automatic();
+    expect(tried).toHaveLength(1);
+    const plan = (reply: DnsReply, domain: string) => reply.sites.find((entry) => entry.domain === domain)!.plan!;
+    for (const domain of domains.slice(0, 3)) expect(plan(down, domain).problems).toEqual(["Cloudflare: the request failed; check the address and the network"]);
+    expect(plan(down, "example.org")).toMatchObject({ problems: [], changes: [] });
+
+    env.unanswered = undefined;
+    const up = await env.act("check");
+    for (const domain of domains) expect(plan(up, domain)).toMatchObject({ problems: [], changes: [] });
+  });
+
   test("a token check that is rate limited remembers the wait even though nothing is saved", async () => {
     const env = setup();
     env.cf.limit = { after: 0, retryAfter: "600" };
@@ -1475,6 +1590,28 @@ describe("limits and failures", () => {
     const calls = env.cf.calls.length;
     await env.act("check");
     expect(env.cf.calls.length).toBe(calls);
+  });
+
+  test("a check Cloudflare does not answer keeps each site's zone and the zones to pick from, until the token is refused", async () => {
+    const env = setup();
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], profileId: "web" });
+    const before = await env.act("check");
+    const zoneOf = (state: typeof before) => state.sites.find((entry) => entry.domain === "example.com")!.plan!.zone;
+    expect(zoneOf(before)!.name).toBe("example.com");
+    const inner = env.cf.fetch;
+    env.cf.fetch = async () => new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: "Upstream outage" }] }), { status: 503 });
+    const down = await env.act("check");
+    expect(zoneOf(down)).toEqual(zoneOf(before));
+    expect(down.sites.find((entry) => entry.domain === "example.com")!.plan!.problems[0]).toContain("Upstream outage");
+    expect(down.zones).toEqual(before.zones);
+    expect(down.connections[0]!).toMatchObject({ active: false, zones: before.connections[0]!.zones });
+
+    env.cf.fetch = inner;
+    env.cf.tokens.get(TOKEN)!.status = "disabled";
+    const refused = await env.act("check");
+    expect(zoneOf(refused)).toBeNull();
+    expect(refused.zones).toEqual([]);
   });
 
   test("one zone that fails to read does not stop another", async () => {
@@ -1525,7 +1662,7 @@ test("an address is detected only when it can be told, and an IPv4 is never take
   expect(detectAddresses(nic("203.0.113.10", "203.0.113.11", "2001:4860::1", "2001:4860::2"), "")).toEqual({ ipv4: null, ipv6: null });
 });
 
-test("an attempt cut short still counts toward the certificate limit", async () => {
+test("an attempt cut short still counts toward the certificate limit", () => {
   const domain = "brand-new.example.com";
   const requests: Record<string, SslRequest> = {
     [domain]: { siteId: 7, requestedAt: START, attempts: MAX_ATTEMPTS, nextAttemptAt: 0, state: "Requesting a certificate", done: false },
@@ -1534,9 +1671,7 @@ test("an attempt cut short still counts toward the certificate limit", async () 
     domain, httpProfileId: "web", mailProfileId: null, mode: "enforce", problems: [], changes: [], certificateNames: [domain],
     zone: { name: "example.com", status: "active", nameServers: [] },
   } as unknown as SitePlan;
-  let issued = 0;
-  await retryCertificates(requests, [plan], () => [site(7, domain, { selfSigned: true })], async () => { issued++; return false; }, START, () => {});
-  expect(issued).toBe(0);
+  expect(dueRequests(requests, [plan], [site(7, domain, { selfSigned: true })], START)).toEqual([]);
   expect(requests[domain]).toMatchObject({ done: true, attempts: MAX_ATTEMPTS });
 });
 

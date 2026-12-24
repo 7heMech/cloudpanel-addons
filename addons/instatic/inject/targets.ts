@@ -1,5 +1,6 @@
 import type { AddonTarget } from "../../../lib/addon-target";
 import { TEMPLATES } from "../../../lib/panel-anchors";
+import DELEGATED_NEW_SITE_SCRIPT from "./delegated-new-site.client.js" with { type: "text" };
 
 function cardMarkup(url: string, extraAttrs = ""): string {
   return `<div class="application"${extraAttrs}>
@@ -15,21 +16,6 @@ function cardMarkup(url: string, extraAttrs = ""): string {
             </div>
           </div>`;
 }
-
-const DELEGATED_NEW_SITE_SCRIPT = `(function () {
-  var card = document.querySelector('[data-clp-delegated-instatic-new]');
-  if (!card) return;
-  fetch('/addons/api/my-access', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-    .then(function (res) { return res.ok ? res.json() : null; })
-    .then(function (reply) {
-      if (reply && reply.ok && reply.data && reply.data.grants && reply.data.grants.instatic === 'write') {
-        card.removeAttribute('hidden');
-      } else {
-        card.remove();
-      }
-    })
-    .catch(function () { card.remove(); });
-})();`;
 
 export const INSTATIC_TARGETS: AddonTarget[] = [
   {

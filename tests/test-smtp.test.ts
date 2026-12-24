@@ -250,6 +250,14 @@ test("routing a site binds every login, relays by sender, closes loopback, and i
   expect(file(b, "local-senders")).toBe("root *\npostfix *\nclp *\nexample example @example.com @www.example.com\n" +
     "shop shop @shop.test noreply@shop.test\napp app @app.test\n");
   expect(file(b, "login-fallback")).toBe("/^(.+)$/ $1\n");
+  // SMTP says nothing of who is sending, so it may not name a sender that is relayed. The logins are
+  // in a hash table, which Postfix also finds `example+anything` in.
+  const refusal = "REJECT this server sends for that address only from its own site";
+  expect(b.settings.get("smtpd_sender_restrictions"))
+    .toBe(`check_sender_access regexp:${join(b.postfixDir, "clp-addons-smtp-senders")}, check_sender_access hash:${join(b.postfixDir, "clp-addons-smtp-logins")}`);
+  expect(file(b, "smtp-senders")).toBe(`/@app\\.test$/ ${refusal}\n/@example\\.com$/ ${refusal}\n/@www\\.example\\.com$/ ${refusal}\n`);
+  expect(file(b, "smtp-logins")).toBe(`example@cp-stg ${refusal}\napp@cp-stg ${refusal}\n`);
+  expect(b.commands).toContain(`postmap hash:${join(b.postfixDir, "clp-addons-smtp-logins")}`);
 
   for (const sapi of ["8.2/fpm", "8.2/cli", "8.3/cli"]) {
     expect(readFileSync(join(b.phpRoot, sapi, "conf.d", "99-clp-addons-smtp.ini"), "utf8")).toContain("sendmail_path = /usr/local/bin/clp-addons smtp-submit -t -i");
@@ -494,6 +502,17 @@ test("new sites join the default profile, and stopping all routing restores Post
   expect(readdirSync(b.ruleDir)).toEqual([]);
   expect(readdirSync(join(b.dir, "bin"))).toEqual([]);
   expect(existsSync(join(b.dir, "original.json"))).toBe(false);
+});
+
+test("the operator's own sender restrictions follow ours, and come back when routing stops", async () => {
+  const b = box(SITES);
+  b.settings.set("smtpd_sender_restrictions", "permit_mynetworks, reject_unknown_sender_domain");
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  expect(b.settings.get("smtpd_sender_restrictions")).toStartWith("check_sender_access regexp:");
+  expect(b.settings.get("smtpd_sender_restrictions")).toEndWith("clp-addons-smtp-logins, permit_mynetworks, reject_unknown_sender_domain");
+  await act(b, "assign", { domains: ["shop.test"], profileId: null });
+  expect(b.settings.get("smtpd_sender_restrictions")).toBe("permit_mynetworks, reject_unknown_sender_domain");
 });
 
 test("a sendmail the operator already put on the default PATH is left alone", async () => {

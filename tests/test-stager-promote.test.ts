@@ -14,7 +14,7 @@ import {
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  dropExpiredPromoteRoots, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
+  dropExpiredPromoteRoots, leaveCachedConfig, liveOwnedRoots, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
@@ -132,6 +132,61 @@ test("the switch moves the live site's uploads onto the release, in its root dir
       expect(read("public/wp-content/uploads/b.jpg")).toBe("b");
       expect(readFileSync(join(ctx.prevRoot, "index.php"), "utf8")).toBe("old");
       expect(new Set(users())).toEqual(new Set(["live"]));
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a promote keeps the live site's files at every level, and beside a WordPress below its root directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-roots-"));
+  try {
+    withRunuser(root, () => {
+      const ctx = Object.assign(newPromoteContext("20260910T120000Z-abcdef", join(root, "job"), {} as StagerActionPaths), {
+        target: "shop.test", dstUser: "shop", stageRoot: join(root, "release"), dstRoot: join(root, "live"),
+      });
+      expect(liveOwnedRoots(ctx, "shop.test")).toEqual([""]);
+      expect(liveOwnedRoots(ctx, "shop.test/app/public/")).toEqual(["", "app", "app/public"]);
+      expect(liveOwnedRoots(ctx, "shop.test/../other")).toEqual([""]);
+      for (const base of [ctx.stageRoot, ctx.dstRoot]) {
+        mkdirSync(join(base, "public/wp"), { recursive: true });
+        writeFileSync(join(base, "public/index.php"), "<?php require( dirname( __FILE__ ) . '/wp/wp-blog-header.php' );");
+        writeFileSync(join(base, "public/wp/wp-load.php"), "<?php");
+      }
+      expect(liveOwnedRoots(ctx, "shop.test/public")).toEqual(["", "public", "public/wp"]);
+      // And between the two, where WordPress also reads its configuration.
+      for (const base of [ctx.stageRoot, ctx.dstRoot]) {
+        mkdirSync(join(base, "cms/wp"), { recursive: true });
+        writeFileSync(join(base, "index.php"), "<?php require __DIR__ . '/cms/wp/wp-blog-header.php';");
+        writeFileSync(join(base, "cms/wp/wp-load.php"), "<?php");
+      }
+      expect(liveOwnedRoots(ctx, "shop.test")).toEqual(["", "cms/wp", "cms"]);
+      // One the new release does not have has nowhere to go.
+      rmSync(join(ctx.stageRoot, "public/wp"), { recursive: true });
+      expect(liveOwnedRoots(ctx, "shop.test/public")).toEqual(["", "public"]);
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a release goes live without Laravel's cached configuration, which would override the live .env", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-cached-"));
+  try {
+    withRunuser(root, () => {
+      const ctx = Object.assign(newPromoteContext("20260910T120000Z-abcdef", join(root, "job"), {} as StagerActionPaths), {
+        target: "shop.test", dstUser: "shop", stageRoot: join(root, "release"), dstRoot: join(root, "live"),
+      });
+      const cached = join(ctx.stageRoot, "bootstrap/cache/config.php");
+      mkdirSync(join(ctx.stageRoot, "bootstrap/cache"), { recursive: true });
+      writeFileSync(cached, "<?php return ['database' => 'staging'];");
+      writeFileSync(join(ctx.stageRoot, "bootstrap/cache/packages.php"), "<?php");
+      leaveCachedConfig(ctx, ["", "public"]);
+      expect(existsSync(cached)).toBe(false);
+      expect(existsSync(join(ctx.stageRoot, "bootstrap/cache/packages.php"))).toBe(true);
+      expect(ctx.notes).toHaveLength(1);
+      leaveCachedConfig(ctx, ["", "public"]);
+      expect(ctx.notes).toHaveLength(1);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

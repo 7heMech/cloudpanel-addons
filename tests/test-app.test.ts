@@ -114,7 +114,7 @@ test("a fleet table gives the domain its own line on a phone", () => {
       netcup: { state: "absent" },
       panelGate: { error: "not read" },
       cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
-      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [], dnsEnabled: false },
+      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [] },
     }),
   ]) {
     expect(html).toContain('<table class="fleet-table');

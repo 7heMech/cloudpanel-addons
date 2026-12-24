@@ -553,6 +553,10 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
     expect(patternMatchesHost('http.request.full_uri wildcard "https://shop.other.com/*"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.request.full_uri wildcard "https://old.example.com.other.com/*"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.host wildcard "*.example.com"', "example.com")).toBe(false);
+    // Names and operators count in any case.
+    expect(patternMatchesHost('LOWER( RAW.HTTP.Host) Strict  WildCard R#"*.example.com"#', "old.example.com")).toBe(true);
+    expect(patternMatchesHost('Ends_With(HTTP.host, ".EXAMPLE.com")', "old.example.com")).toBe(true);
+    expect(patternMatchesHost('httpXhost contains "example"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.host matches "^ol[d]\\.example"', "old.example.com")).toBe(true);
     expect(patternMatchesHost('http.request.full_uri matches "^https://new"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.request.full_uri matches r"^https://shop[.]example[.]com/"', "old.example.com")).toBe(false);

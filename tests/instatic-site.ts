@@ -30,7 +30,7 @@ export function fixture(legacy = false) {
   panel.run("INSERT INTO site VALUES (?, 'reverse-proxy', 'http://127.0.0.1:39000', 'site-user')", [domain]);
   panel.close();
   const meta = join(state, "meta.json");
-  writeFileSync(meta, JSON.stringify({ domain, port: 39000, tag: "0.0.18", siteUser: "site-user", siteCreatedByAddon: false,
+  writeFileSync(meta, JSON.stringify({ domain, port: 39000, tag: "0.0.18", siteUser: "site-user", siteCreatedByAddon: false, createdAt: "20260102T030405Z",
     ...(legacy ? {} : { storage: "site-home" }) }, null, 2));
   const storage = instanceStorage(domain, paths);
   mkdirSync(storage.dataDir, { recursive: true });
@@ -83,6 +83,7 @@ if (command === 'id') { console.log('1500'); process.exit(0); }
 if (command === 'chown') process.exit(0);
 if (command === 'curl') { console.log('200'); process.exit(0); }
 if (command === 'ss' || command === 'ufw') process.exit(0);
+if (command === 'df') { console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
 const pins = existsSync(pinFile) ? JSON.parse(readFileSync(pinFile, 'utf8')) : {};
@@ -179,6 +180,15 @@ if (command === 'docker') {
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }
   if (args[0] === 'stop' || args[0] === 'kill') {
     if (process.env.FAIL_STOP) process.exit(1);
+    if (process.env.SWAP_UPLOADS?.startsWith('stop:')) swapUploads(process.env.SWAP_UPLOADS.slice(5));
+    // What the site's visitors do until it is down, and what was already copied by then.
+    if (process.env.WRITE_AT_STOP) {
+      const site = join(process.env.TEST_HOME, '..', 'state', 'example.com');
+      const copies = readdirSync(site).filter((name) => name.startsWith('.snapshot-')).map((name) => readdirSync(join(site, name, 'payload', 'uploads')));
+      writeFileSync(process.env.TEST_CALLS + '.copied', JSON.stringify(copies));
+      writeFileSync(join(homeUploads(), 'late.txt'), process.env.WRITE_AT_STOP);
+      rmSync(join(homeUploads(), 'photo.txt'));
+    }
     state[args[1]] = 'exited';
   }
   if (args[0] === 'wait') { state[args[1]] = 'exited'; console.log('137'); }
@@ -238,7 +248,7 @@ if (command === 'docker') {
   mkdirSync(app, { recursive: true });
   symlinkSync(f.storage.dataDir, join(app, "data"));
   symlinkSync(f.storage.uploadsDir, join(app, "uploads"));
-  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "ufw", "clpctl", "chpasswd"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
+  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd", "df"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
   return { bin, calls, containers };
 }
 

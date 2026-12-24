@@ -181,8 +181,6 @@ function userOverrideSelect(user: AccessUserRow, addon: DelegatableAddon, view: 
 
 function userInspector(user: AccessUserRow, view: AccessAdminView): string {
   const enabledSet = new Set(view.enabled);
-  const ownedSites = user.sites === "all" ? view.sites : user.sites;
-  const ownedSet = new Set(ownedSites.map((domain) => domain.toLowerCase()));
   const visibleTabs = SITE_TAB_ADDONS
     .filter((addon) => enabledSet.has(addon) && user.effective[addon].level !== "off")
     .map((addon) => DELEGATED_ADDONS[addon].title);
@@ -214,11 +212,6 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
     return `<option value="${addon}">${esc(meta.title)} (${esc(tag)})</option>`;
   }).join("");
 
-  const previewSiteOptions = view.sites.map((domain) => {
-    const owned = user.sites === "all" || ownedSet.has(domain.toLowerCase());
-    return `<option value="${esc(domain)}">${esc(domain)}${owned ? "" : " (not assigned)"}</option>`;
-  }).join("");
-
   const previewForm = view.sites.length
     ? `<form class="access-preview-form" action="/addons/access/preview" method="get" onsubmit="return openAccessPreview(event)">
         <input type="hidden" name="user" value="${esc(user.userName)}">
@@ -228,13 +221,13 @@ function userInspector(user: AccessUserRow, view: AccessAdminView): string {
         </label>
         <label class="access-preview-field">
           <span class="hint">Site</span>
-          <select name="domain" aria-label="Preview site for ${esc(user.userName)}">${previewSiteOptions}</select>
+          <select name="domain" aria-label="Preview site for ${esc(user.userName)}"${user.sites === "all" ? "" : ` data-assigned="${esc(user.sites.join(" ").toLowerCase())}"`}></select>
         </label>
         <button class="btn" type="submit">Preview site view</button>
       </form>`
     : '<p class="hint">Create a site in CloudPanel to preview how site tabs render for this user.</p>';
 
-  return `<details class="disclosure access-inspector" id="inspector-${esc(user.userName)}">
+  return `<details class="disclosure access-inspector" id="inspector-${esc(user.userName)}" ontoggle="fillAccessSites(this)">
     <summary><span><span class="summary-title">Effective access and preview</span><span class="hint">${
       !user.active
         ? "Account inactive: all access blocked"
@@ -294,7 +287,9 @@ function usersPanel(view: AccessAdminView): string {
   const search = view.users.length >= 6
     ? `<div class="access-user-search"><input type="search" id="access-user-find" data-keep placeholder="Filter users or sites" aria-label="Filter users" oninput="filterAccessUsers()"></div>`
     : "";
+  // Once for the page: a list of every site in every user's card grew to megabytes.
   return `${search}
+    <script type="application/json" id="access-sites">${JSON.stringify(view.sites).replaceAll("<", "\\u003c")}</script>
     <div class="access-users-list">${view.users.map((user) => userCard(user, view)).join("")}</div>
     ${search ? '<div class="card empty" id="access-user-none" hidden>No matching users.</div>' : ""}
     <div class="card access-save-bar access-users-save">

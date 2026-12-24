@@ -726,7 +726,7 @@ const DIALOGS = `
       <button class="dns-provider-tab" type="button" role="tab" data-provider="powerdns" aria-selected="false" onclick="dnsSelectProvider('powerdns')">PowerDNS</button>
     </div>
     <div id="dns-provider-cloudflare">
-      ${cloudflareConnectStepsHtml({ prefix: "dns", copyFn: "copyText", defaultDns: true, defaultEdge: false, defaultPanelGate: false, clipboardIcon: CLIPBOARD, ipsHidden: false })}
+      ${cloudflareConnectStepsHtml({ prefix: "dns", copyFn: "copyText", clipboardIcon: CLIPBOARD, ipsHidden: false })}
     </div>
     <div id="dns-provider-powerdns" hidden>
       <div class="form-grid">

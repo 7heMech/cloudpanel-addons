@@ -379,14 +379,15 @@ function compareVersions(a: string, b: string): number {
 }
 
 function distroOf(ctx: Context): { id: string; codename: string } {
-  const id = ctx.run("lsb_release", ["-i", "-s"]);
-  const codename = ctx.run("lsb_release", ["-c", "-s"]);
-  if (id.ok && codename.ok && id.stdout.trim()) return { id: id.stdout.trim(), codename: codename.stdout.trim() };
   let text = "";
   try { text = readFileSync(ctx.paths.osRelease, "utf8"); } catch {}
-  const field = (name: string) => new RegExp(`^${name}="?([^"\\n]*)"?$`, "m").exec(text)?.[1] ?? "";
+  const field = (name: string) => new RegExp(`^${name}=(["']?)([^"'\\n]*)\\1$`, "m").exec(text)?.[2] ?? "";
   const raw = field("ID");
-  return { id: raw === "debian" ? "Debian" : raw === "ubuntu" ? "Ubuntu" : raw, codename: field("VERSION_CODENAME") };
+  const release = { id: raw === "debian" ? "Debian" : raw === "ubuntu" ? "Ubuntu" : raw, codename: field("VERSION_CODENAME") };
+  if (release.id && release.codename) return release;
+  const id = ctx.run("lsb_release", ["-i", "-s"]);
+  const codename = ctx.run("lsb_release", ["-c", "-s"]);
+  return id.ok && codename.ok && id.stdout.trim() ? { id: id.stdout.trim(), codename: codename.stdout.trim() } : release;
 }
 
 /** The pattern for the distro's own security pocket, which Debian and Ubuntu label differently. */
@@ -511,11 +512,14 @@ function rebootRequired(ctx: Context): UpdatesStatus["rebootRequired"] {
   return { since: since.toISOString(), packages };
 }
 
-function timerState(ctx: Context): { state: string; next: string } {
+function timersEnabled(ctx: Context): string {
   const states = TIMERS.map((timer) => ctx.run("systemctl", ["is-enabled", timer]).stdout.trim() || "missing");
-  const state = states.find((value) => value !== "enabled" && value !== "static") ?? "enabled";
+  return states.find((value) => value !== "enabled" && value !== "static") ?? "enabled";
+}
+
+function nextRun(ctx: Context): string {
   const next = ctx.run("systemctl", ["show", "apt-daily-upgrade.timer", "-p", "NextElapseUSecRealtime", "--value"]).stdout.trim();
-  return { state, next: next === "n/a" ? "" : next };
+  return next === "n/a" ? "" : next;
 }
 
 function packageVersion(ctx: Context): string {
@@ -534,16 +538,27 @@ function managed(ctx: Context): boolean {
   }
 }
 
-export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
-  const ctx = contextOf(options);
+function switchState(ctx: Context) {
   const version = packageVersion(ctx);
-  const distro = distroOf(ctx);
   const dump = ctx.run("apt-config", ["dump"]);
   const config = parseAptConfig(dump.ok ? dump.stdout : "");
   const periodic = scalar(config, "APT::Periodic::Unattended-Upgrade");
-  const timer = timerState(ctx);
+  const timers = timersEnabled(ctx);
   const enabled = version !== "" && periodic !== "" && periodic !== "0"
-    && scalar(config, "APT::Periodic::Enable") !== "0" && timer.state === "enabled";
+    && scalar(config, "APT::Periodic::Enable") !== "0" && timers === "enabled";
+  return { version, config, timers, enabled };
+}
+
+/** Only whether updates are on, without the slow reading of the package lists. */
+export function updatesSwitch(options: UpdatesOptions = {}): Pick<UpdatesStatus, "installed" | "enabled"> {
+  const { version, enabled } = switchState(contextOf(options));
+  return { installed: version !== "", enabled };
+}
+
+export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
+  const ctx = contextOf(options);
+  const { version, config, timers, enabled } = switchState(ctx);
+  const distro = distroOf(ctx);
   const sources = periodicSources(ctx);
   const policy = ctx.run("apt-cache", ["policy"]);
   const lists = scalar(config, "APT::Periodic::Update-Package-Lists");
@@ -561,7 +576,7 @@ export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
     rebootWithUsers: scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers") === ""
       || truthy(scalar(config, "Unattended-Upgrade::Automatic-Reboot-WithUsers")),
     timezone: systemTimezone(),
-    timer,
+    timer: { state: timers, next: nextRun(ctx) },
     coverage: coverageOf(policy.ok ? parsePolicy(policy.stdout) : [], allowedPatterns(config), distro),
     lastRun: lastRun(ctx),
     rebootRequired: rebootRequired(ctx),

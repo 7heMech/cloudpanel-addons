@@ -123,11 +123,11 @@ unattended-upgrade --dry-run -d
 ## Remote backup compression
 
 **Compress remote backups with Zstandard** is off by default. CloudPanel
-2.5.4-3 creates uncompressed `backup.tar` files for Remote Backups. Switching
+creates uncompressed `backup.tar` files for Remote Backups. Switching
 this on makes the next remote backup create and upload `backup.tar.zst`.
 It applies to scheduled backups and **Create Backup** in CloudPanel.
 
-Compression level defaults to **3**, with **1 worker thread**. Levels 1 to 19
+Compression level defaults to **3**, with **1 worker thread**. Levels 1 to 12
 and 1 to 8 workers are available. Higher levels trade CPU time and memory for
 potentially smaller archives; more workers use more CPU and memory. The space
 saved depends on the contents, and already compressed media and database dumps
@@ -136,8 +136,8 @@ remain CloudPanel's. Database dumps keep their `.sql.gz` format, and existing
 backups are untouched.
 
 The server needs the `zstd` package. If the page reports it missing, install it
-as root with `apt-get install zstd`. An unsupported CloudPanel version or edited
-backup implementation is reported on the page and is not replaced. Repair
+as root with `apt-get install zstd`. CloudPanel backup code that was edited, or
+changed by an update, is reported on the page and is not replaced. Repair
 re-applies the setting after a supported CloudPanel package restores its own
 code. If the package or compressor becomes unsupported while the recognized
 tweak is still installed, repair restores the stock command and reports the
@@ -404,13 +404,12 @@ For site users:
 Panel operations and root commands such as `clpctl db:import`, `site:add`, and
 `db:add` are unaffected, including Stager and operator commands.
 
-This setting is version-pinned: it installs only over a CloudPanel version it
-was built against, saving the original wrapper first. If CloudPanel ships a
-version or wrapper it does not recognize, the page shows **Paused** and leaves
-CloudPanel's own wrapper in place so `clpctl` keeps working; update `clp-addons`
-to support the new version. Once active, it stays on across a CloudPanel version
-bump unless an update restores CloudPanel's wrapper, in which case `clp-addons
-repair` reapplies it for known versions or leaves the original in place. Turning
+It installs only over a CloudPanel wrapper it was built against, whatever the
+CloudPanel version, saving the original first. If CloudPanel ships a wrapper it
+does not recognize, the page shows **Paused** and leaves that wrapper in place so
+`clpctl` keeps working; update `clp-addons` to support the new one. When a
+CloudPanel update restores a wrapper it knows, `clp-addons repair` reapplies it.
+Turning
 this off restores CloudPanel's original wrapper. If the saved original is lost
 while the hardened wrapper is installed, the page reports it and `clpctl` stops
 until you restore CloudPanel's original wrapper and run `clp-addons repair`.

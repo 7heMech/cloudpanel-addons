@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
     -c) jar="$2"; shift ;;
-    -b|-w|-X|-H|--max-time|--data-binary) shift ;;
+    -b|-w|-X|-H|-T|--max-time) shift ;;
     http://*) url="$1" ;;
   esac
   shift
