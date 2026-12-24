@@ -1081,9 +1081,10 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
   }
 }
 
-/** Refuses to copy an instance's data and uploads `copies` times into `dir` when the disk has no room for that. */
-function requireRoomFor(copies: number, dir: string, storage: SnapshotSources): void {
-  const shortage = diskShortage([{ path: dir, bytes: copies * (diskUse(storage.dataDir) + diskUse(storage.uploadsDir)) }]);
+/** Refuses when there is no room for a copy of an instance's data and uploads in each of `places`. */
+function requireRoomFor(storage: SnapshotSources, places: string[]): void {
+  const bytes = diskUse(storage.dataDir) + diskUse(storage.uploadsDir);
+  const shortage = diskShortage(places.map((path) => ({ path, bytes })));
   if (shortage) failAction(`${shortage}; nothing was changed`);
 }
 
@@ -1396,6 +1397,8 @@ async function replaceInstance(
   const keepStopped = updating && !wasSupervised && (stateBefore === "exited" || stateBefore === "created");
   if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
 
+  // Moving older storage copies it once more, into the site user's home.
+  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
   if (updating) {
     step(`pulling ${REGISTRY_IMAGE}:${tag}`);
     const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
@@ -1405,8 +1408,6 @@ async function replaceInstance(
 
   let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
   if (updating || storage.legacy) {
-    // Moving older storage copies it once more, into the site's home.
-    requireRoomFor(storage.legacy ? 2 : 1, dir, storage);
     step("copying the uploads");
     try { rollbackCopy = startRollbackCopy(dir, storage); }
     catch (error) { failAction(`could not copy the uploads of ${domain}: ${errorMessage(error)}; nothing was changed`); }
@@ -1822,13 +1823,13 @@ function cmdSnapshot(action: ParsedInstaticAction, paths: InstaticActionPaths): 
 function takeSnapshot(domain: string, paths: InstaticActionPaths, step: (text: string) => void = () => {}): string {
   const dir = instanceDir(domain, paths);
   if (!isDirectory(dir)) failAction(`no such instance: ${domain}`);
-  mkdirSync(join(dir, "snapshots"), { recursive: true });
-  chmodSync(join(dir, "snapshots"), 0o700);
-  const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
   const storage = instanceStorage(domain, paths);
   checkStorage(storage);
   // The copy, and the archive made of it.
-  requireRoomFor(2, dir, storage);
+  requireRoomFor(storage, [dir, dir]);
+  mkdirSync(join(dir, "snapshots"), { recursive: true });
+  chmodSync(join(dir, "snapshots"), 0o700);
+  const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
   step("copying and compressing the site's data");
   if (!makeSnapshot(dir, out, storage)) failAction(`snapshot failed for ${domain}`);
   pruneSnapshots(join(dir, "snapshots"));

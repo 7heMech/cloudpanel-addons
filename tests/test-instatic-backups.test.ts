@@ -118,6 +118,9 @@ test("recreate migrates stopped legacy data and keeps metadata at its original p
     const result = action(f, ["recreate", `--domain=${domain}`]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
     const storage = homeStorage(domain, f.paths);
+    // The rollback copy and the new home may be on two disks, and each needs room for one.
+    expect(result.calls.filter((call) => call[0] === "df").map((call) => call.at(-1)))
+      .toEqual([dirname(f.meta), storage.dataDir.slice(0, storage.dataDir.indexOf("/instatic/", f.paths.homeDir.length))]);
     expect(rows(join(storage.dataDir, "instatic.db"))).toEqual(["committed in WAL"]);
     expect(readFileSync(storage.envFile, "utf8")).toContain(key.trim());
     expect(readFileSync(join(storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
@@ -199,7 +202,7 @@ test("an update or snapshot the disk has no room for is refused before the site 
     for (const argv of [["update", "--domain", domain, "--tag", "1.0.0"], ["snapshot", "--domain", domain]]) {
       const result = action(f, argv, { DISK_FREE: "5000001000" });
       expect(result.reply.error).toContain("not enough disk space");
-      expect(result.calls.some((call) => call[0] === "docker" && call[1] === "stop")).toBe(false);
+      expect(result.calls.some((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toBe(false);
       expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
       expect(readdirSync(dirname(f.meta)).filter((name) => name.startsWith(".snapshot-"))).toEqual([]);
     }
