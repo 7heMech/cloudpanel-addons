@@ -30,7 +30,7 @@ const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
 const CACHE_FILE = `${addonStateDir("manager")}/setup-checks.json`;
 export const CACHE_MS = 60_000;
-/** Root's switch for Setup as a whole: while it exists, nothing is checked and no page shows Setup. */
+/** Root's switch for Setup as a whole: while it exists, nothing is checked, and there are no guides, reminders or pop-ups. */
 export const SETUP_OFF_FILE = `${CONFIG_DIR}/setup-off`;
 /** How long one check may take before it reads as not checked; the others go on without it. */
 export const CHECK_LIMIT_MS = 10_000;
@@ -59,6 +59,8 @@ export interface ActionItem extends ActionNeeded {
   /** The administrator a notice is about, who reads it as `own` instead. */
   account?: string;
   own?: ActionNeeded;
+  /** Nothing is broken: the Setup page lists it, but nothing leads there because of it. */
+  quiet?: true;
 }
 
 /** Local server facts that let /addons/setup render guided inline flows without calling external APIs. */
@@ -311,7 +313,20 @@ function userPrefs(stored: unknown): UserPrefs {
   if (!stored || typeof stored !== "object") return {};
   const { guides, skipped, marked, firstRun } = stored as Record<string, unknown>;
   const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
-  return idPrefs({ guides: ids(guides), skipped: ids(skipped), marked: ids(marked) }, firstRun && typeof firstRun === "object" ? firstRun as FirstRunState : undefined);
+  return idPrefs({ guides: ids(guides), skipped: ids(skipped), marked: ids(marked) }, storedFirstRun(firstRun));
+}
+
+function storedFirstRun(stored: unknown): FirstRunState | undefined {
+  if (!stored || typeof stored !== "object") return undefined;
+  const { release, seen, closed, laterUntil, snoozes } = stored as Record<string, unknown>;
+  if (typeof release !== "string") return undefined;
+  return {
+    release,
+    ...(Array.isArray(seen) ? { seen: seen.filter((key): key is string => typeof key === "string") } : {}),
+    ...(closed === true ? { closed } : {}),
+    ...(typeof laterUntil === "number" ? { laterUntil } : {}),
+    ...(typeof snoozes === "number" ? { snoozes } : {}),
+  };
 }
 
 function idPrefs(lists: Record<"guides" | "skipped" | "marked", Iterable<string>>, firstRun?: FirstRunState): UserPrefs {
@@ -415,17 +430,16 @@ export async function setupView(
   cache: SetupCacheOptions = {},
 ): Promise<SetupView> {
   const jobActive = cache.jobActive ? { jobActive: true as const } : {};
-  if (setupOff(offFile)) return { off: true, actions: [], steps: [], ...jobActive };
+  // Which addons are on is no check, and their release notices still count.
+  const enabled = source ? {} : { enabledAddons: Object.values(ADDONS).filter((spec) => addonEnabled(spec)).map((spec) => spec.name) };
+  if (setupOff(offFile)) return { off: true, actions: [], steps: [], ...enabled, ...jobActive };
   const compute = async () => {
     const [actions, steps] = await Promise.all([actionItems(source, options), setupSteps({}, source, options)]);
-    const enabled = source
-      ? undefined
-      : Object.values(ADDONS).filter((spec) => addonEnabled(spec)).map((spec) => spec.name);
     return {
       actions,
       steps,
       ...(!source ? { context: readSetupContext() } : {}),
-      ...(enabled ? { enabledAddons: enabled } : {}),
+      ...enabled,
     };
   };
   // A source given in place of the catalog is a test's, which the shared cache must not answer for.
@@ -515,6 +529,9 @@ export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRun
   return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
 }
 
+/** The Action needed items that lead an administrator to Setup. */
+export const pressingActions = (view: SetupView): ActionItem[] => view.actions.filter((item) => !item.quiet);
+
 /** What the badge on CloudPanel's own Addons link stands for: Action needed items, else open steps of a guide the administrator started or unread release notices of enabled addons. */
 export interface HeaderBadge { actions: number; setup: boolean; news: boolean }
 export interface ViewerBadge extends HeaderBadge { user: string }
@@ -522,7 +539,7 @@ export interface ViewerBadge extends HeaderBadge { user: string }
 export function headerBadge(view: SetupView, release: string): HeaderBadge {
   const news = view.news;
   return {
-    actions: view.actions.length,
+    actions: pressingActions(view).length,
     setup: openGuides(view).length > 0,
     news: news !== undefined && (view.enabledAddons ?? []).some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
   };
@@ -539,11 +556,11 @@ function forViewer(item: ActionItem, user: string): ActionItem {
   return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
 }
 
-/** This administrator's own: 2FA to set up before step-up can be confirmed. Outside the shared cache, since it is theirs. */
+/** This administrator's own: 2FA to set up before step-up can be confirmed, which the step-up prompt also says when it matters. Outside the shared cache, since it is theirs. */
 function personalAction(user: string): ActionItem | null {
   try {
     const found = stepUpApplies() ? personalStepUpNotice(user) : null;
-    return found && { ...found, id: "step-up-2fa", addon: null };
+    return found && { ...found, id: "step-up-2fa", addon: null, quiet: true };
   } catch {
     return null;
   }

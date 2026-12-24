@@ -141,7 +141,8 @@ const prerequisites = (step: Pick<SetupItem, "requires" | "blockedBy">): string[
 function manualItem(step: ManualStep, view: SetupView): GuideItem {
   const title = ADDONS[step.addon]!.title;
   const enabled = view.enabledAddons?.includes(step.addon) ?? false;
-  const [state, reason] = view.markedIds?.includes(step.id) ? ["done", "Marked as done by you"] as const
+  // A mark waits while the addon is off, as a checked step's result does.
+  const [state, reason] = enabled && view.markedIds?.includes(step.id) ? ["done", "Marked as done by you"] as const
     : [view.skippedIds?.includes(step.id) ? "skipped" : "todo", enabled ? "Setup cannot check this, so mark it when it is done" : `${title} is off`] as const;
   return { id: step.id, title: step.title, href: step.href, why: step.detail, addon: { name: step.addon, title, enabled }, state, reason, manual: { linkLabel: step.linkLabel } };
 }

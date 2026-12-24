@@ -644,8 +644,11 @@ describe("the manager index", () => {
   // Serving nothing is a legitimate state now, so the page has to read as an
   // offer rather than as a dead end.
   test("offers the addons back when none is enabled", async () => {
-    const html = await render([], null, { available: ["instatic", "stager"] });
+    const html = await render([], null, { available: ["instatic", "stager"], setupOff: () => false });
     expect(html).toContain("No addons are enabled. Enable one below, or pick a guide in");
+    // With Setup off there is no guide to pick.
+    const off = await render([], null, { available: ["instatic", "stager"], setupOff: () => true });
+    expect(off).toContain("No addons are enabled. Enable one below.</div>");
     expect(html).toContain("enableAddon('instatic', this)");
     expect(html).toContain("enableAddon('stager', this)");
   });

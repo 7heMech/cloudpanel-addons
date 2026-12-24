@@ -671,7 +671,7 @@ export async function runManagerAction(
             : flags.mark !== undefined ? { mark: flags.mark }
             : flags.unmark !== undefined ? { unmark: flags.unmark }
             : flags.start !== undefined ? await startingChange(flags.start, user, flags["proxy-host"], options)
-            : flags.stop !== undefined ? { stop: flags.stop }
+            : flags.stop !== undefined ? setupGuide(flags.stop) ? { stop: flags.stop } : null
             : flags.finished === "1" ? await finishingChange(user, flags["proxy-host"], options)
             : firstRun === "reset" ? { firstRun }
             : firstRun === "seen" || firstRun === "later"

@@ -1,5 +1,5 @@
 import { esc } from "../lib/app-http";
-import { actionKey, firstRunHasItems, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
+import { actionKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type GuideItem, type SetupGuide } from "./setup-guides";
 import { commandsHtml } from "../lib/notices";
 import { CLI_VERSION } from "../lib/version";
@@ -47,7 +47,7 @@ export const INLINE_ACTIONS: Record<string, InlineAction> = {
 
 /** Whether the header's Setup link shows: anything Action needed, or an open step in a guide this administrator started. */
 export function setupShows(view: SetupView): boolean {
-  return !view.off && (view.actions.length > 0 || openGuides(view).length > 0);
+  return !view.off && (pressingActions(view).length > 0 || openGuides(view).length > 0);
 }
 
 /**
@@ -145,8 +145,8 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
   if (step.manual && step.state !== "skipped" && step.addon?.enabled) {
     const link = (cls: string) => `<a class="${cls}" href="${esc(step.href)}">${esc(step.manual!.linkLabel)}</a>`;
     return step.state === "done"
-      ? `<div class="setup-controls">${link("btn")}<button class="btn" type="button" data-setup-unmark="${esc(step.id)}" aria-label="${esc(step.title)} is not done yet">Not done yet</button></div>`
-      : `<div class="setup-controls">${link("btn btn-primary")}<button class="btn" type="button" data-setup-mark="${esc(step.id)}" aria-label="Mark ${esc(step.title)} as done">Mark as done</button>${skipBtn}</div>`;
+      ? `<div class="setup-controls">${link("btn")}<button class="btn" type="button" data-setup-unmark="${esc(step.id)}" aria-label="Not done yet: ${esc(step.title)}">Not done yet</button></div>`
+      : `<div class="setup-controls">${link("btn btn-primary")}<button class="btn" type="button" data-setup-mark="${esc(step.id)}" aria-label="Mark as done: ${esc(step.title)}">Mark as done</button>${skipBtn}</div>`;
   }
   if (step.state === "done") {
     if (step.id === "panel-hostname" && ctx?.proxyHost && !ctx.customDomain) {
@@ -357,7 +357,7 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
       <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
       <p class="setup-guide-progress"><span class="setup-segs" aria-hidden="true">${segs}</span><span>${settled} of ${counted.length} steps finished</span></p>
     </div>
-    <button class="btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+    <button class="btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
   </div>
   <ol class="setup-steps">${rows}</ol>
 </section>`;
@@ -374,17 +374,21 @@ function guideRowHtml(view: SetupView, guide: SetupGuide, primary: boolean): str
   const finished = !open && done === counted.length;
   const addons = new Map(items.flatMap(({ addon }) => addon ? [[addon.name, addon] as const] : []));
   const uses = [...addons.values()].map((addon) => addon.enabled ? esc(addon.title) : `${esc(addon.title)} <span class="setup-off">(off)</span>`).join(", ");
-  const count = finished ? `All ${steps} done` : done ? `${steps}, ${done} done` : steps;
+  const skipped = !open && !finished && done === 0;
+  const count = finished ? `All ${steps} done`
+    : skipped ? `${steps}, all skipped`
+    : done ? `${steps}, ${done} done${open ? "" : ", the rest skipped"}`
+    : steps;
   // Nothing to start where every step is done already; a skip or a mark can be taken back.
   const again = !open && items.some((step) => step.state === "skipped" || step.manual);
   const button = open || again
     ? `<button class="btn${primary && open ? " btn-primary" : ""}" type="button" data-setup-start="${esc(guide.id)}" aria-label="${open ? "Start" : "Start again:"} ${esc(guide.title)}">${open ? "Start" : "Start again"}</button>`
     : "";
-  return `<li class="setup-pick" data-setup-pick="${esc(guide.id)}">
+  return `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"${open ? "" : ` data-setup-ended="${skipped ? "skipped" : "finished"}"`}>
     <div class="setup-pick-about">
       <h3>${esc(guide.title)}</h3>
       <p>${esc(guide.description)}</p>
-      <p class="setup-pick-meta">${open ? "" : `<span class="setup-mark" aria-hidden="true">${MARK.done}</span>`}<span>${open || finished ? count : done ? `${count}, the rest skipped` : `${steps}, all skipped`}</span>${uses ? `<span>Uses ${uses}</span>` : ""}</p>
+      <p class="setup-pick-meta">${open ? "" : `<span class="setup-mark" aria-hidden="true">${skipped ? MARK.skipped : MARK.done}</span>`}<span>${count}</span>${uses ? `<span>Uses ${uses}</span>` : ""}</p>
     </div>
     ${button}
   </li>`;
@@ -438,7 +442,7 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
   const payload = JSON.stringify({
     context: view.context ?? null,
     show: setupShows(view),
-    attention: view.actions.length > 0,
+    attention: pressingActions(view).length > 0,
     badge: viewerBadge(view, release, user),
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;

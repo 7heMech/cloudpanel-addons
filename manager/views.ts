@@ -11,7 +11,7 @@ import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import { serviceInstalled } from "../lib/systemd";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
-import type { SetupView } from "./setup";
+import { pressingActions, setupOff, type SetupView } from "./setup";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
 import { commandsHtml } from "../lib/notices";
@@ -150,7 +150,7 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean; setupOff?: () => boolean } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -178,7 +178,7 @@ export function indexPage(
   const enabledHtml = enabled.length
     ? list("Enabled", enabled, true)
     : `<div class="card empty">${available.length
-      ? `No addons are enabled. Enable one below, or pick a guide in <a href="${SETUP_PATH}">Setup</a>.`
+      ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
       : "No addons are currently available."}</div>`;
   const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
@@ -261,7 +261,7 @@ export function setupPage(
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     activeNav: "setup",
-    setupNav: { show: setupShows(view), attention: view.actions.length > 0 },
+    setupNav: { show: setupShows(view), attention: pressingActions(view).length > 0 },
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });

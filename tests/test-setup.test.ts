@@ -1,9 +1,9 @@
 // The Setup checklist: what each step makes of the state it reads, how the
 // manager collects the steps, and the guides an administrator starts, skips in and ends.
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADDONS } from "../addons/catalog";
@@ -23,11 +23,13 @@ import type { LoginJailsStatus } from "../addons/system-tweaks/login-jails";
 import type { SetupStep } from "../lib/addon-definition";
 import { issuedFor, panelCustomDomainCertificate } from "../lib/panel-custom-domain";
 import {
-  actionItems, applyRequestOrigin, cachedChecks, CORE_SETUP, changeSetupPrefs, proxyHostFromRequest,
+  actionItems, applyRequestOrigin, cachedChecks, CORE_SETUP, changeSetupPrefs, firstRunPending, headerBadge, proxyHostFromRequest,
   readSetupPrefs, remoteBackupsCheck, setupOff, setupStepIds, setupSteps, setupView, switchSetup,
 } from "../manager/setup";
 import { finishedGuides, guideItems, manualStepIds, openGuides, SETUP_GUIDES, setupGuide } from "../manager/setup-guides";
 import { compactJson, INLINE_ACTIONS, setupPanelHtml, setupShows } from "../manager/setup-view";
+import { firstRunHtml } from "../manager/first-run-view";
+import * as stepUp from "../manager/step-up";
 import { setupErrorPage, setupPage } from "../manager/views";
 import type { SetupItem, SetupView } from "../manager/setup";
 
@@ -356,6 +358,29 @@ describe("collecting the checklist", () => {
     expect(readSetupPrefs(file)).toEqual({});
   });
 
+  test("a damaged pop-up record keeps what is valid in it and does not break Setup", async () => {
+    const file = join(dir, "setup.json");
+    const source = { core: [step("one", "secure", () => ({ state: "todo", reason: "r" }))], addons: [] };
+    const records: Record<string, [unknown, SetupView["firstRun"]]> = {
+      seen: [{ release: "2.1.0", seen: 5 }, { release: "2.1.0" }],
+      mixed: [{ release: "2.1.0", seen: ["dns@2.1.0", 5, null], closed: "yes", laterUntil: "soon", snoozes: {} }, { release: "2.1.0", seen: ["dns@2.1.0"] }],
+      snoozed: [{ release: "2.1.0", laterUntil: 7, snoozes: 1 }, { release: "2.1.0", laterUntil: 7, snoozes: 1 }],
+      release: [{ release: 2, seen: ["dns@2.1.0"] }, undefined],
+      list: [["2.1.0"], undefined],
+    };
+    writeFileSync(file, JSON.stringify(Object.fromEntries(Object.entries(records).map(([user, [stored]]) => [user, { skipped: ["one"], firstRun: stored }]))));
+    for (const [user, [, kept]] of Object.entries(records)) {
+      const view = await setupView(user, file, source);
+      expect([user, view.firstRun]).toEqual([user, kept]);
+      expect(view.skippedIds).toEqual(["one"]);
+      const release = { ...view, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
+      expect(firstRunPending(release, "2.2.0")).toBe(true);
+      expect(setupPanelHtml(release, "2.2.0")).toContain("What do you want to do?");
+    }
+    changeSetupPrefs("seen", { firstRun: "seen", ids: ["dns@2.2.0"], release: "2.2.0" }, file);
+    expect(readSetupPrefs(file).seen!.firstRun).toEqual({ release: "2.2.0", seen: ["dns@2.2.0"], closed: true });
+  });
+
   test("Setup lists the guides to pick, and shows steps only of a started one", () => {
     const item = { id: "one", level: "secure" as const, title: "One <b>", href: "/addons/x/", addon: { name: "x", title: "X", enabled: false }, reason: "X is off" };
     const base: SetupView = { off: false, actions: [], steps: [{ ...item, state: "todo" }, { ...item, id: "two", state: "done", addon: null }], enabledAddons: ["dns"] };
@@ -379,7 +404,7 @@ describe("collecting the checklist", () => {
 
     const skipped = setupPanelHtml({ ...base, guides: ["secure"], steps: [{ ...item, state: "skipped" }, base.steps[1]!] });
     expect(skipped).not.toContain("data-setup-guide=");
-    expect(skipped).toMatch(/data-setup-pick="secure">[\s\S]*?2 steps, 1 done, the rest skipped/);
+    expect(skipped).toMatch(/data-setup-pick="secure"[^>]*>[\s\S]*?2 steps, 1 done, the rest skipped/);
     expect(skipped).toContain('aria-label="Start again: Secure this server"');
     const done = setupPanelHtml({ ...base, steps: [base.steps[1]!] });
     expect(done).toContain("All 1 step done");
@@ -398,9 +423,14 @@ describe("collecting the checklist", () => {
     const marked = guided({ markedIds: ["staging-copy"] });
     expect(rowOf(marked, "staging-copy")).toContain('data-setup-unmark="staging-copy"');
     expect(marked).toContain("1 of 2 steps finished");
-    const both: SetupView = { off: false, actions: [], steps: [], guides: ["staging-clones-live-dns"], markedIds: ["staging-copy"], skippedIds: ["staging-promote"] };
+    const both: SetupView = { off: false, actions: [], steps: [], enabledAddons: ["stager"], guides: ["staging-clones-live-dns"], markedIds: ["staging-copy"], skippedIds: ["staging-promote"] };
     expect(finishedGuides(both)).toEqual(["staging-clones-live-dns"]);
     expect(finishedGuides({ ...both, skippedIds: [] })).toEqual([]);
+    // Off again, a marked step is to do, and the mark waits for the addon.
+    const switchedOff = rowOf(guided({ markedIds: ["staging-copy"], enabledAddons: [] }), "staging-copy");
+    expect(switchedOff).toContain('data-setup-enable="stager"');
+    expect(switchedOff).not.toContain("Marked as done by you");
+    expect(finishedGuides({ ...both, enabledAddons: [] })).toEqual([]);
   });
 
   test("unmet prerequisites lock steps inline behind their prerequisite and hostSpecific na steps are omitted", async () => {
@@ -590,6 +620,70 @@ describe("Action needed", () => {
     expect(setupPanelHtml(view)).toContain("clp-addons setup on");
     expect(switchSetup(true, off)).toBe(true);
     expect(setupOff(off)).toBe(false);
+  });
+
+  /** The real catalog with only `name` on, and none of its checks run. */
+  async function withAddonOn(name: string, body: () => Promise<void>): Promise<void> {
+    const originals = { ...ADDONS };
+    for (const [key, spec] of Object.entries(originals)) ADDONS[key] = { ...spec, configFile: join(dir, `${key}.conf`) };
+    writeFileSync(join(dir, `${name}.conf`), "");
+    try { await body(); } finally { Object.assign(ADDONS, originals); }
+  }
+
+  test("with Setup off, unread notes of an enabled addon still light the dot, and no check runs", async () => {
+    await withAddonOn("dns", async () => {
+      const off = join(dir, "setup-off");
+      const checks = join(dir, "checks.json");
+      switchSetup(false, off);
+      const view = await setupView("admin", join(dir, "setup.json"), undefined, {}, off, { file: checks });
+      expect(view).toEqual({ off: true, actions: [], steps: [], enabledAddons: ["dns"] });
+      expect(existsSync(checks)).toBe(false);
+      const news = { since: "2.1.3", seen: [] };
+      expect(headerBadge({ ...view, news }, "2.2.0")).toEqual({ actions: 0, setup: false, news: true });
+      expect(headerBadge({ ...view, news: { ...news, since: "2.2.0" } }, "2.2.0").news).toBe(false);
+      expect(firstRunPending({ ...view, news }, "2.2.0")).toBe(false);
+    });
+  });
+
+  test("the suggestion to set up 2FA is on the Setup page, and leads nobody there", async () => {
+    const notice = spyOn(stepUp, "personalStepUpNotice").mockReturnValue({ title: "Set up 2FA", reason: "Neither", href: "/security", label: "Open" });
+    try {
+      await withAddonOn("system-tweaks", async () => {
+        const checks = join(dir, "checks.json");
+        const shared = { id: "step-up", title: "New admin intruder", reason: "r", href: "/admin/users", addon: null };
+        const see = async (actions: unknown[]) => {
+          privateFile(checks, { v: 3, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
+          return setupView("admin", join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks });
+        };
+        const alone = await see([]);
+        expect(alone.actions.map((action) => action.id)).toEqual(["step-up-2fa"]);
+        expect(setupPanelHtml(alone)).toContain("Set up 2FA");
+        expect(setupShows(alone)).toBe(false);
+        expect(headerBadge(alone, "2.2.0").actions).toBe(0);
+        // The page's own Setup link neither shows nor turns amber for it.
+        const page = await setupPage(alone).text();
+        const link = (html: string) => /<a [^>]*id="clp-setup-chip"[^>]*>/.exec(html)![0];
+        expect(link(page)).toMatch(/ hidden/);
+        const started = { ...alone, guides: ["secure"], steps: [{ id: "one", level: "secure" as const, title: "One", href: "/x/", addon: null, state: "todo" as const, reason: "r" }] };
+        expect(link(await setupPage(started).text())).not.toMatch(/ hidden|attention/);
+        expect(link(await setupPage({ ...started, actions: [shared] }).text())).toContain("attention");
+        const updated = { enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
+        const popup = firstRunHtml({ ...alone, ...updated }, "2.2.0");
+        expect(popup).toContain("What&#x27;s new");
+        expect(popup).not.toContain("Set up 2FA");
+        expect(popup).not.toContain("Open Setup");
+        // Notices about a new administrator or changed 2FA still do.
+        const both = await see([shared]);
+        expect(both.actions.map((action) => action.id)).toEqual(["step-up-2fa", "step-up"]);
+        expect(setupShows(both)).toBe(true);
+        expect(headerBadge(both, "2.2.0").actions).toBe(1);
+        const warned = firstRunHtml({ ...both, ...updated }, "2.2.0");
+        expect(warned).toContain("New admin intruder");
+        expect(warned).not.toContain("Set up 2FA");
+      });
+    } finally {
+      notice.mockRestore();
+    }
   });
 
   test("DNS raises it per connection for a required permission the token lacks, never for an optional one", () => {

@@ -3,7 +3,7 @@
 // Setup sent them to, with the way back.
 import { esc } from "../lib/app-http";
 import { SETUP_PATH } from "../lib/app-ui";
-import { actionKey, updateEntries, type SetupView, type UpdateEntry } from "./setup";
+import { actionKey, pressingActions, updateEntries, type SetupView, type UpdateEntry } from "./setup";
 import { guideItems, SETUP_GUIDES } from "./setup-guides";
 import { setupShows, USAGE_ASK_HTML, USAGE_PRIVACY, WARN_ICON, usagePayloadHtml } from "./setup-view";
 
@@ -65,11 +65,12 @@ function entryRow(entry: UpdateEntry): string {
 }
 
 function updatePage(view: SetupView, entries: UpdateEntry[], version: string, note: string): Page {
-  const actions = view.actions.slice(0, MAX_ACTIONS).map((item) => `<li><a class="guide-row is-warn" href="${SETUP_PATH}#${esc(encodeURIComponent(actionKey(item.id)))}">
+  const pressing = pressingActions(view);
+  const actions = pressing.slice(0, MAX_ACTIONS).map((item) => `<li><a class="guide-row is-warn" href="${SETUP_PATH}#${esc(encodeURIComponent(actionKey(item.id)))}">
       <span class="guide-mark" role="img" aria-label="Action needed">${WARN_ICON}</span>
       <span class="guide-row-text"><strong>${esc(item.title)}</strong><small>${esc(item.reason)}</small></span>${GO_ICON}
     </a></li>`).join("");
-  const moreActions = view.actions.length - MAX_ACTIONS;
+  const moreActions = pressing.length - MAX_ACTIONS;
   const on = entries.filter((entry) => entry.enabled);
   const enabled = [...on.filter((entry) => entry.kind === "changed"), ...on.filter((entry) => entry.kind === "new")];
   const off = entries.filter((entry) => !entry.enabled);
@@ -107,13 +108,12 @@ export function firstRunHtml(view: SetupView, release: string, user = ""): strin
 
 /** The bar on the page a Setup link opened, naming the step it came from. */
 export function returnBarHtml(view: SetupView, id: string): string {
-  const title = id.startsWith("action:")
-    ? view.actions.find((item) => actionKey(item.id) === id)?.title
-    : SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((step) => step.id === id)?.title;
+  const step = SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((item) => item.id === id);
+  const title = id.startsWith("action:") ? view.actions.find((item) => actionKey(item.id) === id)?.title : step?.title;
   return `<div class="guide-bar" role="region" aria-label="Back to Setup">
     <div class="guide-bar-inner">
       <p class="guide-bar-text"><span class="guide-bar-kicker">Setup</span>${title ? ` <strong>${esc(title)}</strong>` : ""}
-        <span class="guide-bar-note">Setup checks it again when you go back.</span></p>
+        <span class="guide-bar-note">${step?.manual ? "Mark it as done when you go back." : "Setup checks it again when you go back."}</span></p>
       <a class="btn btn-primary" href="/addons/setup#${esc(encodeURIComponent(id))}" data-guide-back>Back to Setup</a>
       <button class="guide-x" type="button" data-guide-close aria-label="Close">${CLOSE_ICON}</button>
     </div>

@@ -11,7 +11,7 @@ import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
-import { applyRequestOrigin, CACHE_MS, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, updateEntries, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
+import { applyRequestOrigin, CACHE_MS, firstRunNeedsClosing, firstRunPending, pressingActions, proxyHostFromRequest, updateEntries, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
 import { finishedGuides } from "./setup-guides";
 import { firstRunHtml, returnBarHtml } from "./first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
@@ -66,7 +66,7 @@ function askSetup(user: string): ReturnType<typeof setupAction> {
 }
 
 function headerState(user: string, view: SetupView): HeaderState {
-  return { show: setupShows(view), attention: view.actions.length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
+  return { show: setupShows(view), attention: pressingActions(view).length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
 }
 
 function quietState(user: string, req: Request, now = Date.now()): (HeaderState & { due?: SetupView }) | null {

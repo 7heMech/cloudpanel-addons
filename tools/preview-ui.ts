@@ -93,7 +93,7 @@ import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
-import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { applyRequestOrigin, pressingActions, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
@@ -2668,6 +2668,11 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
     reason: "Agency's token lacks API Tokens: Read, which this release uses to check what the token may do", href: "/addons/dns/#dns-connection",
   },
 ];
+const SETUP_PREVIEW_2FA: ActionItem = {
+  id: "step-up-2fa", addon: null, title: "Set up 2FA", quiet: true,
+  reason: "Your 2FA code or a passkey confirms switching a protection off or raising delegated access, and your account has neither. 2FA you add counts after 24 hours.",
+  href: "/security", label: "Open Account → Security",
+};
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
@@ -2702,7 +2707,7 @@ const setupPreviewPrefs: {
  * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
- * checked step done. ?share=ask|on|off picks the
+ * checked step done, ?action=2fa only the suggestion to set up 2FA. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
  * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
  * alone; ?firstrun=update the one after an update, which asks about usage
@@ -2785,7 +2790,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
   });
   const base: SetupView = {
     off: scenario === "off",
-    actions: action ? SETUP_PREVIEW_ACTIONS : [],
+    actions: action === "2fa" ? [SETUP_PREVIEW_2FA] : action ? SETUP_PREVIEW_ACTIONS : [],
     steps: scenario === "off" ? [] : steps,
     enabledAddons,
     guides: [...setupPreviewPrefs.guides ?? (page.get("guides") ?? "").split(",").filter(Boolean)].sort(),
@@ -2863,7 +2868,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     ok: true,
     data: {
       show: setupShows(view),
-      attention: view.actions.length > 0,
+      attention: pressingActions(view).length > 0,
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
       ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
     },
@@ -3249,6 +3254,7 @@ const server = Bun.serve({
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         dockerInstalled: () => url.searchParams.has("docker"),
+        setupOff: () => url.searchParams.get("setup") === "off",
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },

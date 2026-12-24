@@ -672,6 +672,16 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
   expect(asked!.reached).toContain("gateway manager setup --user=ops");
 });
 
+test("the suggestion to set up 2FA leaves the Setup link of a started guide as it is", () => {
+  const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
+  const suggestion = { id: "step-up-2fa", title: "Set up 2FA", reason: "x", href: "/security", addon: null, quiet: true };
+  const [header] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/setup?header=1" }], false, {
+    "manager:setup": { ok: true, data: { off: false, guides: ["secure"], actions: [suggestion], steps: [step] } },
+    "manager:setup-pref": { ok: true, data: {} },
+  });
+  expect(header!.body).toMatchObject({ data: { show: true, attention: false, badge: { actions: 0, setup: true } } });
+});
+
 test("a quiet administrator's header check needs no root call until something changes it", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const view = { off: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
@@ -759,9 +769,10 @@ test("starting, stopping and marking reach root, and a finished guide is forgott
   const step = { id: "panel-hostname", level: "domain", title: "Panel hostname", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
   const view = { ok: true, data: { off: false, guides: ["domain"], actions: [], steps: [step] } };
   const pref = "gateway manager setup-pref --user=ops";
-  const [start, stop, mark, unmark, hide, direct, proxied] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+  const [start, stop, mark, unmark, hide, direct, proxied, page, proxiedPage] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     post({ start: "domain" }, tunnel), post({ stop: "domain" }), post({ mark: "staging-copy" }), post({ unmark: "staging-copy" }), post({ hidden: true }),
     { path: "/addons/api/setup" }, { path: "/addons/api/setup", headers: tunnel },
+    { path: "/addons/setup" }, { path: "/addons/setup", headers: tunnel },
   ], false, { "manager:setup": view, "manager:setup-pref": view });
   expect(start!.reached).toContain(`${pref} --start=domain --proxy-host=clp.example.com`);
   expect(stop!.reached).toContain(`${pref} --stop=domain`);
@@ -773,6 +784,10 @@ test("starting, stopping and marking reach root, and a finished guide is forgott
   // Only through the tunnel is the panel hostname, the last step here, done.
   expect(proxied!.reached).toContain(`${pref} --finished=1 --proxy-host=clp.example.com`);
   expect(proxied!.body).toMatchObject({ data: { show: false, badge: { setup: false } } });
+  // Opening Setup itself is where most guides are seen finished.
+  expect(page!.html).toBe(true);
+  expect(page!.reached).not.toContain(`${pref} --finished=1`);
+  expect(proxiedPage!.reached).toContain(`${pref} --finished=1 --proxy-host=clp.example.com`);
 });
 
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {

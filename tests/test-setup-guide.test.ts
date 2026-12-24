@@ -204,6 +204,8 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
   await asRoot(async (run, { setupFile }) => {
     const pref = (user: string, change: string) => run("setup-pref", `--user=${user}`, change);
     const marks = ["staging-copy", "staging-promote"];
+    // Marks count only while Stager is on; root reads what it checks once a minute.
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("dns-automatic", "todo", { requires: ["dns-connection"] })], enabledAddons: ["stager"] }));
     expect((await pref("ops", "--start=staging-clones-live-dns")).guides).toEqual(["staging-clones-live-dns"]);
     expect((await run("setup", "--user=second")).guides).toBeUndefined();
     for (const id of ["dns-connection", "dns-automatic"]) await pref("ops", `--skip=${id}`);
@@ -223,7 +225,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
     expect((await pref("ops", "--stop=staging-clones-live-dns")).guides).toBeUndefined();
     expect(readSetupPrefs(setupFile)).toEqual({});
     // A checked step is never marked by hand.
-    for (const wrong of ["--mark=dns-connection", "--mark=nothing", "--start=nothing", "--hidden=true"]) {
+    for (const wrong of ["--mark=dns-connection", "--mark=nothing", "--start=nothing", "--stop=nothing", "--skip=nothing", "--hidden=true"]) {
       expect(await pref("ops", wrong).catch((error: Error) => error.message)).toBeString();
     }
     expect(readSetupPrefs(setupFile)).toEqual({});
@@ -320,7 +322,12 @@ describe("what the pop-up shows", () => {
     expect(bar).toInclude("<strong>Panel &lt;gate&gt;</strong>");
     expect(bar).toInclude('href="/addons/setup#panel-gate"');
     expect(returnBarHtml(view(), "gone")).not.toInclude("<strong>");
-    expect(returnBarHtml(view(), "staging-copy")).toInclude("<strong>Create a staging copy</strong>");
+    expect(bar).toInclude("Setup checks it again when you go back.");
+    // Setup cannot check this one, so going back is when to say it is done.
+    const byHand = returnBarHtml(view(), "staging-copy");
+    expect(byHand).toInclude("<strong>Create a staging copy</strong>");
+    expect(byHand).toInclude("Mark it as done when you go back.");
+    expect(byHand).not.toInclude("checks it again");
   });
 });
 
