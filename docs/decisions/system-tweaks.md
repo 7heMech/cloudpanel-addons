@@ -303,8 +303,12 @@ Repair fixes copies released versions made without that: an include or
 CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and
 log lines move to the site's own folder. All file access in user
 homes uses `O_NOFOLLOW` directory descriptors and fd-based `chown` and `chmod`,
-copying at most the last 64 MiB per single-link log file. Deleted sites' log
-directories purge once no database row or `sites-enabled` vhost references them
+copying single-link log files only. Nginx's own logs are copied once, into a
+site's new log directory, by the run that makes it: the current ones first and
+then the newest, at most 32 files and 64 MiB together. Runs wait for each other,
+for up to 30 seconds. Whatever is not copied whole, and any
+directory found at `~/logs/nginx` later, is moved aside in the site's home. Switching off copies at most the last 64 MiB per
+log. Deleted sites' log directories purge once no database row or `sites-enabled` vhost references them
 so reused usernames never inherit old logs. Switching off restores
 placeholders, home logs, preserving overflow or uncopied files in
 `/var/log/clp-addons-nginx-kept/`, and CloudPanel's logrotate file, rolling
