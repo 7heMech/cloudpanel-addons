@@ -1013,17 +1013,25 @@ describe("delegated DNS review regressions", () => {
   test("a manual Let's Encrypt retry waits five minutes and never arms the automatic retries", async () => {
     const f = dnsFixture();
     const issued: string[] = [];
-    const options = { ...f.options, issue: async (domain: string) => { issued.push(domain); return false; } };
+    const started = Date.now();
+    let now = started;
+    // CloudPanel's CLI takes three minutes to give up.
+    const options = { ...f.options, now: () => now, issue: async (domain: string) => { issued.push(domain); now += 3 * 60_000; return false; } };
     await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], options);
     await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
       .rejects.toThrow(/did not issue a certificate/);
     const ssl = readState<Record<string, { done: boolean; attempts: number; manualAttemptAt?: number }>>(join(f.stateDir, "ssl.json"), uid(), () => ({}));
     expect(ssl["alpha.example.com"]).toMatchObject({ done: true, attempts: 0 });
-    expect(typeof ssl["alpha.example.com"]!.manualAttemptAt).toBe("number");
+    expect(ssl["alpha.example.com"]!.manualAttemptAt).toBe(started);
     await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
       .rejects.toThrow(/just retried/);
     await executeDnsAction(["reconcile"], options);
     expect(issued).toEqual(["alpha.example.com"]);
+
+    // Five minutes from the start of the attempt, not from its end.
+    now = started + 5 * 60_000;
+    await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
+      .rejects.toThrow(/did not issue a certificate/);
   });
 
   test("root refuses conflicting flags and the panel hostname even when a site carries its name", async () => {

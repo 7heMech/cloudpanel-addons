@@ -397,8 +397,8 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   the blocking write, and refuse when no role in the zone gives such a name an
   address. Provider write failures return a generic error to delegated callers
   and log details to the journal; validation errors return as-is.
-- **Manual SSL retry.** Limited to once per site per five minutes via
-  `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
+- **Manual SSL retry.** Limited to once per site per five minutes, from the
+  start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
   other DNS work or overlap. Checks keep a request with a recent manual
   attempt, so the limit outlives an old finished one.

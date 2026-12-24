@@ -142,12 +142,13 @@ const DEFAULT_DNS_PATHS: DnsPaths = {
 // What the page is sent
 // ---------------------------------------------------------------------------
 
-/** A manual Let's Encrypt retry between its checks and the certificate request. */
+/** An automatic certificate request that was counted and is about to run. */
 interface SslAttempt {
   siteId: number;
   alternativeNames: string[];
 }
 
+/** A manual Let's Encrypt retry between its checks and the certificate request. */
 interface SslRetry {
   site: PanelSite;
   policy: Policy;
@@ -1563,7 +1564,7 @@ class Action {
     if (current) {
       requests[domain] = installed
         ? { ...current, done: true, state: "Certificate installed" }
-        : { ...current, manualAttemptAt: this.now, state: "Manual retry did not install a certificate" };
+        : { ...current, state: "Manual retry did not install a certificate" };
       this.files.saveSsl(requests);
     }
     if (!installed) {
