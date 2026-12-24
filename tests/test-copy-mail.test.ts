@@ -1,24 +1,26 @@
 // A staging copy holds the live site's customers, so its mail starts held:
 // refused by Postfix while SMTP Relay is off, discarded by SMTP Relay while it
 // is on, and handed from one to the other without a moment in between.
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeSmtpAction, type SmtpSiteRow, type SmtpState } from "../addons/smtp/action";
+import { executeSmtpAction, type SmtpPaths, type SmtpState } from "../addons/smtp/action";
 import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths } from "../addons/stager/mail";
 import { handle } from "../addons/stager/app/index";
 import { jobsView, newCloneView } from "../addons/stager/app/views";
-import { runStagerAction } from "../addons/stager/action";
-import { readCopyHolds } from "../lib/mail-hold";
-import { stdio } from "../lib/stdio";
+import { tendDisabledStager } from "../cli/addon-hooks";
+import { ADDONS } from "../addons/catalog";
+import { appRequest } from "./app-request";
+import { readCopyHolds, type CopyHold } from "../lib/mail-hold";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 const COPY = "stg.example.com";
 const LIVE = "example.com";
+const CLONE = { domain: COPY, user: "addon-stg" };
 const HELD = "!addon-stg, static:anyone";
 const SETTING = "authorized_submit_users";
 
@@ -28,10 +30,14 @@ function box() {
   for (const path of ["postfix", "bin", "sbin", "php/8.4/fpm/conf.d", "php/8.4/fpm/pool.d", "php/8.4/cli/conf.d"]) mkdirSync(join(dir, path), { recursive: true });
   const panelDb = join(dir, "panel.db");
   const settings = new Map<string, string>();
-  const box = { broken: false, commands: [] as string[] };
+  const box = { broken: false, commands: [] as string[], onSet: () => {}, failOnce: "" };
   const run = (command: string, args: string[]) => {
     box.commands.push(`${command} ${args.join(" ")}`);
     const said = (stdout: string) => ({ ok: true, stdout, stderr: "" });
+    if (box.failOnce && `${command} ${args.join(" ")}` === box.failOnce) {
+      box.failOnce = "";
+      return { ok: false, stdout: "", stderr: "postfix: fatal" };
+    }
     if (command !== "postconf") {
       if (command === "postmap") writeFileSync(`${args[0]!.slice(5)}.db`, "indexed");
       return said("");
@@ -42,33 +48,40 @@ function box() {
     if (args[0] === "-xh") return said("cp-stg");
     if (args[0] === "-n") return said([...settings].map(([key, value]) => `${key} = ${value}`).join("\n"));
     if (args[0] === "-X") settings.delete(args[1]!);
+    if (args[0] === "-e") box.onSet();
     if (args[0] === "-e") settings.set(args[1]!.slice(0, args[1]!.indexOf("=")), args[1]!.slice(args[1]!.indexOf("=") + 1));
     return said("");
   };
-  const db = new Database(panelDb);
-  db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, user TEXT)");
-  db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
-  db.run(`INSERT INTO site VALUES (1, '${LIVE}', 'live'), (2, '${COPY}', 'addon-stg')`);
-  db.run("INSERT INTO php_settings VALUES (1, '8.4'), (2, '8.4')");
-  db.close();
-  const rootUid = process.getuid!();
-  const paths: CopyMailPaths = {
-    panelDb, rootUid, run, phpRoot: join(dir, "php"), smtpConfigFile: join(dir, "smtp.conf"), smtpStateFile: join(dir, "smtp.json"),
-    holdsFile: join(dir, "holds.json"), lockFile: join(dir, "lock", "smtp.lock"),
-  };
+  const passwd = join(dir, "passwd");
   const gid = process.getgid!();
-  const site = (id: number, domain: string, user: string): SmtpSiteRow => ({ id, domain, user, uid: 2000 + id, gid, type: "php", phpVersion: "8.4" });
+  writeFileSync(passwd, ["live:x:2001", "addon-stg:x:2002", "other:x:2003", "root:x:0"].map((line) => `${line}:${gid}::/home:/bin/sh\n`).join(""));
+  const panel = (sql: string) => { const db = new Database(panelDb); db.run(sql); db.close(); };
+  panel("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, user TEXT, type TEXT DEFAULT 'php')");
+  panel("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
+  panel(`INSERT INTO site (id, domain_name, user) VALUES (1, '${LIVE}', 'live'), (2, '${COPY}', 'addon-stg')`);
+  panel("INSERT INTO php_settings VALUES (1, '8.4'), (2, '8.4')");
+  const rootUid = process.getuid!();
+  const holdsFile = join(dir, "holds.json");
+  const lockFile = join(dir, "lock", "smtp.lock");
+  const phpRoot = join(dir, "php");
+  const stateFile = join(dir, "smtp.json");
+  const smtpPaths: Partial<SmtpPaths> = {
+    panelDb, passwd, phpRoot, fpmBinDir: join(dir, "sbin"), postfixDir: join(dir, "postfix"), ruleDir: join(dir, "rules"),
+    sendmailLink: join(dir, "bin", "sendmail"), stateFile, originalFile: join(dir, "original.json"), lockFile, holdsFile, runuser: "/bin/true", rootUid,
+  };
+  const paths: CopyMailPaths = { panelDb, rootUid, run, phpRoot, smtpConfigFile: join(dir, "smtp.conf"), smtp: smtpPaths, holdsFile, lockFile };
   const smtp = (verb: string, body?: unknown) => executeSmtpAction([verb], {
-    processUid: 0, run, input: body === undefined ? undefined : JSON.stringify(body),
-    sites: [site(1, LIVE, "live"), site(2, COPY, "addon-stg")],
-    paths: {
-      phpRoot: paths.phpRoot, fpmBinDir: join(dir, "sbin"), postfixDir: join(dir, "postfix"), ruleDir: join(dir, "rules"),
-      sendmailLink: join(dir, "bin", "sendmail"), stateFile: paths.smtpStateFile!, originalFile: join(dir, "original.json"),
-      lockFile: paths.lockFile, holdsFile: paths.holdsFile, runuser: "/bin/true", rootUid,
-    },
+    processUid: 0, run, input: body === undefined ? undefined : JSON.stringify(body), paths: smtpPaths,
   });
   return Object.assign(box, {
-    dir, paths, settings, smtp,
+    dir, paths, settings, smtp, panel, stateFile,
+    holds: (): CopyHold[] => readCopyHolds({ file: holdsFile, rootUid }),
+    /** Hand-edits SMTP Relay's saved policy. */
+    policy: (change: (policy: { knownSiteIds: number[]; assignments: Record<string, string>; grants: Record<string, string[]>; defaultProfileId: string | null }) => void) => {
+      const policy = JSON.parse(readFileSync(stateFile, "utf8"));
+      change(policy);
+      writeFileSync(stateFile, JSON.stringify(policy), { mode: 0o600 });
+    },
     enableSmtp: async () => { writeFileSync(paths.smtpConfigFile, ""); await smtp("reconcile"); },
     disableSmtp: async () => { await smtp("deactivate"); rmSync(paths.smtpConfigFile); },
     profileOf: async (domain: string) => (await smtp("list") as SmtpState).sites.find((row) => row.domain === domain)!.profileId,
@@ -77,12 +90,7 @@ function box() {
       await holdCloneMail(paths, COPY, notes, (input) => smtp("assign", JSON.parse(input)));
       return notes.join("\n");
     },
-    deleteCopy: (again = "") => {
-      const panel = new Database(panelDb);
-      panel.run("DELETE FROM site WHERE id = 2");
-      if (again) panel.run(again);
-      panel.close();
-    },
+    deleteCopy: () => panel("DELETE FROM site WHERE id = 2"),
   });
 }
 const POSTMARK = { name: "Postmark", relay: { host: "smtp.postmarkapp.com", port: 587, username: "token", password: "x" }, sender: "{from.local}@{site}" };
@@ -100,14 +108,41 @@ describe("without SMTP Relay", () => {
     expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held: true, by: "stager" }]);
   });
 
-  test("the operator's own value is kept behind ours, and is what remains", async () => {
+  test("the operator's own value is kept behind ours, and is what remains, an empty one that lets nobody send included", async () => {
+    for (const [own, held] of [
+      ["!www, inline:{{alice = x, y}, bob=z}, static:all", "!addon-stg, !www, inline:{{alice = x, y}, bob=z}, static:all"],
+      ["", "!addon-stg"],
+      ["root,,www", "!addon-stg, root,,www"],
+    ] as const) {
+      const b = box();
+      b.settings.set(SETTING, own);
+      await b.clone();
+      expect(b.settings.get(SETTING)).toBe(held);
+      await syncCopyMail(b.paths);
+      expect(b.settings.get(SETTING)).toBe(held);
+      await setCopyMail(b.paths, [], COPY, false);
+      expect(b.settings.get(SETTING)).toBe(own);
+    }
+  });
+
+  test("a refusal is on record before Postfix has it, so one cut short is still found", async () => {
     const b = box();
-    const own = "!www, inline:{{alice = x, y}, bob=z}, static:all";
-    b.settings.set(SETTING, own);
+    let recorded: CopyHold[] = [];
+    b.onSet = () => { recorded = b.holds(); };
     await b.clone();
-    expect(b.settings.get(SETTING)).toBe(`!addon-stg, ${own}`);
-    await setCopyMail(b.paths, [], COPY, false);
-    expect(b.settings.get(SETTING)).toBe(own);
+    expect(recorded).toEqual([{ id: 2, domain: COPY, user: "addon-stg", refused: true }]);
+  });
+
+  test("a login that is not the copy's alone is never refused, and leaves the record readable", async () => {
+    for (const user of ["Bad.User", "root", "postfix", "live"]) {
+      const b = box();
+      b.panel(`UPDATE site SET user = '${user}' WHERE id = 2`);
+      expect(await b.clone()).toContain(`may send mail to real customers, because its mail could not be held: its site user '${user}' is not one that belongs to this copy alone`);
+      expect(b.settings.has(SETTING)).toBe(false);
+      writeFileSync(b.paths.smtpConfigFile, "");
+      await syncCopyMail(b.paths, [{ domain: COPY, user }]);
+      expect(b.holds()).toEqual([]);
+    }
   });
 
   test("an administrator can let it send, and hold it again after its clone record is gone", async () => {
@@ -124,31 +159,63 @@ describe("without SMTP Relay", () => {
 
   test("a copy made before this is listed as sending and stays that way until it is held", async () => {
     const b = box();
-    await syncCopyMail(b.paths);
-    expect(copyMail(b.paths, [COPY, "gone.example.com"])).toEqual([{ domain: COPY, held: false, by: "stager" }]);
+    await syncCopyMail(b.paths, [CLONE]);
+    expect(copyMail(b.paths, [CLONE, { ...CLONE, domain: "gone.example.com" }])).toEqual([{ domain: COPY, held: false, by: "stager" }]);
     expect(b.commands).toEqual([]);
     expect(existsSync(b.paths.holdsFile)).toBe(false);
-    await setCopyMail(b.paths, [COPY], COPY, true);
+    await setCopyMail(b.paths, [CLONE], COPY, true);
     expect(b.settings.get(SETTING)).toBe(HELD);
   });
 
   test("a live site can never be held", async () => {
     const b = box();
     await b.clone();
-    await expect(setCopyMail(b.paths, [COPY], LIVE, true)).rejects.toThrow("is not a staging copy");
+    await expect(setCopyMail(b.paths, [CLONE], LIVE, true)).rejects.toThrow("is not a staging copy");
     expect(b.settings.get(SETTING)).toBe(HELD);
   });
 
-  test("deleting the copy removes it, also when the domain is a site again", async () => {
-    for (const again of ["", `INSERT INTO site VALUES (3, '${COPY}', 'addon-stg')`]) {
+  test("deleting the copy removes it, also when its domain or its login is a site again", async () => {
+    for (const again of [
+      "", `INSERT INTO site (id, domain_name, user) VALUES (3, '${COPY}', 'addon-stg')`,
+      `INSERT INTO site (id, domain_name, user) VALUES (2, '${COPY}', 'other')`,
+      "INSERT INTO site (id, domain_name, user) VALUES (3, 'new.example.com', 'addon-stg')",
+    ]) {
       const b = box();
       await b.clone();
-      b.deleteCopy(again);
+      b.deleteCopy();
+      if (again) b.panel(again);
       expect(copyMail(b.paths, [])).toEqual([]);
       await syncCopyMail(b.paths);
       expect(b.settings.has(SETTING)).toBe(false);
-      expect(readCopyHolds({ file: b.paths.holdsFile, rootUid: b.paths.rootUid })).toEqual([]);
+      expect(b.holds()).toEqual([]);
     }
+  });
+
+  test("a new site at an old clone's domain is not a staging copy", async () => {
+    const b = box();
+    b.panel("UPDATE site SET user = 'other' WHERE id = 2");
+    expect(copyMail(b.paths, [CLONE])).toEqual([]);
+    await b.enableSmtp();
+    await syncCopyMail(b.paths, [CLONE]);
+    expect(existsSync(b.paths.holdsFile)).toBe(false);
+  });
+
+  test("a panel that lists no site at all is not taken for every copy having been deleted", async () => {
+    const b = box();
+    await b.clone();
+    b.panel("DELETE FROM site");
+    await syncCopyMail(b.paths);
+    expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("a deleted copy is forgotten when CloudPanel's sites change, and with Stager disabled", async () => {
+    expect(ADDONS.stager!.newSites).toBeDefined();
+    let synced = 0;
+    await tendDisabledStager([ADDONS.stager!], async () => { synced++; });
+    expect(synced).toBe(0);
+    await tendDisabledStager([ADDONS.smtp!], async () => { synced++; });
+    await tendDisabledStager([], async () => { synced++; });
+    expect(synced).toBe(2);
   });
 
   test("a setting somebody took out is put back", async () => {
@@ -167,7 +234,7 @@ describe("a hold that fails", () => {
     const notes = await b.clone();
     expect(notes).toContain(`${COPY} may send mail to real customers`);
     expect(notes).toContain("open /etc/postfix/main.cf");
-    expect(copyMail(b.paths, [COPY])).toEqual([{ domain: COPY, held: false, by: "stager" }]);
+    expect(copyMail(b.paths, [CLONE])).toEqual([{ domain: COPY, held: false, by: "stager" }]);
   });
 
   test("is what a sendmail_path that goes around Postfix counts as", async () => {
@@ -181,6 +248,13 @@ describe("a hold that fails", () => {
       expect(await b.clone()).toContain("may send mail to real customers, because its mail could not be held: PHP 8.4's sendmail_path sends mail with /usr/bin/msmtp");
       expect(b.settings.has(SETTING)).toBe(false);
     }
+    // What phpenmod makes of a file in mods-available.
+    const linked = box();
+    mkdirSync(join(linked.paths.phpRoot, "8.4/mods-available"));
+    writeFileSync(join(linked.paths.phpRoot, "8.4/mods-available/mail.ini"), "sendmail_path = /usr/bin/msmtp -t\n");
+    symlinkSync(join(linked.paths.phpRoot, "8.4/mods-available/mail.ini"), join(linked.paths.phpRoot, "8.4/fpm/conf.d/20-mail.ini"));
+    expect(await linked.clone()).toContain("sends mail with /usr/bin/msmtp");
+    expect(linked.settings.has(SETTING)).toBe(false);
     const b = box();
     writeFileSync(join(b.paths.phpRoot, "8.4/fpm/php.ini"), ";sendmail_path = /usr/bin/msmtp\nsendmail_path = /usr/sbin/sendmail -t -i\n");
     await b.clone();
@@ -216,7 +290,7 @@ describe("with SMTP Relay", () => {
     await b.smtp("set-default", { profileId: "postmark" });
     await b.disableSmtp();
     // Known since the default was set, so only a site made afterwards is new.
-    writeFileSync(b.paths.smtpStateFile!, readFileSync(b.paths.smtpStateFile!, "utf8").replace(/"knownSiteIds": \[[^\]]*\]/, '"knownSiteIds": [1]'), { mode: 0o600 });
+    b.policy((policy) => { policy.knownSiteIds = [1]; });
     await b.clone();
     expect(b.settings.get(SETTING)).toBe(HELD);
     await b.enableSmtp();
@@ -251,13 +325,92 @@ describe("with SMTP Relay", () => {
       const b = box();
       await b.enableSmtp();
       await b.clone();
-      if (unreadable) writeFileSync(b.paths.smtpStateFile!, "{not json");
+      if (unreadable) writeFileSync(b.stateFile, "{not json");
       b.commands.length = 0;
       await b.disableSmtp();
       expect(b.settings.get(SETTING)).toBe(HELD);
       const at = (text: string) => b.commands.findIndex((command) => command.includes(text));
       expect(at(SETTING)).toBeLessThan(at("postconf -X local_login_sender_maps"));
     }
+  });
+
+  test("being in Discard decides when it is disabled, whatever was chosen for the copy before", async () => {
+    const b = box();
+    await b.clone();
+    await setCopyMail(b.paths, [], COPY, false);
+    await b.enableSmtp();
+    await b.smtp("assign", { domains: [COPY], profileId: "dont-send" });
+    await b.disableSmtp();
+    expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("a clone in Discard that was never on record is held when it is disabled; the live site beside it is not", async () => {
+    const b = box();
+    await b.enableSmtp();
+    await b.smtp("assign", { domains: [LIVE, COPY], profileId: "dont-send" });
+    await syncCopyMail(b.paths, [CLONE]);
+    expect(b.settings.has(SETTING)).toBe(false);
+    await b.disableSmtp();
+    expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("a copy let go while it is off stays so when it is enabled again, and one still held does too", async () => {
+    for (const held of [false, true]) {
+      const b = box();
+      await b.enableSmtp();
+      await b.smtp("save-profile", POSTMARK);
+      await b.smtp("set-default", { profileId: "postmark" });
+      await b.clone();
+      await b.disableSmtp();
+      if (!held) await setCopyMail(b.paths, [], COPY, false);
+      await b.enableSmtp();
+      expect(await b.profileOf(COPY)).toBe(held ? "dont-send" : null);
+      expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held, by: "smtp" }]);
+    }
+  });
+
+  test("a copy deleted meanwhile is not refused when it is disabled", async () => {
+    const b = box();
+    await b.enableSmtp();
+    await b.clone();
+    b.deleteCopy();
+    await b.disableSmtp();
+    expect(b.settings.has(SETTING)).toBe(false);
+  });
+
+  test("a site made again at a held copy's domain is not taken for the copy", async () => {
+    const b = box();
+    await b.clone();
+    b.deleteCopy();
+    b.panel(`INSERT INTO site (id, domain_name, user) VALUES (3, '${COPY}', 'addon-stg')`);
+    await b.enableSmtp();
+    expect(await b.profileOf(COPY)).toBeNull();
+  });
+
+  test("a copy it cannot route is not called held on its account, and keeps Postfix's refusal if it has one", async () => {
+    for (const refused of [true, false]) {
+      const b = box();
+      await b.enableSmtp();
+      await b.smtp("save-profile", POSTMARK);
+      await b.smtp("assign", { domains: [LIVE], profileId: "postmark" });
+      await b.disableSmtp();
+      if (refused) await b.clone();
+      b.policy((policy) => {
+        policy.grants[LIVE] = [COPY];
+        if (!refused) policy.assignments[COPY] = "dont-send";
+      });
+      await b.enableSmtp();
+      expect((await b.smtp("list") as SmtpState).sites.find((site) => site.domain === COPY)!.blocked).toContain(LIVE);
+      expect(b.settings.get(SETTING)).toBe(refused ? HELD : undefined);
+      expect(copyMail(b.paths, [CLONE])).toEqual([{ domain: COPY, held: refused, by: refused ? "stager" : "smtp" }]);
+    }
+  });
+
+  test("disabled while a clone waits for it, Postfix refuses the copy instead", async () => {
+    const b = box();
+    await b.enableSmtp();
+    await holdCloneMail(b.paths, COPY, [], async () => { await b.disableSmtp(); });
+    expect(b.settings.get(SETTING)).toBe(HELD);
   });
 
   test("a failed takeover leaves Postfix refusing the copy", async () => {
@@ -268,23 +421,35 @@ describe("with SMTP Relay", () => {
     await syncCopyMail(b.paths);
     expect(b.settings.get(SETTING)).toBe(HELD);
   });
+
+  test("a takeover that fails halfway goes back to the policy that was saved", async () => {
+    const b = box();
+    await b.clone();
+    b.failOnce = "postfix check";
+    await expect(b.enableSmtp()).rejects.toThrow("postfix: fatal");
+    expect([...b.settings]).toEqual([[SETTING, HELD]]);
+  });
 });
 
 describe("the page", () => {
-  const auth = (role: string) => ({ user: "someone", roles: [role], accessLevel: "write" }) as never;
-  const post = (role: string, body: unknown) => handle(new Request("https://panel.example/addons/stager/api/mail", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  }), "/api/mail", null, null, auth(role));
+  test("only an administrator can change a copy's mail", async () => {
+    const response = await handle(appRequest("/api/mail", "POST", { domain: COPY, held: false }), "/api/mail", null, null,
+      { user: "someone", roles: ["ROLE_SITE_MANAGER"], accessLevel: "write" } as never);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ ok: false, error: "administrator role required" });
+  });
 
-  test("only an administrator can change a copy's mail, in the page and in the action", async () => {
-    expect((await post("ROLE_SITE_MANAGER", { domain: COPY, held: false })).status).toBe(403);
-    const said = spyOn(stdio, "out").mockImplementation(() => {});
-    try {
-      expect(await runStagerAction(["mail", "--as-user=someone"], { rootUid: 0 })).toBe(1);
-      expect(said.mock.calls.join("")).toContain("mail does not accept --as-user");
-    } finally {
-      said.mockRestore();
-    }
+  test("asks the action to hold for Hold mail, and not to for Let it send", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clp-copy-mail-page-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "action"), `#!/bin/sh\necho "$*" >> '${dir}/calls'\necho '{"ok":true,"data":{"copies":[]}}'\n`, { mode: 0o755 });
+    const script = `
+      const { stagerService } = await import("./addons/stager/app/service.ts");
+      for (const held of [true, false]) await stagerService.setCopyMail("${COPY}", held);
+    `;
+    Bun.spawnSync([process.execPath, "-e", script], { cwd: join(import.meta.dir, ".."), env: { ...process.env, CLP_ADDONS_ACTION_TEST_BIN: join(dir, "action") } });
+    const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
+    expect(calls.map((call) => /set-mail --domain (\S+) --hold (\S+)/.exec(call)?.slice(1))).toEqual([[COPY, "yes"], [COPY, "no"]]);
   });
 
   test("lists the copies' mail, with the way to change each, and escapes", () => {
@@ -295,7 +460,8 @@ describe("the page", () => {
     expect(html).toContain('data-domain="&lt;b&gt;" data-hold="yes"');
     expect(html).toContain('href="/addons/smtp/">Change in SMTP Relay');
     expect(jobsView([], 0, [], "", [])).not.toContain("section-shell");
-    expect(jobsView([], 0, [], "", null)).not.toContain("section-shell");
+    expect(jobsView([], 0, [], "", [])).not.toContain("could not be read");
+    expect(jobsView([], 0, [], "", null)).toContain("Which staging copies can send mail could not be read.");
   });
 
   test("the clone form says what is held and what is not", () => {

@@ -5,9 +5,9 @@
  * lib/mail-hold.ts). Only the copy's own login is ever named, so a promote has
  * nothing to carry over.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { discardedSites, executeSmtpAction } from "../smtp/action";
+import { discardedSites, executeSmtpAction, type SmtpPaths } from "../smtp/action";
 import { diagnostic } from "../../lib/job-store";
 import { errorMessage } from "../../lib/errors";
 import { failAction } from "../../lib/action";
@@ -15,7 +15,7 @@ import { withFileLock } from "../../lib/file-lock";
 import { MAIL_HOLDS_FILE, MAIL_LOCK_FILE, readCopyHolds, writeCopyHolds, type CopyHold, type MailHoldStore } from "../../lib/mail-hold";
 import { withPanelDb } from "../../lib/panel-db";
 import { addonConfigFile, CLI_BIN, PANEL_DB } from "../../lib/paths";
-import { regularText } from "../../lib/trusted-file";
+import { SITE_USER_RE, TRUSTED_LOGINS } from "../../lib/site-accounts";
 
 /** SMTP Relay's seeded profile that discards mail (DONT_SEND in addons/smtp/action.ts). */
 const SMTP_DONT_SEND = "dont-send";
@@ -25,13 +25,17 @@ export interface CopyMailPaths {
   panelDb: string;
   /** Present while SMTP Relay is enabled. */
   smtpConfigFile: string;
-  smtpStateFile?: string;
+  /** Where SMTP Relay keeps things, for tests. */
+  smtp?: Partial<SmtpPaths>;
   holdsFile: string;
   lockFile: string;
   phpRoot: string;
   rootUid: number;
   run?: MailHoldStore["run"];
 }
+
+/** A finished clone's record: the site it made, by domain and login. */
+export interface FinishedClone { domain: string; user: string }
 
 export interface CopyMailView {
   domain: string;
@@ -49,16 +53,14 @@ const DEFAULT_COPY_MAIL_PATHS: CopyMailPaths = {
   rootUid: 0,
 };
 
-const pathsFor = (paths: Partial<CopyMailPaths>): CopyMailPaths => ({
-  ...DEFAULT_COPY_MAIL_PATHS,
-  ...Object.fromEntries(Object.entries(paths).filter(([, value]) => value !== undefined)),
-});
+const pathsFor = (paths: Partial<CopyMailPaths>): CopyMailPaths => ({ ...DEFAULT_COPY_MAIL_PATHS, ...paths });
 const storeOf = (paths: CopyMailPaths): MailHoldStore => ({ file: paths.holdsFile, rootUid: paths.rootUid, run: paths.run });
 const relayOn = (paths: CopyMailPaths): boolean => existsSync(paths.smtpConfigFile);
 
 interface PanelSite { id: number; domain: string; user: string; php: string }
+type Sites = Map<string, PanelSite>;
 
-function panelSites(paths: CopyMailPaths): Map<string, PanelSite> {
+function panelSites(paths: CopyMailPaths): Sites {
   return withPanelDb(paths.panelDb, (db) => new Map(db.query<PanelSite, []>(
     `SELECT s.id, s.domain_name AS domain, s.user, COALESCE(p.php_version, '') AS php
        FROM site s LEFT JOIN php_settings p ON p.site_id = s.id`,
@@ -67,9 +69,17 @@ function panelSites(paths: CopyMailPaths): Map<string, PanelSite> {
 
 const isCopy = (copy: CopyHold, site: PanelSite | undefined): boolean => site?.id === copy.id && site.user === copy.user;
 
+/** A site made at the domain since has a login of its own. */
+const isClone = (clone: FinishedClone, sites: Sites): boolean => sites.get(clone.domain)?.user === clone.user;
+
 /** The program PHP hands a site's mail() to when that is not Postfix's sendmail, which is all Postfix can refuse. */
 function otherMailProgram(phpRoot: string, site: PanelSite): string | null {
-  const last = (path: string, pattern: RegExp): string | undefined => [...(regularText(path) ?? "").matchAll(pattern)].at(-1)?.[1];
+  const last = (path: string, pattern: RegExp): string | undefined => {
+    let text = "";
+    // Through links, which is what phpenmod puts in conf.d. Only root writes in these folders.
+    try { text = readFileSync(path, "utf8"); } catch { /* not there */ }
+    return [...text.matchAll(pattern)].at(-1)?.[1];
+  };
   for (const sapi of ["fpm", "cli"]) {
     const dir = join(phpRoot, site.php, sapi);
     let ini: string[] = [];
@@ -85,21 +95,24 @@ function otherMailProgram(phpRoot: string, site: PanelSite): string | null {
   return null;
 }
 
-function recordCopy(paths: CopyMailPaths, site: PanelSite, held: boolean, refused: boolean): void {
-  if (refused && site.php) {
-    const program = otherMailProgram(paths.phpRoot, site);
-    if (program) failAction(`PHP ${site.php}'s sendmail_path sends mail with ${program} instead of Postfix`);
-  }
-  const store = storeOf(paths);
-  const copy: CopyHold = { id: site.id, domain: site.domain, user: site.user, held, refused };
-  writeCopyHolds(store, [...readCopyHolds(store).filter((other) => other.domain !== site.domain && other.user !== site.user), copy]);
-}
+/** Whether refusing this site's login refuses this site and nothing else. */
+const ownLogin = (sites: Sites, { domain, user }: PanelSite): boolean => SITE_USER_RE.test(user) && !TRUSTED_LOGINS.includes(user) &&
+  ![...sites.values()].some((other) => other.user === user && other.domain !== domain);
 
 const locked = <T>(paths: CopyMailPaths, body: () => T): Promise<T> =>
   withFileLock(paths.lockFile, 30, "mail settings are busy", async () => body());
 
-function requireSite(paths: CopyMailPaths, domain: string): PanelSite {
-  return panelSites(paths).get(domain) ?? failAction(`no CloudPanel site for ${domain}`);
+function recordCopy(paths: CopyMailPaths, domain: string, refused: boolean): void {
+  const sites = panelSites(paths);
+  const site = sites.get(domain) ?? failAction(`no CloudPanel site for ${domain}`);
+  if (!ownLogin(sites, site)) failAction(`its site user '${site.user}' is not one that belongs to this copy alone`);
+  const program = refused && site.php ? otherMailProgram(paths.phpRoot, site) : null;
+  if (program) failAction(`PHP ${site.php}'s sendmail_path sends mail with ${program} instead of Postfix`);
+  const store = storeOf(paths);
+  writeCopyHolds(store, [
+    ...readCopyHolds(store).filter((other) => other.domain !== domain && other.user !== site.user),
+    { id: site.id, domain, user: site.user, refused },
+  ]);
 }
 
 /** Holds a new copy's mail. A failure never fails the clone; it becomes a note. */
@@ -112,19 +125,19 @@ export async function holdCloneMail(
   const paths = pathsFor(options);
   const warn = (line: string) => diagnostic(`[stager] WARN: ${line}\n`);
   try {
-    if (relayOn(paths)) {
-      // `assign` marks the site as decided, so SMTP's new-site pass leaves it there.
-      await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
-      try {
-        await locked(paths, () => recordCopy(paths, requireSite(paths, domain), true, false));
-      } catch (error) {
-        warn(`${domain}'s mail will not stay held if SMTP Relay is disabled: ${errorMessage(error)}`);
-      }
-      notes.push(`SMTP Relay discards ${domain}'s mail (Don't send profile); an administrator can move it to another profile there to let it send. ${NOT_HELD}`);
-    } else {
-      await locked(paths, () => recordCopy(paths, requireSite(paths, domain), true, true));
-      notes.push(`This server refuses ${domain}'s mail from PHP's mail() and sendmail; an administrator can let it send under Mail in Stager. ${NOT_HELD}`);
+    const relay = relayOn(paths);
+    // `assign` marks the site as decided, so SMTP's new-site pass leaves it there.
+    if (relay) await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
+    try {
+      // Asked again: SMTP Relay may have been disabled while `assign` waited for its lock.
+      await locked(paths, () => recordCopy(paths, domain, !relayOn(paths)));
+    } catch (error) {
+      if (!relay) throw error;
+      warn(`${domain} is not on record yet, so its mail is held only while SMTP Relay is on: ${errorMessage(error)}`);
     }
+    notes.push(relay
+      ? `SMTP Relay discards ${domain}'s mail (Don't send profile); an administrator can move it to another profile there to let it send. ${NOT_HELD}`
+      : `This server refuses ${domain}'s mail from PHP's mail() and sendmail; an administrator can let it send under Mail in Stager. ${NOT_HELD}`);
     diagnostic(`[stager] ${domain}'s mail is held\n`);
   } catch (error) {
     const reason = errorMessage(error);
@@ -134,37 +147,49 @@ export async function holdCloneMail(
 }
 
 /** Every copy that still exists: the recorded ones, and those only a clone's record names. */
-export function copyMail(options: Partial<CopyMailPaths>, cloned: string[]): CopyMailView[] {
+export function copyMail(options: Partial<CopyMailPaths>, clones: FinishedClone[]): CopyMailView[] {
   const paths = pathsFor(options);
   const sites = panelSites(paths);
   const holds = new Map(readCopyHolds(storeOf(paths)).filter((copy) => isCopy(copy, sites.get(copy.domain))).map((copy) => [copy.domain, copy]));
   const relay = relayOn(paths);
-  const discarded = relay ? discardedSites(paths.smtpStateFile, paths.rootUid) : new Set<string>();
-  return [...new Set([...holds.keys(), ...cloned.filter((domain) => sites.has(domain))])].sort().map((domain) => {
+  const discarded = relay ? discardedSites({ panelDb: paths.panelDb, ...paths.smtp }) : new Set<string>();
+  return [...new Set([...holds.keys(), ...clones.filter((clone) => isClone(clone, sites)).map((clone) => clone.domain)])].sort().map((domain) => {
     const refused = holds.get(domain)?.refused === true;
     return { domain, held: refused || discarded.has(domain), by: relay && !refused ? "smtp" : "stager" };
   });
 }
 
-export async function setCopyMail(options: Partial<CopyMailPaths>, cloned: string[], domain: string, held: boolean): Promise<void> {
+export async function setCopyMail(options: Partial<CopyMailPaths>, clones: FinishedClone[], domain: string, held: boolean): Promise<void> {
   const paths = pathsFor(options);
   await locked(paths, () => {
-    const copy = copyMail(paths, cloned).find((candidate) => candidate.domain === domain);
+    const copy = copyMail(paths, clones).find((candidate) => candidate.domain === domain);
     if (!copy) failAction(`${domain} is not a staging copy Stager knows of`);
     if (copy.by === "smtp") failAction(`SMTP Relay decides where ${domain}'s mail goes; change it there`);
-    recordCopy(paths, requireSite(paths, domain), held, held);
+    const store = storeOf(paths);
+    if (held) recordCopy(paths, domain, true);
+    else writeCopyHolds(store, readCopyHolds(store).map((other) => other.domain === domain ? { ...other, refused: false } : other));
   });
 }
 
-/** Forgets deleted copies, and while SMTP Relay is off has Postfix refuse what should be held, whatever drifted. */
-export async function syncCopyMail(options: Partial<CopyMailPaths>): Promise<void> {
+/**
+ * Forgets deleted copies and puts back a refusal somebody took out. While SMTP
+ * Relay is on, the clones that are not on record are added, so that disabling
+ * it knows which of the sites it discards are copies.
+ */
+export async function syncCopyMail(options: Partial<CopyMailPaths>, clones: FinishedClone[] = []): Promise<void> {
   const paths = pathsFor(options);
-  if (!existsSync(paths.holdsFile)) return;
+  if (!existsSync(paths.holdsFile) && !(clones.length && relayOn(paths))) return;
   await locked(paths, () => {
     const sites = panelSites(paths);
-    const relay = relayOn(paths);
+    // A half-restored panel must not read as every copy having been deleted.
+    if (!sites.size) return;
     const store = storeOf(paths);
-    writeCopyHolds(store, readCopyHolds(store).filter((copy) => isCopy(copy, sites.get(copy.domain)))
-      .map((copy) => relay ? copy : { ...copy, refused: copy.held }));
+    const copies = readCopyHolds(store).filter((copy) => isCopy(copy, sites.get(copy.domain)));
+    for (const clone of relayOn(paths) ? clones : []) {
+      const site = sites.get(clone.domain);
+      if (!site || !isClone(clone, sites) || !ownLogin(sites, site) || copies.some((copy) => copy.domain === site.domain)) continue;
+      copies.push({ id: site.id, domain: site.domain, user: site.user, refused: false });
+    }
+    writeCopyHolds(store, copies);
   });
 }

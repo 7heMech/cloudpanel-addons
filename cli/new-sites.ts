@@ -13,7 +13,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "../lib/atomic-write";
 import type { AddonSpec } from "../lib/addon-definition";
-import { resumePendingNewSites, runNewSiteWork } from "./addon-hooks";
+import { resumePendingNewSites, runNewSiteWork, tendDisabledStager } from "./addon-hooks";
 import { DISTRO_NGINX_SITES_DIR, NEW_SITE_ROWS_PATH, NEW_SITES_SEEN_FILE, PANEL_DB } from "../lib/paths";
 import { log } from "../lib/log";
 import { tryRun } from "../lib/command";
@@ -158,7 +158,10 @@ export async function syncNewSites(ops: NewSiteWatchOps, paths: NewSiteWatchPath
 
 export async function runSyncSites(installed: AddonSpec[]): Promise<void> {
   await syncNewSites({
-    runHooks: () => runNewSiteWork(installed),
+    runHooks: async () => {
+      await tendDisabledStager(installed);
+      await runNewSiteWork(installed);
+    },
     resumePending: () => resumePendingNewSites(installed),
     watchRows: (on) => {
       const result = tryRun("systemctl", [on ? "start" : "stop", NEW_SITE_ROWS_PATH]);

@@ -114,7 +114,7 @@ async function promote(staging: { port: string }, live: { port: string }) {
   mkdirSync(bin);
   writeFileSync(join(bin, "clp-addons"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   writeFileSync(join(bin, "postconf"), `#!/bin/sh\necho "$*" >> '${root}/postconf.log'\n`, { mode: 0o755 });
-  const holds = JSON.stringify({ copies: [{ id: 1, domain: SOURCE, user: "stg", held: true, refused: true }] });
+  const holds = JSON.stringify({ copies: [{ id: 1, domain: SOURCE, user: "stg", refused: true }] });
   writeFileSync(join(root, "holds.json"), holds, { mode: 0o600 });
   const panelDb = join(root, "panel.db");
   const db = new Database(panelDb);

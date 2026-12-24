@@ -64,7 +64,7 @@ export function jobsView(
   snapshotAge = Infinity,
   panelSites: SanitizedSite[] = [],
   snapshotTakenAt = "",
-  mail: CopyMailView[] | null = null,
+  mail: CopyMailView[] | null = [],
 ): string {
   const rows = jobs
     .map((j) => {
@@ -101,7 +101,8 @@ export function jobsView(
       </table></div>`
       }
     </div>`;
-  if (!mail?.length) return heading + list;
+  if (!mail) return `${heading}<div class="alert" role="alert">Which staging copies can send mail could not be read.</div>${list}`;
+  if (!mail.length) return heading + list;
   return heading + sectionShellHtml("stager", "Stager sections", [
     { id: "sites", label: "Clones", count: jobs.length, content: list },
     { id: "mail", label: "Mail", count: mail.length, content: `<div id="stager-mail">${mailCard(mail)}</div>` },

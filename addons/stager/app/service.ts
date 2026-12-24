@@ -109,7 +109,7 @@ export function promoteBlocked(job: JobView): string {
 }
 
 export const stagerService = {
-  /** Null when it cannot be read, which must not take the list of copies down with it. */
+  /** Null when it cannot be read, which the page says beside its list of clones. */
   async copyMail(): Promise<CopyMailView[] | null> {
     const res = await callAction<{ copies: CopyMailView[] }>("mail", []);
     if (!res.ok) console.error("[stager] could not read the copies' mail:", res.error);

@@ -1,6 +1,6 @@
 /**
- * Staging copies whose mail is held, and the one Postfix setting that holds it
- * while SMTP Relay is off: `authorized_submit_users` refuses their logins
+ * The staging copies on record, and the one Postfix setting that holds their
+ * mail while SMTP Relay is off: `authorized_submit_users` refuses their logins
  * wherever sendmail is run, by PHP's mail(), cron or a shell, and touches no
  * other site. Stager keeps the record. SMTP Relay reads it to take the copies
  * over when it is enabled and to hand them back when it is disabled.
@@ -24,9 +24,7 @@ export interface CopyHold {
   id: number;
   domain: string;
   user: string;
-  /** Whether its mail should be held; false once an administrator let it send. */
-  held: boolean;
-  /** Whether Postfix is told to refuse it, which SMTP Relay does without. */
+  /** Whether Postfix is told to refuse its mail; false while SMTP Relay decides, and once an administrator let it send. */
   refused: boolean;
 }
 
@@ -46,7 +44,7 @@ export function readCopyHolds({ file, rootUid }: MailHoldStore): CopyHold[] {
   try { copies = (JSON.parse(readFileSync(file, "utf8")) as { copies?: unknown }).copies; } catch { /* refused below */ }
   if (!Array.isArray(copies) || !copies.every((copy: Partial<CopyHold> | null) => Number.isInteger(copy?.id) &&
       typeof copy!.domain === "string" && typeof copy!.user === "string" && SITE_USER_RE.test(copy!.user) &&
-      typeof copy!.held === "boolean" && typeof copy!.refused === "boolean")) {
+      typeof copy!.refused === "boolean")) {
     failAction(`${file} is malformed`);
   }
   return copies as CopyHold[];
@@ -83,19 +81,18 @@ function refuseSubmissions(users: string[], ours: string[], run: NonNullable<Mai
     return result.stdout.trim();
   };
   const current = postconf("-h", SETTING);
-  const names = [...new Set(ours)].join("|");
-  const operators = current.replace(new RegExp(`(^|[\\s,])!(?:${names})(?=$|[\\s,])`, "g"), "$1")
-    .replace(/^[\s,]+|[\s,]+$/g, "").replace(/,(?:\s*,)+/g, ",") || POSTFIX_DEFAULT;
-  const value = [...users.map((user) => `!${user}`), operators].join(", ");
+  // What is left may be empty, which lets nobody send and must stay that way.
+  const operators = current.replace(new RegExp(`(?<=^|[\\s,])!(?:${[...new Set(ours)].join("|")})(?:[\\s,]+|$)`, "g"), "");
+  const value = [...users.map((user) => `!${user}`), ...(operators ? [operators] : [])].join(", ");
   if (value === current) return;
   if (value === POSTFIX_DEFAULT) postconf("-X", SETTING);
   else postconf("-e", `${SETTING}=${value}`);
 }
 
-/** The copies Postfix refuses, to name them where nothing is left to lift that. */
-export function refusedCopies(): string[] {
+/** The logins Postfix refuses, each with its copy, to name them where nothing is left to lift that. */
+export function refusedLogins(): string[] {
   try {
-    return readCopyHolds({ file: MAIL_HOLDS_FILE, rootUid: 0 }).filter((copy) => copy.refused).map((copy) => copy.domain);
+    return readCopyHolds({ file: MAIL_HOLDS_FILE, rootUid: 0 }).filter((copy) => copy.refused).map((copy) => `${copy.user} (${copy.domain})`);
   } catch {
     return [];
   }

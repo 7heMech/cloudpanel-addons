@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isCompleteZip } from "./complete-zip";
-import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths } from "./mail";
+import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths, type FinishedClone } from "./mail";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
@@ -2363,7 +2363,10 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       recordJobFailure("stager", dir, message, { finishedAt: false });
     }
     // After the reason is on record, which it adds to when it leaves something behind.
-    if (ctx.rollbackActive) rollbackRun(ctx);
+    if (ctx.rollbackActive) {
+      rollbackRun(ctx);
+      await syncCopyMail(mailPaths(paths)).catch((reason) => warnLine(`the removed copy's mail hold is left for repair: ${errorMessage(reason)}`));
+    }
     if (error instanceof JobFailure) throw error;
     throw new JobFailure(error instanceof Error ? error.message : "clone failed");
   } finally {
@@ -3146,10 +3149,10 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
   emitStagerOk(paths, { jobs });
 }
 
-function finishedClones(paths: StagerActionPaths): string[] {
+function finishedClones(paths: StagerActionPaths): FinishedClone[] {
   return listJobIds(paths.jobsDir).map((id) => jobDir(paths.jobsDir, id))
     .filter((dir) => jobGet(dir, "kind") !== "promote" && jobGet(dir, "state") === "done")
-    .map((dir) => jobGet(dir, "target"));
+    .map((dir) => ({ domain: jobGet(dir, "target"), user: readJobResult<JobResult>(dir)?.siteUser ?? "" }));
 }
 
 function cmdMail(paths: StagerActionPaths): void {
@@ -3340,7 +3343,7 @@ async function dispatch(
       return;
     case "prune":
       try {
-        await syncCopyMail(mailPaths(paths));
+        await syncCopyMail(mailPaths(paths), finishedClones(paths));
       } catch (error) {
         warnLine(`the mail of staging copies could not be checked: ${errorMessage(error)}`);
       }

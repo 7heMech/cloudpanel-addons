@@ -3399,7 +3399,7 @@ const server = Bun.serve({
             { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
             { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
             { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
-          ], age, [], "", empty ? [] : [
+          ], age, [], "", empty ? [] : url.searchParams.has("mail-error") ? null : [
             { domain: "qa.shop.example.com", held: false, by: "stager" },
             { domain: "stg.example.com", held: true, by: url.searchParams.has("smtp") ? "smtp" : "stager" },
           ]), { notice, admin: true });
