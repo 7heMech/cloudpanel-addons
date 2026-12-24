@@ -60,3 +60,5 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .panel-holds li span { display: block; }
 .panel-holds a { color: var(--accent); }
 .panel-holds code { font-size: 13px; }
+/* The header's badge again, in the button's own row. */
+#clp-setup-button > .clp-addons-badge { position: static; flex: none; margin: 0 0 0 4px; }

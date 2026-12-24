@@ -5,100 +5,7 @@ import { describe, expect, test } from "bun:test";
 import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
 import type { SetupItem, SetupView } from "../manager/setup";
 import { setupPanelHtml } from "../manager/setup-view";
-
-const VOID = new Set(["input", "br", "path", "circle", "rect", "option"]);
-const unescape = (text: string) => text.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-
-/** Just enough of an element for the page's script: attributes, the tree, simple selectors and focus. */
-class El {
-  children: El[] = [];
-  parentNode: El | null = null;
-  text = "";
-  attrs = new Map<string, string>();
-  listeners: Record<string, ((event: unknown) => unknown)[]> = {};
-  constructor(readonly tag: string, readonly page: Page) {}
-  get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
-  getAttribute(name: string) { return this.attrs.get(name) ?? null; }
-  setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); }
-  get dataset() {
-    const kebab = (key: string) => `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-    return new Proxy({}, { get: (_target, key: string) => this.attrs.get(kebab(key)) }) as Record<string, string | undefined>;
-  }
-  get classList() {
-    const names = () => new Set((this.attrs.get("class") ?? "").split(" ").filter(Boolean));
-    const keep = (set: Set<string>) => { this.attrs.set("class", [...set].join(" ")); };
-    return {
-      add: (...added: string[]) => keep(names().union(new Set(added))),
-      remove: (...gone: string[]) => keep(names().difference(new Set(gone))),
-      toggle: (name: string, on: boolean) => { const set = names(); if (on) set.add(name); else set.delete(name); keep(set); },
-      contains: (name: string) => names().has(name),
-    };
-  }
-  get hidden() { return this.attrs.has("hidden"); }
-  set hidden(on: boolean) { if (on) this.attrs.set("hidden", ""); else this.attrs.delete("hidden"); }
-  get disabled() { return this.attrs.has("disabled"); }
-  /** As a browser does, a control that is disabled loses the focus. */
-  set disabled(on: boolean) {
-    if (on) this.attrs.set("disabled", ""); else this.attrs.delete("disabled");
-    if (on && this.page.active === this) this.page.active = this.page.body;
-  }
-  set tabIndex(value: number) { this.attrs.set("tabindex", String(value)); }
-  get textContent(): string { return this.text + this.children.map((child) => child.textContent).join(""); }
-  set textContent(value: string) { this.children = []; this.text = value; }
-  set innerHTML(html: string) {
-    this.children = [];
-    let at: El = this;
-    for (const [, close, tag, rest, text] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)([^>]*)>|([^<]+)/g)) {
-      if (text !== undefined) {
-        const node = new El("#text", this.page);
-        node.text = unescape(text);
-        at.children.push(node);
-      } else if (close) at = at === this ? at : at.parentNode!;
-      else {
-        const node = new El(tag!, this.page);
-        node.parentNode = at;
-        for (const [, name, value] of rest!.matchAll(/([a-zA-Z][\w:-]*)(?:="([^"]*)")?/g)) node.attrs.set(name!, unescape(value ?? ""));
-        at.children.push(node);
-        if (!VOID.has(tag!) && !rest!.endsWith("/")) at = node;
-      }
-    }
-    if (!this.contains(this.page.active)) this.page.active = this.page.body;
-  }
-  contains(other: El | null): boolean { return other !== null && (other === this || this.contains(other.parentNode)); }
-  matches(selector: string): boolean {
-    return selector.split(/,\s*/).some((one) => {
-      const parts = one.trim().match(/(?:[^\s[]|\[[^\]]*\])+/g)!;
-      let at: El | null = this;
-      if (!at.is(parts.pop()!)) return false;
-      for (const part of parts.reverse()) {
-        do at = at.parentNode; while (at && !at.is(part));
-        if (!at) return false;
-      }
-      return true;
-    });
-  }
-  is(simple: string): boolean {
-    const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
-    if (tag && tag !== this.tag) return false;
-    for (const [, name] of simple.replace(/\[[^\]]*\]/g, "").matchAll(/\.([\w-]+)/g)) if (!this.classList.contains(name!)) return false;
-    for (const [, name, value] of simple.matchAll(/\[([\w-]+)(?:="([^"]*)")?\]/g)) {
-      if (!this.attrs.has(name!) || (value !== undefined && this.attrs.get(name!) !== value)) return false;
-    }
-    return true;
-  }
-  closest(selector: string): El | null { return this.matches(selector) ? this : this.parentNode?.closest(selector) ?? null; }
-  querySelectorAll(selector: string): El[] {
-    return this.children.flatMap((child) => child.tag === "#text" ? [] : [...child.matches(selector) ? [child] : [], ...child.querySelectorAll(selector)]);
-  }
-  querySelector(selector: string): El | null { return this.querySelectorAll(selector)[0] ?? null; }
-  getClientRects() { return this.closest("[hidden]") ? [] : [{}]; }
-  getBoundingClientRect() { return { top: 100, bottom: 200 }; }
-  focus() { if (!this.disabled && !this.closest("[hidden]")) this.page.active = this; }
-  scrollIntoView() { this.page.scrolled.push(this); }
-  addEventListener(type: string, listener: (event: unknown) => unknown) { (this.listeners[type] ??= []).push(listener); }
-}
-
-interface Page { body: El; active: El; scrolled: El[] }
+import { El, newPage } from "./page-dom";
 
 const step = (id: string, state: SetupItem["state"] = "todo", over: Partial<SetupItem> = {}): SetupItem =>
   ({ id, level: "secure", title: `Title ${id}`, href: `/addons/x/#${id}`, addon: null, state, reason: "r", ...over });
@@ -106,9 +13,7 @@ const view = (over: Partial<SetupView> = {}): SetupView => ({ off: false, action
 
 /** Setup open in a browser tab; `click` presses a button and draws what the server answers then. */
 function open(first: SetupView) {
-  const page = { scrolled: [] } as unknown as Page;
-  page.body = new El("body", page);
-  page.active = page.body;
+  const { page, document } = newPage();
   const root = new El("div", page);
   root.parentNode = page.body;
   page.body.children.push(root);
@@ -117,12 +22,6 @@ function open(first: SetupView) {
   const notices: string[] = [];
   const posted: unknown[] = [];
   let answer = first;
-  const document = {
-    body: page.body, get activeElement() { return page.active; },
-    getElementById: (id: string) => page.body.querySelectorAll("[id]").find((el) => el.attrs.get("id") === id) ?? null,
-    querySelector: (selector: string) => page.body.querySelector(selector),
-    querySelectorAll: (selector: string) => page.body.querySelectorAll(selector),
-  };
   const listeners: Record<string, (() => void)[]> = {};
   const globals = {
     CLP_ROOT: document, document,
@@ -134,7 +33,7 @@ function open(first: SetupView) {
     repaintView: (holder: El, html: string) => { holder.innerHTML = html; },
     fetch: async (_url: string, init: { body?: string }) => {
       if (init.body) posted.push(JSON.parse(init.body));
-      return { ok: true, json: async () => ({ ok: true, data: { html: setupPanelHtml(answer), show: true, attention: false } }) };
+      return { ok: true, json: async () => ({ ok: true, data: { html: setupPanelHtml(answer) } }) };
     },
   };
   new Function(...Object.keys(globals), SETUP_PAGE_JS)(...Object.values(globals));

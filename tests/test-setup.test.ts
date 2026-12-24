@@ -639,7 +639,7 @@ describe("Action needed", () => {
       expect(view).toEqual({ off: true, actions: [], steps: [], enabledAddons: ["dns"] });
       expect(existsSync(checks)).toBe(false);
       const news = { since: "2.1.3", seen: [] };
-      expect(headerBadge({ ...view, news }, "2.2.0")).toEqual({ actions: 0, setup: false, news: true });
+      expect(headerBadge({ ...view, news }, "2.2.0")).toEqual({ actions: 0, steps: 0, news: true });
       expect(headerBadge({ ...view, news: { ...news, since: "2.2.0" } }, "2.2.0").news).toBe(false);
       expect(firstRunPending({ ...view, news }, "2.2.0")).toBe(false);
     });
@@ -660,13 +660,6 @@ describe("Action needed", () => {
         expect(setupPanelHtml(alone)).toContain("Set up 2FA");
         expect(setupShows(alone)).toBe(false);
         expect(headerBadge(alone, "2.2.0").actions).toBe(0);
-        // The page's own Setup link neither shows nor turns amber for it.
-        const page = await setupPage(alone).text();
-        const link = (html: string) => /<a [^>]*id="clp-setup-chip"[^>]*>/.exec(html)![0];
-        expect(link(page)).toMatch(/ hidden/);
-        const started = { ...alone, guides: ["secure"], steps: [{ id: "one", level: "secure" as const, title: "One", href: "/x/", addon: null, state: "todo" as const, reason: "r" }] };
-        expect(link(await setupPage(started).text())).not.toMatch(/ hidden|attention/);
-        expect(link(await setupPage({ ...started, actions: [shared] }).text())).toContain("attention");
         const updated = { enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
         const popup = firstRunHtml({ ...alone, ...updated }, "2.2.0");
         expect(popup).toContain("What&#x27;s new");
@@ -882,17 +875,6 @@ describe("Setup client and route contracts", () => {
     const html = await res.text();
     expect(html).toContain("gateway offline");
     expect(html).not.toContain("No setup steps apply to this server");
-  });
-
-  test("the Setup page renders its header link as it stands, hidden included", async () => {
-    const base: SetupView = { off: false, actions: [], steps: [] };
-    const chip = async (view: SetupView) => /<a class="([^"]*)" id="clp-setup-chip"[^>]*?( hidden)?>/.exec(await setupPage(view).text());
-    const open: SetupView = { ...base, steps: [{ id: "a", level: "secure", title: "A", href: "/a", addon: null, state: "todo", reason: "r" }] };
-    expect((await chip({ ...open, guides: ["secure"] }))?.[2]).toBeUndefined();
-    expect((await chip(open))?.[2]).toBe(" hidden");
-    const attention = await chip({ ...base, actions: [{ id: "x", title: "X", reason: "r", href: "/x", addon: null }] });
-    expect(attention?.[2]).toBeUndefined();
-    expect(attention?.[1]).toContain("clp-setup-attention");
   });
 
   test("every INLINE_ACTIONS endpoint matches a real addon route and payload contract", () => {

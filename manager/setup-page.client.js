@@ -229,7 +229,6 @@ function setupShowTarget(id, moved) {
 function setupInitPage(before, moved) {
   const state = setupReadState();
   if (state && state.badge) clpGuide.badge(state.badge);
-  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
   let fromHash = '';
   if (!before) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
@@ -338,9 +337,7 @@ async function setupRefresh(body, fresh, from) {
   const focused = active && root.contains(active) ? active : from;
   const place = focused ? setupPlaceOf(focused) : null;
   repaintView(root, data.html);
-  // The badge first: for another administrator it drops the link state kept for the last one.
   setupInitPage(before);
-  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
   Object.keys(before.guides).forEach(function (name) {
     // Its row says when a guide ended because nothing is open, not because it was stopped.
     const ended = !(body && body.stop) && root.querySelector('[data-setup-pick="' + CSS.escape(name) + '"][data-setup-ended]');

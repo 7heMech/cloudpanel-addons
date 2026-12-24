@@ -90,6 +90,7 @@ async function managerJobFinished(job) {
   }
   const shown = await repaintPage();
   findAddons();
+  showBadge();
   if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {
@@ -183,7 +184,27 @@ function readNews(event) {
   const name = link.closest('[data-manager-job-card]').getAttribute('data-manager-job-card');
   fetch(CLP_BASE + '/api/addons/' + encodeURIComponent(name) + '/news-seen', {
     method: 'POST', keepalive: true, headers: { 'X-CLP-Addons-CSRF': csrf() },
-  }).catch(() => {});
+  }).then((response) => { if (response.ok) showNewsRead([link.closest('[data-news]')]); }).catch(() => {});
+}
+
+function showNewsRead(rows) {
+  rows.filter(Boolean).forEach((row) => {
+    row.removeAttribute('data-news');
+    row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
+  });
+  const all = CLP_ROOT.querySelector('[data-news-all]');
+  if (all && !CLP_ROOT.querySelector('[data-news]')) all.remove();
+  showBadge();
+}
+
+// The badge after the list changed: notes light it only while an enabled
+// addon, the only kind with a link in its row, has unread ones.
+function showBadge() {
+  if (!CLP_ROOT.getElementById('clp-setup-button')) return;
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null'); } catch (e) {}
+  if (saved && !CLP_ROOT.querySelector('[data-news] a[href]')) clpGuide.badge(Object.assign({}, saved, { news: false }));
+  else clpGuide.badge();
 }
 document.addEventListener('click', readNews);
 // The row the update pop-up, or the Updates page, sent the administrator to.
@@ -197,16 +218,6 @@ function readAllNews(button) {
     method: 'POST', headers: { 'X-CLP-Addons-CSRF': csrf() },
   }).then((response) => {
     if (!response.ok) throw new Error('not marked');
-    CLP_ROOT.querySelectorAll('[data-news]').forEach((row) => {
-      row.removeAttribute('data-news');
-      row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
-    });
-    button.remove();
-    try {
-      const saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null');
-      if (saved && window.clpGuide && typeof window.clpGuide.badge === 'function') {
-        window.clpGuide.badge({ actions: saved.actions, setup: saved.setup, news: false, user: saved.user });
-      }
-    } catch (e) {}
+    showNewsRead(Array.from(CLP_ROOT.querySelectorAll('[data-news]')));
   }).catch(() => { button.disabled = false; });
 }

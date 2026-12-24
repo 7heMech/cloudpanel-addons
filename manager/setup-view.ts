@@ -45,7 +45,7 @@ export const INLINE_ACTIONS: Record<string, InlineAction> = {
   },
 };
 
-/** Whether the header's Setup link shows: anything Action needed, or an open step in a guide this administrator started. */
+/** Whether anything leads this administrator to Setup: something Action needed, or an open step in a guide they started. */
 export function setupShows(view: SetupView): boolean {
   return !view.off && (pressingActions(view).length > 0 || openGuides(view).length > 0);
 }
@@ -441,8 +441,6 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
 export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""): string {
   const payload = JSON.stringify({
     context: view.context ?? null,
-    show: setupShows(view),
-    attention: pressingActions(view).length > 0,
     badge: viewerBadge(view, release, user),
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;

@@ -20,7 +20,7 @@ import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
-import { manualStepIds, openGuides, orderSteps } from "./setup-guides";
+import { guideItems, manualStepIds, openGuides, orderSteps } from "./setup-guides";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
@@ -532,15 +532,21 @@ export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRun
 /** The Action needed items that lead an administrator to Setup. */
 export const pressingActions = (view: SetupView): ActionItem[] => view.actions.filter((item) => !item.quiet);
 
-/** What the badge on CloudPanel's own Addons link stands for: Action needed items, else open steps of a guide the administrator started or unread release notices of enabled addons. */
-export interface HeaderBadge { actions: number; setup: boolean; news: boolean }
+/** What the badge on CloudPanel's own Addons link stands for: Action needed items, else steps left in the guides the administrator started or unread release notices of enabled addons. */
+export interface HeaderBadge { actions: number; steps: number; news: boolean }
 export interface ViewerBadge extends HeaderBadge { user: string }
+
+/** The unfinished steps of the started guides, as their progress counts them, each once however many list it. */
+function stepsLeft(view: SetupView): number {
+  const left = openGuides(view).flatMap((guide) => guideItems(view, guide)).filter((step) => step.state === "todo" || step.state === "blocked");
+  return new Set(left.map((step) => step.id)).size;
+}
 
 export function headerBadge(view: SetupView, release: string): HeaderBadge {
   const news = view.news;
   return {
     actions: pressingActions(view).length,
-    setup: openGuides(view).length > 0,
+    steps: stepsLeft(view),
     news: news !== undefined && (view.enabledAddons ?? []).some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
   };
 }

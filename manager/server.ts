@@ -17,7 +17,7 @@ import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth"
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { requestUser } from "../lib/request-user";
 import { savedUpdate } from "../lib/update-check";
-import { currentQuietEpoch, handleManagerRoute, seenSetup, setupOpened } from "./index";
+import { currentQuietEpoch, handleManagerRoute, keptBadge, seenSetup, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
 import { renderAccessPreview } from "./access-preview";
 import { accessErrorPage, accessPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "./views";
@@ -200,6 +200,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       job,
       holds,
       ...news,
+      badge: user ? keptBadge(user, req) : null,
       csrf: newCsrfToken(),
       user,
     });

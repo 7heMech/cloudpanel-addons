@@ -569,9 +569,9 @@ describe("the manager index", () => {
     expect(added).not.toContain('<ul class="addon-changed">');
   });
 
-  test("always links Setup, the header's link being there only at times", async () => {
+  test("always links Setup, which the header does not", async () => {
     for (const enabled of [[], ["dns"]]) {
-      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" href="/addons/setup">Setup</a>');
+      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
     }
   });
 

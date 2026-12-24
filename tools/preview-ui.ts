@@ -88,14 +88,15 @@ import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
 import type { JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
-import { setupPanelHtml, setupShows } from "../manager/setup-view";
+import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
-import { applyRequestOrigin, pressingActions, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
+import { requestUser } from "../lib/request-user";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
@@ -1729,7 +1730,7 @@ function panelSecurityStub(dark: boolean): string {
 
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
+  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
@@ -1744,7 +1745,7 @@ function withPanelHeader(html: string): string {
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
-    <div class="nav-link-container"><a href="/dashboard">Dashboard</a><a href="/sites">Sites</a>${unwrapTwig(target.snippet("/addons/"))}</div>
+    <div class="nav-link-container"><a href="/dashboard">Dashboard</a> <a href="/sites">Sites</a> ${unwrapTwig(target.snippet("/addons/"))}</div>
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
@@ -2861,16 +2862,12 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
       setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
     }
   }
-  const page = guidePageParams(req);
-  const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
-  const view = setupPreviewView(page, !headerOnly);
+  const view = setupPreviewView(guidePageParams(req));
   return Response.json({
     ok: true,
     data: {
-      show: setupShows(view),
-      attention: pressingActions(view).length > 0,
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
+      html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
     },
   });
 }
@@ -3014,6 +3011,7 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT || 4100),
   async fetch(req, server) {
+    requestUser.enterWith(SETUP_PREVIEW_USER);
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
