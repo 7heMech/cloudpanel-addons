@@ -380,7 +380,7 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
     : [
       "Checked every 15 minutes: each WordPress site gets MainWP Child installed, activated and connected to this Dashboard once it answers over HTTPS.",
       "A site connected to another Dashboard is moved to this one.",
-      "A connected site is checked in full every 6 hours, and within 15 minutes when it is removed in the Dashboard.",
+      "A connected site is checked in full every 6 hours, and usually within 15 minutes when it is removed in the Dashboard.",
       "Site administrators cannot see, deactivate or disconnect it.",
     ];
   return `

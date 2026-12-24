@@ -4,7 +4,7 @@
 
 import { errorMessage } from "../../lib/errors";
 import { compareAscii } from "../../lib/compare";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -398,7 +398,7 @@ function newPass(run: MainwpRun, options: WpOptions, state: MainwpState): Pass {
 }
 
 /** Reads the Dashboard's records of the sites this pass has not asked about, unless it failed already. */
-async function askDashboard(pass: Pass, domains: string[]): Promise<void> {
+async function askDashboard(pass: Pass, domains: string[], deadline = pass.deadline): Promise<void> {
   const { run, state } = pass;
   if (state.remote || pass.dashboardError) return;
   if (!state.dashboard) {
@@ -411,7 +411,7 @@ async function askDashboard(pass: Pass, domains: string[]): Promise<void> {
   if (!unasked.length && Object.keys(pass.connections).length) return;
   try {
     if (!pass.dashboard) throw new Error(`the MainWP Dashboard ${state.dashboard} is not a WordPress site the addon can use`);
-    Object.assign(pass.connections, await dashboardRecords(pass, unasked));
+    Object.assign(pass.connections, await dashboardRecords({ ...pass, deadline }, unasked));
   } catch (error) {
     pass.dashboardError = message(error);
   }
@@ -437,11 +437,15 @@ function dueSites(run: MainwpRun, state: MainwpState): WpSite[] {
   });
 }
 
-/** The guard this release writes, and the inode, size and times of the files a connected site has. */
+/**
+ * The guard this release writes, and the inode, size and times of the files a
+ * connected site has, through any link. Throws when one is not where it is
+ * expected, as when `wp-config.php` moves the plugins folder: such a site has to be visited.
+ */
 function siteFiles(site: WpSite): string {
   return [GUARD_HASH, ...[`wp-content/plugins/${MAINWP_CHILD_PLUGIN}/${MAINWP_CHILD_PLUGIN}.php`, GUARD_FILE, LOADER_FILE].map((file) => {
-    const info = lstatSync(join(site.root, file), { throwIfNoEntry: false });
-    return info ? `${info.ino}:${info.size}:${info.ctimeMs}` : "-";
+    const info = statSync(join(site.root, file));
+    return `${info.ino}:${info.size}:${info.ctimeMs}`;
   })].join(" ");
 }
 
@@ -453,27 +457,36 @@ function unchangedOutside(site: WpSite, record: MainwpRecord | undefined): boole
 }
 
 /**
- * The timer's sites that need their WordPress started. A connected one does not
- * while its files are the same and the Dashboard, asked once per batch, still
- * has its key. Those not asked about in half the pass go first in the next one.
+ * The timer's sites that need their WordPress started, those the Dashboard was
+ * asked about first. A connected one does not while its files are the same and
+ * the Dashboard, asked once per batch, still has its key. The first question
+ * covers the sites to visit in any case. Another follows only if one as slow as
+ * the last fits in half the pass, so that visits keep the rest; the sites not
+ * asked about go first in the next pass.
  */
 async function changedSites(pass: Pass, due: WpSite[]): Promise<WpSite[]> {
   const found = (site: WpSite) => pass.state.sites[site.domain]!.found!;
   const settled = due.filter((site) => unchangedOutside(site, pass.state.sites[site.domain]))
     .sort((a, b) => compareAscii(found(a).asked, found(b).asked));
   const same = new Set(settled.map((site) => site.domain));
+  const queue = [...due.filter((site) => !same.has(site.domain)).slice(0, BATCH), ...settled];
   const until = Date.now() + (pass.deadline - Date.now()) / 2;
-  for (let start = 0; start < settled.length && Date.now() < until; start += BATCH) {
-    const batch = settled.slice(start, start + BATCH);
-    await askDashboard(pass, batch.map((site) => site.domain));
+  let took = 0;
+  for (let start = 0; start < queue.length && (start === 0 || Date.now() + Math.max(took, 2_000) <= until); start += BATCH) {
+    const batch = queue.slice(start, start + BATCH);
+    const began = Date.now();
+    await askDashboard(pass, batch.map((site) => site.domain), start === 0 ? pass.deadline : until);
+    took = Date.now() - began;
     // Nothing is known to have changed then, and visiting them would only repeat this.
     if (pass.dashboardError) break;
-    for (const site of batch) {
+    for (const site of batch.filter((candidate) => same.has(candidate.domain))) {
       if (pass.connections[site.domain]?.key === found(site).key) found(site).asked = new Date().toISOString();
       else same.delete(site.domain);
     }
   }
-  return due.filter((site) => !same.has(site.domain));
+  const changed = due.filter((site) => !same.has(site.domain));
+  const asked = (site: WpSite) => site.domain in pass.connections;
+  return [...changed.filter(asked), ...changed.filter((site) => !asked(site))];
 }
 
 export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanup = false): Promise<MainwpResult> {
@@ -489,10 +502,11 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
   const result = pass.result;
   const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain])).slice(0, BATCH);
   await recoverAuthentication(pass, interrupted);
+  due = [...interrupted, ...due.filter((site) => !interrupted.includes(site))];
   const timer = run.dueOnly && enforcing(state);
   if (timer) due = await changedSites(pass, due);
   if (due.length || state.retired.length) {
-    const selected = [...interrupted, ...due.filter((site) => !interrupted.includes(site))].slice(0, BATCH);
+    const selected = due.slice(0, BATCH);
     await askDashboard(pass, selected.map((site) => site.domain));
     result.pending = due.length - selected.length;
     for (const [index, site] of selected.entries()) {
@@ -554,6 +568,9 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
   delete record.found;
   pass.state.sites[site.domain] = record;
   try {
+    // Before WordPress reads them, so that whatever changes during the visit is looked at in the next one.
+    let files = "";
+    try { files = siteFiles(site); } catch { /* without them, the next pass visits the site again */ }
     if (record.snapshot && record.phase === "cleanup") await restoreAuth(pass, site, record);
     const status = await childStatus(pass, site);
     if (!enforcing(pass.state)) {
@@ -565,7 +582,7 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
       await setGuard(pass, site, record, true);
     }
     // Cleanup restores the child without the Dashboard; only its record there waits.
-    if (pass.dashboardError && !pass.state.cleanup) throw new Error(pass.dashboardError);
+    if (pass.dashboardError && !pass.state.cleanup && !(site.domain in pass.connections)) throw new Error(pass.dashboardError);
     if (pass.state.cleanup) await cleanupSite(pass, site, record, status);
     else if (status.multisite) record.status = "unsupported";
     else if (pass.state.remote) await checkChildOnly(pass, site, record, status);
@@ -576,8 +593,7 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
     const connected = pass.connections[site.domain];
     if (enforcing(pass.state) && record.status === "connected" && connected) {
       record.guard = true;
-      // Without it, the next pass visits the site again.
-      try { record.found = { key: connected.key, files: siteFiles(site), asked: record.checkedAt }; } catch { /* a plugin folder that cannot be read */ }
+      if (files) record.found = { key: connected.key, files, asked: record.checkedAt };
     }
   } catch (error) {
     record.status = "error";

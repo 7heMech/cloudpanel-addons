@@ -219,13 +219,22 @@ Connected means child and Dashboard public-key fingerprints match.
 **Local Dashboard enforcement.** Starting WordPress on every site each time
 would keep a server busy for nothing, so a timer pass asks the Dashboard once,
 per 64 sites, for the keys of the connected ones, and compares the inode, size and
-change time of each one's Child and guard files. It visits a site when either
-differs, after an update brought another guard, and at least every 6 hours for
-what only the site's own database holds. No file watcher does this: the guard
-already keeps administrators from disconnecting, and a removal in the Dashboard
-leaves no file to watch. Asking takes at most about half the pass, and the
-next one goes on with the sites not asked about. An unusable Dashboard is reported once and leaves the
-connected sites' status alone. Every other site is visited on every pass.
+change time of each one's guard, loader and main Child file. It visits a site
+when either differs or a file is not in its usual place (a moved plugins folder),
+after an update brought another guard, and at least every 6 hours for what only
+the site's own database or the Child's other files hold. The files are read
+before a visit looks at the site, so a change during it brings another visit, as
+do the addon's own writes. No file watcher does this: the guard already keeps
+administrators from disconnecting, and a removal in the Dashboard leaves no file
+to watch.
+
+The first question covers the sites to visit in any case. Another is asked only
+when one as slow as the last fits in half the pass, so that visits keep the
+rest; the next pass goes on with the sites not asked about, so with a slow
+Dashboard a removal can take several passes to notice. An unusable Dashboard
+leaves the status of connected sites that need no visit alone, and is reported
+once if no site is visited. A visited site it gave no answer for turns into an
+error. Every other site is visited on every pass.
 
 On a visit, automation enforces membership:
 installing the Child plugin and connecting it run as successive steps (recording

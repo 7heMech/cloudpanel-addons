@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configureMainwp, emptyMainwpState, mainwpAction, mainwpNeedsRepair, mainwpView, readMainwpState, requireMainwpSettled, saveMainwpState, syncMainwp, syncMainwpAll, type MainwpRun } from "../addons/wp-tools/mainwp";
@@ -117,17 +117,20 @@ beforeEach(() => {
   children["connected.test"]!.installed = true; children["connected.test"]!.files = true; children["connected.test"]!.active = true; children["connected.test"]!.key = key;
   connections["connected.test"] = { id: 1, key };
   children["network.test"]!.multisite = true;
+  for (const site of run.sites) for (const file of [CHILD_FILE, GUARD_FILE, LOADER_FILE]) filesChanged(site.domain, file);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 async function configured() { await configureMainwp(run, options, true, "dashboard.test"); commands = []; }
 /** A Dashboard on this server with automation off: only an explicit Connect connects. */
 async function paused() { await configureMainwp(run, options, false, "dashboard.test"); commands = []; }
 const ops = () => commands.map((command) => command.stdin ? JSON.parse(command.stdin).op : command.argv.find((arg) => arg === "install"));
+const CHILD_FILE = "wp-content/plugins/mainwp-child/mainwp-child.php";
+/** Each write differs in size, as two can share a timestamp. */
+let written = 0;
 /** What the timer sees of a change to a site's files. */
-function filesChanged(domain: string) {
-  const loader = join(root, domain, LOADER_FILE);
-  mkdirSync(dirname(loader), { recursive: true });
-  writeFileSync(loader, String(Math.random()));
+function filesChanged(domain: string, file = LOADER_FILE) {
+  mkdirSync(dirname(join(root, domain, file)), { recursive: true });
+  writeFileSync(join(root, domain, file), "x".repeat(++written));
 }
 const guarded = () => Object.entries(children).filter(([, child]) => child.mu.guard).map(([domain]) => domain).sort();
 
@@ -227,8 +230,45 @@ test("a Dashboard that cannot be used is reported once and leaves connected site
   expect(readMainwpState(run.statePath).sites["new.test"]!.status).toBe("connected");
 });
 
-test("a slow Dashboard is asked about every site in turn, and an interrupted site's setting is restored before it", async () => {
+test("the timer visits a site whose Child file changed, through a link too, was missing, or changed during the last visit", async () => {
   await configured(); await syncMainwp(run, options);
+  const visited = async (runWpCommand = options.runWpCommand) => {
+    commands = [];
+    await syncMainwp({ ...run, dueOnly: true }, { runWpCommand });
+    return commands.filter((c) => c.stdin?.includes('"op":"status"')).map((c) => c.argv.find((arg) => arg.startsWith("--url="))!.slice("--url=https://".length));
+  };
+  expect(await visited()).toEqual([]);
+  filesChanged("new.test", CHILD_FILE);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+
+  // A link's target is what WordPress loads.
+  const file = join(root, "new.test", CHILD_FILE);
+  renameSync(file, join(root, "child.php"));
+  symlinkSync(join(root, "child.php"), file);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+  writeFileSync(join(root, "child.php"), "<?php // another release");
+  expect(await visited()).toEqual(["new.test"]);
+
+  // Where wp-config.php moves the plugins folder, nothing here tells whether the Child changed.
+  rmSync(join(root, "child.php"));
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual(["new.test"]);
+
+  rmSync(file);
+  filesChanged("new.test", CHILD_FILE);
+  expect(await visited(async (command) => {
+    const reply = await options.runWpCommand(command);
+    if (command.stdin?.includes('"op":"status"')) filesChanged("new.test", CHILD_FILE);
+    return reply;
+  })).toEqual(["new.test"]);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+});
+
+/** Adds 200 connected sites to those of the test. */
+function manyConnected() {
   const state = readMainwpState(run.statePath);
   for (let i = 0; i < 200; i++) {
     const domain = `s${i}.test`;
@@ -237,6 +277,41 @@ test("a slow Dashboard is asked about every site in turn, and an interrupted sit
     connections[domain] = { id: 1000 + i, key };
     state.sites[domain] = structuredClone(state.sites["new.test"]!);
   }
+  return state;
+}
+
+test("a slow Dashboard leaves time to visit a changed site, and one that stops answering does not hold up a site it answered for", async () => {
+  await configured(); await syncMainwp(run, options);
+  const state = manyConnected();
+  saveMainwpState(run.statePath, state);
+  filesChanged("manual.test");
+  let seconds = 10;
+  let answers = Infinity;
+  const slow = { runWpCommand: async (command: WpCommand) => {
+    if (command.stdin?.includes('"op":"dashboard-status"')) {
+      setSystemTime(Date.now() + seconds * 1000);
+      if (JSON.parse(command.stdin).domains.length > 1 && answers-- <= 0) throw new Error("no answer");
+    }
+    return options.runWpCommand(command);
+  } };
+  try {
+    expect(await syncMainwp({ ...run, dueOnly: true }, slow)).toMatchObject({ checked: 1, pending: 0, failed: [] });
+    // Removed in the Dashboard, and first in turn to be asked about.
+    connections["connected.test"] = null; children["connected.test"]!.key = "";
+    const again = readMainwpState(run.statePath);
+    again.sites["connected.test"]!.found!.asked = "";
+    saveMainwpState(run.statePath, again);
+    seconds = 1; answers = 1;
+    expect(await syncMainwp({ ...run, dueOnly: true }, slow)).toMatchObject({ checked: 1, connected: 1, failed: ["dashboard.test: no answer"] });
+    expect(connections["connected.test"]).toMatchObject({ key });
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a slow Dashboard is asked about every site in turn, and an interrupted site's setting is restored before it", async () => {
+  await configured(); await syncMainwp(run, options);
+  const state = manyConnected();
   state.sites["manual.test"]!.phase = "connect";
   saveMainwpState(run.statePath, state);
   const asked = new Set<string>();
@@ -254,7 +329,7 @@ test("a slow Dashboard is asked about every site in turn, and an interrupted sit
     await syncMainwp({ ...run, dueOnly: true }, slow);
     expect(ops().slice(0, 2)).toEqual(["restore-auth", "dashboard-status"]);
     expect(asked.size).toBeLessThan(200);
-    await syncMainwp({ ...run, dueOnly: true }, slow);
+    for (let pass = 0; pass < 3; pass++) await syncMainwp({ ...run, dueOnly: true }, slow);
     expect(run.sites.filter((site) => site.domain.startsWith("s") && !asked.has(site.domain))).toEqual([]);
   } finally {
     setSystemTime();
