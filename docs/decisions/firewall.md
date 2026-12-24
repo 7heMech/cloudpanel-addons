@@ -156,7 +156,9 @@ expression, enabled state, or parameters drifted from planning. Only active,
 prior, or tracked endpoints are read so rule-only tokens avoid 403 errors.
 `trackedManagedRules` in `cloudflare-edge-status.json` tracks managed rules by
 zone ID independently of reachable zones and clears only after a live read
-proves removal, preserving cleanup across transient outages.
+proves removal, preserving cleanup across transient outages. Turning a rule off
+tracks it on every reachable zone the review did not read, also ones never
+finished, as a run cut short may have written it there.
 
 ### Approve-once flow and destructive/conflict guards
 
@@ -199,13 +201,15 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    may hold a zone of the same name.
    Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
    say less than a quarter of the limit is left, which stays for DNS and other
-   servers. That limit belongs to a connection, so the zones of others are still
-   read; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
+   servers. That limit belongs to a connection, so its zones are left out before a
+   review or check is filled with those of others; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
    They also stop after 90 seconds, so requests that hang do not outlast the
-   page's four minutes. Reviewing a single zone may use what is left of the limit.
+   page's four minutes. An operator's review of a single zone may use what is left of
+   the limit; an automatic check may not.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
-   nothing; the review stays open to confirm later, and closes once it has ended.
+   nothing; the review stays open to confirm later, with its full 15 minutes after
+   the wait, and closes once it has ended.
    A wait that starts between writes is not a zone's error: the next check
    applies the safe ones left, and destructive ones have to be confirmed again.
    A review of a single zone of which nothing was written yet stays open too.

@@ -685,21 +685,29 @@ async function readZones(
   status: EdgeStatusFile,
   defaults: EdgeDefaults,
   prevDefaults: EdgeDefaults | null,
+  decision = false,
 ): Promise<EvaluatedZone[]> {
   const read = new Map<DiscoveredZone, EvaluatedZone>();
   const queue = zones.values();
   const end = Date.now() + READING_MS;
-  // A decision about one zone may use what is left of the limit.
+  // An operator's decision about one zone may use what is left of the limit.
+  const useRest = decision && zones.length === 1;
   await Promise.all(Array.from({ length: ZONES_AT_ONCE }, async () => {
     while (!askedToWait(backoff) && Date.now() < end) {
       const { value: zone, done } = queue.next();
       if (done) return;
-      if (zones.length > 1 && nearLimit(zone.backoff)) continue;
+      if (!useRest && nearLimit(zone.backoff)) continue;
       const entry = await evaluateZone(zone, defaults, prevDefaults, prevManagedFor(status, zone.zone.id));
       if (!entry.unasked || !askedToWait(backoff)) read.set(zone, entry);
     }
   }));
   return zones.flatMap((zone) => read.get(zone) ?? []);
+}
+
+/** Leaves out the zones of a connection near its limit, so they take no place of those that can be read; all of them if none can. */
+function readableZones(zones: DiscoveredZone[]): DiscoveredZone[] {
+  const readable = zones.filter((zone) => !nearLimit(zone.backoff));
+  return readable.length ? readable : zones;
 }
 
 /** The last status of the zones a run did not read, and how many never had one. */
@@ -1180,9 +1188,11 @@ export async function checkCloudflareEdge(
     const discovery = await discoverZones(paths, config, options, config.defaults);
     const known = new Set(config.knownZones);
     const last = new Map(status.zones.map((zone) => [zone.zoneKey, zone]));
-    const due = dueZones(discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey)), last);
+    const due = dueZones(readableZones(discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey))), last);
     const evaluated = await readZones(due, discovery.backoff, status, config.defaults, null);
     if (!evaluated.length && (due.length > 0 || askedToWait(discovery.backoff))) {
+      const { unread } = unreadZones(discovery.zones, [], status.zones);
+      if (unread > (status.unread ?? 0)) writeEdgeStatus(paths, { ...status, unread });
       return { notice: `${waitText(discovery.backoff)}. Checks resume after that.`, applied: 0, held: 0, conflicts: 0, errors: 0 };
     }
     const { left, unread: neverRead } = unreadZones(discovery.zones, evaluated, status.zones);
@@ -1333,8 +1343,8 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     const discovery = await discoverZones(paths, config, options, nextDefaults);
     refuseWhileWaiting(discovery.backoff);
     requireReadableConnections(discovery, !currentlyApproved);
-    const scope = reviewZones(discovery.zones, status, nextDefaults, config.defaults);
-    const evaluated = await readZones(scope, discovery.backoff, status, nextDefaults, config.defaults);
+    const scope = reviewZones(readableZones(discovery.zones), status, nextDefaults, config.defaults);
+    const evaluated = await readZones(scope, discovery.backoff, status, nextDefaults, config.defaults, true);
     if (scope.length > 0 && !evaluated.length) refuseWaiting(discovery.backoff);
     const later = discovery.zones.length - evaluated.length;
     const nowIso = new Date(now()).toISOString();
@@ -1490,7 +1500,14 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
 
   const status = readEdgeStatus(paths);
   const discovery = await discoverZones(paths, config, options, pending.nextDefaults);
-  refuseWhileWaiting(discovery.backoff);
+  const { backoff } = discovery;
+  /** Leaves the review its full time after the wait. */
+  const refuseForNow = (): never => {
+    const end = askedToWait(backoff) ? backoff.until : backoff.quota?.resetAt ?? 0;
+    writePending(paths, { ...pending, expiresAt: Math.max(pending.expiresAt, now() + Math.max(0, end - Date.now()) + REVIEW_TTL_MS) });
+    return refuseWaiting(backoff);
+  };
+  if (askedToWait(backoff)) refuseForNow();
   if (pending.kind !== "zone") requireReadableConnections(discovery, pending.kind === "approve");
   const scopeKeys = pending.kind === "zone" ? [pending.zoneKey] : pending.zoneKeys;
   const scopedZones = scopeKeys ? discovery.zones.filter((entry) => scopeKeys.includes(entry.zoneKey)) : discovery.zones;
@@ -1506,8 +1523,8 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
   }
 
   const prevDefaults = pending.kind === "zone" ? null : config.defaults;
-  const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults);
-  if (evaluated.length < scopedZones.length) refuseWaiting(discovery.backoff);
+  const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults, true);
+  if (evaluated.length < scopedZones.length) refuseForNow();
 
   const fresh = buildReview(
     pending.kind,
@@ -1553,7 +1570,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       continue;
     }
     const result = await applyZoneChanges(entry, pending.nextDefaults, cause, nowIso);
-    if (pending.kind === "zone" && result.stopped && !result.logged.length) refuseWaiting(discovery.backoff);
+    if (pending.kind === "zone" && result.stopped && !result.logged.length) refuseForNow();
     newLogs.push(...result.logged);
     if (result.error) failedZones++;
     else if (result.stopped) countWaiting(result.evaluated);
@@ -1606,7 +1623,8 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       status,
       afterEvaluated,
       pending.kind === "zone" ? [] : turnedOffRuleKeys(config.defaults, pending.nextDefaults),
-      config.knownZones,
+      // Also zones no run finished: one cut short may have written a rule there.
+      [...config.knownZones, ...discovery.zones.map(({ zoneKey }) => zoneKey)],
     ),
     log: [...newLogs.reverse(), ...status.log].slice(0, MAX_LOG_ENTRIES),
   });
