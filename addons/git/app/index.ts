@@ -105,6 +105,17 @@ export async function handle(
     }
   }
 
+  // What the fleet view asks while deployments run.
+  if (method === "GET" && path === "/api/jobs") {
+    if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
+    try {
+      const jobs = await gitService.listJobs();
+      return jsonResponse({ ok: true, jobs: jobs.map(({ id, domain, state, step, error }) => ({ id, domain, state, step, error })) });
+    } catch (error) {
+      return jsonResponse({ ok: false, error: errorMessage(error) }, 500);
+    }
+  }
+
   const jobApi = await jobApiRoute({
     req, path, method, addon: "git",
     getJob: (id) => gitService.getJob(id),

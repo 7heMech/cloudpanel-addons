@@ -359,7 +359,10 @@ runs `clp-addons sync-firewall` in catalog order. See
 `Accept: text/event-stream` is sent, and `/api/jobs/:id/events` for SSE.
 Streams fetch an initial snapshot via the manager, then open one `watch-job`
 stream through the gateway, where a privileged worker watches the job directory
-in-process and pipes NDJSON using the addon's view mapper. Each addon still
+in-process and pipes NDJSON using the addon's view mapper. A page that polls
+instead uses `pollUntil` in `lib/assets/app-ui.client.js`, because each poll
+starts a root worker: it slows to every 30 seconds while requests fail, waits
+while the tab is hidden, and stops when the session ends. Each addon still
 owns its `/jobs/:id` HTML view and unhandled routes.
 
 `lib/job-store.ts` shares job execution: `queueJob` checks conflicts, writes

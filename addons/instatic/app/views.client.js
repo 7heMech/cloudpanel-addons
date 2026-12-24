@@ -151,21 +151,20 @@ async function bulkInstatic(verb, tag) {
   }
 }
 
-let dashboardTimer = null;
+let stopDashboard = function () {};
 function watchDashboard() {
-  clearTimeout(dashboardTimer);
-  const card = CLP_ROOT.getElementById('instatic-sites');
-  if (!card || !card.hasAttribute('data-working')) return;
-  dashboardTimer = setTimeout(async function () {
-    try {
-      const reply = await call('/api/dashboard');
-      if (reply.html && !CLP_ROOT.querySelector('dialog[open]')) {
-        repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
-        paintFleetSelection();
-      }
-    } catch (error) {
+  stopDashboard();
+  const working = function () { return CLP_ROOT.querySelector('#instatic-sites[data-working]') !== null; };
+  if (!working()) return;
+  stopDashboard = pollUntil(async function () {
+    // A repaint would close it.
+    if (CLP_ROOT.querySelector('dialog[open]')) return false;
+    const reply = await call('/api/dashboard');
+    if (reply.html && !CLP_ROOT.querySelector('dialog[open]')) {
+      repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+      paintFleetSelection();
     }
-    watchDashboard();
+    return !working();
   }, 4000);
 }
 
