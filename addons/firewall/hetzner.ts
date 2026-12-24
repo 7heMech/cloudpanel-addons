@@ -248,6 +248,11 @@ export type HetznerView =
   | { state: "error"; connected: boolean; error: string }
   | CloudConnectedView;
 
+/** Whether a token is saved, whatever hetzner.json says. */
+export function hetznerConnected(options: HetznerOptions = {}): boolean {
+  return readToken(pathsOf(options)) !== null;
+}
+
 /** What the Setup checklist reads, without asking Hetzner: whether this is Hetzner Cloud, a token, and the switch as last seen. */
 export function hetznerSetupState(options: HetznerOptions = {}): CloudSetupState {
   const paths = pathsOf(options);

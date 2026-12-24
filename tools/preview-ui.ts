@@ -12,8 +12,9 @@ import MAINTENANCE_VIEWS_CSS from "../addons/maintenance/app/views.css" with { t
 import STAGER_VIEWS_CSS from "../addons/stager/app/views.css" with { type: "text" };
 import type { SiteDnsDetail } from "../addons/dns/action";
 import {
-  dashboardView as firewallDashboardView, layout as firewallLayout, panelGateCard as firewallPanelGateCard,
+  dashboardView as firewallDashboardView, layout as firewallLayout, panelGateCard as firewallPanelGateCard, providerReply,
 } from "../addons/firewall/app/views";
+import type { CloudPendingView } from "../addons/firewall/cloud-firewall";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
 import { accessReview, domainReview, openReview, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
@@ -781,9 +782,11 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
  * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
  * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
  * Panel access is Open, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
- * out of date; `drift` has 8443 not yet following the gate.
+ * out of date; `drift` has 8443 not yet following the gate. `pending`, here and for netcup, draws the card
+ * first and then reads it, as the real page does.
  */
-function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView {
+function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView | CloudPendingView {
+  if (mode === "pending") return { state: "pending", web: true };
   if (mode === "absent") return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", serverId: 166224552, serverName: "cp-fra-1" };
   if (mode === "error") return { state: "error", connected: true, error: "Hetzner could not be read: Hetzner: unable to authenticate (unauthorized)" };
@@ -812,8 +815,9 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
  * ?netcup=disconnected|error|unmatched|off|on|blocked|ssh: the netcup card's states, which take the Hetzner
  * card's place while Hetzner is absent; no card by default. `on` has the sites switch on.
  */
-function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView {
+function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView | CloudPendingView {
   if (!mode) return { state: "absent" };
+  if (mode === "pending") return { state: "pending", web: true };
   if (mode === "disconnected") return { state: "disconnected", address: "203.0.113.24" };
   if (mode === "error") return { state: "error", connected: true, error: "netcup no longer accepts the saved sign-in; connect again." };
   if (mode === "unmatched") {
@@ -2956,6 +2960,8 @@ const server = Bun.serve({
       const page = new URL(req.headers.get("referer") ?? req.url);
       return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page), tunnel: tunnelPreview(page) } as PanelGateView) });
     }
+    if (path === "/addons/firewall/api/hetzner") return Response.json({ ok: true, ...providerReply("hetzner", hetznerPreviewState("rules", false) as HetznerView) });
+    if (path === "/addons/firewall/api/netcup") return Response.json({ ok: true, ...providerReply("netcup", netcupPreviewState("on", false) as NetcupView) });
     if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
       return Response.json({
         ok: true,

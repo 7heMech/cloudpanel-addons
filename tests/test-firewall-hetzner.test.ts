@@ -13,6 +13,7 @@ import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
 import { HetznerApi, hetznerServerId } from "../addons/firewall/hetzner-api";
 import type { HetznerRule } from "../addons/firewall/hetzner-api";
+import { providerReply } from "../addons/firewall/app/views";
 import { FakeHetzner } from "./fixtures/hetzner-api";
 
 const uid = process.getuid!();
@@ -1519,6 +1520,31 @@ describe("the dashboard tabs", () => {
       { ...view, rangesProblem: "Cloudflare's ranges in /etc/nginx/cloudflare/ips are missing" },
       { ...view, blocked: "Hetzner's firewall is off" },
     ]) expect(panel(page(unsure), "sites")).not.toContain("already admits only Cloudflare");
+  });
+
+  test("a provider not read yet shows its switch as last seen, and its answer brings the card, the note and the tab's mark", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const html = page({ state: "pending", web: true });
+    const card = html.slice(html.indexOf('id="hetzner-card"'), html.indexOf('id="hz-connect-dialog"'));
+    expect(card).toContain("checked disabled");
+    expect(card).toContain("data-pending>Reading Hetzner…");
+    expect(card).toContain("removeHetznerToken()");
+    expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
+    expect(page({ state: "pending", web: false })).toContain('id="hetzner-note" hidden');
+
+    const view = await hetznerView(server.options);
+    if (view.state !== "connected") throw new Error("expected a connected view");
+    const reply = providerReply("hetzner", view);
+    for (const part of ['id="hetzner-note"', "already admits only Cloudflare", 'id="hetzner-card"', 'id="hetzner-web"', 'id="hz-connect-dialog"']) expect(reply.html).toContain(part);
+    expect(reply.html).not.toContain("data-pending");
+    expect(reply.attention).toBeUndefined();
+    expect(providerReply("hetzner", { ...view, sshClosed: [22] }).attention).toBe("warn");
+    expect(providerReply("hetzner", { state: "error", connected: true, error: "timed out" })).toMatchObject({ attention: "bad", html: expect.stringContaining('id="hetzner-note" hidden') });
+    // Disconnected in another tab meanwhile: the page's "Reading" note goes too.
+    expect(providerReply("hetzner", { state: "disconnected", serverId: SERVER, serverName: "cp" }).html).toContain('id="hetzner-note" hidden></p>');
+    expect(providerReply("hetzner", { state: "absent" })).toEqual({ html: "", attention: undefined });
   });
 
   test("off a provider there is no provider card, and the Sites tab says nothing of a provider", () => {

@@ -25,12 +25,17 @@ async function readState() {
   }
 }
 
-function fwPost(path, body) {
-  return call(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body === undefined ? {} : body),
-  });
+async function fwPost(path, body) {
+  try {
+    return await call(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body === undefined ? {} : body),
+    });
+  } finally {
+    // A poll changes nothing until it is granted, and would restart a read slower than the polls.
+    if (/^\/api\/(hetzner|netcup(?!\/poll)|panel-|protocols)/.test(path)) fwProviderReads = {};
+  }
 }
 
 function fwEl(tag, className, text) {
@@ -85,7 +90,7 @@ async function change(path, body, failedAs) {
   }
   if (state.ok && seq === repaintSeq) {
     repaintView(card || CLP_ROOT.getElementById('clp-content'), state.html);
-    if (!card) loadPanelGate();
+    if (!card) loadPending();
   }
   if (failure) {
     notify(failedAs + failure, 'error', fwPageLink(failure));
@@ -100,7 +105,7 @@ async function repaint() {
   const state = await readState();
   if (state.ok && seq === repaintSeq) {
     repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-    loadPanelGate();
+    loadPending();
   }
   return state;
 }
@@ -148,6 +153,63 @@ async function loadPanelGate() {
     const more = lines[0].closest('details');
     if (more) more.open = true;
   }
+}
+
+// What Hetzner and netcup said within the last minute, which a repaint reuses;
+// a change that could alter it starts over.
+let fwProviderReads = {};
+
+/** Fills in a connected provider's card, which the page draws without waiting for the provider. */
+async function loadProvider(provider) {
+  const pending = function () {
+    const card = CLP_ROOT.getElementById(provider + '-card');
+    return card && card.querySelector('[data-pending]');
+  };
+  if (!pending()) return;
+  let read = fwProviderReads[provider];
+  if (!read || Date.now() - read.at > 60000) {
+    read = fwProviderReads[provider] = { at: Date.now(), reply: call('/api/' + provider) };
+  }
+  let reply;
+  let failure = '';
+  try { reply = await read.reply; } catch (error) { failure = error.message; }
+  if (fwProviderReads[provider] !== read) return loadProvider(provider);
+  if (!pending()) return;
+  if (failure) {
+    delete fwProviderReads[provider];
+    pending().textContent = 'Could not be read: ' + failure;
+    CLP_ROOT.getElementById(provider + '-note').hidden = true;
+    markSitesTab('bad');
+    return;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = reply.html;
+  const fresh = Array.from(template.content.children);
+  if (!fresh.length) {
+    [provider + '-note', provider + '-card'].forEach(function (id) { CLP_ROOT.getElementById(id).remove(); });
+  }
+  // A dialog already open keeps what was typed into it.
+  fresh.forEach(function (node) {
+    const current = CLP_ROOT.getElementById(node.id);
+    if (current && !current.open) current.replaceWith(node);
+  });
+  if (reply.attention) markSitesTab(reply.attention);
+}
+
+function markSitesTab(tone) {
+  const tab = CLP_ROOT.querySelector('[data-section-tab="sites"]');
+  const dot = tab.querySelector('.section-dot');
+  if (dot && (tone !== 'bad' || dot.classList.contains('tone-bad'))) return;
+  if (dot) dot.remove();
+  const mark = fwEl('span', 'section-dot tone-' + tone);
+  mark.setAttribute('aria-hidden', 'true');
+  tab.insertBefore(mark, tab.querySelector('.section-count'));
+}
+
+function loadPending() {
+  loadPanelGate();
+  loadProvider('hetzner');
+  loadProvider('netcup');
 }
 
 async function setDomains(domains, enabled) {
@@ -370,12 +432,13 @@ async function startNetcupConnect() {
     if (!owns && netcupSignIn) return;
     stopNetcupConnect(run);
     if (owns && dialog.open) dialog.close();
+    fwProviderReads = {};
     const seq = ++repaintSeq;
     const state = await readState();
     if (netcupSignIn || netcupLatest !== run) return;
     if (state.ok && seq === repaintSeq) {
       repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-      loadPanelGate();
+      loadPending();
     }
     replyNotice(Object.assign(state, { reply: data }));
     return;
@@ -679,7 +742,7 @@ async function fwConfirmEdge() {
 
 function firewallReady() {
   paintFleetSelection();
-  loadPanelGate();
+  loadPending();
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', firewallReady);

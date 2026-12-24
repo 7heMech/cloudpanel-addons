@@ -901,6 +901,7 @@ describe("review fixes", () => {
         "nc-connect-status": { textContent: "", hidden: false },
         "nc-connect-error": { textContent: "", hidden: true },
         "clp-content": {},
+        "netcup-card": { querySelector: () => ({ textContent: "Reading netcup…" }) },
       };
       const client = new Function(
         "call", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document", "setTimeout",
@@ -913,6 +914,7 @@ describe("review fixes", () => {
             return Promise.resolve({ data: { userCode: `CODE-${connects}`, verificationUri: "https://www.servercontrolpanel.de/device", interval: 0.001, expiresIn: 60 } });
           }
           if (path === "/api/netcup/poll") return new Promise((resolve) => { polls.push(resolve); });
+          if (path === "/api/netcup") return new Promise(() => {});
           if (path === "/api/sites") {
             const html = { html: "<div>refreshed</div>" };
             return hold.reads ? new Promise((resolve) => { reads.push(() => resolve(html)); }) : Promise.resolve(html);
@@ -949,6 +951,8 @@ describe("review fixes", () => {
     expect(h1.dialog.open).toBe(false);
     expect(h1.events).toContain("repaint");
     expect(h1.events).toContain("notify:ok:Connected B");
+    // The page came back with netcup's card still to be read.
+    expect(h1.events.slice(h1.events.indexOf("repaint"))).toContain("call:/api/netcup");
 
     // Case 2: run A closed without a replacement still refreshes the card on grant.
     const h2 = makeHarness();
