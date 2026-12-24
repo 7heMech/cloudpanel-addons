@@ -958,7 +958,7 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers) });
 }
 
-/** ?edge=unapproved|migration|error: Firewall's Cloudflare edge defaults states. */
+/** ?edge=unapproved|migration|stale|error: Firewall's Cloudflare edge defaults states. */
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
   if (mode === "error") return { error: "Cloudflare edge defaults could not be read: file is malformed" };
@@ -972,6 +972,7 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
   const migrationNote = mode === "migration"
     ? "Legacy DNS profiles disagreed on SSL/TLS mode (Full vs Full (strict)), so SSL/TLS was left unchanged. Review and approve your Cloudflare edge defaults here."
     : null;
+  const stale = mode === "stale" ? "Agency: Cloudflare: the request timed out" : null;
   const edgeZone = (
     digit: string, zoneName: string, connectionId: string, connectionLabel: string, accountName: string,
     extra: Partial<EdgePageView["zones"][number]> = {},
@@ -1011,14 +1012,14 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
           action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
           before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true, reason: "Removes 198.51.100.4 from the WAF skip rule",
         }],
-        status: "needs_review", managedRules: ["skip"],
+        status: "needs_review", managedRules: ["skip"], error: stale,
       }),
       edgeZone("3", "legacy.example.net", "cf-2", "Church", "Church account", {
         current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: false },
         conflicts: ["Conflicting Cloudflare rule (“Custom ACME override”) overlaps with Full SSL for Let's Encrypt; resolve it in Cloudflare first."],
-        status: "conflict", managedRules: [],
+        status: "conflict", managedRules: [], error: stale && stale.replace("Agency", "Church"),
       }),
-      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending" }),
+      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending", ...(stale ? { status: "error" as const, error: stale } : {}) }),
     ],
     log: unapproved ? [] : [
       { at: previewAt(12), cause: "New zone", zone: "fresh-client.example", action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },

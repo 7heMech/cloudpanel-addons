@@ -304,7 +304,7 @@ export class RedirectsRun {
       if (!api || !token) return { ...base, error: "No token is saved for this connection" };
       const checked = await discoverCloudflareApi(api, readTokens, [token]);
       if (checked.verified) this.verified.set(connection.id, checked.verified);
-      if (!checked.active) return { ...base, status: checked.status, error: checked.error };
+      if (!checked.active) return { ...base, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       return {
         ...base,
         active: true,

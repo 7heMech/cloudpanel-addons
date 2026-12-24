@@ -51,7 +51,7 @@ import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
+  withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
 import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
@@ -579,7 +579,7 @@ class Action {
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
       panelDomain: this.customDomain()?.name,
-      tokens: Object.fromEntries(status.connections.filter((report) => report?.active).map((report) => [report.id, report.token])),
+      tokens: Object.fromEntries(status.connections.filter((report) => report?.token).map((report) => [report.id, report.token])),
     });
     this.runs.push(run);
     return run;
@@ -660,20 +660,16 @@ class Action {
   }
 
   /**
-   * A run that did not read a live token afresh, or could not reach
-   * Cloudflare to, keeps the last read; a token that is no longer active keeps
-   * none. A run over some sites adds its refusals to the ones the last full
+   * What a run could not read keeps the last read. A run over some sites adds its refusals to the ones the last full
    * check found, which only another full check clears: a call that succeeded
    * on one zone says nothing of the zones that refused it.
    */
   private withEarlier(run: DnsRun, earlier: ConnectionReport[], domains: string[] | "all"): ConnectionReport[] {
     return run.reports().map((report) => {
       const before = earlier.find((entry) => entry.id === report.id);
-      const { token: fresh, refused: seen, allowed: _allowed, ...rest } = report;
-      const stale = !fresh || (!fresh.readable && fresh.transient);
-      const token = !report.active ? undefined : stale && before?.token ? before.token : fresh;
+      const { refused: seen, allowed: _allowed, ...rest } = withLastRead(report, before);
       const refused = [...new Set([...domains === "all" ? [] : before?.refused ?? [], ...seen ?? []])];
-      return { ...rest, ...(token ? { token } : {}), ...(refused.length ? { refused } : {}) };
+      return { ...rest, ...(refused.length ? { refused } : {}) };
     });
   }
 
@@ -682,9 +678,13 @@ class Action {
     const status = this.files.status();
     const current = new Set(run.entries.map((site) => site.domain));
     const plansByDomain = domains === "all" ? {} : Object.fromEntries(Object.entries(status.plans).filter(([domain]) => current.has(domain)));
+    const unasked = new Set(run.reports().filter((report) => report.transient).map((report) => report.id));
     for (const plan of plans) {
       if (domains !== "all" && !domains.includes(plan.domain)) continue;
-      if (plan.httpProfileId || plan.mailProfileId) plansByDomain[plan.domain] = plan;
+      if (plan.httpProfileId || plan.mailProfileId) {
+        const last = plan.zone || plan.zoneChoices.length ? null : status.plans[plan.domain]?.zone;
+        plansByDomain[plan.domain] = last?.connectionId && unasked.has(last.connectionId) ? { ...plan, zone: last } : plan;
+      }
       else delete plansByDomain[plan.domain];
     }
     const panelHost = run.entries.find((entry) => entry.panel)?.domain;

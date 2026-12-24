@@ -1477,6 +1477,28 @@ describe("limits and failures", () => {
     expect(env.cf.calls.length).toBe(calls);
   });
 
+  test("a check Cloudflare does not answer keeps each site's zone and the zones to pick from, until the token is refused", async () => {
+    const env = setup();
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], profileId: "web" });
+    const before = await env.act("check");
+    const zoneOf = (state: typeof before) => state.sites.find((entry) => entry.domain === "example.com")!.plan!.zone;
+    expect(zoneOf(before)!.name).toBe("example.com");
+    const inner = env.cf.fetch;
+    env.cf.fetch = async () => new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: "Upstream outage" }] }), { status: 503 });
+    const down = await env.act("check");
+    expect(zoneOf(down)).toEqual(zoneOf(before));
+    expect(down.sites.find((entry) => entry.domain === "example.com")!.plan!.problems[0]).toContain("Upstream outage");
+    expect(down.zones).toEqual(before.zones);
+    expect(down.connections[0]!).toMatchObject({ active: false, zones: before.connections[0]!.zones });
+
+    env.cf.fetch = inner;
+    env.cf.tokens.get(TOKEN)!.status = "disabled";
+    const refused = await env.act("check");
+    expect(zoneOf(refused)).toBeNull();
+    expect(refused.zones).toEqual([]);
+  });
+
   test("one zone that fails to read does not stop another", async () => {
     const env = setup();
     env.cf.zone("example.org", env.agency);

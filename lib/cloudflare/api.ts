@@ -4,7 +4,7 @@
  */
 import { isIP } from "node:net";
 import { dnsName, quoteTxt, unquoteTxt } from "../dns-name";
-import { type ApiFetch, ProviderError, ProviderHttp } from "../provider-http";
+import { type ApiFetch, type Backoff, isTransient, ProviderError, ProviderHttp } from "../provider-http";
 import { type Grant, parseResources, type TokenOwner } from "./access";
 import { PERMISSIONS } from "./tokens";
 
@@ -308,7 +308,7 @@ export class CloudflareApi {
   /** Permissions a call that needs them went through with, by label. */
   readonly allowed = new Set<string>();
 
-  constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
+  constructor(token: string, fetcher?: ApiFetch, backoff?: Backoff) {
     this.http = new ProviderHttp("Cloudflare", API, { Authorization: `Bearer ${token}` }, fetcher, backoff);
   }
 
@@ -385,7 +385,7 @@ export class CloudflareApi {
       const { result } = await this.call("/user/tokens/verify");
       return verified(result, { owner: "user", accountId: null });
     } catch (error) {
-      if (!(error instanceof ProviderError) || error.status === 429) throw error;
+      if (!(error instanceof ProviderError) || isTransient(error)) throw error;
     }
     const accounts = await this.accounts();
     if (!accounts.length) {
@@ -397,7 +397,7 @@ export class CloudflareApi {
         const { result } = await this.call(`/accounts/${account.id}/tokens/verify`);
         return verified(result, { owner: "account", accountId: account.id });
       } catch (error) {
-        if (!(error instanceof ProviderError) || error.status === 429) throw error;
+        if (!(error instanceof ProviderError) || isTransient(error)) throw error;
       }
     }
     return { active: false, status: "invalid", id: null, owner: "user", accountId: null };
