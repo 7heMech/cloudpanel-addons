@@ -368,7 +368,8 @@ owns its `/jobs/:id` HTML view and unhandled routes.
 `lib/job-store.ts` shares job execution: `queueJob` checks conflicts, writes
 the record, releases the caller's lock, and launches a transient systemd unit;
 `recordQueuedJob` handles manager jobs; `startJobTranscript` routes diagnostics
-to the job log and drops write failures rather than leaking to the journal;
+to the job log, keeps that log's newest 8 MiB at most, and drops write failures
+rather than leaking to the journal;
 state transitions write the terminal state last because watchers stop on it;
 `emitJob`, `watchJob`, and `jobViews` answer gateway verbs; `jobIsLive` treats
 a queued or running job as live while its unit is active or during its first

@@ -5,7 +5,7 @@
 import { errorMessage } from "./errors";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
+  closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
   statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
@@ -27,7 +27,12 @@ const MAX_FIELD_BYTES = 4096;
 
 const JOB_LOG_TAIL_LINES = 400;
 const JOB_LOG_CHUNK_BYTES = 64 * 1024;
-const MAX_JOB_LOG_READ_BYTES = 1024 * 1024;
+const MAX_JOB_LOG_READ_BYTES = 256 * 1024;
+/** Every change resends the log's whole tail, so output alone is sent less often than a step or a state. */
+const JOB_LOG_EMIT_INTERVAL_MS = 500;
+/** A command that prints without end must not fill the disk. */
+export const MAX_JOB_LOG_BYTES = 8 * 1024 * 1024;
+const LOG_CUT_NOTICE = Buffer.from("[earlier output was removed: a job's log keeps its newest output, up to 8 MiB]\n");
 
 function pad(value: number): string {
   return String(value).padStart(2, "0");
@@ -92,7 +97,7 @@ export interface JobTranscript {
 }
 
 export function startJobTranscript(path: string, options: { ownerOnly?: boolean } = {}): JobTranscript {
-  const fd = openSync(path, "a", 0o600);
+  const fd = openSync(path, "a+", 0o600);
   if (options.ownerOnly !== false) {
     try {
       fchmodSync(fd, 0o600);
@@ -114,18 +119,58 @@ export function startJobTranscript(path: string, options: { ownerOnly?: boolean 
   };
 }
 
-function writeTranscript(fd: number, text: string): void {
-  const bytes = Buffer.from(text);
+/** The end of `bytes` that fits in `max`, from the start of a line where there is one. */
+function newestOutput(bytes: Buffer, max: number): Buffer {
+  if (bytes.length <= max) return bytes;
+  let start = bytes.length - max;
+  const newline = bytes.indexOf(10, start - 1);
+  if (newline !== -1 && newline < bytes.length - 1) return bytes.subarray(newline + 1);
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return bytes.subarray(start);
+}
+
+function writeAll(fd: number, bytes: Buffer, position: number | null): void {
   let offset = 0;
   while (offset < bytes.length) {
-    try {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset, null);
-      if (written <= 0) return;
-      offset += written;
-    } catch {
-      return;
-    }
+    const written = writeSync(fd, bytes, offset, bytes.length - offset, position === null ? null : position + offset);
+    if (written <= 0) throw new Error("nothing was written");
+    offset += written;
   }
+}
+
+/**
+ * Leaves the newest half of a full log and `bytes`, so that this is rare. It is
+ * written over the log's start before the rest is cut off: that needs no new disk
+ * space, and a reader never meets an empty log.
+ */
+function rewriteLog(fd: number, size: number, bytes: Buffer): void {
+  const max = MAX_JOB_LOG_BYTES / 2;
+  // One byte too many has the first line, which may be half a line, dropped.
+  const kept = Buffer.alloc(Math.min(size, Math.max(0, max + 1 - bytes.length)));
+  let read = 0;
+  while (read < kept.length) {
+    const got = readSync(fd, kept, read, kept.length - read, size - kept.length + read);
+    if (got <= 0) throw new Error("the log ended early");
+    read += got;
+  }
+  const newest = Buffer.concat([LOG_CUT_NOTICE, newestOutput(Buffer.concat([kept, bytes]), max)]);
+  // Opened again, as the transcript's own descriptor only appends.
+  const over = openSync(`/proc/self/fd/${fd}`, constants.O_WRONLY);
+  try {
+    writeAll(over, newest, 0);
+    ftruncateSync(over, newest.length);
+  } finally {
+    closeSync(over);
+  }
+}
+
+function writeTranscript(fd: number, text: string): void {
+  const bytes = Buffer.from(text);
+  try {
+    const { size } = fstatSync(fd);
+    if (size + bytes.length > MAX_JOB_LOG_BYTES) rewriteLog(fd, size, bytes);
+    else writeAll(fd, bytes, null);
+  } catch {}
 }
 
 export function diagnostic(text: string): void {
@@ -200,6 +245,12 @@ export function failJob(addon: string, dir: string, message: string, options: { 
   throw new JobFailure(message);
 }
 
+/** What a terminal would show of a line that a progress display kept rewriting. */
+function lastPrinted(line: string): string {
+  const text = line.replace(/\r+$/, "");
+  return text.slice(text.lastIndexOf("\r") + 1);
+}
+
 export function readJobLog(dir: string, lines = JOB_LOG_TAIL_LINES): string {
   if (lines <= 0) return "";
 
@@ -229,8 +280,9 @@ export function readJobLog(dir: string, lines = JOB_LOG_TAIL_LINES): string {
     const text = Buffer.concat(chunks).toString("utf8");
     const entries = text.split("\n");
     if (text.endsWith("\n")) entries.pop();
-    if (position > 0) entries.shift();
-    return entries.slice(-lines).join("\n").replace(/\n+$/g, "");
+    // A log that has printed no newline for this long is still shown.
+    if (position > 0 && entries.length > 1) entries.shift();
+    return entries.slice(-lines).map(lastPrinted).join("\n").replace(/\n+$/g, "");
   } catch {
     return "";
   } finally {
@@ -246,15 +298,17 @@ export async function watchJobRecord(options: {
   emit: (snapshot: unknown) => void;
   signal?: AbortSignal;
   intervalMs?: number;
+  logIntervalMs?: number;
 }): Promise<void> {
   const intervalMs = options.intervalMs ?? 150;
+  const logIntervalMs = options.logIntervalMs ?? JOB_LOG_EMIT_INTERVAL_MS;
   let previousState = jobGet(options.dir, "state");
   let previousStep = jobGet(options.dir, "step");
   let previousEvent = jobGet(options.dir, "event");
   let previousSize = statSync(join(options.dir, "log"), { throwIfNoEntry: false })?.size ?? 0;
 
-  const first = options.read();
-  options.emit(first);
+  options.emit(options.read());
+  let emittedAt = performance.now();
 
   if (isTerminalJobState(previousState)) return;
 
@@ -270,15 +324,16 @@ export async function watchJobRecord(options: {
     const step = jobGet(options.dir, "step");
     const event = jobGet(options.dir, "event");
     const size = statSync(join(options.dir, "log"), { throwIfNoEntry: false })?.size ?? 0;
-    const changed = state !== previousState || step !== previousStep || event !== previousEvent || size !== previousSize;
+    const progressed = state !== previousState || step !== previousStep || event !== previousEvent;
+    if (!progressed && (size === previousSize || performance.now() - emittedAt < logIntervalMs)) continue;
 
     previousState = state;
     previousStep = step;
     previousEvent = event;
     previousSize = size;
 
-    if (!changed) continue;
     options.emit(options.read());
+    emittedAt = performance.now();
     if (isTerminalJobState(state)) return;
   }
 }
