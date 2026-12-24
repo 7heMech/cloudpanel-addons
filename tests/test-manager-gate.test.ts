@@ -591,7 +591,7 @@ test("old PHP Resources URLs redirect behind the administrator gate, including l
 
 test("the Setup checklist asks root for the signed-in administrator's own list", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const view = { ok: true, data: { off: false, actions: [], steps: [] } };
   const [read, unguarded, skip, junk] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/setup" },
     { path: "/addons/api/setup", method: "POST", body: JSON.stringify({ skip: "updates" }) },
@@ -612,7 +612,7 @@ test("the Setup checklist asks root for the signed-in administrator's own list",
 });
 
 test("the Setup guide answers administrators only, and asks root only when it may have something to show", () => {
-  const quiet = { ok: true, data: { off: false, hidden: false, actions: [], steps: [], usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } } };
+  const quiet = { ok: true, data: { off: false, actions: [], steps: [], usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } } };
   const [first, second, bar] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide" },
@@ -651,7 +651,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
 test("a quiet answer keeps the header badge, and what changes it is asked again", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
-  const open = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
+  const open = { off: false, guides: ["secure"], actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
   const guide = { path: "/addons/api/setup/guide" };
   const [first, kept, skip, after, read, asked] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     guide, guide,
@@ -674,7 +674,7 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
 
 test("a quiet administrator's header check needs no root call until something changes it", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
+  const view = { off: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
   const job = "20261222T090000Z-abcdef";
   const header = { path: "/addons/api/setup?header=1" };
   const post = (path: string, body = "{}") => ({ path, method: "POST", headers: csrf, body });
@@ -708,7 +708,7 @@ test("a Setup change is read only up to its size limit", () => {
 });
 
 test("opening Setup leaves an update summary due, which it does not show", () => {
-  const view = { off: false, hidden: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
+  const view = { off: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
     usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } };
   const requests = [{ path: "/addons/setup" }, { path: "/addons/api/setup/guide" }];
   const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.2.0");
@@ -721,7 +721,7 @@ test("opening Setup leaves an update summary due, which it does not show", () =>
 
 test("the pop-up's answer reaches root with the tunnel or proxy the administrator came through", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const view = { ok: true, data: { off: false, actions: [], steps: [] } };
   const release = CLI_VERSION;
   const user = "ops";
   const [direct, tunnel, junk, stale, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
@@ -746,21 +746,33 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   expect(reset!.reached).toContain("gateway manager setup-pref --user=ops --first-run=reset");
 });
 
-test("opening Setup closes the release's pop-up only while its suggestions show", () => {
-  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const seen = "gateway manager setup-pref --user=ops --first-run=seen";
-  const shown = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
-  const hidden = { ok: true, data: { ...shown.data, hidden: true } };
+test("opening Setup closes the release's pop-up", () => {
+  const shown = { ok: true, data: { off: false, actions: [], steps: [] } };
   const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/setup" }], false, { "manager:setup": shown });
-  expect(page!.reached).toContain(seen);
-  const [hiddenPage, unhide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
-    { path: "/addons/setup" },
-    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ hidden: false }) },
-  ], false, { "manager:setup": hidden, "manager:setup-pref": shown });
-  expect(hiddenPage!.status).toBe(200);
-  expect(hiddenPage!.reached).not.toContain(seen);
-  expect(unhide!.reached).toContain("gateway manager setup-pref --user=ops --hidden=false");
-  expect(unhide!.reached).toContain(seen);
+  expect(page!.reached).toContain("gateway manager setup-pref --user=ops --first-run=seen");
+});
+
+test("starting, stopping and marking reach root, and a finished guide is forgotten there", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const tunnel = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
+  const post = (body: unknown, headers = {}) => ({ path: "/addons/api/setup", method: "POST", headers: { ...csrf, ...headers }, body: JSON.stringify(body) });
+  const step = { id: "panel-hostname", level: "domain", title: "Panel hostname", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
+  const view = { ok: true, data: { off: false, guides: ["domain"], actions: [], steps: [step] } };
+  const pref = "gateway manager setup-pref --user=ops";
+  const [start, stop, mark, unmark, hide, direct, proxied] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    post({ start: "domain" }, tunnel), post({ stop: "domain" }), post({ mark: "staging-copy" }), post({ unmark: "staging-copy" }), post({ hidden: true }),
+    { path: "/addons/api/setup" }, { path: "/addons/api/setup", headers: tunnel },
+  ], false, { "manager:setup": view, "manager:setup-pref": view });
+  expect(start!.reached).toContain(`${pref} --start=domain --proxy-host=clp.example.com`);
+  expect(stop!.reached).toContain(`${pref} --stop=domain`);
+  expect(mark!.reached).toContain(`${pref} --mark=staging-copy`);
+  expect(unmark!.reached).toContain(`${pref} --unmark=staging-copy`);
+  expect(hide!.status).toBe(400);
+  expect(direct!.reached).not.toContain(`${pref} --finished=1`);
+  expect(direct!.body).toMatchObject({ data: { show: true, badge: { setup: true } } });
+  // Only through the tunnel is the panel hostname, the last step here, done.
+  expect(proxied!.reached).toContain(`${pref} --finished=1 --proxy-host=clp.example.com`);
+  expect(proxied!.body).toMatchObject({ data: { show: false, badge: { setup: false } } });
 });
 
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {
@@ -839,11 +851,11 @@ test("a Setup change saved while the checks run is in their answer", async () =>
     const slow = setupView("ops", file, source, {}, off);
     await started.promise;
     changeSetupPrefs("ops", { skip: "one" }, file);
-    changeSetupPrefs("ops", { hidden: true }, file);
+    changeSetupPrefs("ops", { start: "secure", reopen: [] }, file);
     release.resolve();
-    expect(await slow).toMatchObject({ hidden: true, skippedIds: ["one"], steps: [{ id: "one", state: "skipped" }] });
+    expect(await slow).toMatchObject({ guides: ["secure"], skippedIds: ["one"], steps: [{ id: "one", state: "skipped" }] });
     writeFileSync(off, "");
-    expect(await setupView("ops", file, source, {}, off)).toEqual({ off: true, hidden: true, actions: [], steps: [] });
+    expect(await setupView("ops", file, source, {}, off)).toEqual({ off: true, actions: [], steps: [] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -886,7 +898,7 @@ Date.now = () => now;
 let setupCalls = 0;
 let setupImpl = async () => ({ ok: true, data: baseView() });
 const baseView = (over = {}) => ({
-  off: false, hidden: false, actions: [], steps: [],
+  off: false, guides: ["secure"], actions: [], steps: [],
   usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} },
   firstRun: { release: "${version}", closed: true },
   news: { since: "${version}", seen: [] },
@@ -897,7 +909,12 @@ mock.module("./manager/service.ts", () => ({
   accessGet: async () => ({ ok: true, data: {} }),
   accessSave: async () => ({ ok: true, data: {} }),
   managerAction: async () => ({ ok: true, data: [] }),
-  setupAction: async (...args) => { setupCalls++; return setupImpl(...args); },
+  // Forgetting a finished guide answers no page, so it is not counted.
+  setupAction: async (...args) => {
+    if (String(args[1]).startsWith("--finished")) return { ok: true };
+    setupCalls++;
+    return setupImpl(...args);
+  },
 }));
 const { currentQuietEpoch, handleManagerRoute, setupOpened } = await import("./manager/index.ts");
 const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=t", "X-CLP-Addons-CSRF": "t" };
@@ -973,7 +990,7 @@ setupImpl = async () => {
 const inflightHeader = call("/api/setup?header=1");
 await headerReady;
 await call("/api/addons/news-seen", { method: "POST", headers: csrf });
-releaseHeader({ ok: true, data: baseView({ news: { since: "2.1.3", seen: [] } }) });
+releaseHeader({ ok: true, data: baseView({ enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } }) });
 await inflightHeader;
 const callsAfterHeader = setupCalls;
 setupImpl = async () => ({ ok: true, data: baseView({ news: { since: "${CLI_VERSION}", seen: [] } }) });
@@ -1011,7 +1028,7 @@ if (setupCalls !== callsAfterReset + 1 || !guideAfterResetJson.popup) {
 test("a Setup change wins over a slower answer root began before it", () => {
   quietProbe(`
 for (const [change, after] of [
-  [{ hidden: true }, { hidden: true, steps: [step("updates")] }],
+  [{ stop: "secure" }, { guides: [], steps: [step("updates")] }],
   [{ skip: "updates" }, { steps: [step("updates", "skipped")] }],
 ]) {
   now += 61_000;
@@ -1050,20 +1067,14 @@ same((await header()).show, false, "after the failed change");
 test("a guide check begun before Setup opened does not hide the update summary it left due", () => {
   quietProbe(`
 const due = () => answer({ firstRun: undefined, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } });
-for (const open of [
-  () => post({ hidden: false }),
-  () => setupOpened("ops", due().data, new Request("https://panel.example/addons/setup")),
-]) {
-  now += 61_000;
-  const finish = await hold(() => call("/api/setup/guide"));
-  setupImpl = async () => due();
-  await open();
-  await finish(answer({ hidden: true }));
-  const before = setupCalls;
-  const reply = await (await call("/api/setup/guide")).json();
-  same(setupCalls, before + 1, "root is asked again");
-  same(Boolean(reply.popup), true, "the summary is due");
-}
+const finish = await hold(() => call("/api/setup/guide"));
+setupImpl = async () => due();
+setupOpened("ops", due().data, new Request("https://panel.example/addons/setup"));
+await finish(answer());
+const before = setupCalls;
+const reply = await (await call("/api/setup/guide")).json();
+same(setupCalls, before + 1, "root is asked again");
+same(Boolean(reply.popup), true, "the summary is due");
 `, "2.2.0");
 });
 

@@ -12,6 +12,7 @@ import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 import { setupPanelHtml, setupShows } from "./setup-view";
 import { accessContent } from "./access-view";
 import { applyRequestOrigin, CACHE_MS, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, updateEntries, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
+import { finishedGuides } from "./setup-guides";
 import { firstRunHtml, returnBarHtml } from "./first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import { CLI_VERSION } from "../lib/version";
@@ -91,35 +92,44 @@ function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, 
 }
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
-function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Request): string[] {
+function asSeen(change: string, req: Request): string[] {
   const host = proxyHostFromRequest(req);
-  return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
+  return [change, ...host ? [`--proxy-host=${host}`] : []];
 }
+
+/** Root's answer as this request sees it; a guide found finished in it is forgotten, so it cannot start again by itself. */
+export function seenSetup(user: string, data: SetupView, req: Request): SetupView {
+  const view = applyRequestOrigin(data, proxyHostFromRequest(req));
+  if (finishedGuides(view).length) void setupAction(user, asSeen("--finished=1", req)).catch(() => {});
+  return view;
+}
+
+/** What Setup's buttons post, each with the step or guide it is about. */
+const SETUP_CHANGES = ["skip", "unskip", "mark", "unmark", "start", "stop"] as const;
 
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
 function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): boolean {
   const due = firstRunPending(view, CLI_VERSION, now);
   keepQuiet(user, view, req, epoch, now, due);
-  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
+  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, asSeen("--first-run=close", req)).catch(() => {});
   return due;
 }
 
 /**
- * Opening Setup, or showing its suggestions there, deals with the release's
- * pop-up, which never shows while they are hidden. Setup asks about usage
- * sharing itself but does not list what an update changed, so an update
- * summary stays due.
+ * Opening Setup deals with the release's pop-up: it asks about usage sharing
+ * itself. It does not list what an update changed, so an update summary stays
+ * due.
  */
 export function setupOpened(user: string, view: SetupView, req: Request, epoch?: number): void {
-  if (!view.off && !view.hidden && updateEntries(view, CLI_VERSION).length) {
+  if (!view.off && updateEntries(view, CLI_VERSION).length) {
     clearQuiet(user);
     return;
   }
   // The answer Setup opened with is newer than any begun before it, which no page may keep or share from here on.
   if (epoch === quietEpoch) epoch = ++quietEpoch;
   keepQuiet(user, view, req, epoch);
-  if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
-    void setupAction(user, firstRunArgs("seen", req)).catch(() => {}).finally(() => clearDue(user));
+  if (!view.off && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
+    void setupAction(user, asSeen("--first-run=seen", req)).catch(() => {}).finally(() => clearDue(user));
   }
 }
 
@@ -152,12 +162,12 @@ export async function handleManagerRoute(
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
     let change: string[] = [];
     if (body) {
-      change = typeof body.skip === "string" ? [`--skip=${body.skip}`]
-        : typeof body.unskip === "string" ? [`--unskip=${body.unskip}`]
-        : typeof body.hidden === "boolean" ? [`--hidden=${body.hidden}`]
-        : body.firstRun === "seen" || body.firstRun === "later" || body.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
+      const named = SETUP_CHANGES.find((name) => typeof body[name] === "string");
+      change = named === "start" ? asSeen(`--start=${String(body.start)}`, req)
+        : named ? [`--${named}=${String(body[named])}`]
+        : body.firstRun === "seen" || body.firstRun === "later" || body.firstRun === "reset" ? asSeen(`--first-run=${body.firstRun}`, req)
         : [];
-      if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
+      if (!change.length) return jsonResponse({ ok: false, error: `expected ${SETUP_CHANGES.join(", ")} or firstRun` }, 400);
       const stale = body.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
       if (stale) return stale;
     }
@@ -173,7 +183,7 @@ export async function handleManagerRoute(
       if (change.length) clearQuiet(user);
       return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     }
-    const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    const view = seenSetup(user, result.data, req);
     const before = quietState(user, req);
     let current = epoch;
     if (change.length) {
@@ -182,8 +192,7 @@ export async function handleManagerRoute(
       clearQuiet(user);
       if (!superseded) current = quietEpoch;
     }
-    if (change[0] === "--hidden=false") setupOpened(user, view, req, current);
-    else if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
+    if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
     else if (before || change[0]?.startsWith("--first-run=")) keepQuiet(user, view, req, current);
     return jsonResponse({
       ok: true,
@@ -212,7 +221,7 @@ export async function handleManagerRoute(
       const epoch = currentQuietEpoch();
       const result = await askSetup(user);
       if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
-      view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+      view = seenSetup(user, result.data, req);
       due = firstRunDue(user, view, req, epoch);
     }
     const popup = due ? firstRunHtml(view, CLI_VERSION, user) : "";

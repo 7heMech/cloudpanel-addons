@@ -17,9 +17,8 @@ import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth"
 import { refreshPanelLogos } from "../lib/panel-logos";
 import { requestUser } from "../lib/request-user";
 import { savedUpdate } from "../lib/update-check";
-import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
+import { currentQuietEpoch, handleManagerRoute, seenSetup, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
-import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
 import { accessErrorPage, accessPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
@@ -187,7 +186,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     if (!result.ok || !result.data) {
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf, user });
     }
-    const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    const view = seenSetup(setupUser, result.data, req);
     setupOpened(setupUser, view, req, epoch);
     return setupPage(view, notice, { job, csrf, user: setupUser });
   }

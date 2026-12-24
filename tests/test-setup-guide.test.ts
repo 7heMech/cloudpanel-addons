@@ -30,7 +30,7 @@ function actionItem(id: string, over: Partial<ActionItem> = {}): ActionItem {
 }
 
 function view(over: Partial<SetupView> = {}): SetupView {
-  return { off: false, hidden: false, actions: [], steps: [], ...over };
+  return { off: false, actions: [], steps: [], ...over };
 }
 
 const sharing = (answered: boolean): SetupView["usageSharing"] => ({
@@ -43,6 +43,29 @@ const updated = (over: Partial<SetupView> = {}, since = "2.1.3", seen: string[] 
   view({ usageSharing: sharing(true), enabledAddons: ["dns"], news: { since, seen }, ...over });
 const fresh = (over: Partial<SetupView> = {}) => updated({ usageSharing: sharing(false), ...over }, "2.2.0");
 
+/** Runs `clp-addons action manager` as root against a folder of its own, 2.1.3 updated to 2.2.0. */
+async function asRoot(body: (run: (...argv: string[]) => Promise<SetupView>, files: { setupFile: string }) => Promise<void>) {
+  const dir = mkdtempSync(join(tmpdir(), "clp-guide-root-"));
+  const getuid = process.getuid;
+  Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
+  const write = spyOn(stdio, "out").mockImplementation(() => {});
+  try {
+    const options = { setupFile: join(dir, "setup.json"), checksFile: join(dir, "checks.json"), newsFile: join(dir, "news-seen.json"), sinceFile: join(dir, "news-since"), version: "2.2.0" };
+    writeFileSync(options.sinceFile, "2.1.3\n");
+    await body(async (...argv) => {
+      write.mockClear();
+      const code = await runManagerAction(argv, {} as ManagerOps, options);
+      const reply = JSON.parse(String(write.mock.calls.at(-1)![0])) as { data: SetupView; error?: string };
+      if (code !== 0) throw new Error(reply.error);
+      return reply.data;
+    }, options);
+  } finally {
+    write.mockRestore();
+    Object.defineProperty(process, "getuid", { value: getuid, configurable: true });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe("when the pop-up is due", () => {
   test("a fresh install asks about usage sharing and nothing more, once", () => {
     const open = { steps: [stepItem("a")], actions: [actionItem("x")] };
@@ -53,18 +76,23 @@ describe("when the pop-up is due", () => {
     expect(updateEntries(fresh(), "v2.2.0-rc.5")).toEqual([]);
   });
 
-  test("an update is due while it has notices, on or off as the addon is", () => {
+  test("an update is due while an enabled addon has notices, and then lists new addons that are off too", () => {
     expect(firstRunPending(updated(), "2.2.0", NOW)).toBe(true);
     expect(updateEntries(updated({ enabledAddons: ["git", "dns"] }), "2.2.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
       .toEqual([["dns", "changed", true], ["git", "changed", true], ["redirects", "new", false]]);
     // An addon that is off and only changed is news on the Addons page alone.
     expect(updateEntries(updated(), "2.2.0").map((entry) => entry.name)).toEqual(["dns", "redirects"]);
     expect(firstRunPending(updated({ news: undefined }), "2.2.0", NOW)).toBe(false);
+    // An addon that is new and off opens nothing by itself.
+    const added = updated({ enabledAddons: ["security-keys"] });
+    expect(firstRunPending(added, "2.2.0", NOW)).toBe(false);
+    expect(firstRunNeedsClosing(added, "2.2.0", NOW)).toBe(true);
+    expect(firstRunHasItems(added, "2.2.0")).toBe(false);
+    expect(firstRunHtml({ ...added, usageSharing: sharing(false) }, "2.2.0")).not.toInclude('data-guide-page="update"');
   });
 
-  test("never while Setup is off or hidden", () => {
+  test("never while Setup is off", () => {
     expect(firstRunPending(updated({ off: true, usageSharing: sharing(false) }), "2.2.0", NOW)).toBe(false);
-    expect(firstRunPending(updated({ hidden: true }), "2.2.0", NOW)).toBe(false);
   });
 
   test("once dealt with, only a later release with a newer notice brings it back", () => {
@@ -128,7 +156,6 @@ describe("when the pop-up is due", () => {
     expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.2.0", seen: [], closed: true } }, "2.2.0", NOW)).toBe(false);
     expect(firstRunNeedsClosing(updated(), "2.2.0", NOW)).toBe(false);
     expect(firstRunNeedsClosing(fresh(), "2.2.0", NOW)).toBe(false);
-    expect(firstRunNeedsClosing({ ...quiet, hidden: true }, "2.2.0", NOW)).toBe(false);
     const snoozed = { ...quiet, firstRun: { release: "2.2.0", laterUntil: NOW + 1, snoozes: 1 } };
     expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW)).toBe(false);
     expect(firstRunNeedsClosing(snoozed, "2.2.0", NOW + 2)).toBe(true);
@@ -160,29 +187,47 @@ describe("when the pop-up is due", () => {
 });
 
 test("root answers with the release notices, and Got it keeps their keys for that administrator", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "clp-guide-root-"));
-  const getuid = process.getuid;
-  Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
-  const write = spyOn(stdio, "out").mockImplementation(() => {});
-  try {
-    const options = { setupFile: join(dir, "setup.json"), newsFile: join(dir, "news-seen.json"), sinceFile: join(dir, "news-since"), version: "2.2.0" };
-    writeFileSync(options.sinceFile, "2.1.3\n");
-    const run = async (...argv: string[]) => {
-      write.mockClear();
-      expect(await runManagerAction(argv, {} as ManagerOps, options)).toBe(0);
-      return (JSON.parse(String(write.mock.calls.at(-1)![0])) as { data: SetupView }).data;
-    };
+  await asRoot(async (run, { setupFile }) => {
+    // The one enabled addon; root reads what it checks once a minute.
+    const checks = join(setupFile, "../checks.json");
+    writeFileSync(checks, JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
     expect((await run("setup", "--user=ops")).news).toEqual({ since: "2.1.3", seen: [] });
     const after = await run("setup-pref", "--user=ops", "--first-run=seen");
     expect(after.firstRun).toMatchObject({ release: "2.2.0", closed: true });
     expect(after.firstRun!.seen).toContain("redirects@2.2.0");
     expect(after.news!.seen).toEqual([]);
-    expect(Object.keys(JSON.parse(readFileSync(options.setupFile, "utf-8")) as object)).toEqual(["ops"]);
-  } finally {
-    write.mockRestore();
-    Object.defineProperty(process, "getuid", { value: getuid, configurable: true });
-    rmSync(dir, { recursive: true, force: true });
-  }
+    expect(Object.keys(JSON.parse(readFileSync(setupFile, "utf-8")) as object)).toEqual(["ops"]);
+  });
+}, 20_000);
+
+test("root starts, finishes and starts a guide again, and takes only real steps and guides", async () => {
+  await asRoot(async (run, { setupFile }) => {
+    const pref = (user: string, change: string) => run("setup-pref", `--user=${user}`, change);
+    const marks = ["staging-copy", "staging-promote"];
+    expect((await pref("ops", "--start=staging-clones-live-dns")).guides).toEqual(["staging-clones-live-dns"]);
+    expect((await run("setup", "--user=second")).guides).toBeUndefined();
+    for (const id of ["dns-connection", "dns-automatic"]) await pref("ops", `--skip=${id}`);
+    for (const id of marks) await pref("ops", `--mark=${id}`);
+    // Nothing is open, which the web server sees; root checks it before it forgets the guide.
+    const ended = await pref("ops", "--finished=1");
+    expect(ended.guides).toBeUndefined();
+    expect(ended.markedIds).toEqual(marks);
+    // Undone later, it stays ended.
+    expect((await pref("ops", "--unmark=staging-copy")).guides).toBeUndefined();
+    // One step is open again, so starting goes on from there; with none open it starts over.
+    expect((await pref("ops", "--start=staging-clones-live-dns")).markedIds).toEqual(["staging-promote"]);
+    expect((await pref("ops", "--finished=1")).guides).toEqual(["staging-clones-live-dns"]);
+    await pref("ops", "--mark=staging-copy");
+    const over = await pref("ops", "--start=staging-clones-live-dns");
+    expect([over.guides, over.markedIds, over.skippedIds]).toEqual([["staging-clones-live-dns"], undefined, undefined]);
+    expect((await pref("ops", "--stop=staging-clones-live-dns")).guides).toBeUndefined();
+    expect(readSetupPrefs(setupFile)).toEqual({});
+    // A checked step is never marked by hand.
+    for (const wrong of ["--mark=dns-connection", "--mark=nothing", "--start=nothing", "--hidden=true"]) {
+      expect(await pref("ops", wrong).catch((error: Error) => error.message)).toBeString();
+    }
+    expect(readSetupPrefs(setupFile)).toEqual({});
+  });
 }, 20_000);
 
 describe("what the pop-up shows", () => {
@@ -230,8 +275,9 @@ describe("what the pop-up shows", () => {
   });
 
   test("Open Setup only while Setup has something open", () => {
-    expect(firstRunHtml(updated({ steps: [stepItem("a", "done"), stepItem("b", "skipped")] }), "2.2.0")).not.toInclude("Open Setup");
-    expect(footOf(firstRunHtml(updated({ steps: [stepItem("a")] }), "2.2.0"), "update")).toInclude('href="/addons/setup">Open Setup</a>');
+    expect(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("a", "done"), stepItem("b", "skipped")] }), "2.2.0")).not.toInclude("Open Setup");
+    expect(firstRunHtml(updated({ steps: [stepItem("a")] }), "2.2.0")).not.toInclude("Open Setup");
+    expect(footOf(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("a")] }), "2.2.0"), "update")).toInclude('href="/addons/setup">Open Setup</a>');
     expect(footOf(firstRunHtml(updated({ actions: [actionItem("x")] }), "2.2.0"), "update")).toInclude("Open Setup");
   });
 
@@ -260,7 +306,7 @@ describe("what the pop-up shows", () => {
   });
 
   test("new disabled addons use spare slots up to six when few enabled addons changed", () => {
-    const empty = updated({ enabledAddons: [] }, "0.0.0");
+    const empty = updated({ enabledAddons: ["dns"] }, "0.0.0");
     const entries = updateEntries(empty, "2.2.0");
     expect(entries.length).toBeGreaterThan(2);
     expect(entries.length).toBeLessThanOrEqual(6);
@@ -274,6 +320,7 @@ describe("what the pop-up shows", () => {
     expect(bar).toInclude("<strong>Panel &lt;gate&gt;</strong>");
     expect(bar).toInclude('href="/addons/setup#panel-gate"');
     expect(returnBarHtml(view(), "gone")).not.toInclude("<strong>");
+    expect(returnBarHtml(view(), "staging-copy")).toInclude("<strong>Create a staging copy</strong>");
   });
 });
 
@@ -289,6 +336,7 @@ describe("a link out of Setup", () => {
 
   test("Setup's step buttons and Fix buttons are tagged", () => {
     const html = setupPanelHtml(view({
+      guides: ["secure"],
       actions: [actionItem("token-scope", { href: "/addons/dns/?a=1#card" })],
       steps: [stepItem("remote-backups", "todo", { href: "/admin/remote-backup" })],
     }));
@@ -298,6 +346,7 @@ describe("a link out of Setup", () => {
 
   test("so is the button that copies the hostname and opens Custom Domain", () => {
     const html = setupPanelHtml(view({
+      guides: ["domain"],
       steps: [stepItem("panel-hostname", "todo", { level: "domain", href: "/admin/settings", addon: { name: "dns", title: "DNS", enabled: true } })],
       context: { customDomain: null, dnsConnected: true, dnsAutomatic: true, dnsPanelHost: "k7.example.com", dnsZones: ["example.com"], serverIps: { ipv4: null, ipv6: null } },
     }));
@@ -315,18 +364,26 @@ test("Setup offers the pop-up again only while there is an update summary to sho
   expect(setupPanelHtml(updated({ usageSharing: sharing(false) }), "2.2.0")).toInclude(again);
   expect(setupPanelHtml(fresh(), "2.2.0")).not.toInclude(again);
   expect(setupPanelHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("a")], actions: [actionItem("x")] }), "2.2.0")).not.toInclude(again);
-  expect(setupPanelHtml(updated({ hidden: true }), "2.2.0")).not.toInclude(again);
 });
 
 describe("the badge on CloudPanel's Addons link", () => {
-  test("counts Action needed even while hidden, and leaves suggestions out then", () => {
-    expect(headerBadge(fresh({ actions: [actionItem("x")], steps: [stepItem("a")] }), "2.2.0")).toEqual({ actions: 1, setup: true, news: false });
-    expect(headerBadge(fresh({ hidden: true, actions: [actionItem("x")], steps: [stepItem("a")] }), "2.2.0")).toEqual({ actions: 1, setup: false, news: false });
-    expect(headerBadge(fresh({ steps: [stepItem("a", "done"), stepItem("b", "skipped")] }), "2.2.0")).toEqual({ actions: 0, setup: false, news: false });
+  test("stands for Action needed and the guides this administrator started, never for steps nobody asked about", () => {
+    const steps = [stepItem("a"), stepItem("off", "todo", { addon: { name: "firewall", title: "Firewall", enabled: false } })];
+    const none = { actions: 0, setup: false, news: false };
+    expect(headerBadge(view({ enabledAddons: ["git"], steps }), "2.2.0")).toEqual(none);
+    expect(headerBadge(view({ enabledAddons: ["git"], steps, actions: [actionItem("x")] }), "2.2.0")).toEqual({ ...none, actions: 1 });
+    expect(headerBadge(view({ guides: ["secure"], steps }), "2.2.0")).toEqual({ ...none, setup: true });
+    expect(headerBadge(view({ guides: ["domain"], steps }), "2.2.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["secure"], steps, off: true }), "2.2.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["secure"], steps: [stepItem("a", "done"), stepItem("b", "skipped")] }), "2.2.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["gone-since"], steps }), "2.2.0")).toEqual(none);
   });
 
-  test("unread notices count until read on the Addons page, with Setup off too", () => {
+  test("unread notices of enabled addons count until read on the Addons page, with Setup off too", () => {
     expect(headerBadge(updated({ off: true }), "2.2.0")).toEqual({ actions: 0, setup: false, news: true });
+    // DNS, Git and more changed and Redirects is new, but none of them is on.
+    expect(headerBadge(updated({ enabledAddons: ["security-keys"] }), "2.2.0").news).toBe(false);
+    expect(headerBadge(updated({ enabledAddons: ["security-keys", "redirects"] }), "2.2.0").news).toBe(true);
     // Got it closes the pop-up for one administrator; the notices stay unread.
     expect(headerBadge(updated({ firstRun: { release: "2.2.0", seen: firstRunIds(updated(), "2.2.0"), closed: true } }), "2.2.0").news).toBe(true);
     const everything = Object.keys(ADDONS).flatMap((name) => addonNoticeKeys(name, "2.2.0", "2.1.3"));
@@ -481,10 +538,9 @@ describe("the badge on CloudPanel's Addons link", () => {
       getAttribute: (name: string) => name === "data-user" ? options.viewer : name === "aria-current" && options.current ? "page" : null,
     };
     const sessionStorage = { getItem: (key: string) => storage[key] ?? null, setItem: (key: string, value: string) => { storage[key] = value; }, removeItem: (key: string) => { delete storage[key]; } };
-    const workspace = { dataset: {}, querySelectorAll: () => [], querySelector: () => null };
     const root = {
       getElementById: (id: string) => id === "setup-page-root" ? { addEventListener() {} } : id === "clp-setup-state" ? options.stateNode ?? null : null,
-      querySelector: (selector: string) => selector === "[data-setup-workspace]" ? workspace : null,
+      querySelector: () => null, querySelectorAll: () => [],
     };
     const globals = {
       window: { addEventListener() {}, matchMedia: () => ({ matches: true }) },

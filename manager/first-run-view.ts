@@ -4,6 +4,7 @@
 import { esc } from "../lib/app-http";
 import { SETUP_PATH } from "../lib/app-ui";
 import { actionKey, updateEntries, type SetupView, type UpdateEntry } from "./setup";
+import { guideItems, SETUP_GUIDES } from "./setup-guides";
 import { setupShows, USAGE_ASK_HTML, USAGE_PRIVACY, WARN_ICON, usagePayloadHtml } from "./setup-view";
 
 const MAX_ACTIONS = 3;
@@ -108,7 +109,7 @@ export function firstRunHtml(view: SetupView, release: string, user = ""): strin
 export function returnBarHtml(view: SetupView, id: string): string {
   const title = id.startsWith("action:")
     ? view.actions.find((item) => actionKey(item.id) === id)?.title
-    : view.steps.find((step) => step.id === id)?.title;
+    : SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((step) => step.id === id)?.title;
   return `<div class="guide-bar" role="region" aria-label="Back to Setup">
     <div class="guide-bar-inner">
       <p class="guide-bar-text"><span class="guide-bar-kicker">Setup</span>${title ? ` <strong>${esc(title)}</strong>` : ""}
