@@ -10,6 +10,7 @@ import {
   readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { isCompleteZip } from "./complete-zip";
 import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
@@ -27,7 +28,7 @@ import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
 import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
-import { runCommand, type CommandResult } from "../../lib/command";
+import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
 import { at, removeNoFollow } from "../../lib/no-follow";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
@@ -1164,7 +1165,9 @@ function instaticPost(
     "-sS", "--max-time", "900", "-o", output, "-w", "%{http_code}",
     "-c", jar, "-b", jar, "-X", "POST", `http://127.0.0.1:${port}${path}`,
     "-H", `Origin: https://${domain}`, "-H", `Content-Type: ${contentType}`,
-    "--data-binary", `@${request}`,
+    // Streamed: --data-binary would hold a whole site bundle in memory. Without
+    // Expect, curl does not wait for a go-ahead the server may never send.
+    "-H", "Expect:", "-T", request,
   ]);
   if (result.stderr) diagnostic(result.stderr);
   // curl prints 000 for a failed connection. A failed process without that
@@ -1172,15 +1175,28 @@ function instaticPost(
   return result.stdout.trim() || "000";
 }
 
-function instaticGet(ctx: { dir: string }, port: string, domain: string, jar: string, path: string, output: string): string {
+/** Downloads `domain`'s site bundle; anything but a complete one fails the job. */
+function downloadInstaticBundle(
+  ctx: { dir: string; failed: boolean }, port: string, domain: string, jar: string, output: string, consequence = "",
+): void {
   tempSecretFile(output);
   const result = runCommand("curl", [
     "-sS", "--max-time", "900", "-o", output, "-w", "%{http_code}",
-    "-c", jar, "-b", jar, `http://127.0.0.1:${port}${path}`,
+    "-c", jar, "-b", jar, `http://127.0.0.1:${port}/admin/api/cms/export?includeSite=1&includeMedia=1`,
     "-H", `Origin: https://${domain}`,
   ]);
   if (result.stderr) diagnostic(result.stderr);
-  return result.stdout.trim() || "000";
+  const code = result.stdout.trim() || "000";
+  let problem = "";
+  // The status comes before the bundle, so a 200 can still be cut off.
+  if (!/^2/.test(code)) problem = `${domain} refused the export (HTTP ${code}): ${instaticError(output)}`;
+  else if (!result.ok) problem = `${domain}'s export was cut off: ${commandOutput(result, 1).slice(0, 400) || `curl exit ${result.exitCode ?? "unknown"}`}`;
+  else if (!isCompleteZip(output)) problem = `${domain}'s export is not a complete zip`;
+  if (problem) {
+    rmSync(output, { force: true });
+    failJob(ctx, problem + consequence);
+  }
+  logLine(`exported ${statSync(output).size} bytes of ${domain}'s content`);
 }
 
 function instaticJsonCall(
@@ -1269,16 +1285,12 @@ function exportInstaticSource(
 ): void {
   setStep(ctx, `exporting ${domain}'s content`);
   ctx.exportZip = zipPath;
-  const exportCode = instaticGet(ctx, port, domain, join(ctx.dir, "cookies-src"), "/admin/api/cms/export?includeSite=1&includeMedia=1", zipPath);
-  if (!/^2/.test(exportCode)) failJob(ctx, `${domain} refused the export (HTTP ${exportCode}): ${instaticError(zipPath)}`);
+  downloadInstaticBundle(ctx, port, domain, join(ctx.dir, "cookies-src"), zipPath);
   instaticLogout(ctx, port, domain, join(ctx.dir, "cookies-src"));
-  let bytes = 0;
-  try { bytes = statSync(zipPath).size; } catch { bytes = 0; }
-  logLine(`exported ${bytes} bytes of site bundle`);
 }
 
 function importInstaticBundle(
-  ctx: { dir: string; step: string; failed: boolean; exportZip: string },
+  ctx: { dir: string; step: string; failed: boolean; exportZip: string; contentBackup?: string },
   port: string,
   domain: string,
   targetLabel: string,
@@ -1287,7 +1299,10 @@ function importInstaticBundle(
   setStep(ctx, stepLabel);
   const output = join(ctx.dir, ".api-out");
   const importCode = instaticPost(ctx, port, domain, join(ctx.dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
-  if (!/^2/.test(importCode)) failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}`);
+  if (!/^2/.test(importCode)) {
+    const kept = ctx.contentBackup ? `; ${ctx.contentBackup} is its content from just before` : "";
+    failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}${kept}`);
+  }
   const counts = {
     tables: jsonField(output, "tablesAffected") || "?",
     rows: jsonField(output, "rowsInserted") || "?",
@@ -2644,8 +2659,7 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   // export is taken first. It is the only way back.
   setStep(ctx, `backing up ${ctx.target}'s current content`);
   const backup = join(dir, "live-bundle.zip");
-  const backupCode = instaticGet(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), "/admin/api/cms/export?includeSite=1&includeMedia=1", backup);
-  if (!/^2/.test(backupCode)) failJob(ctx, `${ctx.target} refused to export its current content (HTTP ${backupCode}): ${instaticError(backup)}; nothing was changed`);
+  downloadInstaticBundle(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), backup, "; nothing was changed");
   ctx.contentBackup = backup;
 
   const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);

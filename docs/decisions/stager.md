@@ -183,8 +183,11 @@ request.
 
 For Instatic sites the staging instance's content replaces the live instance's
 through Instatic's export and import APIs. The live instance's own content is
-exported first and kept with the job. It keeps its container, port, key, users
-and integration secrets; the operator must publish it once afterwards.
+exported first and kept with the job. An export that was cut off fails the job
+before anything is replaced: curl has to finish, and the zip has to reach its
+end, because the HTTP status is sent before the content. The live instance
+keeps its container, port, key, users and integration secrets; the operator
+must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every
 rename of the root itself, runs as that site's user; a retired root is removed
