@@ -23,7 +23,7 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-title:focus { outline: 0; }
 .guide-step { margin: 0 0 3px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .guide-sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-.guide-body { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0 -30px; padding: 0 30px; }
+.guide-body { flex: 0 1 auto; min-height: 0; overflow: auto; margin: -25px -30px; padding: 25px 30px; scroll-padding: 25px; }
 .guide-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 .guide-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
 .guide-note a { text-decoration: underline; text-underline-offset: 2px; }
@@ -80,7 +80,7 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
 .guide-bar .guide-x { margin: 0; }
 
 @media (max-width: 760px) {
-  .guide-body { margin: 0 -20px; padding: 0 20px; }
+  .guide-body { margin: -20px; padding: 20px; scroll-padding: 20px; }
   .guide-head { padding-top: 16px; padding-bottom: 14px; }
   .guide-row small { -webkit-line-clamp: 2; }
   .guide-foot { gap: 8px; }

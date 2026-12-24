@@ -573,9 +573,9 @@ anything else. Disabled addons offer inline Enable buttons unless marked
 panel hostname setup, and origin-aware passkey checks. When accessed through an
 external HTTPS reverse proxy or tunnel without a CloudPanel custom domain,
 `applyRequestOrigin` in `manager/setup.ts` detects the forwarded standard-port
-HTTPS hostname, marks CloudPanel's domain done for the session, unblocks Passkeys,
-and leaves Panel access Open with a reminder to protect direct port 8443.
-Refocusing the tab refreshes the page after a throttle.
+HTTPS hostname, marks CloudPanel's domain done for the session, unblocks
+Passkeys, and leaves Panel access Open with a reminder to protect direct port
+8443. Refocusing the tab refreshes the page after a throttle.
 
 Root verbs `manager setup` and `setup-pref` back the page and the guide. Checks
 read local files, SQLite, and local services only, never external networks or

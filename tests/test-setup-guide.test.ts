@@ -714,7 +714,12 @@ describe("the pop-up's own script", () => {
 
     const stuck = open(first(), () => ({ ok: false }));
     await stuck.click('[data-guide-share="true"]');
+    // Its button takes room from the page, so the message is scrolled to with that already there.
+    const { scrolled } = stuck.page;
+    const roomTaken: number[] = [];
+    scrolled.push = () => roomTaken.push(stuck.dialog.querySelectorAll("[data-guide-dismiss]").length);
     await stuck.click("[data-guide-finish]");
+    expect(roomTaken).toEqual([1]);
     expect(stuck.find("[data-guide-dismiss]").textContent).toBe("Close for now");
     await stuck.click("[data-guide-dismiss]");
     expect(stuck.dialog.open).toBe(false);
