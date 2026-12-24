@@ -178,7 +178,9 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    left, and the checks after it read those: they apply safe changes and hold
    destructive ones and conflicts. Confirming re-reads the same zones, checks config
    hash and digest, applies non-blocked zones, sets `approved:
-   true` with `approvedDigest`, and logs writes. A change that protects a zone
+   true` with `approvedDigest`, and logs writes. When none of those zones can be
+   reached any more it approves nothing. After a change to the defaults, a zone
+   the review did not read shows as Pending until a check compares it. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
@@ -189,16 +191,19 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    a time, as Cloudflare also allows 200 calls a second from one address. Up to 150,
    each is read every 15 minutes, and up to 300 every 30; the rest keep their
    last status, and the page says how many were read earlier. Zones Cloudflare
-   did not answer for go ahead of the others but take at most half of a check,
-   so ones that keep failing never hold up the rest, and a refused permission
+   did not answer for and the others take turns, so ones that keep failing never
+   hold up the rest, also when the limit ends a check early, and a refused permission
    counts as granted only once every zone answered after the refusal. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
    Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
    say less than a quarter of the limit is left, which stays for DNS and other
    servers. Without those headers, the fixed counts above are the only bound.
-   Zones not reached keep their last status, saving or confirming says until
-   when to wait and writes nothing, and the page shows Cloudflare's wait.
+   Zones not reached keep their last status, and the page shows Cloudflare's
+   wait. Saving or confirming before it ends says until when to wait and writes
+   nothing; the review stays open to confirm later. When a wait starts between a
+   confirmed review's writes, the next check applies the safe ones left, and
+   destructive ones have to be confirmed again.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a

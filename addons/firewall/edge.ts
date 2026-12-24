@@ -758,16 +758,18 @@ function statusesOf(last: EdgeZoneStatus[], evaluated: EvaluatedZone[], approved
 }
 
 /**
- * The zones a check reads: new ones, then those Cloudflare did not answer for,
- * which take at most half so that they never keep the others waiting, then
- * the ones asked for longest ago.
+ * The zones a check reads: new ones, then those Cloudflare did not answer for
+ * and the ones asked for longest ago in turn, so that failing zones never keep
+ * the others waiting, also when the limit ends the check early.
  */
 function dueZones(zones: DiscoveredZone[], last: Map<string, EdgeZoneStatus>): DiscoveredZone[] {
   const age = ({ zoneKey }: DiscoveredZone) => last.get(zoneKey)?.triedAt ?? last.get(zoneKey)?.checkedAt ?? "";
   const byAge = [...zones].sort((a, b) => compareAscii(age(a), age(b)));
   const fresh = byAge.filter(({ zoneKey }) => !last.has(zoneKey));
   const unanswered = byAge.filter(({ zoneKey }) => last.get(zoneKey)?.triedAt).slice(0, MAX_ZONES_PER_CHECK / 2);
-  return [...new Set([...fresh, ...unanswered, ...byAge])].slice(0, MAX_ZONES_PER_CHECK);
+  const others = byAge.filter(({ zoneKey }) => last.has(zoneKey) && !last.get(zoneKey)!.triedAt);
+  const inTurn = others.flatMap((zone, index) => [...unanswered.slice(index, index + 1), zone]);
+  return [...new Set([...fresh, ...inTurn, ...unanswered, ...byAge])].slice(0, MAX_ZONES_PER_CHECK);
 }
 
 /** The last status of the zones whose connections could not be asked, but for the names this check settled. */
@@ -961,6 +963,9 @@ function reviewDigest(
   targets: unknown[],
   zoneKey?: string,
 ): string {
+  // Sorted, because a review lists the zones that wait for a decision first and
+  // confirming it reads them in another order.
+  const byJson = (a: unknown, b: unknown) => compareAscii(JSON.stringify(a), JSON.stringify(b));
   return jsonHash({
     kind,
     approve,
@@ -971,8 +976,8 @@ function reviewDigest(
       changes: zone.changes,
       conflicts: zone.conflicts,
       error: zone.error,
-    })),
-    targets,
+    })).sort(byJson),
+    targets: [...targets].sort(byJson),
   }).slice(0, 32);
 }
 
@@ -981,9 +986,9 @@ function buildReview(
   nextDefaults: EdgeDefaults,
   evaluated: EvaluatedZone[],
   ambiguous: AmbiguousZone[],
-  options: { zoneKey?: string; later?: number } = {},
+  options: { zoneKey?: string; later?: number; backoff?: Backoff } = {},
 ): { review: EdgeReview; digest: string } {
-  const { zoneKey, later = 0 } = options;
+  const { zoneKey, later = 0, backoff } = options;
   const zones: EdgeReviewZone[] = [
     ...evaluated
       .filter((entry) => entry.changes.length > 0 || entry.conflicts.length > 0 || entry.error !== null)
@@ -1062,6 +1067,8 @@ function buildReview(
   if (later > 0) {
     text += ` Cloudflare's limit allows ${evaluated.length} of your ${evaluated.length + later} zones in one review. The other ${later} are read over ${checksFor(later)} after you confirm: safe changes apply automatically, and destructive changes and conflicts wait for you under Cloudflare zones.`;
   }
+
+  if (backoff && askedToWait(backoff)) text += ` ${waitText(backoff)}, so confirm after that.`;
 
   const digest = reviewDigest(kind, kind !== "zone", nextDefaults, zones, changeTargets(evaluated), zoneKey);
   const token = randomBytes(16).toString("hex");
@@ -1334,7 +1341,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     }
 
     const kind: EdgePendingReview["kind"] = !currentlyApproved ? "approve" : "defaults";
-    const { review, digest } = buildReview(kind, nextDefaults, evaluated, discovery.ambiguous, { later });
+    const { review, digest } = buildReview(kind, nextDefaults, evaluated, discovery.ambiguous, { later, backoff: discovery.backoff });
     writePending(paths, {
       version: 1,
       token: review.token,
@@ -1439,6 +1446,11 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
       clearPending(paths);
       failAction("That Cloudflare zone is no longer reachable");
     }
+    // Approving needs at least one zone read, unless there are none.
+    if (scopedZones.length === 0 && later > 0) {
+      clearPending(paths);
+      failAction("None of the zones in this review can be reached any more; review again");
+    }
 
     const prevDefaults = pending.kind === "zone" ? null : config.defaults;
     const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults);
@@ -1470,6 +1482,7 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
     let appliedZones = 0;
     let failedZones = 0;
     let waitingZones = 0;
+    let heldZones = 0;
 
     for (const entry of evaluated) {
       if (entry.error || entry.conflicts.length > 0 || entry.changes.length === 0) {
@@ -1478,7 +1491,8 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
         continue;
       }
       if (askedToWait(discovery.backoff)) {
-        waitingZones++;
+        if (entry.changes.some((change) => change.destructive || change.conflict)) heldZones++;
+        else waitingZones++;
         afterEvaluated.push({ ...entry, unwritten: true });
         continue;
       }
@@ -1512,7 +1526,10 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
     const updated = statusesOf(status.zones, afterEvaluated, approveNow, nowIso);
     const updatedMap = new Map(updated.map((zone) => [zone.zoneKey, zone]));
     const { left, unread } = unreadZones(discovery.zones, afterEvaluated, status.zones);
-    const settled = [...updated, ...left, ...discovery.ambiguous.map(ambiguousStatusOf)];
+    // What an earlier check found in sync was compared with the old defaults.
+    const compared = edgeDefaultsDigest(config.defaults) === edgeDefaultsDigest(pending.nextDefaults);
+    const carried = compared ? left : left.map((zone) => zone.status === "synced" ? { ...zone, status: "pending" as const } : zone);
+    const settled = [...updated, ...carried, ...discovery.ambiguous.map(ambiguousStatusOf)];
     const nextZoneStatuses = pending.kind === "zone"
       ? status.zones.map((zone) => updatedMap.get(zone.zoneKey) ?? zone)
       : [...settled, ...unaskedZones(status.zones, discovery.reports, settled)].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
@@ -1550,8 +1567,11 @@ export async function confirmCloudflareEdge(token: string, options: EdgeOptions 
       ? ` Applied changes to ${appliedZones} zone${appliedZones === 1 ? "" : "s"}; new zones will inherit these defaults automatically.`
       : " New zones will inherit these defaults automatically.";
     const rest = later > 0 ? ` The other ${later} zone${later === 1 ? " is" : "s are"} read over ${checksFor(later)}.` : "";
-    const waiting = waitingZones > 0
-      ? ` ${waitText(discovery.backoff)}; ${waitingZones} zone${waitingZones === 1 ? " is" : "s are"} left for the next check.` : "";
+    const unwritten = [
+      ...(waitingZones > 0 ? [`${waitingZones} zone${waitingZones === 1 ? " is" : "s are"} left for the next check`] : []),
+      ...(heldZones > 0 ? [`${heldZones} zone${heldZones === 1 ? " needs" : "s need"} confirming again under Cloudflare zones`] : []),
+    ];
+    const waiting = unwritten.length ? ` ${waitText(discovery.backoff)}; ${unwritten.join(" and ")}.` : "";
     return { notice: `${lead}${appliedText}${rest}${waiting}${suffix}` };
   });
 }

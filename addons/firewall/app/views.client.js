@@ -726,10 +726,8 @@ async function fwConfirmEdge() {
   if (!fwEdgeReviewToken) return;
   const dialog = CLP_ROOT.getElementById('fw-edge-review-dialog');
   const sent = await busyPost('/api/edge/confirm', { token: fwEdgeReviewToken });
-  if (sent.error) {
-    if (dialog && dialog.open) dialog.close();
-    return notify('Could not apply Cloudflare edge changes: ' + sent.error, 'error');
-  }
+  // The review stays open: one refused while Cloudflare asks to wait can be confirmed after that.
+  if (sent.error) return notify('Could not apply Cloudflare edge changes: ' + sent.error, 'error');
   const data = sent.reply && sent.reply.data;
   if (data && data.review) {
     fwShowEdgeReview(data.review);

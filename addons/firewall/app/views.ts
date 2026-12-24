@@ -502,9 +502,9 @@ function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
     return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>${stale}`;
   }
   if (zone.status === "pending") {
-    const hint = approved
-      ? `${plural(zone.changes.length, "change")} pending`
-      : `${plural(zone.changes.length, "change")} wait for approval`;
+    const count = plural(zone.changes.length, "change");
+    const hint = !zone.changes.length ? "Not checked against the current defaults yet"
+      : approved ? `${count} pending` : `${count} wait for approval`;
     return `${badgeHtml(approved ? "Pending" : "Waiting approval", "warn")}<span class="hint">${esc(hint)}</span>`;
   }
   const extra = zone.zoneStatus !== "active" ? `<span class="hint">Zone ${esc(zone.zoneStatus)}</span>` : "";
