@@ -8,6 +8,7 @@ export const STAGER_ADDON = defineAddon({
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
   changed: [
+    { in: "2.2.0", note: "A clone or promote is refused when it would leave less than 5% of the disk, or less than 512 MB, free. A promote is also refused when links in the two sites would make it lose the live site's uploads or configuration." },
     { in: "2.2.0", note: "Administrators can now delegate per-site Read or Site Write Stager access to Site Managers under Addons -> Access (defaults to Off; CloudPanel Users cannot be granted Stager access, cloning or promoting an Instatic site also needs Instatic Site Write, and the fleet list remains administrator-only)." },
     { in: "2.2.0", note: "Staging copies keep their source's root directory (such as public for Laravel) and Varnish backend, and no longer log into the live site's folder. Repair fixes copies earlier versions made." },
     { in: "2.2.0", note: "A clone now asks PHP and WP-CLI which database the staging copy uses. If it is not the copy's own, for example because an included file sets it, the clone fails and is removed, and the job says what to change. Laravel's cached configuration is left out of clones and promotes; run php artisan config:cache afterwards if you use it." },

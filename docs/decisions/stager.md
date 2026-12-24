@@ -117,7 +117,7 @@ sites it has the shared search and filters by type and application.
 
 The clone form names the source in one line from the `sites` listing and
 prefills the hostname `stg`. It does not measure the source, because measuring
-a large site as root takes tens of seconds. A bare label goes
+a large site as root takes tens of seconds; the job does, as below. A bare label goes
 under the source's domain, without a leading `www.`; `expandTarget` in
 `app/service.ts` is the one copy, and the page's script carries its source.
 
@@ -161,6 +161,11 @@ a fragment and mounted in a shadow root, so the panel draws its own header,
 site information, tab strip and footer and only the content below them is this
 addon's.
 
+A clone or promote first measures what it is about to copy, with `du` as the
+source site's user, and stops when that would leave less than 5% of the disk, or
+less than 512 MiB, free: a full disk takes the database and every other site
+down. The figures are estimates, and what cannot be measured refuses nothing.
+
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
@@ -171,8 +176,18 @@ would be worse than any missed edit. The two configuration files are then
 copied from the live root into the staged one before the rename. A root that went live without a `wp-config.php` and gained
 one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
-gigabytes, so it is moved onto the new root after the switch instead: the cost
-is a rename rather than a second copy, and a moment without it costs images.
+gigabytes, so the staging copy's is left out, and the live site's is moved
+onto the new root after the switch: the cost is a rename rather than a second
+copy, and a moment without it costs images. A staging copy in which one of these
+paths lies behind a link that leads out of it, as a shared `wp-content` does, is
+refused: clearing it there would delete the live site's own. What is kept is the
+real place, once, whatever links lead to it, and it goes to the real place in the
+release: those may differ, as where `current` leads to `releases/5` and
+`releases/6`. Refused is a site where two of these places are one on the other
+side, where one lies inside another's uploads, or where one is itself a link,
+unless that leads out of the site and never back in, or straight to another of
+these places: through any other folder of the site it would reach the staging copy's
+file there, and so its database.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -190,8 +205,9 @@ keeps its container, port, key, users and integration secrets; the operator
 must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every
-rename of the root itself, runs as that site's user; a retired root is removed
-through its open parent, following no link. Both trees belong to site users, and root acting by path there
+rename of the root itself, runs as that site's user; root only looks whether a
+path is there and what kind it is; a retired root or an
+unfinished release is removed through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's
@@ -200,8 +216,15 @@ written, for a clone as for a promote.
 
 The replaced document root, the database dump and the content export are kept
 with the job record and expire with it. A promote that dies between the two
-renames is put back by the repair pass, which is also what removes the
-retained roots once their records expire.
+renames is put back by the repair pass that marks it failed, which also removes
+the release it was assembling, or the one its rollback took off unless that
+holds the live site's uploads, and the retained roots once their records
+expire. A failing promote is recorded as failed before it has rolled back, so
+repair takes the target's lock, which the runner holds until it ends, before it
+touches any of these. While uploads are still in a replaced root, the site takes
+no other promote: they belong in that promote's release. A record is kept while a
+release or root it names is still there, but not for one behind a linked
+`htdocs`, which root does not follow and so never removes.
 
 ## Mail
 

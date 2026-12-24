@@ -58,6 +58,16 @@ export function withDirNoFollow<T>(path: string, body: (dirFd: number) => T, mod
   }
 }
 
+/** Whether anything, a link too, is at `path` with no link on the way to it. Also true when that could not be read. */
+export function existsNoFollow(path: string): boolean {
+  try {
+    return withDirNoFollow(dirname(path), (dir) => lstatSync(at(dir, basename(path)), { throwIfNoEntry: false }) !== undefined);
+  } catch (error) {
+    // A link on the way is refused with an error of our own, which has no code.
+    return code(error) !== undefined && code(error) !== "ENOENT";
+  }
+}
+
 /** Opens regular file `path` with no link anywhere in it; null when it does not exist. */
 export function openFileNoFollow(path: string): number | null {
   let fd: number;

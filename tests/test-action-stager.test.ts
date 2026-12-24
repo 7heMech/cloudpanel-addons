@@ -122,7 +122,7 @@ function testPaths(root: string, overrides: Partial<StagerActionPaths> = {}): St
     clpctl: join(root, "missing-clpctl"),
     panelIdentityFile: join(root, "identity"),
     nginxVhostDir: join(root, "vhosts"),
-    instaticDataDir: join(root, "instatic"),
+    instaticDataDir: join(root, "instatic"), mysqlDir: "/nonexistent",
     actionBinary: join(root, "missing-clp-addons"),
     tempDir: root,
     sqlite3: "sqlite3",

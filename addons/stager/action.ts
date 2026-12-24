@@ -9,13 +9,13 @@ import {
   chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isCompleteZip } from "./complete-zip";
 import { executeSmtpAction } from "../smtp/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
-  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
+  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState, isTerminalJobState,
   JobFailure, jobCommonFields, jobDir, jobGet, jobSet, jobTimestamp, listJobIds, markJobRunning, pruneJobs,
   queueJob, readJobResult, recordJobFailure, requireJobDir, runStdoutAsDiagnostic, setJobStep,
   startJobTranscript, jobViews, watchJob, writeJobResult,
@@ -24,12 +24,13 @@ import {
   ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
-import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
+import { acquireFileLock, tryAcquireFileLockSync, type FileLockHandle } from "../../lib/file-lock";
 import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
-import { at, removeNoFollow } from "../../lib/no-follow";
+import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
+import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -69,6 +70,7 @@ export interface StagerActionPaths {
   actionBinary: string;
   tempDir: string;
   sqlite3: string;
+  mysqlDir: string;
   /** Present while SMTP Relay is enabled. */
   smtpConfigFile?: string;
   accessFile?: string;
@@ -84,6 +86,7 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   nginxVhostDir: DISTRO_NGINX_SITES_DIR,
   instaticDataDir: addonStateDir("instatic"),
+  mysqlDir: "/var/lib/mysql",
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
@@ -1612,14 +1615,16 @@ export function repointClone(ctx: RunContext, destination: string): void {
  * Read as the source's user and written as `owner`, who then owns every file.
  * Root reading by path would follow a site directory its user has replaced
  * with a link, and hand whatever it points at to `owner`. A file the source's
- * user cannot read is left out, and counted in `unread`.
+ * user cannot read is left out, and counted in `unread`. `skip` names paths
+ * below `source` that are not copied.
  */
-export async function runTarCopy(source: string, reader: string, destination: string, owner: string): Promise<{ code: number; unread: number }> {
+export async function runTarCopy(source: string, reader: string, destination: string, owner: string, skip: string[] = []): Promise<{ code: number; unread: number }> {
   let sender: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
   let receiver: Bun.Subprocess<ReadableStream, "pipe", "pipe"> | null = null;
   try {
     sender = Bun.spawn({
-      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source, "-cf", "-", "."],
+      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source,
+        "--anchored", "--no-wildcards", ...skip.map((path) => `--exclude=./${path}`), "-cf", "-", "."],
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -1653,6 +1658,25 @@ export async function runTarCopy(source: string, reader: string, destination: st
     receiver?.kill();
     return { code: 2, unread: 0 };
   }
+}
+
+/** What one of a site's databases takes on disk; MySQL spells other characters in its directory's name as @ and a number. */
+function databaseUse(paths: StagerActionPaths, name: string): number {
+  const folder = name.replace(/[^A-Za-z0-9_$]/g, (char) => `@${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return name ? diskUse(join(paths.mysqlDir, folder)) : 0;
+}
+
+/** What an Instatic site's database and uploads take, in its site user's home or where older versions kept them. */
+function instaticUse(paths: StagerActionPaths, user: string, domain: string): number {
+  const asUser = (command: string, args: string[]) => asSiteUser(user, command, args);
+  const state = join(paths.instaticDataDir, domain);
+  return diskUse(join(dirname(htdocsOf(user)), "instatic", domain), [], asUser) + diskUse(join(htdocsOf(user), domain, "uploads"), [], asUser)
+    + diskUse(join(state, "data")) + diskUse(join(state, "uploads"));
+}
+
+function requireDiskSpace(ctx: { dir: string; step: string; failed: boolean }, needs: DiskNeed[]): void {
+  const shortage = diskShortage(needs);
+  if (shortage) failJob(ctx, `${shortage}; nothing was changed`);
 }
 
 function unreadNote(unread: number, source: string): string {
@@ -1930,6 +1954,8 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   } else {
     if (email || targetEmail) failAction("--email and --target-email apply only to promoting an Instatic site");
     if (!staging.user || !live.user) failAction("both sites must have a site user recorded");
+    const unfinished = unfinishedRoot(paths, target);
+    if (unfinished) failAction(`an earlier promote of ${target} was interrupted and its uploads are still in ${unfinished}; run clp-addons repair to move them back, then try again`);
     const stagingRoot = `/home/${staging.user}/htdocs/${source}`;
     const liveRoot = `/home/${live.user}/htdocs/${target}`;
     if (!isDirectory(stagingRoot)) failAction(`staging directory not found: ${stagingRoot}`);
@@ -2088,6 +2114,17 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       ctx.srcApp = "";
     }
     if (!ctx.srcApp) ctx.srcApp = "Generic";
+
+    setStep(ctx, "checking the disk space");
+    if (ctx.srcType === "reverse-proxy") {
+      const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
+      requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
+    } else {
+      const database = databaseUse(paths, ctx.srcDb);
+      const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
+      // The dump is compressed, and is there until it has been imported.
+      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: paths.mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
+    }
 
     if (ctx.srcType === "reverse-proxy") {
       const backend = instaticBackendOf(paths, ctx.source);
@@ -2348,6 +2385,12 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
   }
 }
 
+/** What the live site keeps: its real place in the document root, and the one it gets in the release. */
+export interface PreservedPlace {
+  from: string;
+  to: string;
+}
+
 interface PromoteResult {
   siteType: string;
   siteUser: string;
@@ -2378,7 +2421,7 @@ interface PromoteContext {
   stageRoot: string;
   prevRoot: string;
   swapped: boolean;
-  movedPreserved: string[];
+  movedPreserved: PreservedPlace[];
   copiedPreserved: string[];
   dbBackup: string;
   contentBackup: string;
@@ -2410,6 +2453,10 @@ function pathExists(path: string): boolean {
   }
 }
 
+function isLink(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
 /** The user of a site whose document root, or one kept beside it, is `/home/<user>/htdocs/<name>`. */
 const userOfRoot = (root: string) => basename(dirname(dirname(root)));
 
@@ -2424,10 +2471,8 @@ function moveRoot(user: string, from: string, to: string): boolean {
  * same site user's htdocs. The retained previous root therefore holds the
  * replaced code, not a second copy of the live site's user data.
  */
-function movePreserved(from: string, to: string, relative: string, user: string): "absent" | "moved" | "failed" {
-  const origin = join(from, relative);
+function movePreserved(origin: string, destination: string, user: string): "absent" | "moved" | "failed" {
   if (!pathExists(origin)) return "absent";
-  const destination = join(to, relative);
   return asSiteUser(user, "mkdir", ["-p", "--", dirname(destination)]).ok
     && asSiteUser(user, "rm", ["-rf", "--", destination]).ok
     && moveRoot(user, origin, destination) ? "moved" : "failed";
@@ -2436,6 +2481,121 @@ function movePreserved(from: string, to: string, relative: string, user: string)
 /** Records how far the switch got; a rollback goes on when even that cannot be written. */
 function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
+}
+
+/** Where `path` in `root` really is, from `root`; null when a link on the way leads out of it. */
+function placeIn(user: string, root: string, path: string): string | null {
+  const [base, found] = asSiteUser(user, "realpath", ["-mz", "--", root, join(root, path)]).stdout.split("\0");
+  if (!base || !found) return null;
+  if (found === base) return ".";
+  return found.startsWith(`${base}/`) ? found.slice(base.length + 1) : null;
+}
+
+/** Whether following `path` link by link ever comes to one of `roots`; `realpath` tells only where it ends. */
+function passesThrough(user: string, path: string, roots: string[]): boolean {
+  const names = path.split("/");
+  let [at, links] = ["/", 0];
+  while (names.length) {
+    const name = names.shift()!;
+    if (name === "" || name === ".") continue;
+    const next = join(at, name);
+    if (roots.some((root) => next === root || next.startsWith(`${root}/`))) return true;
+    const link = name === ".." ? "" : asSiteUser(user, "readlink", ["-z", "--", next]).stdout.split("\0")[0];
+    if (!link) {
+      at = next;
+      continue;
+    }
+    if (++links > 40) return true;
+    if (link.startsWith("/")) at = "/";
+    names.unshift(...link.split("/"));
+  }
+  return false;
+}
+
+/**
+ * Whether the link at `place` leads to the same thing once the release is live:
+ * straight to another of `places`, or out of the site for good. One that goes
+ * through anything else in the site would meet the staging copy's there.
+ */
+function linkHolds(ctx: PromoteContext, place: PreservedPlace, places: PreservedPlace[]): boolean {
+  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-ez", "--", path]).stdout.split("\0")[0];
+  const [base, htdocs] = [real(ctx.dstRoot), real(dirname(ctx.dstRoot))];
+  if (!base || !htdocs) return false;
+  const link = asSiteUser(ctx.dstUser, "readlink", ["-z", "--", join(base, place.from)]).stdout.split("\0")[0];
+  const parts = link?.split("/") ?? [];
+  // `..` after a name may leave a linked folder, which only the kernel resolves.
+  if (!link || parts.slice(0, Math.max(0, parts.lastIndexOf(".."))).some((part) => !["", ".", ".."].includes(part))) return false;
+  // A document root that is a link itself gives way to a real one beside it.
+  const next = join(htdocs, basename(ctx.dstRoot));
+  const [before, after] = [resolve(base, dirname(place.from), link), resolve(next, dirname(place.to), link)];
+  // Another place that is a link too is checked on its own.
+  return places.some((target) => target.from !== place.from
+      && [base, ctx.dstRoot].some((root) => before === join(root, target.from))
+      && [next, ctx.dstRoot].some((root) => after === join(root, target.to)))
+    || (before === after && !passesThrough(ctx.dstUser, before, [base, next, ctx.dstRoot]));
+}
+
+/**
+ * The real places of what a promote keeps, each once however many links lead to
+ * it. They may differ on the two sides, as where `current` leads to another
+ * release, but two that are one on the other side would lose files.
+ */
+export function preservedPlaces(ctx: PromoteContext, copied: string[], moved: string[]): { copied: PreservedPlace[]; moved: PreservedPlace[] } {
+  const folders = new Map<string, string>();
+  const placeOf = (path: string): PreservedPlace | null => {
+    const [from, to] = [ctx.dstRoot, ctx.stageRoot].map((root) => placeIn(ctx.dstUser, root, dirname(path)));
+    if (from == null || to == null || (folders.get(from) ?? to) !== to || [...folders].some(([other, its]) => its === to && other !== from)) return null;
+    folders.set(from, to);
+    return { from: join(from, basename(path)), to: join(to, basename(path)) };
+  };
+  const placesOf = (relatives: string[]) => {
+    const places = new Map<string, PreservedPlace>();
+    for (const path of relatives) {
+      const place = placeOf(path);
+      if (!place) failJob(ctx, `links lead to ${path} differently on ${ctx.target} than in the staging copy, or out of the site, so it could be lost; nothing was changed`);
+      places.set(place.from, place);
+    }
+    return [...places.values()];
+  };
+  const present = new Set([...copied, ...moved].filter((path) => pathExists(join(ctx.dstRoot, path))));
+  const places = { copied: placesOf(copied.filter((path) => present.has(path))), moved: placesOf(moved.filter((path) => present.has(path))) };
+  const all = [...places.copied, ...places.moved];
+  for (const place of all) {
+    if (places.moved.some((outer) => place.from.startsWith(`${outer.from}/`) || place.to.startsWith(`${outer.to}/`))) {
+      failJob(ctx, `${ctx.target}'s ${place.from} lies inside its uploads, so it could be lost; nothing was changed`);
+    }
+    if (isLink(join(ctx.dstRoot, place.from)) && !linkHolds(ctx, place, all)) {
+      failJob(ctx, `${ctx.target}'s ${place.from} is a link that would lead elsewhere in the new release; nothing was changed`);
+    }
+  }
+  // Uploads the live site first gets between here and the switch go along too. With none to lose yet, they refuse nothing.
+  for (const path of moved) {
+    const place = present.has(path) ? null : placeOf(path);
+    const apart = (a: string, b: string) => a !== b && !a.startsWith(`${b}/`) && !b.startsWith(`${a}/`);
+    if (place && [...places.copied, ...places.moved].every((other) => apart(place.from, other.from) && apart(place.to, other.to))) places.moved.push(place);
+  }
+  return places;
+}
+
+/** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
+export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
+  for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
+    if (placeIn(ctx.dstUser, ctx.stageRoot, folder) === null) {
+      failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
+    }
+  }
+  for (const relative of relatives) {
+    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
+      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
+    }
+  }
+}
+
+/** The staging copy's uploads, which a promote drops for the live site's own: in the site's directory and in its root directory. */
+export function stagingUploads(root: string, domain: string): string[] {
+  const sub = removePathPrefix(root, domain).replace(/^\/+|\/+$/g, "");
+  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  return roots.flatMap((folder) => PRESERVED_MOVED.map((name) => join(folder, name)));
 }
 
 export function rollbackPromote(ctx: PromoteContext): void {
@@ -2449,10 +2609,15 @@ export function rollbackPromote(ctx: PromoteContext): void {
     warnLine(`putting ${ctx.target}'s own document root back`);
     // The preserved paths were moved onto the new root; they belong to the
     // live site either way, so they go back with it.
-    const stranded = ctx.movedPreserved.filter((relative) => movePreserved(ctx.dstRoot, ctx.prevRoot, relative, ctx.dstUser) === "failed");
+    const stranded = ctx.movedPreserved
+      .filter(({ from, to }) => movePreserved(join(ctx.dstRoot, to), join(ctx.prevRoot, from), ctx.dstUser) === "failed").map(({ to }) => to);
     // Derived from prevRoot, not from stageRoot: the successful swap cleared
     // stageRoot, and a discard path of ".discard" would be relative to nothing.
     const discard = `${ctx.prevRoot}.discard`;
+    // Recorded for repair only when nothing of the live site is in it.
+    if (!stranded.length) {
+      try { jobSet(ctx.dir, "discard", discard); } catch (error) { warnLine(`could not record ${discard}: ${errorMessage(error)}`); }
+    }
     if (moveRoot(ctx.dstUser, ctx.dstRoot, discard)) {
       noteSwap(ctx, "moved");
       if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) {
@@ -2465,13 +2630,20 @@ export function rollbackPromote(ctx: PromoteContext): void {
     } else if (stranded.length) {
       warnLine(`could not move ${stranded.join(" or ")} back; it is still in ${discard}`);
     } else {
-      try { removeNoFollow(discard); } catch (error) { warnLine(`could not remove ${discard}: ${errorMessage(error)}`); }
+      try { removeNoFollow(discard); } catch (error) {
+        if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", discard]).ok) warnLine(`could not remove ${discard}: ${errorMessage(error)}`);
+      }
     }
   } else if (ctx.prevRoot && pathExists(ctx.prevRoot) && !pathExists(ctx.dstRoot)) {
     if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) noteSwap(ctx, "rolled-back");
     else warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
   }
-  if (ctx.stageRoot) asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
+  if (ctx.stageRoot) {
+    try { removeNoFollow(ctx.stageRoot); } catch (error) {
+      // Behind a linked htdocs, where root does not follow but its user may.
+      if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]).ok) warnLine(`could not remove ${ctx.stageRoot}: ${errorMessage(error)}`);
+    }
+  }
 
   if (jobGet(ctx.dir, "state") !== "failed") {
     try {
@@ -2517,12 +2689,25 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   if (!isDirectory(ctx.srcRoot)) failJob(ctx, `staging directory not found: ${ctx.srcRoot}`);
   if (!isDirectory(ctx.dstRoot)) failJob(ctx, `live directory not found: ${ctx.dstRoot}`);
 
+  const uploads = stagingUploads(live.root, ctx.target);
+  let liveDb = "";
+  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
+
+  // Where they really are, as neither tar nor du finds them behind a link in the site.
+  const skipped = uploads.flatMap((path) => {
+    const folder = placeIn(ctx.srcUser, ctx.srcRoot, dirname(path));
+    return folder === null ? [] : [join(folder, basename(path))];
+  });
+  setStep(ctx, "checking the disk space");
+  requireDiskSpace(ctx, [
+    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
+  ]);
+
   // Taken before anything is touched, and taken even though this promote never
   // writes to the database: the code being promoted can run a destructive
   // migration on its first request, and by then the only copy of what the
   // database held is this one.
-  let liveDb = "";
-  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
   if (liveDb) {
     setStep(ctx, `backing up the live database ${liveDb}`);
     const backup = join(ctx.dir, "live-db.sql.gz");
@@ -2537,9 +2722,10 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
 
   setStep(ctx, "assembling the new release");
   ctx.stageRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-promote-${ctx.id}`);
+  jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
   if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
-  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser);
+  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, skipped);
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   const roots = liveOwnedRoots(ctx, siteRow(ctx.paths, ctx.target)?.root ?? "");
@@ -2549,34 +2735,17 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   // Whatever the staging copy holds at these paths is dropped here rather than
   // after the switch, so the release that goes live never contains the staging
   // site's database credentials even for an instant.
-  for (const relative of [...copied, ...moved]) {
-    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
-    }
-  }
+  clearFromRelease(ctx, [...copied, ...moved]);
+  const places = preservedPlaces(ctx, copied, moved);
 
   leaveCachedConfig(ctx, roots);
 
   // Then the live site's own copies go in, so the root that becomes live has
-  // them from its first served request. lstat rather than stat: a symlink at
-  // this name in the live root would otherwise be resolved and its target
-  // copied into the new release under a configuration file's name.
-  for (const relative of copied) {
-    const origin = join(ctx.dstRoot, relative);
-    let info;
-    try { info = lstatSync(origin); } catch { continue; }
-    if (!info.isFile()) {
-      warnLine(`${ctx.target}'s ${relative} is not a plain file, so it was left where it is`);
-      continue;
-    }
-    if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not copy ${ctx.target}'s own ${relative}; nothing was changed`);
-    }
-    ctx.copiedPreserved.push(relative);
-    logLine(`kept the live site's own ${relative}`);
-  }
+  // them from its first served request. A link is copied as one: its target
+  // must not land in the new release under a configuration file's name.
+  copyPreserved(ctx, places.copied);
 
-  switchOver(ctx, moved);
+  switchOver(ctx, places.moved);
   if (ctx.copiedPreserved.length === 0) {
     ctx.notes.push(`${ctx.target} had neither a wp-config.php nor a .env of its own, so the promoted release has none either; if the application needs one, write it with the live database's credentials`);
   }
@@ -2586,32 +2755,48 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   if (ctx.dbBackup) {
     ctx.notes.push(`a dump of the live database was taken before the switch and is kept with this job for ${JOB_RETENTION_DAYS} days`);
   }
-  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release${ctx.movedPreserved.length ? `, but not ${ctx.movedPreserved.join(" or ")}, which ${ctx.movedPreserved.length === 1 ? "was" : "were"} moved` : ""}`);
+  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release${ctx.movedPreserved.length ? `, but not ${ctx.movedPreserved.map(({ from }) => from).join(" or ")}, which ${ctx.movedPreserved.length === 1 ? "was" : "were"} moved` : ""}`);
+}
+
+export function copyPreserved(ctx: PromoteContext, copied: PreservedPlace[]): void {
+  for (const { from, to } of copied) {
+    const origin = join(ctx.dstRoot, from);
+    if (!isRegularFile(origin) && !isLink(origin)) {
+      warnLine(`${ctx.target}'s ${from} is not a file, so it was left where it is`);
+      continue;
+    }
+    if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, to)]).ok) {
+      failJob(ctx, `could not copy ${ctx.target}'s own ${from}; nothing was changed`);
+    }
+    ctx.copiedPreserved.push(to);
+    logLine(`kept the live site's own ${from}`);
+  }
 }
 
 /** Puts the assembled release live and moves what the live site owns onto it. */
-export function switchOver(ctx: PromoteContext, moved: string[]): void {
+export function switchOver(ctx: PromoteContext, moved: PreservedPlace[]): void {
   setStep(ctx, `switching ${ctx.target} over`);
   ctx.prevRoot = join(dirname(ctx.dstRoot), `.clp-stager-prev-${ctx.target}-${ctx.id}`);
   jobSet(ctx.dir, "liveRoot", ctx.dstRoot);
   jobSet(ctx.dir, "prevRoot", ctx.prevRoot);
-  jobSet(ctx.dir, "preserved", JSON.stringify(moved));
-  if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
+  // One path where both sides agree, as 2.2.0-rc.5 wrote and reads it.
+  jobSet(ctx.dir, "preserved", JSON.stringify(moved.map((place) => place.from === place.to ? place.from : place)));
+  // Before the root goes, so that one killed right after it is put back too.
   jobSet(ctx.dir, "swap", "moved");
+  if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
   if (!moveRoot(ctx.dstUser, ctx.stageRoot, ctx.dstRoot)) failJob(ctx, `could not put the new release in place at ${ctx.dstRoot}`);
   ctx.swapped = true;
   ctx.stageRoot = "";
 
   setStep(ctx, "restoring what the live site owns");
-  for (const relative of moved) {
-    const outcome = movePreserved(ctx.prevRoot, ctx.dstRoot, relative, ctx.dstUser);
+  for (const place of moved) {
+    const outcome = movePreserved(join(ctx.prevRoot, place.from), join(ctx.dstRoot, place.to), ctx.dstUser);
     if (outcome === "failed") {
-      failJob(ctx, `could not move ${ctx.target}'s own ${relative} onto the new release; check that ${ctx.dstUser} owns it`);
+      failJob(ctx, `could not move ${ctx.target}'s own ${place.from} onto the new release; check that ${ctx.dstUser} owns it`);
     } else if (outcome === "moved") {
-      ctx.movedPreserved.push(relative);
-      logLine(`kept the live site's own ${relative}`);
+      ctx.movedPreserved.push(place);
+      logLine(`kept the live site's own ${place.from}`);
     }
-    // An absent one may be a second name, through a link, for what just moved: nothing is deleted there.
   }
   jobSet(ctx.dir, "swap", "done");
 }
@@ -2639,6 +2824,12 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   const targetPassword = readFileSync(targetPasswordPath, "utf8").replace(/\n+$/g, "");
   const sourceMfa = jobGet(dir, "mfa");
   const targetMfa = jobGet(dir, "targetMfa");
+
+  setStep(ctx, "checking the disk space");
+  // Two bundles are kept with the job, and the live site takes one of them in.
+  const staged = instaticUse(paths, ctx.srcUser, ctx.source);
+  const imported = instaticMeta(paths, ctx.target, "storage") === "site-home" ? htdocsOf(ctx.dstUser) : paths.instaticDataDir;
+  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: imported, bytes: staged }]);
 
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);
@@ -2730,7 +2921,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
       siteType: ctx.siteType,
       siteUser: ctx.dstUser,
       previousRoot: ctx.prevRoot,
-      preserved: [...ctx.copiedPreserved, ...ctx.movedPreserved],
+      preserved: [...ctx.copiedPreserved, ...ctx.movedPreserved.map(({ to }) => to)],
       databaseBackup: ctx.dbBackup || null,
       contentBackup: ctx.contentBackup || null,
       notes: ctx.notes,
@@ -2753,25 +2944,71 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
   }
 }
 
+/** What a promote was to move onto its release and is still in the replaced root; null when its record does not say. */
+function leftBehind(dir: string, prevRoot: string): PreservedPlace[] | null {
+  let preserved: unknown;
+  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return null; }
+  if (!Array.isArray(preserved)) return null;
+  return preserved
+    .map((place) => typeof place === "string" ? { from: place, to: place } : place as PreservedPlace)
+    .filter((place) => typeof place?.from === "string" && typeof place.to === "string" && pathExists(join(prevRoot, place.from)));
+}
+
+/** The replaced root that still holds uploads of `target`, after a promote that was cut off. Their place is in that promote's release. */
+function unfinishedRoot(paths: StagerActionPaths, target: string): string | null {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    if (jobGet(dir, "kind") !== "promote" || jobGet(dir, "target") !== target || jobGet(dir, "swap") !== "moved") continue;
+    const prevRoot = jobGet(dir, "prevRoot");
+    if (prevRoot && leftBehind(dir, prevRoot)?.length) return prevRoot;
+  }
+  return null;
+}
+
 /**
  * Moves the uploads a promote that died after its second rename left in the
  * previous root. What the site got since is linked in beside them first.
  */
 function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boolean {
-  let preserved: unknown;
-  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return false; }
-  if (!Array.isArray(preserved)) return false;
+  const left = leftBehind(dir, prevRoot);
+  if (!left) return false;
   const user = userOfRoot(liveRoot);
-  const left = preserved.filter((relative): relative is string => typeof relative === "string" && pathExists(join(prevRoot, relative)));
-  for (const relative of left) {
-    const [from, to] = [join(prevRoot, relative), join(liveRoot, relative)];
-    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
+  for (const place of left) {
+    const [from, to] = [join(prevRoot, place.from), join(liveRoot, place.to)];
+    const merge = isDirectory(from, true) && isDirectory(to, true);
+    const placed = pathExists(to) && !merge
+      // One of them is a link, so what the site made there is kept beside it.
+      ? asSiteUser(user, "mv", ["-T", "--backup=numbered", "--", from, to]).ok
+      : (!merge || asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) && movePreserved(from, to, user) === "moved";
+    if (!placed) {
       warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
       return false;
     }
   }
   jobSet(dir, "swap", "done");
   return left.length > 0;
+}
+
+const stagerLock = (paths: Pick<StagerActionPaths, "lockDir">, target: string) => join(paths.lockDir, `stager-${target}.lock`);
+
+/**
+ * Every finished promote whose target nothing works on, with that target's
+ * lock held. A failed one is recorded as such before it has rolled back, and
+ * keeps the lock until it has.
+ */
+function* settledPromotes(paths: StagerActionPaths): Generator<{ id: string; dir: string }> {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    const target = jobGet(dir, "target");
+    if (jobGet(dir, "kind") !== "promote" || !target) continue;
+    const lock = tryAcquireFileLockSync(stagerLock(paths, target));
+    if (!lock) continue;
+    try {
+      if (isTerminalJobState(jobGet(dir, "state"))) yield { id, dir };
+    } finally {
+      lock.release();
+    }
+  }
 }
 
 /**
@@ -2781,15 +3018,16 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
  */
 export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   let recovered = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (jobGet(dir, "swap") !== "moved") continue;
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
     if (!liveRoot || !prevRoot) continue;
-    if (!pathExists(prevRoot)) continue;
+    if (!pathExists(prevRoot)) {
+      // An operator already put it back, so nothing is left to recover.
+      if (pathExists(liveRoot)) jobSet(dir, "swap", "done");
+      continue;
+    }
     if (pathExists(liveRoot)) {
       if (finishPreserved(dir, liveRoot, prevRoot)) recovered++;
       continue;
@@ -2805,27 +3043,51 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   return recovered;
 }
 
+/** The replaced document root a promote's record names, while it is there. */
+function retiredRoot(dir: string): string | null {
+  const prevRoot = jobGet(dir, "prevRoot");
+  return prevRoot.includes("/.clp-stager-prev-") && prevRoot.endsWith(`-${basename(dir)}`) && existsNoFollow(prevRoot) ? prevRoot : null;
+}
+
 /**
  * Driven from the records, not a directory scan, because the record is what
  * says which path this addon put there; so it runs before pruneJobs.
  */
 export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   let removed = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
     // An unfinished switch may still have the site's uploads there.
     if (jobGet(dir, "swap") === "moved") continue;
-    const prevRoot = jobGet(dir, "prevRoot");
-    if (!prevRoot || !prevRoot.includes("/.clp-stager-prev-")) continue;
-    if (!isDirectory(prevRoot)) continue;
+    const prevRoot = retiredRoot(dir);
+    if (!prevRoot) continue;
     try {
       removeNoFollow(prevRoot);
       removed++;
     } catch (error) {
       warnLine(`could not remove ${prevRoot}: ${errorMessage(error)}`);
+    }
+  }
+  return removed;
+}
+
+/** The release a killed promote was assembling, or the one its rollback had taken off: each a copy of the staging site. */
+function promoteLeftovers(id: string, dir: string): string[] {
+  // Until the live site has a document root again, nothing is thrown away.
+  if (jobGet(dir, "kind") !== "promote" || jobGet(dir, "swap") === "moved") return [];
+  const stageRoot = jobGet(dir, "stageRoot");
+  const discard = jobGet(dir, "discard");
+  return [
+    stageRoot.endsWith(`/.clp-stager-promote-${id}`) ? stageRoot : "",
+    discard.includes("/.clp-stager-prev-") && discard.endsWith(`-${id}.discard`) ? discard : "",
+  ].filter((path) => path && existsNoFollow(path));
+}
+
+export function dropPromoteLeftovers(paths: StagerActionPaths): number {
+  let removed = 0;
+  for (const { id, dir } of settledPromotes(paths)) {
+    for (const path of promoteLeftovers(id, dir)) {
+      try { removeNoFollow(path); removed++; } catch (error) { warnLine(`could not remove ${path}: ${errorMessage(error)}`); }
     }
   }
   return removed;
@@ -3006,16 +3268,18 @@ export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): stri
 }
 
 function cmdPrune(paths: StagerActionPaths): void {
-  const promotionsRecovered = recoverInterruptedPromotions(paths);
-  const rootsRemoved = dropExpiredPromoteRoots(paths);
+  const expiredRoots = dropExpiredPromoteRoots(paths);
   const { removed, stuck } = pruneJobs({
     addon: "stager",
     jobsDir: paths.jobsDir,
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
-    keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
+    keep: (dir) => jobGet(dir, "kind") === "promote" && (jobGet(dir, "swap") === "moved" || retiredRoot(dir) !== null || promoteLeftovers(basename(dir), dir).length > 0),
   });
+  // After pruneJobs, which marks a killed promote failed.
+  const promotionsRecovered = recoverInterruptedPromotions(paths);
+  const rootsRemoved = expiredRoots + dropPromoteLeftovers(paths);
 
   const vhostsRecovered = recoverCarriedVhosts(paths);
   try {
@@ -3104,7 +3368,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
     try {
       if (action.verb === "clone" || action.verb === "promote") {
         lock = await acquireFileLock(
-          join(paths.lockDir, `stager-${action.target}.lock`),
+          stagerLock(paths, action.target),
           30,
           `another operation is already running for ${action.target}`,
         );
@@ -3113,7 +3377,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
         if (target) {
           const normalized = validateDomain(target, paths.panelIdentityFile, "target");
           lock = await acquireFileLock(
-            join(paths.lockDir, `stager-${normalized}.lock`),
+            stagerLock(paths, normalized),
             30,
             `another operation is already running for ${normalized}`,
           );
