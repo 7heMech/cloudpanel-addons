@@ -113,6 +113,9 @@ async function promote(staging: { port: string }, live: { port: string }) {
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "clp-addons"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(bin, "postconf"), `#!/bin/sh\necho "$*" >> '${root}/postconf.log'\n`, { mode: 0o755 });
+  const holds = JSON.stringify({ copies: [{ id: 1, domain: SOURCE, user: "stg", held: true, refused: true }] });
+  writeFileSync(join(root, "holds.json"), holds, { mode: 0o600 });
   const panelDb = join(root, "panel.db");
   const db = new Database(panelDb);
   db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, root_directory TEXT, application TEXT, reverse_proxy_url TEXT, vhost_template TEXT)");
@@ -135,6 +138,7 @@ async function promote(staging: { port: string }, live: { port: string }) {
   const paths = {
     panelDb, lockDir: join(root, "locks"), jobsDir: join(root, "jobs"), tempDir: root,
     instaticDataDir: join(root, "instatic"), actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
+    mail: { smtpConfigFile: join(root, "smtp"), holdsFile: join(root, "holds.json"), lockFile: join(root, "locks", "mail.lock"), rootUid: process.getuid!() },
   };
   // The action refuses a domain without the panel's root-owned identity file.
   const script = `
@@ -147,8 +151,9 @@ async function promote(staging: { port: string }, live: { port: string }) {
     const { runStagerAction } = await import("./addons/stager/action.ts");
     process.exit(await runStagerAction(["run", "--job", "${JOB}"], { paths: ${JSON.stringify(paths)} }));
   `;
-  await Bun.spawn([process.execPath, "-e", script], { cwd: repo, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
-  return { state: jobGet(dir, "state"), error: jobGet(dir, "error"), backup: join(dir, "live-bundle.zip"), bundle: join(dir, "site-bundle.zip") };
+  await Bun.spawn([process.execPath, "-e", script], { cwd: repo, env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` }, stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited;
+  const mailTouched = existsSync(join(root, "postconf.log")) || readFileSync(join(root, "holds.json"), "utf8") !== holds;
+  return { mailTouched, state: jobGet(dir, "state"), error: jobGet(dir, "error"), backup: join(dir, "live-bundle.zip"), bundle: join(dir, "site-bundle.zip") };
 }
 
 describe("promoting an Instatic site", () => {
@@ -173,8 +178,10 @@ describe("promoting an Instatic site", () => {
   }
 
   test("imports the staging bundle as it was exported and keeps the live one", async () => {
-    const { state, error, backup, bundle, imports } = await run(whole(stagingZip), whole(liveZip));
+    const { state, error, backup, bundle, imports, mailTouched } = await run(whole(stagingZip), whole(liveZip));
     expect({ state, error }).toEqual({ state: "done", error: "" });
+    // The staging copy's mail stays held, and the live site's never is.
+    expect(mailTouched).toBe(false);
     expect(imports).toHaveLength(1);
     expect(imports[0]!.body.equals(stagingZip)).toBe(true);
     expect(imports[0]!.headers).toMatchObject({

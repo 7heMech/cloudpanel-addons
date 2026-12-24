@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import {
-  applicationOk, dotenvProblem, holdCloneMail, newRunContext, panelUpdateSite, rewriteDotenvContent,
+  applicationOk, dotenvProblem, newRunContext, panelUpdateSite, rewriteDotenvContent,
   chooseDatabase, configuredDatabase, repointClone, rewriteWpConfig, rollbackRun, runTarCopy, runWpSearchReplace, urlReplacements, vhostTemplateExists, type StagerActionPaths,
 } from "../addons/stager/action";
 import { evaluatedDatabase } from "../addons/stager/clone-database";
@@ -126,7 +126,6 @@ function testPaths(root: string, overrides: Partial<StagerActionPaths> = {}): St
     actionBinary: join(root, "missing-clp-addons"),
     tempDir: root,
     sqlite3: "sqlite3",
-    smtpConfigFile: join(root, "smtp.conf"),
     ...overrides,
   };
 }
@@ -204,38 +203,6 @@ describe("the target shorthand", () => {
         expect(expand(input, source)).toBe(expandTarget(input, source));
       }
     }
-  });
-});
-
-describe("a clone's mail while SMTP Relay is enabled", () => {
-  test("goes to the Don't send profile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const sent: string[] = [];
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async (input) => { sent.push(input); });
-    expect(sent.map((input) => JSON.parse(input))).toEqual([{ domains: ["stg.example.com"], profileId: "dont-send" }]);
-    expect(notes.join(" ")).toContain("discards stg.example.com's mail");
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("is left alone when SMTP Relay is not enabled", async () => {
-    let calls = 0;
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: "/nonexistent/smtp.conf" }, "stg.example.com", notes, async () => { calls++; });
-    expect(calls).toBe(0);
-    expect(notes).toEqual([]);
-  });
-
-  test("becomes a note, not a failed clone, when the assignment fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async () => {
-      throw new Error("no such profile: dont-send");
-    });
-    expect(notes.join(" ")).toContain("could not be put in SMTP Relay's Don't send profile");
-    rmSync(dir, { recursive: true, force: true });
   });
 });
 

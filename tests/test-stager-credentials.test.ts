@@ -243,7 +243,7 @@ describe("the site user's password", () => {
         writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
       }
       runAction({
-        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), smtpConfigFile: join(root, "smtp") },
+        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), mail: { smtpConfigFile: join(root, "smtp"), holdsFile: join(root, "holds.json"), lockFile: join(root, "locks", "mail.lock") } },
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } as Record<string, string>,
       }, ["run", "--job", "20260910T093000Z-a1b2c3"]);
       return {
