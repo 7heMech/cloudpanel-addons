@@ -217,6 +217,11 @@ body. Which ref was pushed is decided by the action, where the token has just
 been checked, so what is acted on is what was authenticated -- and the
 unauthenticated half parses no attacker-supplied JSON at all.
 
+The answers that show the URL (the site page, its view and the replies to
+changes) are sent with `UNCOMPRESSED` from `lib/app-http.ts`. They also show
+commit subjects, authors and deployment output, which anyone who can push
+chooses, and a compressed length would let them guess the token.
+
 There is no `X-Hub-Signature-256` check. A signature keyed with the URL's own
 token is computable by anyone who can call the URL, so it proved nothing the
 token had not already proved, and honouring it only when sent meant it could not

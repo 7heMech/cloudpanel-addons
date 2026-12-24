@@ -47,8 +47,8 @@ const sitePages = createSitePages({
   title: "Maintenance Mode",
   layout,
   fragment,
-  // The template preview renders in a blob: iframe, which the shared policy refuses.
-  headers: { "Content-Security-Policy": contentSecurityPolicy({ "frame-src": "'self' blob:" }) },
+  // The template preview renders in a blob: iframe, and the editor loads the panel's own Ace.
+  headers: { "Content-Security-Policy": contentSecurityPolicy({ "frame-src": "'self' blob:", "script-src": "'self' 'unsafe-inline'" }) },
   overview: async ({ req }) => fleetView(await maintenanceService.fleet(), clientIp(req)),
   site: (domain, access, { req }) => renderSite(domain, req, access),
 });

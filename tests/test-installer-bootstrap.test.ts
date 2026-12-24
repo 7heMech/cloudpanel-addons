@@ -11,6 +11,8 @@ function bootstrap(
   github: "up" | "down" | "missing" = "up", fallback: "up" | "down" = "up",
   /** What the binary already on the box answers to --version, or null for a new box. */
   installed: string | null = null,
+  /** `plain` is a release from before the gzipped binary; `other` one whose gzipped file holds other bytes. */
+  packed: "same" | "plain" | "other" = "same",
 ): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
@@ -18,7 +20,7 @@ function bootstrap(
     const fixtures = join(root, "fixtures");
     mkdirSync(bin);
     mkdirSync(fixtures);
-    for (const cmd of ["bash", "sha256sum", "mktemp", "head", "awk", "install", "rm", "cp", "cat", "mv", "sort", "tail", "tr"]) {
+    for (const cmd of ["bash", "gzip", "sha256sum", "mktemp", "head", "awk", "install", "rm", "cp", "cat", "mv", "sort", "tail", "tr"]) {
       const executable = Bun.which(cmd);
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
@@ -26,7 +28,10 @@ function bootstrap(
     const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
-    writeFileSync(join(fixtures, "SHA256SUMS"), ARTIFACTS.map((artifact) => `${sum}  ${artifact}\n`).join(""));
+    const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
+    const gzSum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", gz, "hex") : sum;
+    for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, `${artifact}.gz`), gz);
+    writeFileSync(join(fixtures, "SHA256SUMS"), ARTIFACTS.map((artifact) => `${sum}  ${artifact}\n${packed === "plain" ? "" : `${gzSum}  ${artifact}.gz\n`}`).join(""));
     writeFileSync(join(fixtures, "latest"), "v1.2.3\n");
     if (installed !== null) writeFileSync(join(root, "clp-addons"), `#!/bin/sh\n${installed}\n`, { mode: 0o755 });
 
@@ -103,7 +108,7 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   const result = bootstrap("latest");
   expect(result.status, result.output).toBe(0);
   const base = `${GITHUB}/latest/download`;
-  expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64`]);
+  expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
   expect(result.events.slice(2)).toHaveLength(1);
   expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
 });
@@ -112,7 +117,7 @@ test("clp.7he.dev serves the latest release when GitHub cannot", () => {
   const result = bootstrap("latest", "good", "instatic stager", "x86_64", "down");
   expect(result.status, result.output).toBe(0);
   expect(result.events.slice(0, 4)).toEqual([
-    `get:${GITHUB}/latest/download/SHA256SUMS`, `get:${FALLBACK}/latest`, `get:${FALLBACK}/v1.2.3/SHA256SUMS`, `get:${FALLBACK}/v1.2.3/clp-addons-linux-x64`,
+    `get:${GITHUB}/latest/download/SHA256SUMS`, `get:${FALLBACK}/latest`, `get:${FALLBACK}/v1.2.3/SHA256SUMS`, `get:${FALLBACK}/v1.2.3/clp-addons-linux-x64.gz`,
   ]);
   expect(installs(result.events)).toHaveLength(1);
 
@@ -148,8 +153,20 @@ test("a binary that does not match SHA256SUMS is never run, from either source",
   const result = bootstrap("latest", "bad");
   expect(result.status).not.toBe(0);
   expect(installs(result.events)).toEqual([]);
-  expect(result.events).toContain(`get:${FALLBACK}/v1.2.3/clp-addons-linux-x64`);
+  expect(result.events).toContain(`get:${FALLBACK}/v1.2.3/clp-addons-linux-x64.gz`);
   expect(result.output).toContain("checksum mismatch");
+});
+
+test("a release without a gzipped binary installs from the plain one, and a gzipped binary holding other bytes is never run", () => {
+  const plain = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", null, "plain");
+  expect(plain.status, plain.output).toBe(0);
+  expect(plain.replaced).toBe(true);
+  expect(plain.events.slice(0, 2)).toEqual([`get:${GITHUB}/download/v1.2.3/SHA256SUMS`, `get:${GITHUB}/download/v1.2.3/clp-addons-linux-x64`]);
+
+  const other = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", null, "other");
+  expect(other.status).not.toBe(0);
+  expect(installs(other.events)).toEqual([]);
+  expect(other.output).toContain("checksum mismatch for clp-addons-linux-x64");
 });
 
 test.each([
@@ -173,7 +190,7 @@ test("with no addons named, only the binary and its services are installed", () 
 test("an aarch64 host downloads the arm64 binary", () => {
   const result = bootstrap("latest", "good", "", "aarch64");
   expect(result.status, result.output).toBe(0);
-  expect(result.events[1]).toBe(`get:${GITHUB}/latest/download/clp-addons-linux-arm64`);
+  expect(result.events[1]).toBe(`get:${GITHUB}/latest/download/clp-addons-linux-arm64.gz`);
   expect(result.events[2]).toStartWith("clp:install --local=");
 });
 

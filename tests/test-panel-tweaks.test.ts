@@ -193,7 +193,7 @@ test("a phone's desktop mode keeps the desktop table", () => {
   const snippet = sites({ sitesMobile: true, actionMenu: true });
   expect(snippet.match(/<style data-clp-tweaks-narrow>/g)).toHaveLength(2);
   expect(snippet.indexOf("<style data-clp-tweaks-narrow>")).toBeLessThan(snippet.indexOf('id="clp-tweaks-toolbar"'));
-  const at = snippet.indexOf("<script>if (document.documentElement.clientWidth > screen.width)");
+  const at = snippet.search(/<script>[^<]*clientWidth > screen\.width/);
   expect(at).toBeGreaterThan(-1);
   const script = snippet.slice(at + "<script>".length, snippet.indexOf("</script>", at));
   const run = (clientWidth: number, screenWidth: number) => {
@@ -483,7 +483,7 @@ test("the narrow-screen table, the row menu and the header are each in or out of
     .toBeLessThan(on.indexOf(String.raw`<div class="clp-tweaks-toolbar"`));
 
   expect(panelMobileSnippet(false)).toBe("");
-  expect(panelMobileSnippet(true)).toContain("@media (max-width: 760px)");
+  expect(panelMobileSnippet(true)).toContain("@media (width <= 760px)");
 });
 
 // A site's own tabs -- certificates, databases, users, cron jobs, security --
@@ -518,14 +518,14 @@ test("the mobile layout turns a site tab's tables into labelled cards", () => {
 // halves, so the mobile layout fits those too: one centred column of cards,
 // and whole-row fields below Bootstrap's own stacking point.
 test("the mobile layout fits the new-site chooser and its forms to a phone", () => {
-  const snippet = panelMobileSnippet(true);
-  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; }");
+  const snippet = panelMobileSnippet(true).replace(/;(?=\s*\})/g, "").replace(/\s+/g, " ");
+  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px }");
   expect(snippet).toContain("body .site-type-container .application,");
-  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto;");
-  expect(snippet).toContain("@media (max-width: 576px)");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100%; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0; }");
+  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto");
+  expect(snippet).toContain("@media (width <= 576px)");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100% }");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px }");
+  expect(snippet).toContain("body .new-site-container .card-form .row:has( > .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0 }");
   for (const sequence of ["{{", "{%", "{#"]) expect(snippet).not.toContain(sequence);
 });
 

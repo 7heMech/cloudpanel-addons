@@ -15,9 +15,9 @@ const site: GitSiteStatus = {
   },
 };
 
-function gitReader() {
+function gitReader(shown = site) {
   return spyOn(gitService, "site").mockResolvedValue({
-    site, context: { domain: site.domain, user: site.siteUser, type: site.siteType, varnishCache: false },
+    site: shown, context: { domain: site.domain, user: site.siteUser, type: site.siteType, varnishCache: false },
   });
 }
 
@@ -54,6 +54,21 @@ describe("Git view replies", () => {
       expect(await response.json()).toEqual({ ok: true, html });
     }
     expect((await gitHandle(request("/api/view?domain=bad"), "/api/view", undefined, undefined, ADMIN_AUTH)).status).toBe(400);
+  });
+
+  test("a page showing its webhook URL tells Nginx and Cloudflare not to compress it; one without it does not", async () => {
+    const hooked = { ...site, config: { ...site.config!, webhook: { token: "a".repeat(43), lastDeliveryAt: "", lastDelivery: "", lastDeliveryJob: "" } } } as GitSiteStatus;
+    const ask = async (path: string) => {
+      const response = await gitHandle(request(`${path}?domain=${site.domain}&embed=0`), path, undefined, undefined, ADMIN_AUTH);
+      const shows = (await response.text()).includes("/git/hook/");
+      return [shows, response.headers.get("Content-Encoding"), response.headers.get("Cache-Control")];
+    };
+    for (const path of ["/", "/fragment", "/api/view"]) {
+      gitReader();
+      expect(await ask(path), path).toEqual([false, null, "no-store"]);
+      gitReader(hooked);
+      expect(await ask(path), path).toEqual([true, "identity", "no-store, no-transform"]);
+    }
   });
 
   test("a change that landed still succeeds when its view cannot be read", async () => {

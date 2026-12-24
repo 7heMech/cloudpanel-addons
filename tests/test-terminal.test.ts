@@ -528,8 +528,8 @@ describe("the manager's sessions", () => {
 
   test("serves vendored xterm and WebGL scripts with immutable cache and Vary headers", async () => {
     for (const [assetPath, marker] of [
-      ["/assets/xterm-6.0.0/xterm.js", "xterm.js"],
-      ["/assets/addon-webgl-0.19.0/addon-webgl.js", "WebglAddon"],
+      ["/assets/xterm-6.0.0-mjs/xterm.js", "xterm.js"],
+      ["/assets/addon-webgl-0.19.0-mjs/addon-webgl.js", "WebglAddon"],
     ] as const) {
       for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
         const res = await handleTerminal(

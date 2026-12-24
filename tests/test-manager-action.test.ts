@@ -16,6 +16,8 @@ import {
 } from "../manager/action";
 import { installedInjections } from "../cli/reconcile";
 import { handleManagerRoute } from "../manager/index";
+import { panelUpdateParts } from "../lib/panel-nav";
+import type { CliUpdateInfo } from "../lib/update-check";
 import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
 import { listJobIds } from "../lib/job-store";
@@ -744,6 +746,16 @@ describe("manager route decoding and safe segment decoder", () => {
     expect(response!.status).toBe(200);
     expect(response!.headers.get("cache-control")).toBe("no-store");
     expect(await response!.json()).toEqual({ ok: true, data: info });
+  });
+
+  test("CloudPanel's header gets the notice's style and markup only while an update waits", async () => {
+    const ask = async (info: CliUpdateInfo | null) =>
+      await (await handleManagerRoute(new Request("http://localhost/api/update?panel=1"), "/api/update", {} as any, info))!.json();
+    const waiting = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
+    expect(await ask(waiting)).toEqual({ ok: true, data: { ...waiting, panel: panelUpdateParts() } });
+    const none = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
+    expect(await ask(none)).toEqual({ ok: true, data: none });
+    expect(await ask(null)).toEqual({ ok: true, data: null });
   });
 
   test("safeDecodePathSegment decodes valid percent encodings and normal strings", () => {

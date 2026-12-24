@@ -111,26 +111,28 @@ function namesIn(expression: string): Set<string> {
   return new Set([...expression.toLowerCase().matchAll(/"((?:[^"\\]|\\.)*)"/g)].flatMap((match) => match[1]!.match(/[a-z0-9.-]+/g) ?? []));
 }
 
-const STRING = String.raw`(?:r(?<hash>#*)"(?<raw>[\s\S]*?)"\k<hash>|"(?<quoted>(?:[^"\\]|\\.)*)")`;
-const HOST = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.host\)?`;
-const URI = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.request\.full_uri\)?`;
+/** `pattern` with every letter in either case: an `i` flag beside STRING's back-reference puts a 128 KiB case table in the binary. */
+const anyCase = (pattern: string) => pattern.replace(/\\.|[a-z]/g, (part) => part.length > 1 ? part : `[${part}${part.toUpperCase()}]`);
+const STRING = String.raw`(?:[rR](?<hash>#*)"(?<raw>[\s\S]*?)"\k<hash>|"(?<quoted>(?:[^"\\]|\\.)*)")`;
+const HOST = anyCase(String.raw`(?:lower\(\s*)?(?:raw\.)?http\.host\)?`);
+const URI = anyCase(String.raw`(?:lower\(\s*)?(?:raw\.)?http\.request\.full_uri\)?`);
 type HostTest = (host: string) => boolean;
 const PATTERN_TESTS: { pattern: RegExp; test: (value: string, field: string) => HostTest }[] = [
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:strict\\s+)?wildcard\\s+${STRING}`, "gi"), test: (value, field) => /full_uri/i.test(field)
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+${anyCase(String.raw`(?:strict\s+)?wildcard`)}\\s+${STRING}`, "g"), test: (value, field) => /full_uri/i.test(field)
     ? (host) => uriWildcardReaches(value, host)
     : (host) => wildcardReaches(value, host, false) },
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:matches|~)\\s+${STRING}`, "gi"), test: (value, field) => {
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:${anyCase("matches")}|~)\\s+${STRING}`, "g"), test: (value, field) => {
     if (/full_uri/i.test(field)) return (host) => uriRegexReaches(value, host);
     try {
       const regex = new RegExp(value);
       return (host) => regex.test(host);
     } catch { return () => true; }
   } },
-  { pattern: new RegExp(`(starts_with|ends_with)\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "gi"), test: (value, fn) => {
+  { pattern: new RegExp(`(${anyCase("starts_with|ends_with")})\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "g"), test: (value, fn) => {
     const wanted = value.toLowerCase();
     return fn.toLowerCase() === "starts_with" ? (host) => host.startsWith(wanted) : (host) => host.endsWith(wanted);
   } },
-  { pattern: new RegExp(`(${HOST})\\s+contains\\s+${STRING}`, "gi"), test: (value) => (host) => host.includes(value.toLowerCase()) },
+  { pattern: new RegExp(`(${HOST})\\s+${anyCase("contains")}\\s+${STRING}`, "g"), test: (value) => (host) => host.includes(value.toLowerCase()) },
 ];
 
 /** Whether Cloudflare's `wildcard` operator could match `text`, or with `open` some string starting with `text`; `*` spans any characters. */

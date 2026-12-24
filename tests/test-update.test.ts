@@ -95,6 +95,7 @@ const originalLinkSync = nodeFs.linkSync;
 const originalCopyFileSync = nodeFs.copyFileSync;
 const originalRenameSync = nodeFs.renameSync;
 class TestFatal extends Error {}
+let releasePacked: string | null = null;
 
 mock.module("node:fs", () => ({
   ...nodeFs,
@@ -193,10 +194,11 @@ mock.module("../lib/cloudpanel-version", () => ({
   panelVersion: () => installedPanel,
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
+const { unpackArtifacts } = await import("../cli/release");
 mock.module("../cli/release", () => ({
   resolveRelease: async () => {
     calls.push("resolveRelease");
-    return { tag: resolvedReleaseTag, assets: new Map<string, string>(releaseRange === null ? [] : [["cloudpanel.json", "url"]]) };
+    return { tag: resolvedReleaseTag, assets: new Map<string, string>([...(releaseRange === null ? [] : [["cloudpanel.json", "url"] as const]), ...(releasePacked ? [[`${CLI_ARTIFACT}.gz`, "url"] as const] : [])]) };
   },
   fetchVerified: async (
     _release: unknown,
@@ -207,12 +209,17 @@ mock.module("../cli/release", () => ({
   ) => {
     fetchVerifiedCalls.push({ names, options });
     calls.push(`fetchVerified${names.includes("cloudpanel.json") ? ":cloudpanel.json" : ""}`);
+    if (names[0]?.endsWith(".gz")) {
+      options!.sums!.set(CLI_ARTIFACT, releasePacked!);
+      return names.map((name) => ({ name, bytes: Buffer.from(Bun.gzipSync(Buffer.from("plain binary"))) }));
+    }
     return names.map((name) => ({ name, bytes: Buffer.from(name === "cloudpanel.json" ? releaseRange ?? "" : name, "utf-8") }));
   },
   verifyAttestation: async (_release: unknown, artifacts: { name: string }[]) => {
     calls.push(`verifyAttestation:${artifacts.map((artifact) => artifact.name).join(",")}`);
     calls.push("verifyAttestation");
   },
+  unpackArtifacts,
   loadLocal: (_dir: string, names: string[]) => {
     calls.push("loadLocal");
     return names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") }));
@@ -793,4 +800,22 @@ test("install warns on a CloudPanel outside the release's range but installs", a
   await cmdInstall(["--local=/tmp/clp-addons-artifacts"]);
   expect(calls.some((call) => call.startsWith("log.warn:CloudPanel 2.6.1-1+clp-bookworm is newer than this release was checked against"))).toBe(true);
   expect(calls).toContain("loadLocal");
+});
+
+test("an update takes the packed binary, attests it and installs what it holds", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  releaseRange = '{"min":"2.5.0","max":"2.5.4"}';
+  releasePacked = Bun.CryptoHasher.hash("sha256", "plain binary", "hex");
+  try {
+    await cmdUpdate([]);
+    expect(fetchVerifiedCalls.at(-1)!.names).toEqual([`${CLI_ARTIFACT}.gz`]);
+    expect(calls).toContain(`verifyAttestation:cloudpanel.json,${CLI_ARTIFACT}.gz`);
+    expect(calls).toContain(handoffCall("v1.3.0"));
+    calls.length = 0;
+    releasePacked = "0".repeat(64);
+    await expect(cmdUpdate([])).rejects.toThrow();
+    expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
+  } finally {
+    releasePacked = null;
+  }
 });

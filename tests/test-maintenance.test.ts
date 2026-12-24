@@ -433,6 +433,21 @@ test("template API accepts JSON escaping overhead and enforces the decoded UTF-8
   }
 });
 
+test("the standalone page's policy lets its editor load CloudPanel's Ace and its preview frame", async () => {
+  const original = maintenanceService.fleet;
+  maintenanceService.fleet = async () => fleetOf([], true);
+  try {
+    const page = await handleMaintenance(new Request("https://panel.example.test:8443/addons/maintenance/"), "/", undefined, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
+    expect(page.status).toBe(200);
+    expect(CLIENT_JS).toContain("script.src = '/assets/js/ace.min.js'");
+    const policy = page.headers.get("Content-Security-Policy")!.split("; ");
+    expect(policy).toContain("script-src 'self' 'unsafe-inline'");
+    expect(policy).toContain("frame-src 'self' blob:");
+  } finally {
+    maintenanceService.fleet = original;
+  }
+});
+
 test("the default page route saves and resets through the admin verbs, with the same size limit", async () => {
   const token = "maintenance-default-token";
   const request = (method: string, body?: unknown) => new Request("https://panel.example.test:8443/addons/maintenance/api/default-template", {

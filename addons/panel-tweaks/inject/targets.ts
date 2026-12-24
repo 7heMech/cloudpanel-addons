@@ -20,6 +20,11 @@ import MENU_STYLE_SOURCE from "./menu.css" with { type: "text" };
 import SITES_SCRIPT_SOURCE from "./sites.client.js" with { type: "text" };
 import { SELECT_WIDTH_JS } from "../../../lib/select-width";
 import ADMIN_MOBILE_STYLE from "./admin-mobile.css" with { type: "text" };
+import HEADER_STYLE from "./header.css" with { type: "text" };
+import NEW_SITE_STYLE from "./new-site-pages.css" with { type: "text" };
+import ENABLE_MFA_STYLE from "./enable-mfa.css" with { type: "text" };
+import DESKTOP_SITE_JS from "./desktop-site.client.js" with { type: "text" };
+import DEVICE_THEME_JS from "./device-theme.client.js" with { type: "text" };
 import SITE_TABLES_STYLE from "./site-tables.css" with { type: "text" };
 import SITE_TABLES_SCRIPT from "./site-tables.client.js" with { type: "text" };
 import type { AddonTarget } from "../../../lib/addon-target";
@@ -51,26 +56,7 @@ const SEEDED_KEY = "clp_addons_device_theme";
 // gate. So the switch decides whether the markup is there at all, and changing
 // it renders the templates again.
 const DEVICE_THEME_SCRIPT = `
-          <script>
-            (function () {
-              try {
-                // Record the first visit even when the panel already has a dark
-                // cookie. If the user later switches to light, the panel deletes
-                // that cookie and this marker keeps the choice from being reset.
-                if (localStorage.getItem("${SEEDED_KEY}")) return;
-                localStorage.setItem("${SEEDED_KEY}", "1");
-                if (/(?:^|;\\s*)theme=/.test(document.cookie)) return;
-                if (!window.matchMedia("(prefers-color-scheme: dark)").matches) return;
-                // Byte for byte the cookie the panel's own #theme-switch writes
-                // with Cookies.set("theme", "dark", { expires: 180, secure: true }),
-                // so its switch clears exactly this cookie later.
-                document.cookie = "theme=dark; path=/; expires=" +
-                  new Date(Date.now() + 180 * 864e5).toUTCString() +
-                  (location.protocol === "https:" ? "; secure" : "");
-                document.documentElement.classList.add("dark");
-              } catch (e) {}
-            })();
-          </script>`;
+          <script>${DEVICE_THEME_JS.split("SEEDED_KEY").join(SEEDED_KEY)}</script>`;
 
 import SITES_STYLE from "./sites.css" with { type: "text" };
 
@@ -133,149 +119,7 @@ const SITES_SCRIPT = `(function () {\n${SELECT_WIDTH_JS}\n${SITES_SCRIPT_SOURCE
  * navigation row placement while a notice is present, so its shared flex
  * shorthand cannot collapse that row.
  */
-const PANEL_HEADER_STYLE = headerWrapStyle("body .header") + `
-/* Bootstrap draws the avatar's caret from the font size it inherits, which is
-   the page's rather than the avatar's, and the addon's own header draws it at a
-   fixed size. */
-body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { border-top-width: 4px;
-  border-right-width: 4px; border-left-width: 4px; margin-left: 4px; }
-@media (max-width: 960px) {
-  body .header .nav-link-container,
-  body .header .header-instance-information-container { order: 2; flex-basis: 100%;
-    border-top: 1px solid #e2e2e2; }
-  html.dark body .header .nav-link-container,
-  html.dark body .header .header-instance-information-container { border-top-color: var(--clp-border-color); }
-  /* The links become their own row, and scroll it rather than the page when a
-     translation makes them wider than the phone they are on. */
-  body .header .nav-link-container { display: flex; overflow-x: auto; scrollbar-width: none; }
-  body .header .nav-link-container::-webkit-scrollbar { display: none; }
-  body .header .nav-link-container > a { flex: 0 0 auto; margin-left: 0; line-height: 48px; }
-}
-/* Below this the header is the shape the addon's own pages use: one 64px row of
-   the logo and the tools, in equal cells with the panel's own divider between
-   them, and the navigation on the row beneath. The panel's 75px row and its
-   25px cell padding are drawn for a desktop and only crowd a phone. */
-@media (max-width: 760px) {
-  body .header { min-height: 0; }
-  /* The divider belongs to the first tool, not to the logo, or a phone gets two
-     of them next to each other. html.dark body sets it as well, and outranks a
-     rule scoped to the header alone. */
-  body .header .logo,
-  html.dark body .header .logo { display: flex; align-items: center; min-width: 0; min-height: 64px;
-    padding: 0 20px; margin: 0; border: 0; }
-  body .header .logo img { max-width: 100%; height: auto; }
-  body .header .navbar-right { height: auto; padding: 0; }
-  body .header .navbar-right > ul > li { height: 64px; line-height: 1; }
-  body .header .navbar-right > ul > li > a { display: flex; align-items: center; justify-content: center;
-    width: 56px; height: 64px; padding: 0; }
-  /* The panel nudges each icon by a pixel or two to sit beside the text it no
-     longer has here, and it names the list item to do it -- so the reset has to
-     name the item too, or the icon lands off the centre of its cell. */
-  body .header .navbar-right > ul > li.theme-switcher > a svg,
-  body .header .navbar-right > ul > li.admin-area > a svg,
-  body .header .navbar-right > ul > li > a svg { width: 20px; height: 20px; margin: 0; }
-  /* The label goes, the icon stays: "Admin Area" beside an avatar and a theme
-     switch is the one thing that will not fit beside a 155px logo. */
-  body .header .navbar-right > ul > li.admin-area > a { font-size: 0; }
-  body .header .navbar-right > ul > li.user-avatar > a { width: 66px; }
-  body .header .navbar-right > ul > li.user-avatar > a img { width: 26px; height: 26px; }
-  /* The navigation starts where the logo does, and the rule between the two
-     rows is the one the panel draws everywhere else rather than a tenth of it. */
-  body .header .nav-link-container { padding: 0 5px; border-top: 1px solid #e2e2e2; }
-  html.dark body .header .nav-link-container { border-top-color: var(--clp-border-color); }
-  body .header .nav-link-container > a { padding: 0 15px; }
-  /* Terminal's Root control goes at the end of that row, and of the Admin
-     Area's row of instance details, pinned and drawn over what scrolls under
-     it; the account menu's copy, there for a header without this row, goes
-     wherever that control made it into the header. */
-  html body .header .clp-root-shell-nav:not([hidden]) { display: flex !important; align-items: center; gap: 8px;
-    flex: 0 0 auto; margin: 0 0 0 auto; padding: 0 16px; position: sticky; right: 0; border-left: 1px solid #e2e2e2;
-    background: #fff; color: #aaa; font-size: 15px; font-weight: 400; }
-  html body .header .clp-root-shell-nav:hover { color: #0078d4; text-decoration: none; }
-  html.dark body .header .clp-root-shell-nav { border-left-color: var(--clp-border-color); background: var(--clp-bg-tertiary);
-    color: var(--clp-text); }
-  html.dark body .header .clp-root-shell-nav:hover { color: var(--clp-text-hover); }
-  html.dark body .header .clp-root-shell-nav:not(:hover) > .clp-root-shell-mark { color: #aaa; }
-  body .header .header-instance-information-container:has(> .clp-root-shell-nav:not([hidden])) { display: flex; }
-  body .header .header-instance-information-container > ul { flex: 1 0 auto; min-width: 0; }
-  html body .header:has(.clp-root-shell-nav) .navbar-right li.clp-root-shell-menu { display: none !important; }
-  /* CloudPanel draws its dashboard charts at a fixed 545px, which is wider than
-     the phone they are on, and the information boxes at a fixed 240px. The
-     container is a flex row of two-chart rows, so widening a chart to its row
-     only splits the screen between them: the rows have to stop sharing a line
-     first. */
-  body .chart-container { display: block; }
-  body .chart-container .chart-row { width: auto; }
-  body .chart-container .chart { width: 100%; margin: 12px 0; }
-  body .chart-container .chart .chart-content { overflow-x: auto; }
-  body .chart-container .chart canvas { max-width: 100%; }
-  body .information-box { width: auto; min-width: 0; margin: 12px 20px; }
-}
-`;
-
-/**
- * CloudPanel's new-site pages on a screen narrower than the desktop they were
- * drawn on.
- *
- * The chooser and every new-site form live in a fixed 800px container, so on a
- * phone the page scrolls sideways. The chooser lays its site types out as
- * fixed 340px cards two to a row, and the forms put their fields in `col-6`
- * halves that Bootstrap never stacks on its own. Below 760px the container
- * becomes the viewport and the cards become one centred column; below 576px --
- * Bootstrap's own point for stacking columns -- each half takes the whole row,
- * with the row's own spacing between the stacked halves, except the Back and
- * submit row, whose two buttons stay side by side. These rules carry a
- * `body` in front for the same reason the header's do.
- */
-const NEW_SITE_STYLE = `
-@media (max-width: 760px) {
-  body .new-site-container-fix { width: auto; max-width: 800px; }
-  body .new-site-container .page-header .page-title h1 { font-size: 24px; }
-  body .site-type-container { justify-content: center; }
-  body .site-type-container .application,
-  body .site-type-container .application:nth-child(2n),
-  body .site-type-container .application:nth-child(4n) { width: 100%; max-width: 420px; height: auto;
-    margin: 0 0 20px; }
-  body .site-type-container .application-image img { max-width: 100%; height: auto; }
-  body .new-site-container .deploy-application-container .btn { white-space: normal; }
-}
-@media (max-width: 576px) {
-  body .new-site-container .card-form .row > .col-6 { width: 100%; }
-  body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px; }
-  /* Except the Back and submit row, as in the Admin area's forms. */
-  body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0; }
-  body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) > .text-end { margin-left: auto; }
-  body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) .btn { white-space: nowrap; }
-}
-`;
-
-/**
- * CloudPanel's page for turning on two-factor sign-in, on a phone.
- *
- * Its stylesheet draws the page at a fixed 850px and the code field at 350px,
- * so a phone scrolls sideways and the manual-entry secret, one unbroken word,
- * runs off the card. Below 760px the page takes the card's width, the secret
- * breaks anywhere, and the field shares its row with the button. Below 576px
- * that row leaves the field too narrow for its own placeholder, so the field
- * takes the whole row and the button goes under it.
- *
- * At any width, the dark theme's rule for every link outranks the page's own
- * blue for its links, so "Try this instead" and the app names read as plain
- * text. They get the blue the dark theme gives its other inline link.
- */
-const ENABLE_MFA_STYLE = `
-html.dark body .enable-mfa-container a { color: #267ddd; }
-@media (max-width: 760px) {
-  body .enable-mfa-container { width: auto; max-width: 850px; overflow-wrap: anywhere; }
-  body .enable-mfa-container .qr-code-container img { max-width: 100%; height: auto; margin-left: 0; }
-  body .mfa-code-form-container .row > .col-auto:first-child { flex: 1 1 0; min-width: 0; }
-  body .mfa-code-form-container input.mfa-code { width: 100%; max-width: 350px; }
-}
-@media (max-width: 576px) {
-  body .mfa-code-form-container .row > .col-auto:first-child { flex: 0 0 100%; }
-  body .mfa-code-form-container input.mfa-code { max-width: none; }
-}
-`;
+const PANEL_HEADER_STYLE = headerWrapStyle("body .header") + HEADER_STYLE;
 
 /**
  * The switches as they stood when the templates were last rendered.
@@ -291,19 +135,6 @@ function storedTweaks(): PanelTweaks {
     return DEFAULT_TWEAKS;
   }
 }
-
-/**
- * A phone's "Desktop site" lays the page out about 980px wide, inside the
- * 1100px at which the Sites table becomes cards, though desktop mode asks for
- * no cards. Only then is the page wider than the screen: a
- * desktop window is at most its screen at any zoom, and a phone in its own mode
- * is exactly as wide. Run before the table is parsed, so it is never drawn as
- * cards first; the script below reads the same answer for its column set.
- */
-const DESKTOP_SITE_JS = `if (document.documentElement.clientWidth > screen.width) {
-  document.documentElement.classList.add("clp-tweaks-desktop-site");
-  document.querySelectorAll("style[data-clp-tweaks-narrow]").forEach(function (sheet) { sheet.media = "not all"; });
-}`;
 
 /**
  * The whole block, without the Twig that guards it on a panel page.

@@ -226,9 +226,10 @@ services, never from version strings.
 
 CloudPanel's header is a fixed-height non-wrapping flex row. `headerWrapStyle`
 in `lib/panel-nav.ts` flattens its right wrapper so an injected update notice
-can wrap cleanly, moving navigation to row two and the notice to row three
-below 960px. Those rules apply only while a notice is present. Panel Tweaks
-reuses `headerWrapStyle` for its optional narrow-screen phone layout.
+can wrap cleanly, moving navigation to row two and the notice to row three below
+960px. The manager sends those rules with the notice, and the header's script
+adds them after the header's own styles. Panel Tweaks reuses `headerWrapStyle`
+for its optional narrow-screen phone layout.
 
 ### After a CloudPanel upgrade
 
@@ -628,28 +629,34 @@ answered, it collapses to a footer switch with a payload disclosure; see
 ## Browser assets are files
 
 Browser CSS and JS live in `.css` and `.client.js` files beside their modules
-and are imported `with { type: "text" }`. Scripts are never bundled or
-identifier-mangled because HTML inline handlers call top-level functions by
-name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
-scripts and bundles and minifies CSS so `@import` works across shared
-stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. The binary holds every
-text import (`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22`
-file, unpacked when the first of them is imported and dropped once they are
-read; source runs and tests import the files themselves. Three large vendored
-scripts (`addons/terminal/app/vendor/xterm.js`,
+and are imported `with { type: "text" }`. Scripts are never bundled, and only
+their local names are shortened: HTML inline handlers call top-level functions
+by name. `tools/browser-assets.ts`, run by `tools/build.ts`, minifies scripts
+and bundles and minifies CSS so `@import` works across shared stylesheets; it
+inserts a space after `{` before `{`, `%`, or `#` so Twig never parses minified
+assets as tags, and strips all comments. The binary holds every text import
+(`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22` file, unpacked
+when the first of them is imported and dropped once they are read; source runs
+and tests import the files themselves. Three large vendored scripts
+(`addons/terminal/app/vendor/xterm.js`,
 `addons/terminal/app/vendor/addon-webgl.js`, and
 `addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
 `tools/browser-assets.ts` gzip-compresses them with libdeflate's level 12 into
-`$bunfs`.
-`staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
-serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
-decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.
-`tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles CSS unminified for
-preview and tests and emits `?watch` imports for `bun --watch`. Dynamic values
-use bare identifiers or string tokens substituted at import time; only
-function-body fragments and Twig-indented `<script>` blocks remain in
-TypeScript.
+`$bunfs`. `staticAssetResponse` in `lib/app-http.ts` caches only their raw
+embedded bytes, serves them with `Content-Encoding: gzip` when `Accept-Encoding`
+allows gzip, decompresses them on demand otherwise, and sets `Vary:
+Accept-Encoding`. `tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles
+CSS unminified for preview and tests and emits `?watch` imports for `bun
+--watch`. Dynamic values use bare identifiers or string tokens substituted at
+import time; only function-body fragments and Twig-indented `<script>` blocks
+remain in TypeScript.
+
+The manager sends its pages and JSON plain, and CloudPanel's Nginx gzips them. A
+page that shows a lasting secret beside text an outsider can choose must not be
+compressed, since the length would then leak the secret (BREACH). It is sent
+with `UNCOMPRESSED` from `lib/app-http.ts`: `Content-Encoding: identity` stops
+Nginx, which ignores `no-transform`, and `no-transform` stops Cloudflare.
+[Git's site page](git.md) does this.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.

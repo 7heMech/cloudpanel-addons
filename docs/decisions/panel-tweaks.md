@@ -107,7 +107,7 @@ makes that row able to wrap at all is `headerWrapStyle` in `lib/panel-nav.ts`,
 shared with the manager, which asks for the same rules while its update notice
 is in the row; the addon asks for them whenever its switch is on. They carry a
 `body` in front to keep the narrow-screen overrides strong. While an update is
-present, the manager's later block explicitly repeats the navigation's
+present, the styles the manager sends with it explicitly repeat the navigation's
 second-row placement and full-width flex basis so its shared flex shorthand
 cannot collapse that row; the update controls then occupy the third row.
 
