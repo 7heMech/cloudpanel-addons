@@ -598,19 +598,22 @@ the addons' alike, carries the signed-in account. So a second administrator
 signing in on the same tab never sees the first one's badge, nor a cached Setup
 link that is not known to be their own; a refused reply clears both.
 
-The web server remembers who has no pop-up due, with their badge and Setup
-link, up to the age of root's checks cache (at most one minute), so most page
-loads, `?header=1` included, need no root call; `?fresh=1` and replies with the
-checklist always ask root. It keeps one entry per administrator and proxy
+The web server remembers each administrator's badge, Setup link and any pop-up
+that is due up to the age of root's checks cache (at most one minute), so most
+page loads, `?header=1` included, need no root call; `?fresh=1`, `?bar=` and
+replies with the checklist always ask root. Pages asking while root still
+answers the same administrator share that answer, except `?fresh=1` and
+changes. It keeps one entry per administrator and proxy
 hostname, since `applyRequestOrigin` can finish Panel hostname through a tunnel
 but not on port 8443. Every non-pending Setup answer renews an existing entry up
 to root's cache expiry, and expired entries are evicted on read. A Setup change,
 even one whose answer fails, drops all of that administrator's entries before
 its own answer may be kept; opening Setup while an update summary is due drops
-them too. Marking notices read, a usage-sharing answer, switching an addon on or
-off and reading that job's end drop everyone's. Each of these advances an epoch,
-so a root answer begun before it is never kept; of two changes at once, the
-later answer is not kept either.
+them too, and once root has recorded a pop-up as seen, one kept as due goes.
+Marking notices read, a usage-sharing answer, switching an addon on or
+off and reading that job's end drop everyone's. Each of these, and opening Setup
+at all, advances an epoch, so a root answer begun before it is never kept or
+shared; of two changes at once, the later answer is not kept either.
 
 While an enable or disable job is queued or running with a live runner, root
 marks its Setup answers `jobActive` and neither root nor the web server keeps
