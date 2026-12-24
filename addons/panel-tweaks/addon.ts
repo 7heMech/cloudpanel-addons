@@ -3,6 +3,7 @@ import { BRANDING_ASSET_PREFIX, handleBrandingAsset } from "./app/branding-asset
 import { panelTweaksUpkeep, runPanelTweaksAction, type PanelTweaksActionOptions } from "./action";
 import { PANEL_TWEAKS_TARGETS } from "./inject/targets";
 import { defineAddon } from "../../lib/addon-definition";
+import { tryRun } from "../../lib/command";
 import { PANEL_TWEAKS_SETUP } from "./setup";
 
 export const PANEL_TWEAKS_ADDON = defineAddon({
@@ -22,8 +23,11 @@ export const PANEL_TWEAKS_ADDON = defineAddon({
   selfScopedRoutes: ["GET /api/panel"],
   action: runPanelTweaksAction,
   preGate: { prefix: BRANDING_ASSET_PREFIX, handle: handleBrandingAsset },
+  withdrawn: () => {
+    tryRun("systemctl", ["stop", "clp-addon-panel-tweaks-scan"]);
+  },
   // Measured site sizes ride the fifteen-minute repair timer rather than a
-  // timer of their own; the sweep itself runs about every six hours.
+  // timer of their own; it queues the sweep about every six hours.
   repair: {
     label: "panel tweaks",
     run: (options) => panelTweaksUpkeep((options ?? {}) as PanelTweaksActionOptions),

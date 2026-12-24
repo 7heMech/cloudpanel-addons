@@ -81,11 +81,12 @@ describe("acting on a card", () => {
       document: { createElement: () => ({ setAttribute() {} }) },
       ...stubs,
     };
-    const names = ["managerJobCard", "describeManagerJob", "startManagerJob", "disableAddon"];
+    const names = ["managerJobCard", "describeManagerJob", "startManagerJob", "enableAddon", "disableAddon"];
     const source = names.map(fnSource).join("\n");
     const fns = new Function(...Object.keys(globals), `${source}\nreturn { ${names.join(", ")} };`)(...Object.values(globals)) as {
       managerJobCard: (source: unknown, key: string, standalone?: boolean) => { attributes: Record<string, string> };
       startManagerJob: (path: string, title: string, source: unknown, key: string) => Promise<void>;
+      enableAddon: (name: string, source: unknown) => Promise<void>;
       disableAddon: (name: string, title: string, source: unknown) => Promise<void>;
     };
     return { ...fns, calls, named: (name: string) => calls.filter((item) => item.name === name) };
@@ -101,6 +102,27 @@ describe("acting on a card", () => {
     expect(options.danger).toBe(true);
     expect(options.details.join(" ")).toContain("its data is kept");
     expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/instatic/disable"]);
+  });
+
+  test("enabling asks first only when it would install Docker", async () => {
+    const render = (installed: boolean) => indexPage([], null, { available: ["instatic", "stager"], dockerInstalled: () => installed }).text();
+    expect((await render(false)).match(/data-installs-docker="[^"]*"/g)).toEqual(['data-installs-docker="Instatic CMS"']);
+    expect(await render(true)).not.toInclude("data-installs-docker=");
+
+    const button = { dataset: { installsDocker: "Instatic CMS" } };
+    const page = cardFunctions();
+    await page.enableAddon("instatic", button);
+    expect((page.named("confirmAction")[0]!.args[0] as { title: string }).title).toBe("Install Docker for Instatic CMS?");
+    expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/instatic/enable"]);
+
+    const declined = cardFunctions({ confirmAction: async () => false });
+    await declined.enableAddon("instatic", button);
+    expect(declined.calls).toEqual([]);
+
+    const plain = cardFunctions();
+    await plain.enableAddon("stager", { dataset: {} });
+    expect(plain.named("confirmAction")).toEqual([]);
+    expect(plain.named("call")).toHaveLength(1);
   });
 
   test("a declined dialog starts nothing", async () => {

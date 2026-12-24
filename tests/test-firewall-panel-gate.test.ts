@@ -4,10 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../lib/command";
-import { acquireFileLock } from "../lib/file-lock";
+import { acquireFileLock, withFileLockSync } from "../lib/file-lock";
 import {
   applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateActionNeeded, panelGateOffLocally, panelGateSummary, panelGateView,
-  repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
+  repairPanelGate as repairNginx, setPanelGate, syncPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
 } from "../addons/firewall/panel-gate";
 import {
   domainLockMisfit, hasPanelGate, hasSitesGate, hopMarkMisfit, panelGateMisfit, peerGeo, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark,
@@ -23,6 +23,17 @@ import { cleanUpServerAccess, gateClosedAtProvider, runFirewallCommand, switchPa
 import { log } from "../lib/log";
 import { FIREWALL_ACTIONS } from "../addons/firewall/setup";
 import { actionItems } from "../manager/setup";
+
+/** A repair and the pass it queues, one after the other. */
+async function repairPanelGate(options: GateOptions): Promise<string | null> {
+  const lines: (string | null)[] = [];
+  let failure: unknown;
+  for (const half of [repairNginx, syncPanelGate]) {
+    try { lines.push(await half(options)); } catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
+  return lines.filter(Boolean).join("; ") || null;
+}
 
 const uid = process.getuid!();
 const gid = process.getgid!();
@@ -165,6 +176,7 @@ function box(): Box {
         operationLockDir: join(dir, "locks"),
         certDir: join(dir, "certs"),
         cloudflareDir: join(dir, "cloudflare"),
+        cloudflareLockFile: join(dir, "cloudflare.lock"),
         panelDb: join(dir, "panel.db"),
         customDomain: join(dir, "custom-domain"),
         customDomainVhost: join(dir, "sites", "custom-domain.conf"),
@@ -1420,6 +1432,65 @@ describe("review fixes", () => {
     expect(JSON.stringify(b.cf.accessPolicies.get(state.policyId)!.include)).toContain("new@example.com");
   });
 
+  test("Cloudflare is asked without a lock repair needs, and an answer about a gate changed meanwhile is dropped", async () => {
+    const b = box();
+    await turnOn(b);
+    const calls = b.cf.calls.length;
+    repairNginx(b.options);
+    expect(b.cf.calls.length).toBe(calls);
+
+    let asked = 0;
+    b.cf.failOn = () => {
+      asked++;
+      withFileLockSync(join(b.options.paths!.operationLockDir!, "operation.lock"), 0, "operation lock held", () => {});
+      withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+      return false;
+    };
+    await syncPanelGate(b.options);
+    expect(asked).toBeGreaterThan(0);
+    expect(readGateState(b.options).drift).toEqual([]);
+
+    b.cf.accessApps.clear();
+    b.cf.failOn = () => { if (readGateState(b.options).on) withdrawPanelGate(b.options); return false; };
+    expect(await syncPanelGate(b.options)).toBeNull();
+    const state = readGateState(b.options);
+    expect(state).toMatchObject({ on: false, leftover: true });
+    expect(state.drift).toBeUndefined();
+  });
+
+  test("Cloudflare not answering ends the cleanup of a gate turned off before it takes a lock, and part way at its first unanswered call", async () => {
+    const b = box();
+    await turnOn(b);
+    withdrawPanelGate(b.options);
+    const api = b.options.fetch!;
+    let unanswered = 0;
+    let from = 0;
+    const slow = (at: number) => {
+      unanswered = 0;
+      from = at;
+      let calls = 0;
+      b.options.fetch = async (url, init) => {
+        if (calls++ < from) return api(url, init);
+        unanswered++;
+        if (!from) withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+        throw new Error("connection timed out");
+      };
+    };
+    for (const at of [0, 1]) {
+      slow(at);
+      await expect(syncPanelGate(b.options)).rejects.toThrow("Panel access: Cloudflare still has some of Cloudflare Access");
+      expect(unanswered).toBe(1);
+      expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    }
+    // Nor when the connection it was made with is gone, so another has to be found first.
+    writeFileSync(b.options.paths!.stateFile!, JSON.stringify({ ...readGateState(b.options), connectionId: "gone" }), { mode: 0o600 });
+    slow(0);
+    await expect(syncPanelGate(b.options)).rejects.toThrow("the request failed; check the address and the network");
+    expect(unanswered).toBe(1);
+    b.options.fetch = api;
+    expect(await syncPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+  });
+
   test("a certificate upload and an app create whose replies were lost are still undone", async () => {
     const b = box();
     b.cf.loseReplyOn = (method, path) => method === "POST" && path.endsWith("/hostnames/certificates");
@@ -1830,8 +1901,9 @@ describe("Server access", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     expect(attached(fake)).toContain("clp-addons-open-panel");
     // Repair takes the lines out first, and only then the certificate and what Cloudflare has.
+    await expect(syncPanelGate(b.options)).rejects.toThrow("are kept until repair takes that out");
     b.failing.clear();
-    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+    expect(await repairPanelGate(b.options)).toBe("Panel access put back: the custom domain's vhost as Open has it; Panel access: Cloudflare Access's objects are deleted");
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
     expect(existsSync(certFile(b))).toBe(false);
   });
@@ -1884,6 +1956,71 @@ describe("the page's script", () => {
     expect(pending.textContent).toBe("How the panel can be reached could not be read: Cloudflare could not be reached");
     expect(more.open).toBe(true);
     expect(domainNotice.textContent).toBe("This page came in through a Cloudflare Tunnel at panel.example.com instead.");
+  });
+
+  test("a provider's card is read once a minute, again after a change to it, and never painted from a read older than the change", async () => {
+    const reads: ((value: unknown) => void)[] = [];
+    let now = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    let pending: { textContent: string } | null = { textContent: "Reading Hetzner…" };
+    const painted: string[] = [];
+    const card = { id: "hetzner-card", querySelector: () => pending, replaceWith: (node: { text: string }) => { painted.push(node.text); pending = null; } };
+    const client = new Function(
+      "call", "CLP_ROOT", "document", "notify", "busy", "clearNotice", "repaintView",
+      `function paintFleetSelection() {}\n${source}\nreturn { loadProvider, fwPost };`,
+    )(
+      (path: string, init?: { method?: string }) => init?.method === "POST" ? Promise.resolve({}) : new Promise((resolve) => { if (path === "/api/hetzner") reads.push(resolve); }),
+      { getElementById: (id: string) => id === "hetzner-card" ? card : null },
+      {
+        readyState: "loading", addEventListener() {},
+        createElement: () => { const node = { innerHTML: "", content: { get children() { return [{ id: "hetzner-card", text: node.innerHTML }]; } } }; return node; },
+      },
+      () => {}, () => {}, () => {}, () => {},
+    ) as { loadProvider: (provider: string) => Promise<void>; fwPost: (path: string) => Promise<void> };
+
+    const first = client.loadProvider("hetzner");
+    await client.fwPost("/api/hetzner/switch");
+    reads[0]!({ html: "before the change" });
+    await Bun.sleep(0);
+    expect(painted).toEqual([]);
+    reads[1]!({ html: "after it" });
+    await first;
+    expect(painted).toEqual(["after it"]);
+
+    pending = { textContent: "Reading Hetzner…" };
+    await client.fwPost("/api/policy");
+    await client.fwPost("/api/netcup/poll");
+    await client.loadProvider("hetzner");
+    expect(reads).toHaveLength(2);
+    expect(painted).toEqual(["after it", "after it"]);
+
+    pending = { textContent: "Reading Hetzner…" };
+    now += 60_001;
+    const expired = client.loadProvider("hetzner");
+    expect(reads).toHaveLength(3);
+    reads[2]!({ html: "a minute later" });
+    await expired;
+    expect(painted.at(-1)).toBe("a minute later");
+    clock.mockRestore();
+  });
+
+  test("a provider's card that cannot be asked for says so on the card, above the sites and on the Sites tab", async () => {
+    const pending = { textContent: "Reading Hetzner…" };
+    const note = { hidden: false };
+    const marks: string[] = [];
+    const tab = { querySelector: () => null, insertBefore: (mark: { className: string }) => { marks.push(mark.className); } };
+    const client = new Function(
+      "call", "CLP_ROOT", "document",
+      `function paintFleetSelection() {}\n${source}\nreturn { loadProvider };`,
+    )(
+      () => Promise.reject(new Error("the gateway did not answer")),
+      { getElementById: (id: string) => id === "hetzner-card" ? { querySelector: () => pending } : note, querySelector: () => tab },
+      { readyState: "loading", addEventListener() {}, createElement: () => ({ className: "", setAttribute() {} }) },
+    ) as { loadProvider: (provider: string) => Promise<void> };
+    await client.loadProvider("hetzner");
+    expect(pending.textContent).toBe("Could not be read: the gateway did not answer");
+    expect(note.hidden).toBe(true);
+    expect(marks).toEqual(["section-dot tone-bad"]);
   });
 
   test("a second choice while one is being reviewed is refused, so one confirmation cannot carry both", async () => {

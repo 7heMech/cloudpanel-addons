@@ -210,10 +210,6 @@ function dialogsHtml(state: RedirectsState): string {
     prefix: "redir-cf",
     onSubmit: "redirSaveConnection(event)",
     copyFn: "copyText",
-    defaultDns: state.dnsEnabled,
-    defaultRedirects: true,
-    defaultEdge: false,
-    defaultPanelGate: state.firewallEnabled,
     templates: state.tokens,
     clipboardIcon: CLIPBOARD,
   });

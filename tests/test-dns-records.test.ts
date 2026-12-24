@@ -181,7 +181,7 @@ describe("profiles", () => {
 
 describe("the Cloudflare token template", () => {
   test("is a user token for any account and every zone, with DNS permissions when DNS scope is chosen", () => {
-    const template = tokenTemplate(undefined, { dns: true });
+    const template = tokenTemplate({ dns: true });
     const url = new URL(template.url);
     expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
     expect(url.searchParams.get("accountId")).toBe("*");
@@ -194,7 +194,7 @@ describe("the Cloudflare token template", () => {
     expect(template.permissions).not.toContain("Zone Settings: Edit");
     expect(template.permissions).not.toContain("Config Rules: Edit");
 
-    const redirectsTemplate = tokenTemplate(undefined, { dns: false, redirects: true });
+    const redirectsTemplate = tokenTemplate({ redirects: true });
     const redirectsUrl = new URL(redirectsTemplate.url);
     expect(JSON.parse(redirectsUrl.searchParams.get("permissionGroupKeys")!)).toEqual([
       { key: "zone", type: "read" }, { key: "dns", type: "edit" },
@@ -204,9 +204,8 @@ describe("the Cloudflare token template", () => {
     expect(redirectsTemplate.permissions).toContain("DNS: Edit");
   });
 
-  test("asks for Zone Settings, Config Rules, and WAF only when Cloudflare edge scope uses them", () => {
-    const withSkip = { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: ["203.0.113.7"] };
-    const template = tokenTemplate(withSkip, { dns: true, edge: true });
+  test("asks for Zone Settings, Config Rules, and WAF only with the Cloudflare edge scope", () => {
+    const template = tokenTemplate({ dns: true, edge: true });
     const keys = JSON.parse(new URL(template.url).searchParams.get("permissionGroupKeys")!);
     expect(keys).toContainEqual({ key: "zone", type: "edit" });
     expect(keys).toContainEqual({ key: "zone_settings", type: "edit" });

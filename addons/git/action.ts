@@ -554,11 +554,14 @@ async function streamAsSiteUser(
   const pump = async (stream: ReadableStream<Uint8Array> | null): Promise<void> => {
     if (!stream) return;
     const reader = stream.getReader();
+    // One per stream, as a character can be split between two reads.
+    const decoder = new TextDecoder();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      diagnostic(Buffer.from(value).toString("utf8"));
+      diagnostic(decoder.decode(value, { stream: true }));
     }
+    diagnostic(decoder.decode());
   };
   const [, , exitCode] = await Promise.all([
     pump(child.stdout as ReadableStream<Uint8Array> | null),

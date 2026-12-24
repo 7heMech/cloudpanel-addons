@@ -226,9 +226,10 @@ services, never from version strings.
 
 CloudPanel's header is a fixed-height non-wrapping flex row. `headerWrapStyle`
 in `lib/panel-nav.ts` flattens its right wrapper so an injected update notice
-can wrap cleanly, moving navigation to row two and the notice to row three
-below 960px. Those rules apply only while a notice is present. Panel Tweaks
-reuses `headerWrapStyle` for its optional narrow-screen phone layout.
+can wrap cleanly, moving navigation to row two and the notice to row three below
+960px. The manager sends those rules with the notice, and the header's script
+adds them after the header's own styles. Panel Tweaks reuses `headerWrapStyle`
+for its optional narrow-screen phone layout.
 
 ### After a CloudPanel upgrade
 
@@ -267,8 +268,9 @@ succeed. Refusals leave the file untouched with a reason: `busy`, `edited`,
 Re-baselining is safe for the master vhost and `global_settings` because
 disabling strips blocks from the live file instead of restoring saved text. It
 is never used for code-replacing mitigations such as System Tweaks' `clpctl`
-wrapper or remote backup compression, which keep pinned hashes and version sets
-verified on staging and checked by `tests/test-clpctl-guard.test.ts`. See
+wrapper or remote backup compression, which keep pinned hashes verified on
+staging and checked by `tests/test-clpctl-guard.test.ts` and
+`tests/test-backup-compression.test.ts`. See
 [the clpctl wrapper](system-tweaks.md#clpctl-injection) and
 [Retiring a mitigation](system-tweaks.md#retiring-a-mitigation).
 
@@ -357,13 +359,17 @@ runs `clp-addons sync-firewall` in catalog order. See
 `Accept: text/event-stream` is sent, and `/api/jobs/:id/events` for SSE.
 Streams fetch an initial snapshot via the manager, then open one `watch-job`
 stream through the gateway, where a privileged worker watches the job directory
-in-process and pipes NDJSON using the addon's view mapper. Each addon still
+in-process and pipes NDJSON using the addon's view mapper. A page that polls
+instead uses `pollUntil` in `lib/assets/app-ui.client.js`, because each poll
+starts a root worker: it slows to every 30 seconds while requests fail, waits
+while the tab is hidden, and stops when the session ends. Each addon still
 owns its `/jobs/:id` HTML view and unhandled routes.
 
 `lib/job-store.ts` shares job execution: `queueJob` checks conflicts, writes
 the record, releases the caller's lock, and launches a transient systemd unit;
 `recordQueuedJob` handles manager jobs; `startJobTranscript` routes diagnostics
-to the job log and drops write failures rather than leaking to the journal;
+to the job log, keeps that log's newest 8 MiB at most, and drops write failures
+rather than leaking to the journal;
 state transitions write the terminal state last because watchers stop on it;
 `emitJob`, `watchJob`, and `jobViews` answer gateway verbs; `jobIsLive` treats
 a queued or running job as live while its unit is active or during its first
@@ -592,19 +598,22 @@ the addons' alike, carries the signed-in account. So a second administrator
 signing in on the same tab never sees the first one's badge, nor a cached Setup
 link that is not known to be their own; a refused reply clears both.
 
-The web server remembers who has no pop-up due, with their badge and Setup
-link, up to the age of root's checks cache (at most one minute), so most page
-loads, `?header=1` included, need no root call; `?fresh=1` and replies with the
-checklist always ask root. It keeps one entry per administrator and proxy
+The web server remembers each administrator's badge, Setup link and any pop-up
+that is due up to the age of root's checks cache (at most one minute), so most
+page loads, `?header=1` included, need no root call; `?fresh=1`, `?bar=` and
+replies with the checklist always ask root. Pages asking while root still
+answers the same administrator share that answer, except `?fresh=1` and
+changes. It keeps one entry per administrator and proxy
 hostname, since `applyRequestOrigin` can finish Panel hostname through a tunnel
 but not on port 8443. Every non-pending Setup answer renews an existing entry up
 to root's cache expiry, and expired entries are evicted on read. A Setup change,
 even one whose answer fails, drops all of that administrator's entries before
 its own answer may be kept; opening Setup while an update summary is due drops
-them too. Marking notices read, a usage-sharing answer, switching an addon on or
-off and reading that job's end drop everyone's. Each of these advances an epoch,
-so a root answer begun before it is never kept; of two changes at once, the
-later answer is not kept either.
+them too, and once root has recorded a pop-up as seen, one kept as due goes.
+Marking notices read, a usage-sharing answer, switching an addon on or
+off and reading that job's end drop everyone's. Each of these, and opening Setup
+at all, advances an epoch, so a root answer begun before it is never kept or
+shared; of two changes at once, the later answer is not kept either.
 
 While an enable or disable job is queued or running with a live runner, root
 marks its Setup answers `jobActive` and neither root nor the web server keeps
@@ -627,28 +636,34 @@ answered, it collapses to a footer switch with a payload disclosure; see
 ## Browser assets are files
 
 Browser CSS and JS live in `.css` and `.client.js` files beside their modules
-and are imported `with { type: "text" }`. Scripts are never bundled or
-identifier-mangled because HTML inline handlers call top-level functions by
-name. `tools/browser-assets.ts`, run by `tools/build.ts`, whitespace-minifies
-scripts and bundles and minifies CSS so `@import` works across shared
-stylesheets; it inserts a space after `{` before `{`, `%`, or `#` so Twig never
-parses minified assets as tags, and strips all comments. The binary holds every
-text import (`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22`
-file, unpacked when the first of them is imported and dropped once they are
-read; source runs and tests import the files themselves. Three large vendored
-scripts (`addons/terminal/app/vendor/xterm.js`,
+and are imported `with { type: "text" }`. Scripts are never bundled, and only
+their local names are shortened: HTML inline handlers call top-level functions
+by name. `tools/browser-assets.ts`, run by `tools/build.ts`, minifies scripts
+and bundles and minifies CSS so `@import` works across shared stylesheets; it
+inserts a space after `{` before `{`, `%`, or `#` so Twig never parses minified
+assets as tags, and strips all comments. The binary holds every text import
+(`.client.js`, `.css`, `.php`, `.sh`, `.html`) in one `zstd -22` file, unpacked
+when the first of them is imported and dropped once they are read; source runs
+and tests import the files themselves. Three large vendored scripts
+(`addons/terminal/app/vendor/xterm.js`,
 `addons/terminal/app/vendor/addon-webgl.js`, and
 `addons/maintenance/app/ace-mode-html.js`) are imported `with { type: "file" }`.
 `tools/browser-assets.ts` gzip-compresses them with libdeflate's level 12 into
-`$bunfs`.
-`staticAssetResponse` in `lib/app-http.ts` caches only their raw embedded bytes,
-serves them with `Content-Encoding: gzip` when `Accept-Encoding` allows gzip,
-decompresses them on demand otherwise, and sets `Vary: Accept-Encoding`.
-`tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles CSS unminified for
-preview and tests and emits `?watch` imports for `bun --watch`. Dynamic values
-use bare identifiers or string tokens substituted at import time; only
-function-body fragments and Twig-indented `<script>` blocks remain in
-TypeScript.
+`$bunfs`. `staticAssetResponse` in `lib/app-http.ts` caches only their raw
+embedded bytes, serves them with `Content-Encoding: gzip` when `Accept-Encoding`
+allows gzip, decompresses them on demand otherwise, and sets `Vary:
+Accept-Encoding`. `tools/dev-assets.ts`, preloaded via `bunfig.toml`, bundles
+CSS unminified for preview and tests and emits `?watch` imports for `bun
+--watch`. Dynamic values use bare identifiers or string tokens substituted at
+import time; only function-body fragments and Twig-indented `<script>` blocks
+remain in TypeScript.
+
+The manager sends its pages and JSON plain, and CloudPanel's Nginx gzips them. A
+page that shows a lasting secret beside text an outsider can choose must not be
+compressed, since the length would then leak the secret (BREACH). It is sent
+with `UNCOMPRESSED` from `lib/app-http.ts`: `Content-Encoding: identity` stops
+Nginx, which ignores `no-transform`, and `no-transform` stops Cloudflare.
+[Git's site page](git.md) does this.
 
 Shared client assets provide `repaintView`, `notify`, `confirmAction`,
 pre-paint theme initialization, the job watcher, and fleet helpers.

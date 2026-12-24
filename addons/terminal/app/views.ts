@@ -19,10 +19,10 @@ const BASE = mountPath("terminal");
 
 /** Versioned, so the year-long cache on them is safe across an upgrade. */
 export const XTERM_ASSETS = {
-  "xterm-6.0.0/xterm.js": "text/javascript; charset=utf-8",
+  "xterm-6.0.0-mjs/xterm.js": "text/javascript; charset=utf-8",
   "xterm-6.0.0/xterm.css": "text/css; charset=utf-8",
   "addon-fit-0.11.0/addon-fit.js": "text/javascript; charset=utf-8",
-  "addon-webgl-0.19.0/addon-webgl.js": "text/javascript; charset=utf-8",
+  "addon-webgl-0.19.0-mjs/addon-webgl.js": "text/javascript; charset=utf-8",
 } as const;
 
 export const { layout } = createAddonChrome({

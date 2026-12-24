@@ -410,7 +410,7 @@ describe("a token's own permissions", () => {
       const view = accessView({ token }, EMPTY_EDGE_DEFAULTS)!;
       expect(view.rows.find((row) => row.label === "Firewall Services: Edit")).toEqual({ label: "Firewall Services: Edit", usedFor: "Cloudflare bans for login jails", held: "no", optional: true });
       expect(connectionPermissions({ token }, EMPTY_EDGE_DEFAULTS).missing).not.toContain("Firewall Services: Edit");
-      expect(tokenTemplate(EMPTY_EDGE_DEFAULTS).permissions).not.toContain("Firewall Services: Edit");
+      expect(tokenTemplate({ dns: true, edge: true }).permissions).not.toContain("Firewall Services: Edit");
       const unreadable = accessView({ token: { owner: "user", accountId: null, readable: false, reason: "no" } }, EMPTY_EDGE_DEFAULTS)!;
       expect(unreadable.rows.at(-1)).toMatchObject({ optional: true, held: "unknown" });
     } finally {
@@ -437,7 +437,7 @@ describe("a token's own permissions", () => {
     const missing = connectionPermissions({ token }, DEFAULT_EDGE_DEFAULTS).missing;
     for (const label of [...gate, ...edgeRows].map((row) => row.label)) {
       expect(missing).not.toContain(label);
-      expect(tokenTemplate(DEFAULT_EDGE_DEFAULTS).permissions).not.toContain(label);
+      expect(tokenTemplate({ dns: true }).permissions).not.toContain(label);
     }
   });
 });

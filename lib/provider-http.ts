@@ -20,10 +20,23 @@ export class ProviderError extends Error {
     readonly status = 0,
     /** When the provider asked to be left alone until, for a 429. */
     readonly retryAt = 0,
+    /** Whether no reply came at all: a timeout or a lost connection. */
+    readonly unanswered = false,
   ) {
     super(`${provider}: ${message}`);
     this.name = "ProviderError";
   }
+}
+
+/** Whether the provider could not be asked, rather than refused: a timeout, a lost connection, a 429 or a 5xx. */
+export function isTransient(error: unknown): error is ProviderError {
+  return error instanceof ProviderError && (error.status === 0 || error.status === 429 || error.status >= 500);
+}
+
+export interface Backoff {
+  until: number;
+  /** Called when a 429 moves `until`, for a client whose run does not save it itself. */
+  save?: (until: number) => Promise<void>;
 }
 
 function retryTime(header: string | null, now: number): number {
@@ -39,7 +52,7 @@ export class ProviderHttp {
     private readonly headers: Record<string, string>,
     private readonly fetcher: ApiFetch = fetch,
     /** Shared by every client of one provider in a run, so one 429 stops them all. */
-    readonly backoff: { until: number } = { until: 0 },
+    readonly backoff: Backoff = { until: 0 },
     private readonly timeoutMs = TIMEOUT_MS,
   ) {}
 
@@ -65,8 +78,9 @@ export class ProviderHttp {
         redirect: "error",
       });
       if (response.status === 429) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         this.backoff.until = Math.max(this.backoff.until, retryTime(response.headers.get("retry-after"), Date.now()));
+        await this.backoff.save?.(this.backoff.until);
         throw new ProviderError(this.provider, `asked to wait until ${new Date(this.backoff.until).toISOString()}`, 429, this.backoff.until);
       }
       let text: string;
@@ -82,7 +96,7 @@ export class ProviderHttp {
       }
     } catch (error) {
       if (error instanceof ProviderError) throw error;
-      throw new ProviderError(this.provider, controller.signal.aborted ? "the request timed out" : "the request failed; check the address and the network");
+      throw new ProviderError(this.provider, controller.signal.aborted ? "the request timed out" : "the request failed; check the address and the network", 0, 0, true);
     } finally {
       clearTimeout(timer);
       await response?.body?.cancel().catch(() => {});

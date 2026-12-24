@@ -18,6 +18,7 @@ import { stdio } from "../../lib/stdio";
 
 export const MAX_INPUT_LINE_BYTES = 64 * 1024;
 const COALESCE_MS = 8;
+/** Also the most one message carries: as base64 it has to fit the manager's 64 KiB line. */
 const COALESCE_BYTES = 32 * 1024;
 const DRAIN_AFTER_EXIT_MS = 500;
 
@@ -115,7 +116,10 @@ export async function runTerminalPty(argv: string[]): Promise<number> {
     if (timer) clearTimeout(timer);
     timer = null;
     if (pendingBytes === 0) return;
-    send({ o: Buffer.concat(pending, pendingBytes).toString("base64") });
+    const output = Buffer.concat(pending, pendingBytes);
+    for (let start = 0; start < output.length; start += COALESCE_BYTES) {
+      send({ o: output.toString("base64", start, start + COALESCE_BYTES) });
+    }
     pending = [];
     pendingBytes = 0;
   };

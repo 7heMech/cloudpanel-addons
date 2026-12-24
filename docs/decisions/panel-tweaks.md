@@ -107,7 +107,7 @@ makes that row able to wrap at all is `headerWrapStyle` in `lib/panel-nav.ts`,
 shared with the manager, which asks for the same rules while its update notice
 is in the row; the addon asks for them whenever its switch is on. They carry a
 `body` in front to keep the narrow-screen overrides strong. While an update is
-present, the manager's later block explicitly repeats the navigation's
+present, the styles the manager sends with it explicitly repeat the navigation's
 second-row placement and full-width flex basis so its shared flex shorthand
 cannot collapse that row; the update controls then occupy the third row.
 
@@ -516,10 +516,12 @@ page.
 
 A site's size is `du` over its home directory, plus its databases' directories
 under the MySQL data directory, which root can read without asking CloudPanel
-for the master password. The sweep runs from the addon's `repair` hook, so
+for the master password. The addon's `repair` hook starts the sweep, so
 it uses the existing fifteen-minute repair rather than a timer of its own. The
-hook reads the cached measurement time and only walks the disk when roughly six
-hours have passed; the timer therefore checks cheaply between sweeps. Enabling
+hook only reads the cached measurement time and, when roughly six hours have
+passed, queues `scan` with `queueAddonPass`: walking every site takes minutes,
+and repair holds the operation lock that toggles and template changes wait for.
+`scan` checks the switch and the time again under its own lock. Enabling
 the switch starts the first measurement immediately, and the operator can
 request another at any time. The latest measurement and that action stay
 visible beneath the switch title; only the longer explanation is in the

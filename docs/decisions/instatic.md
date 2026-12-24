@@ -30,8 +30,16 @@ stream. Installation and addon settings remain on the administrator's manager
 pages. Image selection is limited to exact versions of the fixed Instatic
 registry image; callers cannot supply container commands or mount paths.
 
-Lifecycle actions and deletion return dashboard HTML from the same renderer as
-the first load, and the page repaints in place and reports the outcome. An
+Lifecycle actions return dashboard HTML from the same renderer as
+the first load, and the page repaints in place and reports the outcome. A
+snapshot and a deletion are jobs, as copying and compressing a site's uploads
+can outlast a web request; their row shows the step, and a failure until the
+site's next job. While a site's job runs, any other change to that site is
+refused at once, and its row leaves those buttons out. The snapshot
+and delete commands without `--async` still wait; an update is refused, or one
+queued earlier would undo it. A job runs once, and a
+snapshot, deletion or update only on the instance it was queued for, by its
+creation time, as another can be made at the same domain first. An
 update is a job, like a creation: one update opens its job page, which streams
 the log, including a rolled-back update's container output. Sites can be
 selected and updated to the latest version or restarted together; each update
@@ -107,7 +115,9 @@ Addons UI -- provisions Docker itself when it is missing: download
 `get.docker.com` and run it, then `systemctl enable --now docker`
 (`ensureRequiredUnits` in `cli/provision.ts`). Enabling instatic
 never fails just because Docker was never installed; it only fails if that
-provisioning itself does not bring the unit up.
+provisioning itself does not bring the unit up. On the Addons page, **Enable**
+first asks whether to install Docker when no `docker.service` unit file exists
+(`serviceInstalled` in `lib/systemd.ts`); the CLI and menu do not ask.
 
 Upstream publishes `ghcr.io/corebunch/instatic` for `linux/arm64` from 1.0.0;
 earlier tags are `linux/amd64` only. On arm64 the version list leaves those
@@ -181,8 +191,8 @@ copies, removes, `chmod`s and `chown`s through the open descriptor
 (`/proc/<pid>/fd/<n>`). SQLite opens the database, its WAL and its shared
 memory by name, so a backup checks that every file SQLite opened is one of
 those three in the held data directory before copying anything. Snapshots are
-assembled in the instance's root-owned state directory and only the finished
-archive is moved into the site's `backups` directory.
+assembled in the instance's root-owned state directory, where an update's stays,
+and only a finished archive is moved into the site's `backups` directory.
 
 Docker takes paths, so each one a container is given is checked around it:
 
@@ -248,7 +258,24 @@ the units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-Update and recreate take a clean local snapshot before replacing the container.
+An update, and a recreate that moves older storage, take a clean local snapshot
+before replacing the container. The uploads are copied while the site still
+serves; once it is stopped, only those whose change time or inode moved on since
+are copied again, and any written less than a second before its first copy, as a
+later write might not show; then the database and the key. Storage from an older
+release is also copied into the site's home while the site is stopped, so moving
+it takes as long as its uploads do. The snapshot stays the directory
+this made, as compressing media takes minutes, saves nothing, and would have the
+site wait. Updates run one at a time, each unit waiting in `flock` for its turn,
+so a bulk update does not take every site down together. An update run without
+`--async` takes no turn.
+
+An update, that recreate and a snapshot taken by hand first measure the data and
+uploads, and stop when copying them would leave less than 5% of the disk, or less
+than 512 MiB, free. A deletion's archive and the scheduled backup, which holds no
+uploads, are made regardless: deleting a site is how space is won back. The
+archive itself still has to fit, or nothing is deleted.
+
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. A rollback gives the previous container its name
 back first, and what cannot be removed or restored, such as a directory the site
@@ -258,9 +285,14 @@ was stopped before an update is started for the check and stopped again after it
 one that was crash-looping stays running. The check needs a 2xx or 3xx from the container
 itself, then a 2xx, 3xx, 401, 403 or 503 through Nginx: a site that
 allows Cloudflare only refuses the server's own address with 403, and maintenance
-mode answers 503, before the request is proxied. User-created snapshots are a five-file rolling
-window. Deletion writes a separate final archive and does not prune earlier
+mode answers 503, before the request is proxied. Both kinds of snapshot share a
+rolling window of five. Deletion writes a separate final archive and does not prune earlier
 deletion archives.
+
+Repair removes the `.snapshot-*`, `.rollback-*` and `.run-env-*` working copies
+a killed operation left, when the site's lock is free and no process has a file
+open in them. It never removes `.restore-*`, which after a failed restore holds
+the only copy of the previous data.
 
 ## CloudPanel Remote Backups
 

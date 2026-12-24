@@ -338,7 +338,7 @@ test("the pinned security mitigations stay pinned on a CloudPanel version the te
   const wrapper = join(dir, "clpctlWrapper");
   const shipped = "#!/bin/bash\n# the wrapper CloudPanel 2.5.5 ships\nexit 0\n";
   writeFileSync(wrapper, shipped, { mode: 0o700 });
-  const guard = applyClpctlGuard({ version: upstreamVersion(NEW) + "-1", paths: { wrapper, backup: join(dir, "orig"), rootUid: process.getuid!() } });
+  const guard = applyClpctlGuard({ paths: { wrapper, backup: join(dir, "orig"), rootUid: process.getuid!() } });
   expect(guard.changed).toBe(false);
   expect(readFileSync(wrapper, "utf-8")).toBe(shipped);
 
@@ -346,10 +346,10 @@ test("the pinned security mitigations stay pinned on a CloudPanel version the te
   const tarCommand = join(dir, "TarCreateCommand.php");
   writeFileSync(remoteCommand, "<?php // CloudPanel 2.5.5's backup command\n");
   writeFileSync(tarCommand, "tar");
-  const backup = { paths: { remoteCommand, tarCommand }, version: "2.5.5-1", run: () => ({ ok: true, stdout: "", stderr: "" }) };
+  const backup = { paths: { remoteCommand, tarCommand }, run: () => ({ ok: true, stdout: "", stderr: "" }) };
   const on = { ...DEFAULT_BACKUP_COMPRESSION, enabled: true };
   expect(backupCompressionStatus(on, backup).supported).toBe(false);
-  expect(() => reconcileBackupCompression(on, backup)).toThrow("not a version this tweak supports");
+  expect(() => reconcileBackupCompression(on, backup)).toThrow("not what this tweak was checked against");
   expect(readFileSync(remoteCommand, "utf-8")).toBe("<?php // CloudPanel 2.5.5's backup command\n");
   expect(existsSync(join(dir, "orig"))).toBe(false);
 });

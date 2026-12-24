@@ -517,6 +517,19 @@ test("a failing post-deploy command fails the job with the files already deploye
   }
 });
 
+test("a character split between two writes reaches the log whole", async () => {
+  const fx = fixture();
+  try {
+    await action(fx, ["configure", `--domain=${DOMAIN}`],
+      JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "printf 'built \\342\\234'; sleep 0.3; printf '\\223 ok\\n'" }));
+    const dir = queueJob(fx, "20260918T160000Z-ffffff");
+    expect(await runGitAction(["run", "--job=20260918T160000Z-ffffff"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(readFileSync(join(dir, "log"), "utf8")).toContain("built \u2713 ok\n");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 test("a FIFO a site user puts in place of HEAD or the public key does not hold the fleet page", async () => {
   const fx = fixture();
   try {

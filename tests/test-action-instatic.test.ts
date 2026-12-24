@@ -291,6 +291,18 @@ test("archiving an instance is not a rolling window", () => {
     for (let i = 1; i <= 7; i++) writeFileSync(`${rolling}/pre-update-0.0.${i}-2020010${i}.tar.gz`, "x");
     pruneSnapshots(rolling);
     expect(readdirSync(rolling)).toHaveLength(5);
+    // An update keeps its snapshot as a directory, which counts like any other.
+    const newest = `${rolling}/pre-update-0.0.8-20200108`;
+    mkdirSync(`${newest}/uploads`, { recursive: true });
+    for (let i = 1; i <= 3; i++) {
+      const old = `${rolling}/pre-migration-0.0.${i}-2019010${i}`;
+      mkdirSync(`${old}/uploads`, { recursive: true });
+      utimesSync(old, new Date(0), new Date(0));
+    }
+    pruneSnapshots(rolling);
+    expect(readdirSync(rolling)).toHaveLength(5);
+    expect(readdirSync(rolling)).toContain("pre-update-0.0.8-20200108");
+    expect(readdirSync(rolling).filter((name) => name.startsWith("pre-migration"))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

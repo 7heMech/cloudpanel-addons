@@ -187,9 +187,9 @@ extracting it, fetches directory plugins only from WordPress.org's API and
 download host, refuses a site that already exists, and hands each zip to the
 site's user on stdin. Uploads reach root through the gateway in parts under its
 input limit and are kept root-only until a job installs or discards them. Only
-administrators upload. Site managers choose directory plugins only, and only
-while an administrator's switch allows it, which root reads along with the
-account's role and status in CloudPanel's database. The normal WordPress plugin remains installed when
+administrators upload. Site managers choose only directory plugins and zips an
+administrator put among the server's default plugins, and only while an
+administrator's switch allows it, which root reads along with the account's role and status in CloudPanel's database. The normal WordPress plugin remains installed when
 automation stops. See [WordPress Tools](wp-tools.md).
 
 Panel Tweaks' size measurement is the same kind of job: the page can start the
@@ -408,8 +408,8 @@ CloudPanel's own Sites page and site pages, which a non-administrator sees too.
 `GET /wp-tools/api/new-site-status` are the plugin picker on CloudPanel's New
 WordPress Site form and the page it lands on, which site managers use as well.
 The handler turns away anyone but an administrator or a site manager; root
-holds a site manager to the administrator's switch, to WordPress.org plugins,
-to a domain CloudPanel does not have yet, to a site CloudPanel's event log
+holds a site manager to the administrator's switch, to WordPress.org plugins
+and the server's default ones, to a domain CloudPanel does not have yet, to a site CloudPanel's event log
 says that account created, and to the status of the job they recorded
 themselves. `GET` and `POST /wp-tools/api/my-new-site-defaults` read and save
 the caller's own default plugins for that form; they are `own-account`, so the
@@ -606,7 +606,8 @@ Resources and the operator; the project does not set the advisory's incomplete
 
 Addon metadata and job records are root-owned. Local snapshots, deletion
 archives, recovery archives, and job results containing generated credentials
-are mode `0600` below non-public directories. Instatic credentials used by a
+are mode `0600` below non-public directories; the snapshot of an Instatic
+update is a directory, mode `0700`. Instatic credentials used by a
 Stager clone travel to the action over stdin and are removed from the job after
 source authentication.
 

@@ -67,6 +67,8 @@ export interface ProviderCheckResult {
   error: string | null;
   /** Cloudflare token access policy read; omitted by providers without token introspection. */
   token?: TokenAccess;
+  /** The provider could not be asked, so the last check stands. */
+  transient?: true;
 }
 
 export interface CloudflareEdgeClient {

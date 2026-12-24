@@ -45,15 +45,15 @@ import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./p
 import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
-import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, retryCertificates, type Issue, type SslRequest } from "./ssl";
+import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
+  withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
-import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
+import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
@@ -142,6 +142,12 @@ const DEFAULT_DNS_PATHS: DnsPaths = {
 // What the page is sent
 // ---------------------------------------------------------------------------
 
+/** An automatic certificate request that was counted and is about to run. */
+interface SslAttempt {
+  siteId: number;
+  alternativeNames: string[];
+}
+
 /** A manual Let's Encrypt retry between its checks and the certificate request. */
 interface SslRetry {
   site: PanelSite;
@@ -199,10 +205,8 @@ export interface DnsState {
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
-  token: TokenTemplate;
-  tokens?: TokenTemplates;
+  tokens: TokenTemplates;
   firewallEnabled?: boolean;
-  redirectsEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
   log: LogLine[];
@@ -473,7 +477,6 @@ const ENDS_WILDCARD = "That would end the wildcard DNS record another site here 
 class Action {
   readonly files: Files;
   readonly cfPaths: CloudflareStorePaths;
-  readonly now: number;
   private cachedSites: PanelSite[] | null = null;
   private cachedRedirects: RedirectDomain[] | null = null;
   private cachedEdge: { panel: PanelSite[]; hidden: Set<string> } | null = null;
@@ -486,7 +489,11 @@ class Action {
   constructor(readonly paths: DnsPaths, readonly options: DnsActionOptions) {
     this.cfPaths = cloudflarePathsOf(paths);
     this.files = new Files(paths, this.cfPaths);
-    this.now = options.now?.() ?? Date.now();
+  }
+
+  /** Asked anew each time: a wait for the lock or for a certificate takes minutes. */
+  private get now(): number {
+    return this.options.now?.() ?? Date.now();
   }
 
   /** CloudPanel's sites as the panel lists them, stand-ins included. */
@@ -511,6 +518,7 @@ class Action {
   edgeStandIns(fresh = false): Set<string> {
     const panel = this.panelSites(fresh);
     if (!fresh && this.cachedEdge?.panel === panel) return this.cachedEdge.hidden;
+    if (fresh) this.cachedRedirects = null;
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid);
     const edge = readEdgeSources({ statusFile: this.paths.redirectsStatusFile, rootUid: this.paths.rootUid });
     const sources = marks ? null : new Set(this.redirects().map((redirect) => redirect.source));
@@ -579,7 +587,7 @@ class Action {
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
       panelDomain: this.customDomain()?.name,
-      tokens: Object.fromEntries(status.connections.filter((report) => report?.active).map((report) => [report.id, report.token])),
+      tokens: Object.fromEntries(status.connections.filter((report) => report?.token).map((report) => [report.id, report.token])),
     });
     this.runs.push(run);
     return run;
@@ -660,20 +668,16 @@ class Action {
   }
 
   /**
-   * A run that did not read a live token afresh, or could not reach
-   * Cloudflare to, keeps the last read; a token that is no longer active keeps
-   * none. A run over some sites adds its refusals to the ones the last full
+   * What a run could not read keeps the last read. A run over some sites adds its refusals to the ones the last full
    * check found, which only another full check clears: a call that succeeded
    * on one zone says nothing of the zones that refused it.
    */
   private withEarlier(run: DnsRun, earlier: ConnectionReport[], domains: string[] | "all"): ConnectionReport[] {
     return run.reports().map((report) => {
       const before = earlier.find((entry) => entry.id === report.id);
-      const { token: fresh, refused: seen, allowed: _allowed, ...rest } = report;
-      const stale = !fresh || (!fresh.readable && fresh.transient);
-      const token = !report.active ? undefined : stale && before?.token ? before.token : fresh;
+      const { refused: seen, allowed: _allowed, ...rest } = withLastRead(report, before);
       const refused = [...new Set([...domains === "all" ? [] : before?.refused ?? [], ...seen ?? []])];
-      return { ...rest, ...(token ? { token } : {}), ...(refused.length ? { refused } : {}) };
+      return { ...rest, ...(refused.length ? { refused } : {}) };
     });
   }
 
@@ -682,9 +686,13 @@ class Action {
     const status = this.files.status();
     const current = new Set(run.entries.map((site) => site.domain));
     const plansByDomain = domains === "all" ? {} : Object.fromEntries(Object.entries(status.plans).filter(([domain]) => current.has(domain)));
+    const unasked = new Set(run.reports().filter((report) => report.transient).map((report) => report.id));
     for (const plan of plans) {
       if (domains !== "all" && !domains.includes(plan.domain)) continue;
-      if (plan.httpProfileId || plan.mailProfileId) plansByDomain[plan.domain] = plan;
+      if (plan.httpProfileId || plan.mailProfileId) {
+        const last = plan.zone || plan.zoneChoices.length ? null : status.plans[plan.domain]?.zone;
+        plansByDomain[plan.domain] = last?.connectionId && unasked.has(last.connectionId) ? { ...plan, zone: last } : plan;
+      }
       else delete plansByDomain[plan.domain];
     }
     const panelHost = run.entries.find((entry) => entry.panel)?.domain;
@@ -836,10 +844,8 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      token: tokenTemplate(edgeNeeds, { dns: true }),
-      tokens: tokenTemplates(edgeNeeds),
+      tokens: tokenTemplates(),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
-      redirectsEnabled: existsSync(addonConfigFile("redirects")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),
       customDomain: this.customDomain() ?? null,
@@ -921,7 +927,7 @@ class Action {
   }
 
   /** Every site: read, write what Automatic writes, and record the result. */
-  async check(retrySsl: boolean): Promise<void> {
+  async check(): Promise<SitePlan[]> {
     const before = this.files.policy();
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
@@ -938,7 +944,7 @@ class Action {
     await run.enforce(planned);
     const plans = run.planAll(undefined, true);
     await this.record(run, plans, "all");
-    if (retrySsl) await this.retrySsl(plans);
+    return plans;
   }
 
   /**
@@ -1046,17 +1052,17 @@ class Action {
     return entry;
   }
 
-  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string> }> {
+  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string>; plans: SitePlan[] }> {
     const before = this.files.policy();
     const known = new Set(before.knownSiteIds);
     const added = this.sites().filter((site) => !known.has(site.id) || before.domains.includes(site.domain));
     const current = new Set([...this.domainsOf(before), ...this.edgeStandIns()]);
     const removed = Object.keys(before.assignments).some((domain) => !current.has(domain));
-    if (!added.length && !removed) return { joined: [], createdZones: new Set() };
+    if (!added.length && !removed) return { joined: [], createdZones: new Set(), plans: [] };
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const joined = this.joined(before, policy);
-    if (!joined.length) return { joined: [], createdZones: new Set() };
+    if (!joined.length) return { joined: [], createdZones: new Set(), plans: [] };
     const joinedDomains = joined.map((site) => site.domain);
     const domains = this.wildcardAffected(policy, policy, joinedDomains);
     const run = this.run(policy);
@@ -1064,8 +1070,9 @@ class Action {
     await run.load(domains);
     this.hold(run, policy, joinedDomains);
     await run.enforce(domains);
-    await this.record(run, run.planAll(domains, true), domains);
-    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()) };
+    const plans = run.planAll(domains, true);
+    await this.record(run, plans, domains);
+    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()), plans };
   }
 
   async syncSites(): Promise<string[]> {
@@ -1115,7 +1122,9 @@ class Action {
     }
     // A site owner's call reaches the DNS provider only for a site made in the last
     // few minutes, the moment it is for; for any other the last check answers.
-    let plan: SitePlan | undefined;
+    // A new site was brought in line just above; one that is not ready yet is tried once more.
+    let plan = synced.joined.includes(domain) ? synced.plans.find((candidate) => candidate.domain === domain) : undefined;
+    const settled = readiness(plan).ready;
     const createdInCall = new Set(synced.createdZones);
     const checkedLive = !(asUser && site && this.now - site.createdAt > NEW_SITE_WINDOW);
     if (!checkedLive) {
@@ -1125,15 +1134,17 @@ class Action {
         const requests = this.files.ssl();
         if (site && requestSsl(requests, site, this.now)) this.files.saveSsl(requests);
       }
-      const domains = this.wildcardAffected(policy, policy, [domain]);
-      const run = this.run(policy);
-      await run.discover();
-      await run.load(domains);
-      await run.enforce(domains);
-      for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
-      const plans = run.planAll(domains, true);
-      await this.record(run, plans, domains);
-      plan = plans.find((candidate) => candidate.domain === domain);
+      if (!settled) {
+        const domains = this.wildcardAffected(policy, policy, [domain]);
+        const run = this.run(policy);
+        await run.discover();
+        await run.load(domains);
+        await run.enforce(domains);
+        for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
+        const plans = run.planAll(domains, true);
+        await this.record(run, plans, domains);
+        plan = plans.find((candidate) => candidate.domain === domain);
+      }
     }
     const ready = readiness(plan);
     // A plan's problems can name other customers' sites and quote provider
@@ -1547,14 +1558,14 @@ class Action {
 
   /** Last half of a manual retry, under the DNS lock again: records the outcome and leaves any automatic schedule as it was. */
   finishSslRetry(domain: string, retry: SslRetry, issued: boolean, delegated: boolean): { detail: SiteDnsDetail; notice: string } {
-    const refreshedSite = this.sites(true).find((candidate) => candidate.domain === domain) ?? retry.site;
+    const refreshedSite = this.sites(true).find((candidate) => candidate.id === retry.site.id) ?? retry.site;
     const installed = issued && !refreshedSite.selfSigned;
     const requests = this.files.ssl();
     const current = requests[domain]?.siteId === retry.site.id ? requests[domain] : undefined;
     if (current) {
       requests[domain] = installed
         ? { ...current, done: true, state: "Certificate installed" }
-        : { ...current, manualAttemptAt: this.now, state: "Manual retry did not install a certificate" };
+        : { ...current, state: "Manual retry did not install a certificate" };
       this.files.saveSsl(requests);
     }
     if (!installed) {
@@ -1565,7 +1576,7 @@ class Action {
   }
 
   /** Requests the certificate for a prepared retry; runs outside the DNS lock, since CloudPanel's CLI may take minutes. */
-  issueSslRetry(domain: string, retry: SslRetry): Promise<boolean> {
+  issueSslRetry(domain: string, retry: Pick<SslRetry, "alternativeNames">): Promise<boolean> {
     const issue = this.options.issue ?? clpctlIssue(this.paths.clpctl);
     return issue(domain, retry.alternativeNames);
   }
@@ -1720,14 +1731,35 @@ class Action {
     });
   }
 
-  async retrySsl(plans: SitePlan[]): Promise<void> {
+  /** Sites whose certificate the scheduled check should request now. */
+  dueSsl(plans: SitePlan[]): string[] {
     const requests = this.files.ssl();
-    if (!Object.keys(requests).length) return;
-    await retryCertificates(
-      requests, plans, () => this.sites(true), this.options.issue ?? clpctlIssue(this.paths.clpctl), this.now,
-      () => this.files.saveSsl(requests),
-      (domain) => tryAcquireFileLockSync(sslLockPath(this.paths.lockFile, domain)),
-    );
+    if (!Object.keys(requests).length) return [];
+    const due = dueRequests(requests, plans, this.sites(true), this.now);
+    this.files.saveSsl(requests);
+    return due;
+  }
+
+  /** Records an attempt for `domain`, or answers null when a change since the check means it is not due any more. */
+  beginSslAttempt(domain: string): SslAttempt | null {
+    // Earlier certificates may have taken minutes, so neither the plans nor the time of the check still hold.
+    const { now } = this;
+    const policy = this.files.policy();
+    const plan = this.files.status().plans[domain];
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (!request || !policy.automatic || !plan?.httpProfileId || plan.httpProfileId !== policy.assignments[domain]?.http) return null;
+    if (!dueRequests({ [domain]: request }, [plan], this.sites(true), now).length) return null;
+    beginAttempt(request, now);
+    this.files.saveSsl(requests);
+    return { siteId: request.siteId, alternativeNames: plan.certificateNames.filter((name) => name !== domain) };
+  }
+
+  endSslAttempt(domain: string, attempt: SslAttempt, issued: boolean): void {
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (request?.siteId !== attempt.siteId) return;
+    endAttempt(request, issued && this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned === false);
     this.files.saveSsl(requests);
   }
 
@@ -2588,13 +2620,14 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
     return action.siteDetail(provision!.domain, Boolean(delegatedUser), provision!.cached);
   }
   if (verb === "site-retry-ssl") return retrySiteSsl(action, paths, provision!);
+  if (verb === "reconcile") return reconcile(action, paths);
   // Every certificate CloudPanel writes wakes this, renewals included, so nothing waits for the lock unless there is work.
   if (verb === "sync-panel-host" && (!existsSync(paths.configFile) || !action.panelHostDue())) return { line: null };
 
   // Long enough for a check of the whole fleet; a page action waits less and says so.
-  const wait = verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
+  const wait = verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
   return underDnsLock(action, paths, wait, async () => {
-    if ((verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
+    if ((verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
     action.noticeConnections();
     return perform(action, verb, body, provision);
   });
@@ -2630,6 +2663,36 @@ export function sslLockPath(lockFile: string, domain: string): string {
 }
 
 /**
+ * The scheduled check, then the certificates it found due. As in a manual
+ * retry, CloudPanel's CLI runs with only the site's own lock held.
+ */
+async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
+  const { checked, due } = await underDnsLock(action, paths, 240, async () => {
+    if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
+    action.noticeConnections();
+    const plans = await action.check();
+    return { checked: action.sites().length, due: action.dueSsl(plans) };
+  });
+  for (const domain of due) {
+    const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
+    if (!lock) continue;
+    try {
+      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain) : null));
+      if (!attempt) continue;
+      let issued = false;
+      try { issued = await action.issueSslRetry(domain, attempt); }
+      catch (error) { log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`); }
+      await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
+    } catch (error) {
+      log.warn(`DNS automatic SSL for ${domain} could not be recorded: ${errorMessage(error)}`);
+    } finally {
+      lock.release();
+    }
+  }
+  return { checked };
+}
+
+/**
  * A manual Let's Encrypt retry. CloudPanel's CLI may take minutes, so the DNS
  * lock is held only to check and record the attempt and then to record its
  * outcome; a lock of the site's own keeps manual and automatic retries of one
@@ -2658,11 +2721,8 @@ async function perform(
   switch (verb) {
     case "check":
       action.cause = "Check now";
-      await action.check(false);
+      await action.check();
       return action.reply({ notice: "Checked every site." });
-    case "reconcile":
-      await action.check(true);
-      return { checked: action.sites().length };
     case "sync-sites":
       action.cause = "New site";
       return { joined: await action.syncSites() };

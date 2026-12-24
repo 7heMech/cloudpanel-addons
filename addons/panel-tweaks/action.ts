@@ -23,7 +23,7 @@ import { acquireFileLock, withFileLock, type FileLockHandle } from "../../lib/fi
 import { errorMessage } from "../../lib/errors";
 import { runCommand, type CommandResult } from "../../lib/command";
 import {
-  jobCommonFields, jobDir, jobIdArgument, jobSiteProgress, listJobIds, pruneJobs, queueJob, readJobLog,
+  jobCommonFields, jobDir, jobIdArgument, jobSiteProgress, listJobIds, pruneJobs, queueAddonPass, queueJob, readJobLog,
   readJobResult, runSiteJob, watchJobRecord, type JobCommonFields, type JobSiteProgress, type startJobUnit,
 } from "../../lib/job-store";
 import { standInDomains } from "../../lib/stand-ins";
@@ -263,6 +263,8 @@ export interface PanelTweaksActionOptions {
   onProgress?: (progress: JobSiteProgress) => void;
   /** Test-only; production hands a measurement to systemd. */
   startJob?: typeof startJobUnit;
+  /** Test-only; production hands the timer's sweep to systemd. */
+  queueSweep?: () => boolean;
 }
 
 export const DEFAULT_PANEL_TWEAKS_PATHS: PanelTweaksActionPaths = {
@@ -884,7 +886,8 @@ export async function executePanelTweaksAction(
   if (verb === "measure") return startMeasurement(paths, options);
   if (verb === "scan") {
     return withFileLock(paths.scanLockFile, 15, "a disk measurement is already running", async () =>
-      scanDisk(paths, options));
+      // Queued by repair, so the switch or a measurement may have changed since.
+      sweepDue(paths, options) ? scanDisk(paths, options) : null);
   }
   verb satisfies never;
   failAction(`unknown panel tweaks verb '${verb}'`);
@@ -913,21 +916,24 @@ export async function runPanelTweaksAction(
 
 export async function panelTweaksUpkeep(options: PanelTweaksActionOptions = {}): Promise<string | null> {
   // One whose runner died is marked failed, so the page stops following it.
-  pruneMeasurements(pathsFor(options));
-  return scanDiskUsage(options);
+  const paths = pathsFor(options);
+  pruneMeasurements(paths);
+  // Repair holds the operation lock, and walking every site takes minutes.
+  if (sweepDue(paths, options)) {
+    (options.queueSweep ?? (() => queueAddonPass({
+      addon: "panel-tweaks", verb: "scan", description: "Measure the size of every CloudPanel site", runtime: MEASURE_RUNTIME_SECONDS,
+    })))();
+  }
+  return null;
 }
 
-/** Checked every fifteen minutes, but a sweep runs only when due. */
-export async function scanDiskUsage(options: PanelTweaksActionOptions = {}): Promise<string | null> {
-  const paths = pathsFor(options);
-  if (!readTweaks(paths).diskUsage) return null;
+/** Checked every fifteen minutes, but a sweep runs only about every six hours. */
+function sweepDue(paths: PanelTweaksActionPaths, options: PanelTweaksActionOptions): boolean {
+  if (!readTweaks(paths).diskUsage) return false;
   // The measurement an operator started is about to refresh every size anyway.
-  if (activeMeasurement(paths.jobsDir)) return null;
+  if (activeMeasurement(paths.jobsDir)) return false;
   const measuredAt = Date.parse(readDiskCache(paths).measuredAt);
   const now = (options.now ?? (() => new Date()))().getTime();
   const age = now - measuredAt;
-  if (Number.isFinite(measuredAt) && age >= 0 && age < DISK_SCAN_INTERVAL_MS) return null;
-  const result = await executePanelTweaksAction(["scan"], { ...options, emitReply: false }) as ScanResult;
-  const measured = `${result.measured} site${result.measured === 1 ? "" : "s"} measured`;
-  return result.skipped ? `${measured}, ${result.skipped} skipped` : measured;
+  return !(Number.isFinite(measuredAt) && age >= 0 && age < DISK_SCAN_INTERVAL_MS);
 }
