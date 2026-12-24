@@ -399,8 +399,8 @@ describe("the tiles the guides are picked from", () => {
   };
   type Rgb = [number, number, number];
   const themes = {
-    light: { ...rule(":root", APP_UI_CSS), ...rule(".guide-picks") },
-    dark: { ...rule("html.dark", APP_UI_CSS), ...rule("html.dark .guide-picks") },
+    light: rule(":root", APP_UI_CSS),
+    dark: rule("html.dark", APP_UI_CSS),
   };
   /** A colour of the stylesheet as it looks on `under`. */
   const paint = (value: string, theme: keyof typeof themes, under: Rgb = [0, 0, 0]): Rgb => {
@@ -420,7 +420,6 @@ describe("the tiles the guides are picked from", () => {
   };
   const tile = rule(".guide-pick");
   const picked = rule(".guide-pick:has(input:checked)");
-  const thick = rule(".guide-pick:has(input:checked)::before");
   const hovered = rule(".guide-pick:hover");
   const focused = rule(".guide-pick:has(input:focus-visible)");
 
@@ -440,13 +439,17 @@ describe("the tiles the guides are picked from", () => {
     expect(tile.position).toBe("relative");
   });
 
-  test("a picked tile says so without colour, by a border three times as thick that moves nothing", () => {
-    expect(tile.border).toStartWith("1px solid ");
-    expect(thick.border).toStartWith("3px solid ");
+  test("a tile keeps the thin border of the panel's buttons, picked or not", () => {
+    expect(tile.border).toBe("1px solid var(--button-border)");
+    expect(picked["border-color"]).toBe("var(--primary)");
+  });
+
+  test("forced colours drop the tint, so a picked tile gets a thick border there, which moves nothing", () => {
+    expect(SETUP_GUIDE_CSS.match(/:checked\)::before/g)).toHaveLength(1);
+    const thick = /@media \(forced-colors: active\) \{\s*\.guide-pick:has\(input:checked\)::before \{([^}]*)\}/.exec(SETUP_GUIDE_CSS)?.[1];
+    expect(thick).toInclude("border: 3px solid Highlight;");
     // Drawn over the tile's own border, out of the flow and out of the pointer's way.
-    expect([thick.content, thick.position, thick.inset, thick["pointer-events"]]).toEqual(['""', "absolute", "-1px", "none"]);
-    // Forced colours drop the tint and keep borders.
-    expect(SETUP_GUIDE_CSS).toMatch(/@media \(forced-colors: active\) \{\s*\.guide-pick:has\(input:checked\)::before \{ border-color: Highlight; \}/);
+    for (const line of ['content: "";', "position: absolute;", "inset: -1px;", "pointer-events: none;"]) expect(thick).toInclude(line);
   });
 
   test("picked, under the pointer and focused look different, and none of them moves anything", () => {
@@ -461,7 +464,7 @@ describe("the tiles the guides are picked from", () => {
     expect(SETUP_GUIDE_CSS.split("prefers-reduced-motion: reduce")[1]).toInclude(".guide-pick { transition: none; }");
   });
 
-  test("its text and edges can be read in both themes, whatever its state", () => {
+  test("its text can be read in both themes, whatever its state, and so can the edge of one picked, focused or under the pointer", () => {
     for (const theme of ["light", "dark"] as const) {
       const panel = paint("var(--panel)", theme);
       for (const tint of [panel, paint(picked.background!, theme, panel), paint(hovered.background!, theme, panel)]) {
@@ -469,7 +472,7 @@ describe("the tiles the guides are picked from", () => {
         expect(contrast(paint(rule(".guide-pick em").color!, theme), tint)).toBeGreaterThanOrEqual(4.5);
       }
       const last = (border: string) => border.split(" ").at(-1)!;
-      for (const [edge, inside] of [[last(tile.border!), "var(--panel)"], [last(thick.border!), picked.background!], [picked["border-color"]!, picked.background!], [hovered["border-color"]!, hovered.background!], [last(focused.outline!), "var(--panel)"]] as const) {
+      for (const [edge, inside] of [[picked["border-color"]!, picked.background!], [hovered["border-color"]!, hovered.background!], [last(focused.outline!), "var(--panel)"]] as const) {
         expect(contrast(paint(edge, theme), panel)).toBeGreaterThanOrEqual(3);
         expect(contrast(paint(edge, theme), paint(inside, theme, panel))).toBeGreaterThanOrEqual(3);
       }

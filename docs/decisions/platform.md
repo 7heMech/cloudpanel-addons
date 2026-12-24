@@ -604,11 +604,12 @@ administrator who has opened only CloudPanel's pages lacks.
   close button, that one would start for whoever only wants to get past the
   question. A tile is the label of a checkbox that lies unseen over all of it,
   so it can be clicked up to its edges, and the keyboard and screen readers use
-  the browser's own control. The highlight alone shows a picked tile: a blue
-  border three times as thick as the grey one at rest, which shows without
-  colour and with forced colours too, and a blue tint. A tile under the pointer
-  has a darker border (lighter in the dark theme) and a grey tint, and one with
-  the keyboard focus a ring outside its border. None of them changes its size or
+  the browser's own control. At rest a tile has the thin border of the panel's
+  buttons. The highlight alone shows a picked one: that border turns blue and
+  the tile gets a blue tint. With forced colours, which drop the tint, the
+  border is thick instead. A tile under the pointer has a darker border (lighter
+  in the dark theme) and a grey tint, and one with the keyboard focus a ring
+  outside its border. None of them changes its size or
   moves its text. Start, enabled once one is picked, starts those for this
   administrator and opens Setup; No guide, just let me look around starts none.
   Neither step has a close button or closes with Esc. A step too long for the
