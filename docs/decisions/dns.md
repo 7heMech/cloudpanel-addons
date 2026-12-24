@@ -363,7 +363,9 @@ even on PowerDNS Native zones that immediately report `status: "active"`. With
 `--ssl`, `provision` records an automatic SSL request; the 15-minute pass
 retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
 15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. Real certificates end the request; unassigned sites drop it.
+`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs, so each
+site is judged again, by its last saved plan, when its turn comes. Real
+certificates end the request; unassigned sites drop it.
 
 A site's SSL/TLS tab fetches `GET /addons/dns/api/site`, answering from cached
 state with zero provider calls or lock waits, and displays
@@ -402,8 +404,8 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   the blocking write, and refuse when no role in the zone gives such a name an
   address. Provider write failures return a generic error to delegated callers
   and log details to the journal; validation errors return as-is.
-- **Manual SSL retry.** Limited to once per site per five minutes via
-  `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
+- **Manual SSL retry.** Limited to once per site per five minutes, from the
+  start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
   other DNS work or overlap. Checks keep a request with a recent manual
   attempt, so the limit outlives an old finished one.
@@ -432,7 +434,8 @@ Repair queues transient `clp-addon-dns-reconcile` via `queueAddonPass` with a
 holding the global operation lock across provider calls. Writing actions take
 `dns.lock`; page reads use the last saved check. Zones process in parallel with
 ordered writes per zone. HTTP calls enforce a 15-second deadline, 8 MiB body
-cap, and no redirects. Any 429 persists `Retry-After`, defaulting to five
+cap, and no redirects. When a write gets no reply, the zone's remaining writes
+wait for the next check. Any 429 persists `Retry-After`, defaulting to five
 minutes, blocking further calls to that provider across runs until expiry.
 Paginated Cloudflare lists whose count drifts or repeats or misses entries
 retry after 0.5s and 1.5s, then fail if still inconsistent.

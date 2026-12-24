@@ -45,22 +45,13 @@ export function requestSsl(requests: Record<string, SslRequest>, site: PanelSite
 export type Issue = (domain: string, alternativeNames: string[]) => Promise<boolean>;
 
 /**
- * Retries every request whose site is ready. `sites` is read again after each
- * attempt, so a certificate installed by any means ends the request.
+ * The domains whose certificate should be requested now. Every other request
+ * is settled in `requests`: dropped, finished, or left waiting with its reason.
  */
-export async function retryCertificates(
-  requests: Record<string, SslRequest>,
-  plans: SitePlan[],
-  sites: () => PanelSite[],
-  issue: Issue,
-  now: number,
-  /** Saves the attempt count before the CLI runs, so a crash mid-attempt still counts. */
-  save: () => void,
-  /** Optional non-blocking per-site lock shared with manual retries so two certificate CLIs never overlap. */
-  tryLock?: (domain: string) => { release(): void } | null,
-): Promise<void> {
+export function dueRequests(requests: Record<string, SslRequest>, plans: SitePlan[], sites: PanelSite[], now: number): string[] {
+  const due: string[] = [];
   for (const [domain, request] of Object.entries(requests)) {
-    const site = sites().find((candidate) => candidate.domain === domain);
+    const site = sites.find((candidate) => candidate.domain === domain);
     const plan = plans.find((candidate) => candidate.domain === domain);
     // A site that is gone, or whose HTTP role DNS no longer enforces, is no longer DNS's to finish.
     if (!site || site.id !== request.siteId || plan?.mode !== "enforce" || !plan.httpProfileId || (request.done && now - Math.max(request.requestedAt, request.manualAttemptAt ?? 0) > KEEP_FINISHED)) {
@@ -82,21 +73,22 @@ export async function retryCertificates(
       Object.assign(request, { done: true, state: `No certificate after ${MAX_ATTEMPTS} attempts; request one in the site's SSL/TLS tab` });
       continue;
     }
-    const lock = tryLock ? tryLock(domain) : undefined;
-    if (tryLock && !lock) continue;
-    try {
-      request.attempts++;
-      request.nextAttemptAt = now + (DELAYS[request.attempts - 1] ?? 0);
-      request.state = `Requesting a certificate, attempt ${request.attempts} of ${MAX_ATTEMPTS}`;
-      save();
-      const installed = await issue(domain, plan!.certificateNames.filter((name) => name !== domain)) && !sites().find((s) => s.id === site.id)?.selfSigned;
-      if (installed) Object.assign(request, { done: true, state: "Certificate installed" });
-      else if (request.attempts >= MAX_ATTEMPTS) Object.assign(request, { done: true, state: `No certificate after ${MAX_ATTEMPTS} attempts; request one in the site's SSL/TLS tab` });
-      else request.state = `Attempt ${request.attempts} of ${MAX_ATTEMPTS} failed; trying again later`;
-    } finally {
-      lock?.release();
-    }
+    due.push(domain);
   }
+  return due;
+}
+
+/** Counts an attempt before the CLI runs, so one cut short still counts. */
+export function beginAttempt(request: SslRequest, now: number): void {
+  request.attempts++;
+  request.nextAttemptAt = now + (DELAYS[request.attempts - 1] ?? 0);
+  request.state = `Requesting a certificate, attempt ${request.attempts} of ${MAX_ATTEMPTS}`;
+}
+
+export function endAttempt(request: SslRequest, installed: boolean): void {
+  if (installed) Object.assign(request, { done: true, state: "Certificate installed" });
+  else if (request.attempts >= MAX_ATTEMPTS) Object.assign(request, { done: true, state: `No certificate after ${MAX_ATTEMPTS} attempts; request one in the site's SSL/TLS tab` });
+  else request.state = `Attempt ${request.attempts} of ${MAX_ATTEMPTS} failed; trying again later`;
 }
 
 /** CloudPanel's own CLI, as root, with a deadline. */

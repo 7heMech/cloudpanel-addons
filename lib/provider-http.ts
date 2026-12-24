@@ -20,6 +20,8 @@ export class ProviderError extends Error {
     readonly status = 0,
     /** When the provider asked to be left alone until, for a 429. */
     readonly retryAt = 0,
+    /** Whether no reply came at all: a timeout or a lost connection. */
+    readonly unanswered = false,
   ) {
     super(`${provider}: ${message}`);
     this.name = "ProviderError";
@@ -76,7 +78,7 @@ export class ProviderHttp {
         redirect: "error",
       });
       if (response.status === 429) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         this.backoff.until = Math.max(this.backoff.until, retryTime(response.headers.get("retry-after"), Date.now()));
         await this.backoff.save?.(this.backoff.until);
         throw new ProviderError(this.provider, `asked to wait until ${new Date(this.backoff.until).toISOString()}`, 429, this.backoff.until);
@@ -94,7 +96,7 @@ export class ProviderHttp {
       }
     } catch (error) {
       if (error instanceof ProviderError) throw error;
-      throw new ProviderError(this.provider, controller.signal.aborted ? "the request timed out" : "the request failed; check the address and the network");
+      throw new ProviderError(this.provider, controller.signal.aborted ? "the request timed out" : "the request failed; check the address and the network", 0, 0, true);
     } finally {
       clearTimeout(timer);
       await response?.body?.cancel().catch(() => {});
