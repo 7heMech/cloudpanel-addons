@@ -505,6 +505,132 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("full");
   });
 
+  test("a wait that starts at a write keeps what is left to confirm, without an error", async () => {
+    const env = makeEnv();
+    const zones = ["a.example", "b.example", "c.example"].map((name) => env.cf.zone(name, env.agency));
+    await env.connect();
+    const full = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const };
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: full }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    const stepUp = { CLP_ADDONS_STEP_UP: "1" };
+    /** Lets `writes` changes through before Cloudflare asks to wait. */
+    const stopAfter = (writes: number): EdgeOptions => ({
+      ...env.options,
+      env: stepUp,
+      fetch: (address, init) => {
+        if (init.method !== "GET" && writes-- <= 0) env.cf.limit ??= { after: 0, retryAfter: "240" };
+        return env.cf.fetch(address, init);
+      },
+    });
+    const statusFile = join(env.cfPaths.stateDir, "status.json");
+    const resume = () => {
+      env.cf.limit = null;
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(readFileSync(statusFile, "utf8")), backoffUntil: 0 }));
+      env.advance(15 * 60_000);
+    };
+    const states = () => edgePageView(env.options).zones.map((zone) => [zone.status, zone.error]);
+
+    // One zone: nothing written, so the same review is confirmed after the wait.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const key = edgePageView(env.options).zones[0]!.zoneKey;
+    const one = (await reviewCloudflareEdgeZone(key, env.options)).review!;
+    const refused = await confirmCloudflareEdge(one.token, stopAfter(0)).catch((error) => error);
+    expect(refused.message).toMatch(/asked this server to wait until \d\d:\d\d UTC\. Nothing was changed/);
+    expect(refused.data).toBeUndefined();
+    expect(states()[0]).toEqual(["needs_review", null]);
+    resume();
+    expect((await confirmCloudflareEdge(one.token, { ...env.options, env: stepUp })).notice).toBe("Applied 1 change to a.example.");
+    // A review that is over says so, which closes it.
+    expect((await confirmCloudflareEdge(one.token, env.options).catch((error) => error)).data).toEqual({ reviewEnded: true });
+
+    // One zone, written in part.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "strict");
+    env.cf.settings.set(`${zones[0]!.id}:always_use_https`, "off");
+    await checkCloudflareEdge(env.options);
+    const part = (await reviewCloudflareEdgeZone(key, env.options)).review!;
+    expect((await confirmCloudflareEdge(part.token, stopAfter(1))).notice).toMatch(/^Applied 1 change to a\.example\. Cloudflare asked this server to wait until/);
+    expect(states()[0]![1]).toBeNull();
+    resume();
+
+    // A check: the safe change is left for the next one.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "full");
+    env.cf.settings.set(`${zones[0]!.id}:always_use_https`, "on");
+    await checkCloudflareEdge(env.options);
+    env.cf.settings.set(`${zones[1]!.id}:always_use_https`, "off");
+    const checked = await checkCloudflareEdge(stopAfter(0));
+    expect(checked).toMatchObject({ applied: 0, errors: 0 });
+    expect(checked.notice).toContain("1 of 3 zones left for the next check");
+    expect(states()).toEqual([["synced", null], ["pending", null], ["synced", null]]);
+    resume();
+    await checkCloudflareEdge(env.options);
+    expect(states().every(([status]) => status === "synced")).toBe(true);
+
+    // Every zone: the one that met the wait and those after it need confirming again.
+    const flexible = { ...full, ssl: "flexible" as const };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: flexible }, env.options);
+    const { notice } = await confirmCloudflareEdge(review!.token, stopAfter(1));
+    expect(notice).toContain("Applied changes to 1 zone;");
+    expect(notice).toContain("2 zones need confirming again under Cloudflare zones");
+    expect(notice).not.toContain("errors");
+    expect(states()).toEqual([["synced", null], ["needs_review", null], ["needs_review", null]]);
+  });
+
+  test("a draft with other defaults leaves no zone as in sync", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    await saveCloudflareEdge({ pause: true }, env.options);
+    await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(edgePageView(env.options).zones[0]!.status).toBe("synced");
+    await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true } }, env.options);
+    expect(edgePageView(env.options).zones[0]!.status).toBe("pending");
+  });
+
+  test("a connection near its limit keeps its zones waiting, not those of another", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [second],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    for (let i = 0; i < 4; i++) {
+      env.cf.zone(`a${i}.example`, env.agency);
+      env.cf.zone(`b${i}.example`, second);
+    }
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    const read: string[] = [];
+    const near: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => {
+        const first = new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`;
+        const zone = /\/zones\/([^/?]+)\//.exec(String(address))?.[1];
+        if (zone) read.push(env.cf.zones.find(({ id }) => id === zone)!.name);
+        const reply = await env.cf.fetch(address, init);
+        reply.headers.set("Ratelimit", `"default";r=${first ? 100 : 1100};t=60`);
+        reply.headers.set("Ratelimit-Policy", '"default";q=1200;w=300');
+        return reply;
+      },
+    };
+    expect((await checkCloudflareEdge(near)).notice).toContain("4 of 8 zones left for the next check");
+    expect([...new Set(read)].sort()).toEqual(["b0.example", "b1.example", "b2.example", "b3.example"]);
+  });
+
+  test("a review that uses up the limit says until when to wait before confirming", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 10; i++) env.cf.zone(`a${i}.example`, env.agency);
+    await env.connect();
+    env.cf.quota = { left: 325, of: 1200 };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(review!.text).toMatch(/Cloudflare's API limit is nearly used up until \d\d:\d\d UTC, so confirm after that\.$/);
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    env.cf.quota = { left: 1100, of: 1200 };
+    expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
+  });
+
   test("a wait or a nearly used limit leaves zones as they were, says until when, and reads few at once", async () => {
     const env = makeEnv();
     for (let i = 0; i < 40; i++) env.cf.zone(`site${String(i).padStart(2, "0")}.example`, env.agency);

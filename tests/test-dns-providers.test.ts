@@ -59,6 +59,21 @@ describe("provider HTTP bounds", () => {
     for (const headers of <Record<string, string>[]>[{}, { Ratelimit: '"default";r=1;t=40' }, { Ratelimit: '"default";r=;t=40', "Ratelimit-Policy": policy }, { Ratelimit: "nonsense", "Ratelimit-Policy": ";;=" }]) {
       expect((await after(headers)).quota).toBeUndefined();
     }
+    // Values no provider means, which would break the clock or never end.
+    for (const [limit, limitPolicy] of [
+      ["r=1;t=1e300", "q=1200;w=300"], [`r=1;t=${"9".repeat(30)}`, "q=1200;w=300"], ["r=1;t=-40", "q=1200;w=300"],
+      ["r=0x1;t=40", "q=1200;w=300"], ["r=1;t=40", `q=${"9".repeat(400)};w=300`],
+    ]) {
+      expect((await after({ Ratelimit: `"default";${limit}`, "Ratelimit-Policy": `"default";${limitPolicy}` })).quota).toBeUndefined();
+    }
+  });
+
+  test("a wait longer than a day is not believed", async () => {
+    const backoff: Backoff = { until: 0 };
+    const api = new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("", { status: 429, headers: { "Retry-After": "9".repeat(30) } }), backoff);
+    await expect(api.request("/")).rejects.toMatchObject({ status: 429 });
+    expect(backoff.until).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    expect(waitClock(backoff.until)).toMatch(/^\d\d:\d\d$/);
   });
 
   test("a wait is shown as the minute it is over", () => {

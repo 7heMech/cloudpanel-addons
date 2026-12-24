@@ -48,10 +48,23 @@ export interface Backoff {
   save?: (until: number) => Promise<void>;
 }
 
+/** The same wait for every client, with a limit of its own: each account has one. */
+export function withOwnQuota(shared: Backoff): Backoff {
+  return {
+    get until() { return shared.until; },
+    set until(until) { shared.until = until; },
+    ...(shared.save ? { save: shared.save } : {}),
+  };
+}
+
+/** The longest wait believed, so that a nonsense header cannot stop a provider for good. */
+const MAX_WAIT_S = 86_400;
+
 function retryTime(header: string | null, now: number): number {
-  if (header && /^\d+$/.test(header)) return now + Number(header) * 1000;
+  const last = now + MAX_WAIT_S * 1000;
+  if (header && /^\d+$/.test(header)) return Math.min(now + Number(header) * 1000, last);
   const date = header ? Date.parse(header) : NaN;
-  return Number.isFinite(date) && date > now ? date : now + DEFAULT_BACKOFF_MS;
+  return Number.isFinite(date) && date > now ? Math.min(date, last) : now + DEFAULT_BACKOFF_MS;
 }
 
 /** When a wait ends, as the UTC minute from which asking again works. */
@@ -68,7 +81,7 @@ function limitItems(header: string | null): Map<string, Record<string, number>> 
     const [name, ...params] = item.trim().split(";");
     return name ? [[name, Object.fromEntries(params.map((param) => {
       const [key, value] = param.trim().split("=");
-      return [key!, value ? Number(value) : NaN];
+      return [key!, value && /^\d+$/.test(value) ? Number(value) : NaN];
     }))] as const] : [];
   }));
 }
@@ -78,7 +91,7 @@ function quotaOf(headers: Headers, now: number): Quota | undefined {
   const policies = limitItems(headers.get("ratelimit-policy"));
   return [...limitItems(headers.get("ratelimit"))].flatMap(([name, { r, t }]): Quota[] => {
     const { q, w } = policies.get(name) ?? {};
-    return Number.isFinite(r) && Number.isFinite(t) && q! > 0 && w! >= MIN_QUOTA_WINDOW_S
+    return Number.isFinite(r) && t! <= MAX_WAIT_S && Number.isFinite(q) && q! > 0 && w! >= MIN_QUOTA_WINDOW_S
       ? [{ left: r!, of: q!, resetAt: now + t! * 1000 }] : [];
   }).sort((a, b) => a.left / a.of - b.left / b.of)[0];
 }

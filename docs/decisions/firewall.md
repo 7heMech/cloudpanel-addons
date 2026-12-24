@@ -180,8 +180,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    destructive ones and conflicts. Confirming re-reads the same zones, checks config
    hash and digest, applies non-blocked zones, sets `approved:
    true` with `approvedDigest`, and logs writes. When none of those zones can be
-   reached any more it approves nothing. After a change to the defaults, a zone
-   the review did not read shows as Pending until a check compares it. A change that protects a zone
+   reached any more it approves nothing. After a change to the defaults, also a
+   saved draft, a zone not compared with them shows as Pending until a check does. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
@@ -199,14 +199,16 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    may hold a zone of the same name.
    Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
    say less than a quarter of the limit is left, which stays for DNS and other
-   servers. Without those headers, the fixed counts above are the only bound.
+   servers. That limit belongs to a connection, so the zones of others are still
+   read; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
    They also stop after 90 seconds, so requests that hang do not outlast the
    page's four minutes. Reviewing a single zone may use what is left of the limit.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
-   nothing; the review stays open to confirm later. When a wait starts between a
-   confirmed review's writes, the next check applies the safe ones left, and
-   destructive ones have to be confirmed again.
+   nothing; the review stays open to confirm later, and closes once it has ended.
+   A wait that starts between writes is not a zone's error: the next check
+   applies the safe ones left, and destructive ones have to be confirmed again.
+   A review of a single zone of which nothing was written yet stays open too.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
