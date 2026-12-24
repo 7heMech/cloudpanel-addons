@@ -86,14 +86,6 @@ interface PanelBlock {
   inspect: () => { ok: boolean; text: string; hold?: PanelHold };
 }
 
-/** What a Setup step serves, which is also the guide that lists it; in the order Setup offers them. */
-export const SETUP_LEVELS = {
-  secure: "Secure this server",
-  domain: "Panel domain & sign-in",
-  sites: "Automate & run sites",
-} as const;
-export type SetupLevel = keyof typeof SETUP_LEVELS;
-
 export interface SetupCheck {
   state: "done" | "todo" | "na";
   /** One line: what was found, or what is missing. */
@@ -104,11 +96,10 @@ export interface SetupCheck {
   href?: string;
 }
 
-/** A step of a guide in Setup; an administrator may skip any. */
+/** A step Setup checks; `manager/setup-guides.ts` names the guides that list it, and an administrator may skip any. */
 export interface SetupStep {
   /** Unique across addons; a skip is remembered by it. */
   id: string;
-  level: SetupLevel;
   title: string;
   /** The page, and card, that sets it up. */
   href: string;

@@ -24,7 +24,7 @@ interface HeaderState { show: boolean; attention: boolean; badge: ViewerBadge }
  * What each administrator's headers showed, with the view behind a pop-up that
  * is due, so every page can ask on every load without a root call each time.
  * Kept as long as root keeps its checks, and renewed by every answer from root.
- * Per proxy hostname too, which decides whether Panel hostname is done. A new
+ * Per proxy hostname too, which decides whether CloudPanel's domain is done. A new
  * release restarts this server.
  */
 const quiet = new Map<string, HeaderState & { until: number; due?: SetupView }>();

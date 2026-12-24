@@ -490,8 +490,14 @@ from `manager/setup-guides.ts`, Secure this server first, because hardening
 needs no domain or account elsewhere. Each says in one line what it does, how
 many steps it has, how many are done, and which addons it uses, marking those
 that are off. Its steps show only once it is started, one card per started
-guide. The first three guides hold every step of one `level`; the other three
-name checked steps from several addons beside steps marked by hand.
+guide. A guide names its steps in order, checked ones by id beside ones marked
+by hand; a test refuses a checked step that no guide names. A step that several
+guides need, such as Connect DNS, is in each. Each guide stands alone: Secure
+this server ends with Remote backups, the only step there that needs an account
+elsewhere, and Test changes before they go live leaves DNS out, as Stager works
+without it. Put your sites behind Cloudflare has the edge defaults before the
+refusal, because they keep certificate renewals working, and Block forged
+visitor IPs, because a forged address gets around the refusal.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
   nothing: a step whose addon is off has its own Enable button. Several can be
@@ -506,9 +512,11 @@ name checked steps from several addons beside steps marked by hand.
 - **Starting one again** goes on where it was while a step is open. With none
   open it first clears the skips and marks of its steps.
 - **Steps marked by hand** are those no check can judge from local state, such
-  as whether every site is proxied. They have Mark as done, kept in `marked`
-  for that administrator, once their addon is on. While it is off the mark is
-  kept but does not count, and the bar back from such a step says to mark it.
+  as whether every site goes through Cloudflare, or whether existing sites were
+  switched to the mail service: a site on Don't handle is stored like one nobody
+  has decided on. They have Mark as done, kept in `marked` for that
+  administrator, once their addon is on. While it is off the mark is kept but
+  does not count, and the bar back from such a step says to mark it.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip or Mark as done the guide's next open
@@ -519,22 +527,22 @@ The header shows a Setup link, replacing the root shell shortcut on phones,
 only while a started guide has an open step or something needs action. The
 Addons page always has a Setup button, and names Setup when no addon is on.
 
-Steps are declared on `AddonDefinition.setup` with `id`, `level`, `title`,
-optional `why`, `requires`, `hostSpecific`, `whileOff`, `href`, and `check`
-returning `done`, `todo`, or `na` with a reason and optional dynamic `href`.
-Remote backups lives in `manager/setup.ts`. A guide also lists every
-prerequisite of its steps, whatever their level, so it can be finished by
-itself, and `orderSteps` places dependent steps directly under their last
-prerequisite. Blocked steps stay visible inline with a lock marker and jump to
-their prerequisite on click instead of opening empty panels. An open step has
-Skip as a button beside its main one; a skip counts in every guide that lists
-the step. `hostSpecific` steps returning `na` are omitted, unless the check
-says `listed`: the host is right, but the server does not use what the step is
-for. The Cloudflare edge step needs a saved Cloudflare connection, and the
-Hetzner and netcup ones that or a site that is Cloudflare only. Until then they
-stay listed, greyed, with that reason, and count as no step. Setup never asks
-whether the server uses Cloudflare, and a step that opens later was already in
-sight.
+Steps are declared on `AddonDefinition.setup` with `id`, `title`, optional
+`why`, `requires`, `hostSpecific`, `whileOff`, `href`, and `check` returning
+`done`, `todo`, or `na` with a reason and optional dynamic `href`. Remote
+backups lives in `manager/setup.ts`. A step named after the card it opens has
+that card's title, and its button names the addon. A guide also lists every
+prerequisite of its steps, so it can be finished by itself, and `orderSteps`
+places dependent steps directly under their last prerequisite. Blocked steps
+stay visible inline with a lock marker and jump to their prerequisite on click
+instead of opening empty panels. An open step has Skip as a button beside its
+main one; a skip counts in every guide that lists the step. `hostSpecific` steps
+returning `na` are omitted, unless the check says `listed`: the host is right,
+but the server does not use what the step is for. The Cloudflare edge step needs
+a saved Cloudflare connection, and the Hetzner and netcup ones that or a site
+that is Cloudflare only. Until then they stay listed, greyed, with that reason,
+and count as no step. Setup never asks whether the server uses Cloudflare, and a
+step that opens later was already in sight.
 
 An **Action needed** card above the guides surfaces urgent problems declared on
 `AddonDefinition.actionNeeded`, such as missing Cloudflare permissions or Nginx
@@ -559,7 +567,7 @@ anything else. Disabled addons offer inline Enable buttons unless marked
 panel hostname setup, and origin-aware passkey checks. When accessed through an
 external HTTPS reverse proxy or tunnel without a CloudPanel custom domain,
 `applyRequestOrigin` in `manager/setup.ts` detects the forwarded standard-port
-HTTPS hostname, marks Panel hostname done for the session, unblocks Passkeys,
+HTTPS hostname, marks CloudPanel's domain done for the session, unblocks Passkeys,
 and leaves Panel access Open with a reminder to protect direct port 8443.
 Refocusing the tab refreshes the page after a throttle.
 
@@ -653,7 +661,7 @@ page loads, `?header=1` included, need no root call; `?fresh=1`, `?bar=` and
 replies with the page always ask root. Pages asking while root still
 answers the same administrator share that answer, except `?fresh=1` and
 changes. It keeps one entry per administrator and proxy
-hostname, since `applyRequestOrigin` can finish Panel hostname through a tunnel
+hostname, since `applyRequestOrigin` can finish CloudPanel's domain through a tunnel
 but not on port 8443. Every non-pending Setup answer renews an existing entry up
 to root's cache expiry, and expired entries are evicted on read. A Setup change,
 even one whose answer fails, drops all of that administrator's entries before

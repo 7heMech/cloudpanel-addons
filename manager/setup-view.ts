@@ -72,7 +72,7 @@ function branches(steps: GuideItem[]): Map<string, string> {
 }
 
 function panelHostInline(step: GuideItem, ctx: SetupContext | undefined, guideId: string): string {
-  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open Panel hostname</a></div>`;
+  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a></div>`;
   const ips = [ctx.serverIps.ipv4, ctx.serverIps.ipv6].filter(Boolean);
   if (!ctx.dnsConnected) {
     const ipCodes = ips.map((ip) => `<button class="btn setup-copy-chip" type="button" data-setup-copy="${esc(ip!)}" title="Copy ${esc(ip!)}"><code>${esc(ip!)}</code></button>`).join(" ");
@@ -103,7 +103,7 @@ function panelHostInline(step: GuideItem, ctx: SetupContext | undefined, guideId
         <p class="hint">DNS creates a temporary unproxied record so Let's Encrypt can verify it, then proxies it or hands it off to your zone's wildcard.</p>
         ${adopt}
         <form class="setup-host-form" onsubmit="setupSavePanelHost(event)">
-          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="Panel hostname" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
+          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
           <button class="btn" type="button" data-setup-random-host>Random</button>
           <button class="btn${ctx.dnsPanelHost ? "" : " btn-primary"}" type="submit">${ctx.dnsPanelHost ? "Change" : "Save"}</button>
           ${ctx.dnsPanelHost ? `<button class="btn" type="button" data-setup-copy="${esc(ctx.dnsPanelHost)}">Copy</button>` : ""}
@@ -142,6 +142,7 @@ function unlocksNoteHtml(dependents: GuideItem[]): string {
 }
 
 function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string, unlocksHint: string): string {
+  const openLabel = `Open ${esc(step.addon?.title ?? step.title)}`;
   if (step.manual && step.state !== "skipped" && step.addon?.enabled) {
     const link = (cls: string) => `<a class="${cls}" href="${esc(step.href)}">${esc(step.manual!.linkLabel)}</a>`;
     return step.state === "done"
@@ -157,13 +158,13 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
         <div class="setup-controls"><a class="btn" href="${esc(targetHref)}"${external}>${esc(targetLabel)}</a></div>`;
     }
     const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
-    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>Open ${esc(step.addon?.title ?? "settings")}</a></div>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>${openLabel}</a></div>`;
   }
   if (step.state === "skipped") {
     return `<div class="setup-controls"><button class="btn btn-primary" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo skip</button></div>`;
   }
   if (step.state === "na") {
-    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">Open ${esc(step.title)}</a></div>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">${openLabel}</a></div>`;
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
@@ -185,7 +186,7 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
   if (inline) {
     return `<div class="setup-controls">
       <button class="btn btn-primary" type="button" data-setup-inline-url="${esc(inline.url)}" data-setup-inline-body="${esc(JSON.stringify(inline.body))}" data-setup-inline-done="${esc(inline.doneMessage)}">${esc(inline.label)}</button>
-      <a class="btn" href="${esc(step.href)}">Open ${esc(step.addon?.title ?? "settings")}</a>
+      <a class="btn" href="${esc(step.href)}">${openLabel}</a>
       ${skipBtn}
     </div>${unlocksHint}`;
   }
@@ -201,7 +202,7 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
   }
   const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
   return `<div class="setup-controls">
-    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="Open ${esc(step.title)}">Open ${esc(step.title)}</a>
+    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="${openLabel}: ${esc(step.title)}">${openLabel}</a>
     ${skipBtn}
   </div>${unlocksHint}`;
 }

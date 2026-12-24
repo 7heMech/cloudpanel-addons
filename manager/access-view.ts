@@ -43,7 +43,7 @@ function levelOptions(selected: AccessLevel): string {
 const ADMIN_ONLY_AREAS = [
   "API credentials",
   "Shared DNS profiles",
-  "Panel hostname",
+  "CloudPanel's domain",
   "DNS-only domains",
   "Redirects",
   "Firewall (including per-site Cloudflare switches)",

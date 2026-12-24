@@ -1,7 +1,6 @@
 // The guides Setup offers. A guide shows its steps and nudges only once an
 // administrator starts it, and ends when nothing in it is open any more.
 import { ADDONS } from "../addons/catalog";
-import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
 import type { SetupItem, SetupView } from "./setup";
 
 /** A step no check can judge, so the administrator marks it as done. */
@@ -21,86 +20,101 @@ export interface SetupGuide {
   title: string;
   /** One line: what following it does. */
   description: string;
-  /** Every checked step of one level, or these: a checked step's id, or one marked by hand. */
-  steps: { level: SetupLevel } | (string | ManualStep)[];
+  /** In this order: a checked step's id, or one marked by hand. */
+  steps: (string | ManualStep)[];
 }
 
 /** A step as a guide lists it. */
-export type GuideItem = Omit<SetupItem, "level"> & { manual?: { linkLabel: string } };
+export type GuideItem = SetupItem & { manual?: { linkLabel: string } };
 
 export const SETUP_GUIDES: SetupGuide[] = [
   {
     id: "secure",
-    title: SETUP_LEVELS.secure,
-    description: "Block repeated failed logins, install security updates automatically and close CloudPanel's weak defaults.",
-    steps: { level: "secure" },
+    title: "Secure this server",
+    description: "Block repeated failed logins, install security updates automatically, fix CloudPanel's weak defaults and keep backups on other storage.",
+    // Remote backups last: only they need an account elsewhere.
+    steps: ["login-jails", "updates", "phpmyadmin", "real-ip", "panel-cert", "remote-backups"],
   },
   {
     id: "domain",
-    title: SETUP_LEVELS.domain,
-    description: "Give CloudPanel an HTTPS address of its own, then passkeys and a sign-in that answers only there.",
-    steps: { level: "domain" },
+    title: "Give CloudPanel its own domain",
+    description: "Open CloudPanel at an HTTPS address, refuse sign-ins anywhere else, and use a passkey instead of a password.",
+    steps: ["dns-connection", "panel-hostname", "panel-gate", "passkeys"],
   },
   {
-    id: "sites",
-    title: SETUP_LEVELS.sites,
-    description: "Give new sites DNS records, SSL, PHP limits and outgoing mail, and keep backups off this server.",
-    steps: { level: "sites" },
+    id: "new-sites",
+    title: "Set up new sites automatically",
+    description: "New sites get DNS records, an SSL certificate and PHP limits, and WordPress ones your plugins.",
+    steps: [
+      "dns-connection",
+      "dns-automatic",
+      "auto-ssl",
+      "php-limits",
+      {
+        id: "wordpress-plugins",
+        title: "Choose plugins for new WordPress sites",
+        detail: "The form for a new WordPress site starts with the plugins you choose here. You can still change them for each site.",
+        addon: "wp-tools", href: "/addons/wp-tools/#wp-default-plugins", linkLabel: "Open WordPress Tools",
+      },
+    ],
   },
   {
-    id: "cloudflare-edge-lockdown",
-    title: "Cloudflare edge lockdown",
-    description: "Proxy every site through Cloudflare, then refuse visitors who go around it.",
+    id: "mail",
+    title: "Send site email through a mail service",
+    description: "Use a mail service you choose instead of sending straight from this server.",
+    steps: [
+      "smtp-relay",
+      "smtp-new-sites",
+      {
+        id: "smtp-sites",
+        title: "Switch your existing sites over",
+        detail: "Sites you already have keep sending straight from this server until you pick the mail service in their Mail column.",
+        addon: "smtp", href: "/addons/smtp/#sites", linkLabel: "Open SMTP Relay",
+      },
+    ],
+  },
+  {
+    id: "cloudflare",
+    title: "Put your sites behind Cloudflare",
+    description: "Check that each site goes through Cloudflare, then refuse visitors who go around it.",
+    // The edge defaults keep certificate renewals working once direct visitors
+    // are refused, and forged visitor IPs would get around the refusal.
     steps: [
       "dns-connection",
       {
         id: "sites-proxied",
-        title: "Check that every site is proxied",
-        detail: "In DNS, check that each site you plan to lock down has its records proxied through Cloudflare. One that is not stops answering once direct visitors are refused.",
-        addon: "dns", href: "/addons/dns/#sites", linkLabel: "Open DNS sites",
+        title: "Check that sites go through Cloudflare",
+        detail: "In DNS, check that the records of each site you want behind Cloudflare are proxied. A site that is not stops answering once direct visitors are refused.",
+        addon: "dns", href: "/addons/dns/#sites", linkLabel: "Open DNS",
       },
+      "cloudflare-edge",
+      "real-ip",
       {
         id: "sites-cloudflare-only",
-        title: "Restrict HTTP and HTTPS to Cloudflare",
-        detail: "Let only Cloudflare's addresses reach your sites on ports 80 and 443.",
+        title: "Refuse visitors who go around Cloudflare",
+        detail: "Turn on Cloudflare only for each site that goes through Cloudflare. It then answers no one who comes to this server directly.",
         addon: "firewall", href: "/addons/firewall/#sites", linkLabel: "Open Firewall",
       },
-      "panel-gate",
+      "hetzner-firewall",
+      "netcup-firewall",
     ],
   },
   {
-    id: "new-wordpress-automation",
-    title: "Zero-touch WordPress onboarding",
-    description: "Give new WordPress sites their DNS records, SSL, Varnish or MainWP and outgoing mail automatically.",
+    id: "staging",
+    title: "Test changes before they go live",
+    description: "Copy a site to a staging address, try changes there, then push them to the live site.",
     steps: [
-      "dns-automatic",
-      "auto-ssl",
-      {
-        id: "wordpress-defaults",
-        title: "Choose defaults for new WordPress sites",
-        detail: "Choose whether new WordPress sites get CLP Varnish Cache and join your MainWP Dashboard.",
-        addon: "wp-tools", href: "/addons/wp-tools/#settings", linkLabel: "Open WordPress Tools",
-      },
-      "smtp-new-sites",
-    ],
-  },
-  {
-    id: "staging-clones-live-dns",
-    title: "Staging copies with live DNS",
-    description: "Copy a site to a staging subdomain that gets its DNS records by itself, then push the changes back.",
-    steps: [
-      "dns-automatic",
       {
         id: "staging-copy",
         title: "Create a staging copy",
-        detail: "Clone a WordPress, PHP, static, or Instatic site onto a staging hostname.",
+        detail: "Point a hostname, such as staging.example.com, at this server first. Then copy a WordPress, PHP, static or Instatic site to it.",
         addon: "stager", href: "/addons/stager/new", linkLabel: "Open Stager",
       },
       {
         id: "staging-promote",
         title: "Promote tested changes back to live",
         detail: "Review the staging copy, then push its files and database changes back to the live site.",
-        addon: "stager", href: "/addons/stager/", linkLabel: "Open Staging sites",
+        addon: "stager", href: "/addons/stager/", linkLabel: "Open Stager",
       },
     ],
   },
@@ -108,7 +122,7 @@ export const SETUP_GUIDES: SetupGuide[] = [
 
 export const setupGuide = (id: string): SetupGuide | undefined => SETUP_GUIDES.find((guide) => guide.id === id);
 
-const MANUAL_STEPS: ManualStep[] = SETUP_GUIDES.flatMap(({ steps }) => Array.isArray(steps) ? steps.filter((step) => typeof step !== "string") : []);
+const MANUAL_STEPS: ManualStep[] = SETUP_GUIDES.flatMap(({ steps }) => steps.filter((step) => typeof step !== "string"));
 
 export const manualStepIds = (): string[] => MANUAL_STEPS.map((step) => step.id);
 
@@ -117,7 +131,7 @@ export const manualStepIds = (): string[] => MANUAL_STEPS.map((step) => step.id)
  * last one, keeping their order otherwise. Keeps a branch together both while
  * locked and after unlocking.
  */
-export function orderSteps<T extends Pick<SetupItem, "id" | "requires" | "blockedBy">>(steps: T[]): T[] {
+function orderSteps<T extends Pick<SetupItem, "id" | "requires" | "blockedBy">>(steps: T[]): T[] {
   const byId = new Map(steps.map((step) => [step.id, step]));
   const children = new Map<string, T[]>();
   const roots: T[] = [];
@@ -150,9 +164,7 @@ function manualItem(step: ManualStep, view: SetupView): GuideItem {
 /** A guide's steps as this administrator has them, with every prerequisite, so a locked step's way out is always in the same guide. */
 export function guideItems(view: SetupView, { steps }: SetupGuide): GuideItem[] {
   const byId = new Map(view.steps.map((step) => [step.id, step]));
-  const listed: GuideItem[] = Array.isArray(steps)
-    ? steps.flatMap((step) => typeof step === "string" ? byId.get(step) ?? [] : manualItem(step, view))
-    : view.steps.filter((step) => step.level === steps.level);
+  const listed = steps.flatMap((step): GuideItem | GuideItem[] => typeof step === "string" ? byId.get(step) ?? [] : manualItem(step, view));
   const seen = new Set<string>();
   const items: GuideItem[] = [];
   const add = (item: GuideItem) => {

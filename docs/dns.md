@@ -112,7 +112,7 @@ domain a redirect covers shows **Redirected in Redirects**; DNS still keeps its
 records. Redirects' stand-in sites are ordinary sites here, except while their
 redirect is served at Cloudflare, when DNS leaves them out.
 
-## Panel hostname
+## CloudPanel's domain
 
 To reach CloudPanel at a name that is not easy to guess, such as
 `k7m2p9x4.example.com`, connect Cloudflare or PowerDNS first. You can set it up
@@ -137,8 +137,8 @@ DNS's **Settings** tab:
    zones, the hostname stays unproxied and hands off immediately when an
    unobstructed unproxied wildcard already matches.
 
-You can also manage or remove the panel hostname under DNS's **Settings → Panel
-hostname**, or adopt an existing CloudPanel custom domain there.
+You can also change or remove the hostname under DNS's **Settings →
+CloudPanel's domain**, or adopt an existing CloudPanel custom domain there.
 
 Let's Encrypt publishes issued certificate names in public Certificate
 Transparency logs, so a random name avoids casual guessing rather than hiding

@@ -18,7 +18,7 @@ export function passkeysCheck(
 
 export const SECURITY_KEYS_SETUP: SetupStep[] = [
   {
-    id: "passkeys", level: "domain", title: "Passkeys for administrators", href: "/security",
+    id: "passkeys", title: "Passkeys for administrators", href: "/security",
     requires: ["panel-hostname"],
     why: "Sign in with a hardware key or passkey instead of a password. Keys bind to the exact hostname and require a trusted certificate.",
     check: () => passkeysCheck(administratorKeys(), panelCustomDomainCertificate([0, panelUserUid() ?? 0]) ?? null),

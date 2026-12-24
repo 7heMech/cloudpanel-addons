@@ -714,7 +714,7 @@ async function dnsRemovePanelHost() {
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
-    title: 'Remove the panel hostname?',
+    title: 'Remove CloudPanel\'s domain from DNS?',
     text: 'DNS stops managing ' + dnsState.panelHost.name + '.' + (viaWildcard ? ' ' : ' Any explicit records stay in ' + panelProvider + ', listed with the records of deleted sites, and ') + 'CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });

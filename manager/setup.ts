@@ -7,7 +7,7 @@ import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog"
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
-import { SETUP_LEVELS, type ActionNeeded, type ActionNeededCheck, type SetupCheck, type SetupLevel, type SetupStep } from "../lib/addon-definition";
+import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLockSync } from "../lib/file-lock";
@@ -20,7 +20,7 @@ import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
-import { manualStepIds, openGuides, orderSteps } from "./setup-guides";
+import { manualStepIds, openGuides } from "./setup-guides";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
@@ -37,7 +37,6 @@ export const CHECK_LIMIT_MS = 10_000;
 
 export interface SetupItem {
   id: string;
-  level: SetupLevel;
   title: string;
   href: string;
   why?: string;
@@ -140,7 +139,6 @@ function panelConfig(panelDb: string): Record<string, string> {
 export const CORE_SETUP: SetupStep[] = [
   {
     id: "remote-backups",
-    level: "sites",
     title: "Remote backups",
     href: "/admin/remote-backup",
     why: "Stores scheduled site backups off this server so a disk or host failure does not lose data.",
@@ -257,7 +255,7 @@ export async function actionItems(source: SetupSource = catalogSource(), options
   return found.flat();
 }
 
-/** Every step, by level: CloudPanel's own first, then the addons' in catalog order, with dependents placed under a prerequisite of their level. */
+/** Every step: CloudPanel's own first, then the addons' in catalog order. */
 export async function setupSteps(
   prefs: UserPrefs,
   source: SetupSource = catalogSource(),
@@ -279,7 +277,7 @@ export async function setupSteps(
     const result = off && (found.state === "todo" || (step.whileOff === "na" && found.state !== "na")) ? off : found;
     if (step.hostSpecific && result.state === "na" && !result.listed) return null;
     const item: SetupItem = {
-      id: step.id, level: step.level, title: step.title, href: result.href ?? step.href,
+      id: step.id, title: step.title, href: result.href ?? step.href,
       ...(step.why ? { why: step.why } : {}),
       ...(step.requires?.length ? { requires: step.requires } : {}),
       addon: addon && { name: addon.name, title: addon.title, enabled: addon.enabled },
@@ -290,7 +288,7 @@ export async function setupSteps(
   }));
   const present = raw.filter((entry): entry is { item: SetupItem; step: SetupStep } => entry !== null);
   const byId = new Map(present.map((entry) => [entry.item.id, entry.item]));
-  const items = present.map(({ item, step }): SetupItem => {
+  return present.map(({ item, step }): SetupItem => {
     if (!step.requires?.length || item.state === "done") return item;
     const unmet = step.requires
       .map((reqId) => byId.get(reqId))
@@ -304,8 +302,6 @@ export async function setupSteps(
       reason: `Needs ${unmet.map((req) => req.title).join(" and ")} first`,
     };
   });
-  const order = Object.keys(SETUP_LEVELS) as SetupLevel[];
-  return order.flatMap((level) => orderSteps(items.filter((item) => item.level === level)));
 }
 
 /** Only what this release keeps: a release candidate also stored Hide. */
@@ -577,7 +573,7 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
 /**
  * When CloudPanel has no built-in Custom Domain but the administrator reached
  * the panel over a trusted HTTPS hostname through a tunnel or reverse proxy,
- * mark Panel hostname done, unblock Passkeys (keeping its own reason), and keep
+ * mark CloudPanel's domain done, unblock Passkeys (keeping its own reason), and keep
  * Panel access open with a reminder that Only through its domain closes 8443.
  */
 export function applyRequestOrigin(view: SetupView, proxyHost: string | null): SetupView {

@@ -650,7 +650,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
 
 test("a quiet answer keeps the header badge, and what changes it is asked again", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
+  const step = { id: "updates", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
   const open = { off: false, guides: ["secure"], actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
   const guide = { path: "/addons/api/setup/guide" };
   const [first, kept, skip, after, read, asked] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
@@ -673,7 +673,7 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
 });
 
 test("the suggestion to set up 2FA leaves the Setup link of a started guide as it is", () => {
-  const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
+  const step = { id: "updates", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
   const suggestion = { id: "step-up-2fa", title: "Set up 2FA", reason: "x", href: "/security", addon: null, quiet: true };
   const [header] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/setup?header=1" }], false, {
     "manager:setup": { ok: true, data: { off: false, guides: ["secure"], actions: [suggestion], steps: [step] } },
@@ -766,7 +766,7 @@ test("starting, stopping and marking reach root, and a finished guide is forgott
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const tunnel = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
   const post = (body: unknown, headers = {}) => ({ path: "/addons/api/setup", method: "POST", headers: { ...csrf, ...headers }, body: JSON.stringify(body) });
-  const step = { id: "panel-hostname", level: "domain", title: "Panel hostname", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
+  const step = { id: "panel-hostname", title: "CloudPanel's domain", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
   const view = { ok: true, data: { off: false, guides: ["domain"], actions: [], steps: [step] } };
   const pref = "gateway manager setup-pref --user=ops";
   const [start, stop, mark, unmark, hide, direct, proxied, page, proxiedPage] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
@@ -858,7 +858,7 @@ test("a Setup change saved while the checks run is in their answer", async () =>
     const off = join(dir, "setup-off");
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    const source = { addons: [], core: [{ id: "one", level: "secure" as const, title: "One", href: "/one", check: async () => {
+    const source = { addons: [], core: [{ id: "one", title: "One", href: "/one", check: async () => {
       started.resolve();
       await release.promise;
       return { state: "todo" as const, reason: "r" };
@@ -937,7 +937,7 @@ const auth = { user: "ops", roles: ["ROLE_ADMIN"] };
 const call = (path, init = {}) => handleManagerRoute(new Request("https://panel.example/addons" + path, init), path.split("?")[0], null, null, auth);
 const post = (body) => call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify(body) });
 const header = async (headers = {}) => (await (await call("/api/setup?header=1", { headers })).json()).data;
-const step = (id, state = "todo") => ({ id, level: "secure", title: id, href: "/" + id, addon: null, state, reason: "r" });
+const step = (id, state = "todo") => ({ id, title: id, href: "/" + id, addon: null, state, reason: "r" });
 const answer = (over = {}) => ({ ok: true, data: baseView(over) });
 const same = (got, want, what) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": expected " + JSON.stringify(want) + ", got " + JSON.stringify(got));
@@ -1058,12 +1058,12 @@ for (const [change, after] of [
 
 // Two changes at once: the slower answer may lack the other change, so neither is kept.
 now += 61_000;
-setupImpl = async () => answer({ steps: [step("a"), step("b")] });
+setupImpl = async () => answer({ steps: [step("login-jails"), step("updates")] });
 await header();
 const slower = await hold(() => post({ skip: "a" }));
-setupImpl = async () => answer({ steps: [step("a", "skipped"), step("b", "skipped")] });
+setupImpl = async () => answer({ steps: [step("login-jails", "skipped"), step("updates", "skipped")] });
 await post({ skip: "b" });
-await slower(answer({ steps: [step("a", "skipped"), step("b")] }));
+await slower(answer({ steps: [step("login-jails", "skipped"), step("updates")] }));
 const before = setupCalls;
 same((await header()).show, false, "after both changes");
 same(setupCalls, before + 1, "root is asked after overlapping changes");
@@ -1179,7 +1179,7 @@ test("each origin keeps its own header state, and a change drops them all", () =
   quietProbe(`
 const proxied = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
 const direct = { Host: "203.0.113.10:8443" };
-setupImpl = async () => answer({ steps: [step("panel-hostname")] });
+setupImpl = async () => answer({ guides: ["domain"], steps: [step("panel-hostname")] });
 same((await header(proxied)).show, false, "through the proxy");
 same((await header(direct)).show, true, "on the direct port");
 let before = setupCalls;
@@ -1187,7 +1187,7 @@ same((await header(proxied)).show, false, "through the proxy again");
 same((await header(direct)).show, true, "on the direct port again");
 same(setupCalls, before, "both are kept");
 
-setupImpl = async () => answer({ steps: [step("panel-hostname", "skipped")] });
+setupImpl = async () => answer({ guides: ["domain"], steps: [step("panel-hostname", "skipped")] });
 await post({ skip: "panel-hostname" });
 before = setupCalls;
 await header(proxied);
