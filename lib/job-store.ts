@@ -9,9 +9,10 @@ import {
   statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { emitActionOk, failAction } from "./action";
 import { runCommand } from "./command";
+import { ensureLockDir } from "./file-lock";
 import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
 
@@ -369,8 +370,9 @@ export function startJobUnit(options: {
   description: string;
   actionBinary: string;
   properties?: string[];
+  turnLock?: string;
 }): { ok: boolean; stdout: string; stderr: string } {
-  const { addon, id, description, actionBinary, properties = [] } = options;
+  const { addon, id, description, actionBinary, properties = [], turnLock } = options;
   return runCommand("systemd-run", [
     `--unit=${jobUnitName(addon, id)}`,
     `--description=${description}`,
@@ -378,6 +380,8 @@ export function startJobUnit(options: {
     ...BACKGROUND_JOB_PROPERTIES.map((property) => `--property=${property}`),
     ...properties.map((property) => `--property=${property}`),
     "--",
+    // While it waits, the unit is flock alone, not a whole runner.
+    ...(turnLock ? ["/usr/bin/flock", "--close", turnLock] : []),
     actionBinary, "action", addon, "run", "--job", id,
   ]);
 }
@@ -415,6 +419,8 @@ interface QueueJobOptions {
   /** Fields holding credentials meant only for the runner. */
   secrets?: string[];
   forwardOutput?: boolean;
+  /** Jobs naming the same lock file run one at a time. */
+  turnLock?: string;
   start?: typeof startJobUnit;
 }
 
@@ -430,11 +436,13 @@ export function queueJob(options: QueueJobOptions): string {
   }
   const { id, dir } = recordQueuedJob(options.jobsDir, options.fields, options.step ?? "Waiting to start");
   options.beforeStart?.();
+  if (options.turnLock) ensureLockDir(dirname(options.turnLock));
   const started = (options.start ?? startJobUnit)({
     addon: options.addon,
     id,
     description: options.description,
     actionBinary: options.actionBinary,
+    turnLock: options.turnLock,
     properties: options.runtimeSeconds === undefined ? [] : [`RuntimeMaxSec=${options.runtimeSeconds}`],
   });
   if (options.forwardOutput) forwardCommandOutput(started);
