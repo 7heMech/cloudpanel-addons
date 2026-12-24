@@ -9,6 +9,7 @@ import {
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { mountPath } from "../../../lib/mount";
+import { waitClock } from "../../../lib/provider-http";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
@@ -163,7 +164,7 @@ function connectionsCard(state: RedirectsState): string {
 export function dashboardContent(state: RedirectsState, now = Date.now()): string {
   const data = JSON.stringify(state).replaceAll("<", "\\u003c");
   const waiting = state.waitUntil > now
-    ? `<div class="notice">Cloudflare asked this server to wait until ${esc(new Date(state.waitUntil).toISOString().slice(11, 16))} UTC. Checks resume after that.</div>`
+    ? `<div class="notice">Cloudflare asked this server to wait until ${waitClock(state.waitUntil)} UTC. Checks resume after that.</div>`
     : "";
   const configured = state.connections.length > 0 || state.redirects.length > 0;
   const pageAction = configured

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CloudflareApi, UnreadableToken } from "../lib/cloudflare/api";
 import { quoteTxt, unquoteTxt } from "../lib/dns-name";
 import { DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
-import { ProviderError, ProviderHttp } from "../lib/provider-http";
+import { nearLimit, ProviderError, ProviderHttp, waitClock, type Backoff } from "../lib/provider-http";
 import { MailcowApi } from "../addons/dns/mailcow";
 import { accessView, connectionPermissions, grants, parseResources, readAccess } from "../lib/cloudflare/access";
 import { PERMISSIONS, tokenTemplate } from "../lib/cloudflare/tokens";
@@ -41,6 +41,29 @@ describe("provider HTTP bounds", () => {
       await expect(api.request("/")).rejects.toBeInstanceOf(ProviderError);
       expect(signal?.aborted).toBe(true);
     }
+  });
+
+  test("a reply's limit headers say when little is left, and short or unnamed windows do not count", async () => {
+    const after = async (headers: Record<string, string>, backoff: Backoff = { until: 0 }) => {
+      await new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("{}", { headers }), backoff).request("/");
+      return backoff;
+    };
+    const policy = '"burst";q=100;w=1, "default";q=1200;w=300';
+    const low = await after({ Ratelimit: '"burst";r=1;t=1, "default";r=299;t=40', "Ratelimit-Policy": policy });
+    expect(low.quota).toMatchObject({ left: 299, of: 1200 });
+    expect(nearLimit(low)).toBe(true);
+    expect(nearLimit(low, Date.now() + 41_000)).toBe(false);
+    // A reply without the headers changes nothing, and one with more left ends it.
+    expect(nearLimit(await after({}, low))).toBe(true);
+    expect(nearLimit(await after({ Ratelimit: '"default";r=300;t=40', "Ratelimit-Policy": policy }, low))).toBe(false);
+    for (const headers of <Record<string, string>[]>[{}, { Ratelimit: '"default";r=1;t=40' }, { Ratelimit: "nonsense", "Ratelimit-Policy": ";;=" }]) {
+      expect((await after(headers)).quota).toBeUndefined();
+    }
+  });
+
+  test("a wait is shown as the minute it is over", () => {
+    expect(waitClock(Date.parse("2026-11-27T14:35:01Z"))).toBe("14:36");
+    expect(waitClock(Date.parse("2026-11-27T14:35:00Z"))).toBe("14:35");
   });
 });
 

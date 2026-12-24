@@ -58,6 +58,8 @@ export class FakeCloudflare {
   calls: { method: string; path: string; token: string; body?: unknown }[] = [];
   /** After this many more calls, answer 429 with this Retry-After. */
   limit: { after: number; retryAfter: string } | null = null;
+  /** Calls left of a limit of `of` in five minutes, sent with every reply as Cloudflare does. */
+  quota: { left: number; of: number } | null = null;
   /** Refuse an update that changes a rule's ref, in case Cloudflare keeps the one a rule has. */
   keepsRefs = false;
   /** Per-hostname origin pulls: uploaded certificates, and each hostname's use of one. */
@@ -297,6 +299,11 @@ export class FakeCloudflare {
   fetch: ApiFetch = async (address, init) => {
     const lost = this.loseReplyOn?.(init.method ?? "GET", new URL(address).pathname.replace("/client/v4", ""));
     const response = await this.route(address, init);
+    if (this.quota) {
+      this.quota.left = Math.max(0, this.quota.left - 1);
+      response.headers.set("Ratelimit", `"default";r=${this.quota.left};t=60`);
+      response.headers.set("Ratelimit-Policy", `"default";q=${this.quota.of};w=300`);
+    }
     if (!lost) return response;
     this.loseReplyOn = null;
     return this.error(504, 1000, "Gateway timeout");

@@ -11,6 +11,7 @@ import {
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
 import { mountPath } from "../../../lib/mount";
 import { commandHtml, commandsHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
+import { waitClock } from "../../../lib/provider-http";
 import type { LockState } from "../../../lib/root-locks";
 import type { FirewallPageState } from "./service";
 import type { EdgeLogEntry, EdgePageView, EdgeZoneStatus } from "../edge";
@@ -533,7 +534,7 @@ function edgeLogRow(entry: EdgeLogEntry): string {
   </tr>`;
 }
 
-function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: FirewallPageState["cloudflare"]): string {
+function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: FirewallPageState["cloudflare"], now = Date.now()): string {
   if ("error" in edge) {
     return `<div class="card hz-card" id="fw-edge-card"><h2>Cloudflare edge</h2><div class="alert" role="alert">${esc(edge.error)}</div></div>${cloudflareConnectionsCard(cf)}`;
   }
@@ -552,6 +553,10 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const singleConn = cf.connections.length <= 1;
   const migrationBanner = edge.migrationNote
     ? `<div class="notice fw-edge-notice" role="status">${esc(edge.migrationNote)}</div>`
+    : "";
+
+  const waiting = edge.waitUntil > now
+    ? `<div class="notice" id="fw-edge-wait" role="status">Cloudflare asked this server to wait until ${waitClock(edge.waitUntil)} UTC. Checks resume after that; zones below show what was last read.</div>`
     : "";
 
   const approvalBanner = !edge.approved
@@ -640,7 +645,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const zonesCard = `
     <div class="card card-table" id="fw-edge-zones-card">
       <div class="card-header">
-        <div><h2>Cloudflare zones</h2><p class="hint">${esc(edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText)}</p></div>
+        <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))}</p></div>
         <div class="actions"><button class="btn" type="button" onclick="fwCheckEdge()">Check now</button></div>
       </div>
       ${edge.zones.length
@@ -658,7 +663,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       </details>`
     : "";
 
-  return `${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
+  return `${waiting}${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
 }
 
 /** What a provider's firewall already holds for every site, as last read against a list that could be read; the switches below stay as they are. */

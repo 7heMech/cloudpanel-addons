@@ -340,6 +340,98 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(edgePageView(env.options).zones.filter((zone) => zone.status === "needs_review")).toHaveLength(1);
   });
 
+  test("approving more zones than Cloudflare's limit allows at once reads some, and the checks after it do the rest", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: 320 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    const [last, strict] = [zones.at(-1)!, zones.at(-2)!];
+    await env.connect();
+    // Cloudflare's own limit, refilled every five minutes.
+    const window = () => { env.cf.limit = { after: 1200, retryAfter: "300" }; };
+    const four = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const, skipFirewallIps: ["203.0.113.7"] };
+    window();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: four }, env.options);
+    expect(review!.zones).toHaveLength(75);
+    expect(review!.text).toContain("allows 75 of your 320 zones in one review. The other 245 are read over about 30 minutes after you confirm");
+    env.cf.settings.set(`${strict.id}:ssl`, "strict");
+    // Zones added since do not change what was reviewed.
+    env.cf.zone("aaa.example", env.agency);
+    const { notice } = await confirmCloudflareEdge(review!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+    expect(notice).toContain("Applied changes to 75 zones");
+    expect(notice).toContain("The other 246 zones are read over about 30 minutes.");
+    expect(notice).not.toContain("errors");
+    expect(edgePageView(env.options)).toMatchObject({ approved: true, unread: 246, waitUntil: 0 });
+
+    for (let check = 0; check < 2; check++) {
+      env.advance(15 * 60_000);
+      window();
+      await reconcileCloudflareEdge(env.options);
+    }
+    const view = edgePageView(env.options);
+    expect(view.unread).toBe(0);
+    expect(view.zones).toHaveLength(321);
+    expect(env.cf.settings.get(`${last.id}:always_use_https`)).toBe("on");
+    // What would lower a zone the review did not show still waits.
+    expect(view.zones.filter((zone) => zone.status !== "synced").map((zone) => [zone.zoneName, zone.status])).toEqual([[strict.name, "needs_review"]]);
+    expect(env.cf.settings.get(`${strict.id}:ssl`)).toBe("strict");
+  });
+
+  test("a wait or a nearly used limit leaves zones as they were, says until when, and reads few at once", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 40; i++) env.cf.zone(`site${String(i).padStart(2, "0")}.example`, env.agency);
+    await env.connect();
+    let running = 0;
+    let most = 0;
+    const slow: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => {
+        most = Math.max(most, ++running);
+        await Bun.sleep(1);
+        try { return await env.cf.fetch(address, init); } finally { running--; }
+      },
+    };
+    await checkCloudflareEdge(slow);
+    expect(most).toBeLessThanOrEqual(20);
+    const before = edgePageView(env.options);
+    expect(before.zones).toHaveLength(40);
+
+    // A quarter of the limit stays for DNS and other servers.
+    env.advance(60_000);
+    env.cf.quota = { left: 340, of: 1200 };
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("of 40 zones left for the next check");
+    expect(env.cf.quota.left).toBeGreaterThan(280);
+    expect(edgePageView(env.options).zones.map((zone) => zone.status)).toEqual(before.zones.map((zone) => zone.status));
+    const near = edgePageView(env.options);
+    expect((await checkCloudflareEdge(env.options)).notice).toMatch(/^Cloudflare's API limit is nearly used up until \d\d:\d\d UTC/);
+    await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options)).rejects.toThrow("Nothing was changed; try again after that");
+    expect(edgePageView(env.options)).toEqual(near);
+
+    // A review confirmed while Cloudflare asks to wait can be confirmed after it.
+    env.cf.quota = null;
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    env.cf.limit = { after: 30, retryAfter: "240" };
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Nothing was changed/);
+    const calls = env.cf.calls.length;
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("Checks resume after that");
+    await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options)).rejects.toThrow("asked this server to wait");
+    expect(env.cf.calls.length).toBe(calls);
+    const waiting = edgePageView(env.options);
+    expect(waiting.waitUntil).toBeGreaterThan(Date.now());
+    expect(waiting.zones).toEqual(near.zones);
+
+    env.cf.limit = null;
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    // Writes Cloudflare stops wait for the next check without turning into errors.
+    env.cf.limit = { after: 170, retryAfter: "240" };
+    const { notice } = await confirmCloudflareEdge(review!.token, env.options);
+    expect(notice).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC; \d+ zones are left for the next check/);
+    env.cf.limit = null;
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.advance(15 * 60_000);
+    await reconcileCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.every((zone) => zone.status === "synced")).toBe(true);
+  });
+
   test("zones that wait or fail take their turn like others, and a refused permission stays while its zone is unread", async () => {
     const env = makeEnv();
     const zones = Array.from({ length: MAX_ZONES_PER_CHECK + 10 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
@@ -1228,7 +1320,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       ...base,
       cloudflareEdge: {
         connected: false, defaults: DEFAULT_EDGE_DEFAULTS, approved: false, approvedAt: null,
-        needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [],
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [],
       },
     });
     expect(unconfigured).toContain("Cloudflare edge defaults");
@@ -1240,7 +1332,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       cloudflare: { ...base.cloudflare, connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }] },
       cloudflareEdge: {
         connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: false, approvedAt: null,
-        needsApproval: true, migrationNote: null, checkedAt: null, zones: [], log: [],
+        needsApproval: true, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [],
       },
     });
     expect(midSetup).toContain('id="fw-edge-approval-banner"');
@@ -1255,11 +1347,13 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       ...base,
       cloudflareEdge: {
         connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
-        needsApproval: false, migrationNote: null, checkedAt: "2026-12-24T10:15:00.000Z", log: [],
+        needsApproval: false, migrationNote: null, checkedAt: "2026-12-24T10:15:00.000Z", waitUntil: Date.now() + 60_000, unread: 245, log: [],
         zones: [zone("read.example", "2026-12-24T10:15:00.000Z"), zone("left.example", "2026-12-24T10:00:00.000Z")],
       },
     });
-    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier</);
+    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks</);
+    expect(partlyRead).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Checks resume after that/);
+    expect(midSetup).not.toContain("asked this server to wait");
     expect(() => new Function(CLIENT_JS)).not.toThrow();
   });
 
