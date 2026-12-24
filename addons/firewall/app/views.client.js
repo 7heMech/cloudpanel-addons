@@ -33,7 +33,8 @@ async function fwPost(path, body) {
       body: JSON.stringify(body === undefined ? {} : body),
     });
   } finally {
-    if (/^\/api\/(hetzner|netcup|panel-|protocols)/.test(path)) fwProviderReads = {};
+    // A poll changes nothing until it is granted, and would restart a read slower than the polls.
+    if (/^\/api\/(hetzner|netcup(?!\/poll)|panel-|protocols)/.test(path)) fwProviderReads = {};
   }
 }
 
@@ -177,6 +178,8 @@ async function loadProvider(provider) {
   if (failure) {
     delete fwProviderReads[provider];
     pending().textContent = 'Could not be read: ' + failure;
+    CLP_ROOT.getElementById(provider + '-note').hidden = true;
+    markSitesTab('bad');
     return;
   }
   const template = document.createElement('template');
@@ -430,12 +433,13 @@ async function startNetcupConnect() {
     if (!owns && netcupSignIn) return;
     stopNetcupConnect(run);
     if (owns && dialog.open) dialog.close();
+    fwProviderReads = {};
     const seq = ++repaintSeq;
     const state = await readState();
     if (netcupSignIn || netcupLatest !== run) return;
     if (state.ok && seq === repaintSeq) {
       repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-      loadPanelGate();
+      loadPending();
     }
     replyNotice(Object.assign(state, { reply: data }));
     return;

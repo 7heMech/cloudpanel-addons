@@ -661,7 +661,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 
 /** What a provider's firewall already holds for every site, as last read against a list that could be read; the switches below stay as they are. */
 function providerNote(provider: Provider, view: ProviderView): string {
-  if (view.state === "absent" || view.state === "disconnected") return "";
+  if (view.state === "absent") return "";
   const holds = view.state === "connected" && !view.blocked && !view.rangesProblem
     && view.roles.web.on && view.roles.web.current && !view.roles.web.open && !view.roles.web.stillOpen.length;
   const link = `<a href="#${provider}-card">${CARD[provider].name}'s firewall</a>`;

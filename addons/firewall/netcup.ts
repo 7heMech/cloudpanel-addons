@@ -628,6 +628,11 @@ export function netcupSetupState(options: NetcupOptions = {}): CloudSetupState {
   return { cloud: isNetcup(paths.vendor) || token, token, seen: stored.seen ? { web: stored.seen.web } : {}, seenAt: stored.seenAt ?? null };
 }
 
+/** Whether a sign-in is saved, whatever netcup.json says. */
+export function netcupConnected(options: NetcupOptions = {}): boolean {
+  return readToken(pathsOf(options)) !== null;
+}
+
 function seenOf(firewall: NetcupFirewall): { web: boolean } {
   const user = firewall.active ? firewall.userPolicies ?? [] : [];
   return { web: owned(user, "web").length > 0 };

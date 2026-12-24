@@ -872,6 +872,12 @@ test.serial("the page's state asks a connected provider nothing, and its own act
     expect(await read("hetzner")).toMatchObject({ state: "connected", serverId: 166224552 });
     expect(fake.calls.length).toBeGreaterThan(asked);
     expect(await read("netcup")).toEqual({ state: "absent" });
+
+    // Damaged files take nothing from the cards that replace or remove the credentials.
+    writeFileSync(netcup.paths.tokenFile, JSON.stringify({ refreshToken: "r".repeat(40) }), { mode: 0o600 });
+    for (const file of [hetzner.paths.syncFile, netcup.paths.syncFile]) writeFileSync(file, "{", { mode: 0o600 });
+    const damaged = await read("list");
+    expect([damaged.hetzner, damaged.netcup]).toEqual([{ state: "pending", web: false }, { state: "pending", web: false }]);
   } finally {
     try { f.db.close(); } catch {}
     rmSync(f.root, { recursive: true, force: true });

@@ -1517,6 +1517,8 @@ describe("the dashboard tabs", () => {
     expect(reply.attention).toBeUndefined();
     expect(providerReply("hetzner", { ...view, sshClosed: [22] }).attention).toBe("warn");
     expect(providerReply("hetzner", { state: "error", connected: true, error: "timed out" })).toMatchObject({ attention: "bad", html: expect.stringContaining('id="hetzner-note" hidden') });
+    // Disconnected in another tab meanwhile: the page's "Reading" note goes too.
+    expect(providerReply("hetzner", { state: "disconnected", serverId: SERVER, serverName: "cp" }).html).toContain('id="hetzner-note" hidden></p>');
     expect(providerReply("hetzner", { state: "absent" })).toEqual({ html: "", attention: undefined });
   });
 

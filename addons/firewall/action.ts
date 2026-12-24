@@ -17,9 +17,9 @@ import { SITE_LOG_DIR } from "../../lib/site-vhost";
 import { FIREWALL_VERBS } from "./verbs";
 import { firewallStatus, setProtocolsEnabled, setRuleProtocol, type FirewallOptions, type FirewallStatus } from "./protocols";
 import type { CloudPendingView, CloudSetupState } from "./cloud-firewall";
-import { connectHetzner, disconnectHetzner, hetznerSetupState, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
+import { connectHetzner, disconnectHetzner, hetznerConnected, hetznerSetupState, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
 import {
-  connectNetcup, disconnectNetcup, netcupSetupState, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
+  connectNetcup, disconnectNetcup, netcupConnected, netcupSetupState, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
 } from "./netcup";
 import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView } from "./panel-gate";
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
@@ -368,21 +368,20 @@ function forgeable(options: FirewallActionOptions): boolean {
   return realIpStatus({ paths: { ...options.realIp?.paths, panelConf: null } }).trustsAnyAddress;
 }
 
-const pendingView = ({ seen }: CloudSetupState): CloudPendingView => ({ state: "pending", web: Boolean(seen.web) });
+/** The switch shows off when its last state cannot be read, so the card still offers to replace or remove the credential. */
+const pendingView = (setup: () => CloudSetupState): CloudPendingView => ({ state: "pending", web: tryOr(() => Boolean(setup().seen.web), () => false) });
 
 /** `later` leaves a provider with a saved credential unasked. */
 function readHetzner({ hetzner, gate }: FirewallActionOptions, later = false): Promise<HetznerView | CloudPendingView> {
-  return tryOrAsync(async () => {
-    const setup = later ? hetznerSetupState(hetzner) : null;
-    return setup?.token ? pendingView(setup) : hetznerView({ ...hetzner, gate });
-  }, (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
+  return tryOrAsync(async () => later && hetznerConnected(hetzner)
+    ? pendingView(() => hetznerSetupState(hetzner))
+    : hetznerView({ ...hetzner, gate }), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
 }
 
 function readNetcup({ netcup, gate }: FirewallActionOptions, later = false): Promise<NetcupView | CloudPendingView> {
-  return tryOrAsync(async () => {
-    const setup = later ? netcupSetupState(netcup) : null;
-    return setup?.token ? pendingView(setup) : netcupView({ ...netcup, gate });
-  }, (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+  return tryOrAsync(async () => later && netcupConnected(netcup)
+    ? pendingView(() => netcupSetupState(netcup))
+    : netcupView({ ...netcup, gate }), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
 }
 
 async function listState(paths: CloudflareActionPaths, options: FirewallActionOptions): Promise<{
