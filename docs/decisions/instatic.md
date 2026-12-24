@@ -38,8 +38,8 @@ site's next job. While a site's job runs, any other change to that site is
 refused at once, and its row leaves those buttons out. The snapshot
 and delete commands without `--async` still wait; an update is refused, or one
 queued earlier would undo it. A job runs once, and a
-snapshot or deletion only on the instance it was queued for, by its creation
-time, as another can be made at the same domain first. An
+snapshot, deletion or update only on the instance it was queued for, by its
+creation time, as another can be made at the same domain first. An
 update is a job, like a creation: one update opens its job page, which streams
 the log, including a rolled-back update's container output. Sites can be
 selected and updated to the latest version or restarted together; each update
@@ -259,7 +259,10 @@ the units cannot be removed, `clp-addons` stays installed.
 An update, and a recreate that moves older storage, take a clean local snapshot
 before replacing the container. The uploads are copied while the site still
 serves; once it is stopped, only those whose change time or inode moved on since
-are copied again, then the database and the key. The snapshot stays the directory
+are copied again, and any written less than a second before its first copy, as a
+later write might not show; then the database and the key. Storage from an older
+release is also copied into the site's home while the site is stopped, so moving
+it takes as long as its uploads do. The snapshot stays the directory
 this made, as compressing media takes minutes, saves nothing, and would have the
 site wait. Updates run one at a time, each unit waiting in `flock` for its turn,
 so a bulk update does not take every site down together. An update run without
@@ -268,7 +271,8 @@ so a bulk update does not take every site down together. An update run without
 An update, that recreate and a snapshot taken by hand first measure the data and
 uploads, and stop when copying them would leave less than 5% of the disk, or less
 than 512 MiB, free. A deletion's archive and the scheduled backup, which holds no
-uploads, are made regardless: a full disk must not keep a site from being deleted.
+uploads, are made regardless: deleting a site is how space is won back. The
+archive itself still has to fit, or nothing is deleted.
 
 The recorded data and encryption key are retained, and a failed health check
 restores the previous version. A rollback gives the previous container its name

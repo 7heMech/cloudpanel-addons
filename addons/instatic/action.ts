@@ -1511,7 +1511,7 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
-    fields: { kind: "update", domain, port: readMeta("port", meta), tag, fromTag },
+    fields: { kind: "update", domain, port: readMeta("port", meta), tag, fromTag, instanceCreatedAt: readMeta("createdAt", meta) },
     step: "queued",
     conflict: jobConflict(domain),
     description: `clp-addons: updating Instatic site ${domain} to ${tag}`,
@@ -1531,7 +1531,6 @@ function queueArchiveJob(kind: "snapshot" | "delete", domain: string, paths: Ins
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
-    // The instance's own creation time, so the job never acts on another one made at this domain meanwhile.
     fields: { kind, domain, port: readMeta("port", meta), tag: readMeta("tag", meta), instanceCreatedAt: readMeta("createdAt", meta) },
     step: "queued",
     conflict: jobConflict(domain),
@@ -1543,15 +1542,20 @@ function queueArchiveJob(kind: "snapshot" | "delete", domain: string, paths: Ins
   emitActionOk({ job: id, domain, status: "queued" });
 }
 
+/** By its creation time, as another instance can be made at this domain while a job waits. */
+function requireQueuedInstance(jDir: string, domain: string, paths: InstaticActionPaths): void {
+  if (readMeta("createdAt", join(instanceDir(domain, paths), "meta.json")) !== jobGet(jDir, "instanceCreatedAt")) {
+    failAction(`${domain} is not the instance this was asked for; nothing was changed`);
+  }
+}
+
 function runArchiveJob(jDir: string, kind: "snapshot" | "delete", paths: InstaticActionPaths): void {
   const domain = jobGet(jDir, "domain");
   const transcript = startJobTranscript(join(jDir, "log"));
   markJobRunning(jDir);
   const step = (text: string) => setStep(jDir, text);
   try {
-    if (readMeta("createdAt", join(instanceDir(domain, paths), "meta.json")) !== jobGet(jDir, "instanceCreatedAt")) {
-      failAction(`${domain} is not the instance this was asked for; nothing was changed`);
-    }
+    requireQueuedInstance(jDir, domain, paths);
     jobSet(jDir, "archive", kind === "delete"
       ? deleteInstaticInstance({ domain, confirm: domain }, paths, step)
       : takeSnapshot(domain, paths, step));
@@ -1572,6 +1576,7 @@ async function runUpdateJob(jDir: string, paths: InstaticActionPaths): Promise<v
   const transcript = startJobTranscript(join(jDir, "log"));
   markJobRunning(jDir);
   try {
+    requireQueuedInstance(jDir, domain, paths);
     await replaceInstance(
       { verb: "update", domain, port: "", tag, confirm: "", tls: "no", job: "", isAsync: false, asUser: "", accessLevel: "" },
       paths,
@@ -2359,9 +2364,16 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
           `another operation is already running for ${domain}`, () => dispatch(action, paths, owned));
       });
     } else {
-      if (action.isAsync || action.verb === "update" || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
+      const refuse = () => {
+        if (action.isAsync || action.verb === "update" || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
+      };
+      refuse();
       const lock = join(paths.lockDir, `${action.domain}.lock`);
-      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths, owned));
+      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, async () => {
+        // One may have been queued while this waited.
+        refuse();
+        await dispatch(action, paths, owned);
+      });
     }
     return 0;
   } catch (error) {

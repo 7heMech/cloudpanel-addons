@@ -79,6 +79,38 @@ test("a deletion runs once, and never on another instance made at its domain", w
   expect(existsSync(f.dbFile)).toBe(true);
 }));
 
+test("an update that waited for its turn leaves another instance made at its domain alone", withFixture((f) => {
+  const id = action(f, ["update", "--domain", domain, "--tag", "1.0.0", "--async"]).reply.data.job as string;
+  const meta = join(f.state, "meta.json");
+  writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), createdAt: "20991231T000000Z" }));
+  const run = action(f, ["run", "--job", id]);
+  expect(run.reply).toMatchObject({ ok: false, error: `${domain} is not the instance this was asked for; nothing was changed` });
+  expect(run.calls.filter((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toEqual([]);
+  expect(jobOf(f, id)).toMatchObject({ state: "failed" });
+}));
+
+test("an update is refused when a job was queued while it waited for the site's lock", withFixture((f) => {
+  // Queues a job as the panel does: recorded under the site's lock, which is then let go for the runner.
+  const held = join(f.root, "held");
+  const other = Bun.spawn([process.execPath, "-e", `
+    const { acquireFileLockSync } = await import("./lib/file-lock.ts");
+    const { recordQueuedJob } = await import("./lib/job-store.ts");
+    const lock = acquireFileLockSync(${JSON.stringify(join(f.paths.lockDir, `${domain}.lock`))}, 5, "busy");
+    await Bun.write(${JSON.stringify(held)}, "");
+    await Bun.sleep(1500);
+    recordQueuedJob(${JSON.stringify(f.paths.jobsDir)}, { kind: "update", domain: ${JSON.stringify(domain)}, tag: "1.0.1" }, "queued");
+    lock.release();
+  `], { cwd: join(import.meta.dir, ".."), stdout: "inherit", stderr: "inherit" });
+  try {
+    for (let i = 0; i < 100 && !existsSync(held); i++) Bun.sleepSync(50);
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"]);
+    expect(result.reply).toMatchObject({ ok: false, error: `an update of ${domain} is already queued` });
+    expect(result.calls.filter((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toEqual([]);
+  } finally {
+    other.kill();
+  }
+}));
+
 test("a deletion that fails keeps the data and says why in its job", withFixture((f) => {
   const id = action(f, ["delete", "--domain", domain, "--confirm", domain, "--async"]).reply.data.job as string;
   expect(action(f, ["run", "--job", id], { FAIL_RM: "1" }).code).not.toBe(0);
