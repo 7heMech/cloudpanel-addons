@@ -6,6 +6,7 @@
 .secret .kv dd { font-family: var(--mono); font-size: 14px; }
 .credential-fields { border-top: 1px solid var(--border); padding-top: 25px; margin-top: 25px; }
 .credential-fields h2 { margin: 0 0 20px; }
+.hint.clone-mail { margin-top: 16px; }
 .danger-note { border-left: 3px solid var(--bad); padding-left: 14px; }
 .job-arrow { margin: 0; }
 .job-step { margin-top: 8px; }

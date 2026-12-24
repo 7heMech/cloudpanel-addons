@@ -1,14 +1,18 @@
 // A staging copy holds the live site's customers, so its mail starts held:
 // refused by Postfix while SMTP Relay is off, discarded by SMTP Relay while it
 // is on, and handed from one to the other without a moment in between.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeSmtpAction, type SmtpSiteRow, type SmtpState } from "../addons/smtp/action";
 import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths } from "../addons/stager/mail";
+import { handle } from "../addons/stager/app/index";
+import { jobsView, newCloneView } from "../addons/stager/app/views";
+import { runStagerAction } from "../addons/stager/action";
 import { readCopyHolds } from "../lib/mail-hold";
+import { stdio } from "../lib/stdio";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -263,5 +267,39 @@ describe("with SMTP Relay", () => {
     await expect(b.enableSmtp()).rejects.toThrow("transport_maps");
     await syncCopyMail(b.paths);
     expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+});
+
+describe("the page", () => {
+  const auth = (role: string) => ({ user: "someone", roles: [role], accessLevel: "write" }) as never;
+  const post = (role: string, body: unknown) => handle(new Request("https://panel.example/addons/stager/api/mail", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  }), "/api/mail", null, null, auth(role));
+
+  test("only an administrator can change a copy's mail, in the page and in the action", async () => {
+    expect((await post("ROLE_SITE_MANAGER", { domain: COPY, held: false })).status).toBe(403);
+    const said = spyOn(stdio, "out").mockImplementation(() => {});
+    try {
+      expect(await runStagerAction(["mail", "--as-user=someone"], { rootUid: 0 })).toBe(1);
+      expect(said.mock.calls.join("")).toContain("mail does not accept --as-user");
+    } finally {
+      said.mockRestore();
+    }
+  });
+
+  test("lists the copies' mail, with the way to change each, and escapes", () => {
+    const html = jobsView([], 0, [], "", [
+      { domain: "a.test", held: true, by: "stager" }, { domain: "<b>", held: false, by: "stager" }, { domain: "c.test", held: true, by: "smtp" },
+    ]);
+    expect(html).toContain('data-domain="a.test" data-hold="no"');
+    expect(html).toContain('data-domain="&lt;b&gt;" data-hold="yes"');
+    expect(html).toContain('href="/addons/smtp/">Change in SMTP Relay');
+    expect(jobsView([], 0, [], "", [])).not.toContain("section-shell");
+    expect(jobsView([], 0, [], "", null)).not.toContain("section-shell");
+  });
+
+  test("the clone form says what is held and what is not", () => {
+    const html = newCloneView({ domain: LIVE, siteType: "php", siteUser: "live", phpVersion: "8.4", application: "WordPress", databases: 1 }, []);
+    expect(html).toContain("sendmail is held, but mail a plugin sends over SMTP or through an API still goes out.");
   });
 });
