@@ -25,7 +25,7 @@ function bootstrap(
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
     }
-    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
+    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
     const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
@@ -111,6 +111,19 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
   expect(result.events.slice(2)).toHaveLength(1);
   expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
+});
+
+test("an addon name the release does not have stops before anything is installed", () => {
+  for (const addons of ["stagger", "stager stagger", "tweaks"]) {
+    const result = bootstrap("latest", "good", addons);
+    expect(result.status).not.toBe(0);
+    expect(result.output).toContain("Available: instatic, stager, system-tweaks");
+    expect(result.output).toContain(`unknown addon '${addons.split(" ").at(-1)}'; nothing was installed`);
+    expect(result.replaced).toBe(false);
+    expect(result.left).toEqual([]);
+    expect(installs(result.events)).toEqual([]);
+  }
+  expect(bootstrap("latest", "good", "system-tweaks").status).toBe(0);
 });
 
 test("clp.7he.dev serves the latest release when GitHub cannot", () => {

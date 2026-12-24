@@ -14,6 +14,13 @@ Log in to your server as **root** and run:
 curl -fsSL https://clp.7he.dev/install.sh | bash
 ```
 
+That enables no addons. To install with just the ones you want, name them,
+separated by commas. For Stager alone:
+
+```bash
+curl -fsSL https://clp.7he.dev/install.sh | bash -s -- --addons=stager
+```
+
 To inspect the script first, download it with
 `curl -fsSLO https://clp.7he.dev/install.sh`, review it, and run
 `bash install.sh` as root.

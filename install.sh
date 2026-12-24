@@ -22,7 +22,7 @@ usage() {
   cat <<USAGE
 clp-addons installer
 
-  --addons=a,b          also enable these addons
+  --addons=a,b          also enable these addons (default: none)
   --version=vX.Y.Z      install a specific release (default: latest)
   --help
 USAGE
@@ -137,6 +137,14 @@ if [[ -x $CLI_TARGET ]]; then
     && [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
     die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
   fi
+fi
+# The binary names the addons its release has, so a mistyped one stops here,
+# with nothing installed yet.
+if (( ${#ADDON_LIST[@]} )) && [[ $("$STAGED" --help 2>/dev/null || true) =~ $'\n''Addons: '([a-z0-9, -]+) ]]; then
+  known=${BASH_REMATCH[1]}
+  for addon in "${ADDON_LIST[@]}"; do
+    [[ " ${known//,/} " == *" $addon "* ]] || die "unknown addon '$addon'; nothing was installed. Available: $known"
+  done
 fi
 mv -f "$STAGED" "$CLI_TARGET"
 "$CLI_TARGET" install "${ADDON_LIST[@]}" --local="$TMP"
