@@ -231,7 +231,6 @@ function redirEditConnection(id) {
     connection: connection,
     templates: redirState.tokens,
     serverIps: redirState.serverIps,
-    scopes: { dns: redirState.dnsEnabled, redirects: true, panelGate: redirState.firewallEnabled },
   });
   if (!filled) return;
   redirOpen('redir-cf-connection-dialog');

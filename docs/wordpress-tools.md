@@ -27,22 +27,26 @@ WordPress.org.
 
 The row is for administrators. To offer it to site managers too, turn on **Site
 managers choose plugins for new sites** under **CloudPanel's pages**. They get
-WordPress.org plugins only, with no **Upload .zip**, and see only how their own
-choices went. Panel users never get it.
+WordPress.org plugins and the server's default plugins, with no **Upload .zip**,
+and see only how their own choices went. Panel users never get it.
 
 The row starts with default plugins. Set the server's in **Default plugins** on
-the **New sites** tab of WordPress Tools: search WordPress.org to add one, turn
-off **Activate** to install it inactive, or remove it with **×**. To start your
-own forms differently, change the row and choose **Save as my default**; **Reset
-to server default** goes back to the server's. Defaults are WordPress.org
-plugins only, and each site can still add or remove plugins. While automation
-installs CLP Varnish Cache or MainWP Child, neither can be a default. A site
-created without the form, such as with `clpctl`, gets no default plugins.
+the **New sites** tab of WordPress Tools: search WordPress.org or choose **Upload
+.zip** to add one, turn off **Activate** to install it inactive, or remove it
+with **×**. An uploaded default stays at the version you uploaded; upload a newer
+zip of the same plugin to replace it.
+
+To start your own forms differently, change the row and choose **Save as my
+default**; **Reset to server default** goes back to the server's. A zip uploaded
+on the form is for that site alone. Each site can still add or remove plugins.
+While automation installs CLP Varnish Cache or MainWP Child, neither can be a
+default. A site created without the form, such as with `clpctl`, gets no default
+plugins.
 
 WordPress.org plugins are installed first, then uploads, as the site's own user
 once CloudPanel has set up WordPress. The page the new site lands on says how
-each went; **Plugins on new sites** on the WordPress Tools page lists the recent
-ones, failures included. A plugin WordPress already ships, such as Akismet, is
+each went; **Plugins on new sites** on the **New sites** tab lists the recent
+ones, failures included, once there are any. A plugin WordPress already ships, such as Akismet, is
 left in place and activated if asked. One failing does not stop the rest;
 install it in WordPress instead.
 

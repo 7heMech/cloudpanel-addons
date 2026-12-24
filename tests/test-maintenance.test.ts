@@ -1044,7 +1044,7 @@ test("editing the template is a local mode that never removes what is saved", ()
   );
   // Read-only until asked for, on a site that already has a custom template:
   // the switch opens the editor, it does not choose which page is served.
-  expect(html).toContain('<label class="switch-field toolbar-end" for="edit-template">Edit');
+  expect(html).toContain('<label class="switch-field" for="edit-template">Edit');
   expect(html).toContain('<input id="edit-template" type="checkbox" onchange=');
   // Removing a template is what the reset button does, and only that.
   expect(html).toContain('onclick="resetTemplate(');

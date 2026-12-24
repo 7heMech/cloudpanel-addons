@@ -3,15 +3,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAccess } from "../lib/cloudflare/access";
-import { cloudflareAccessDetailsHtml } from "../lib/cloudflare/connect-dialog";
+import { cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
 import {
   checkCloudflareConnections, cloudflareConnectionViews, cloudflareTokenHolds, hasSharedCloudflareStore,
   legacyDnsCloudflarePending, listCloudflareSecrets, MAX_CLOUDFLARE_CONNECTIONS, migrateCloudflareFromDns,
   readCloudflareStore, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
   saveCloudflareConnection, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
-import { DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
-import { listedPermissions, tokenTemplate, tokenTemplates } from "../lib/cloudflare/tokens";
+import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
+import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
@@ -108,7 +108,7 @@ test("rejected and rate-limited token saves redact the token and persist Cloudfl
 });
 
 test("tokenTemplates separates DNS, Cloudflare edge, Panel gate, and combined scopes", () => {
-  const templates = tokenTemplates(DEFAULT_EDGE_DEFAULTS);
+  const templates = tokenTemplates();
   expect(templates.dns.permissions).toContain("DNS: Edit");
   expect(templates.dns.permissions).not.toContain("Zone Settings: Edit");
   expect(templates.dns.permissions).not.toContain("SSL and Certificates: Edit");
@@ -135,8 +135,8 @@ test("tokenTemplates separates DNS, Cloudflare edge, Panel gate, and combined sc
   expect(templates["dns+edge+panelGate"].permissions).toContain("API Tokens: Read");
 
   // Direct tokenTemplate with Panel gate required matches templates.panelGate.
-  expect(tokenTemplate(DEFAULT_EDGE_DEFAULTS, { dns: false, edge: false, panelGate: true })).toEqual(templates.panelGate);
-  // The panel's tunnel needs its own permission and the domain's DNS record, and nothing asks for it unasked.
+  expect(tokenTemplate({ panelGate: true })).toEqual(templates.panelGate);
+  // The panel's tunnel needs its own permission and the domain's DNS record.
   expect(templates.panelTunnel.permissions).toContain("Cloudflare Tunnel: Edit");
   expect(templates.panelTunnel.permissions).toContain("DNS: Edit");
   expect(templates.panelTunnel.permissions).not.toContain("SSL and Certificates: Edit");
@@ -149,7 +149,7 @@ test("tokenTemplates separates DNS, Cloudflare edge, Panel gate, and combined sc
   expect(templates["dns+redirects"].permissions).toContain("Zone: Edit");
   expect(templates["dns+redirects+edge+panelGate"].permissions).toContain("Single Redirect: Edit");
   expect(templates["dns+redirects+edge+panelGate"].permissions).toContain("SSL and Certificates: Edit");
-  expect(tokenTemplate(DEFAULT_EDGE_DEFAULTS, { dns: false, redirects: true })).toEqual(templates.redirects);
+  expect(tokenTemplate({ redirects: true })).toEqual(templates.redirects);
 });
 
 test("cloudflareTokenHolds answers from the stored read without network calls", async () => {
@@ -208,14 +208,19 @@ test("migrateCloudflareFromDns moves connections, tokens and status while keepin
   expect(existsSync(cfDir)).toBe(false);
 });
 
-test("combined tokenTemplate includes Zone Settings: Read when edge settings do not need zone_settings edit", () => {
-  const withoutSettings = tokenTemplate(EMPTY_EDGE_DEFAULTS, { dns: true, edge: true, panelGate: true });
-  expect(withoutSettings.permissions).toContain("Zone Settings: Read");
-  expect(withoutSettings.url).toContain("zone_settings");
+test("a token asks for everything its scopes can use, and all scopes together for every permission", () => {
+  expect(tokenTemplate({ edge: true }).permissions).toEqual(expect.arrayContaining(["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit"]));
+  expect(tokenTemplate({ dns: true, panelGate: true }).permissions).toContain("Zone Settings: Read");
 
-  const withSettingsEdit = tokenTemplate({ ...EMPTY_EDGE_DEFAULTS, ssl: "strict" }, { dns: true, edge: true, panelGate: true });
-  expect(withSettingsEdit.permissions).toContain("Zone Settings: Edit");
-  expect(withSettingsEdit.permissions).not.toContain("Zone Settings: Read");
+  const all = tokenTemplates()["dns+redirects+edge+panelGate+panelTunnel"];
+  expect(all.permissions).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label));
+});
+
+test("the Connect Cloudflare dialog starts with every scope checked", () => {
+  const templates = tokenTemplates();
+  const html = cloudflareConnectDialogHtml({ prefix: "x", onSubmit: "s(event)", copyFn: "c", templates, clipboardIcon: "" });
+  expect(html.match(/<input type="checkbox"[^>]* checked /g)).toHaveLength(TOKEN_SCOPES.length);
+  expect(html).toContain(`Check these permissions: <span id="x-token-permissions">${templates["dns+redirects+edge+panelGate+panelTunnel"].permissions.join(", ")}</span>`);
 });
 
 test("reachOf ignores deny grants on unrelated permissions when computing fallback reach", () => {
@@ -431,11 +436,10 @@ test("removing the last shared Cloudflare connection keeps shared store authorit
 test("readFirewallEdgeNeeds includes default edge permissions when cloudflare-edge.json is absent and honors saved defaults", () => {
   const dir = mkdtempSync(join(tmpdir(), "clp-fw-edge-defaults-"));
   dirs.push(dir);
-  const fallbackTemplates = tokenTemplates(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }));
-  expect(fallbackTemplates["dns+edge+panelGate"].permissions).toContain("Zone Settings: Edit");
-  expect(fallbackTemplates["dns+edge+panelGate"].permissions).toContain("Config Rules: Edit");
-  expect(fallbackTemplates["dns+edge+panelGate"].permissions).not.toContain("Zone Settings: Read");
-  expect(fallbackTemplates.dns.permissions).not.toContain("Zone Settings: Edit");
+  const required = () => listedPermissions(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }), { includeDns: false, includeEdge: true })
+    .filter((row) => !row.optional).map((row) => row.permission.label);
+  expect(required()).toEqual(expect.arrayContaining(["Zone Settings: Edit", "Config Rules: Edit"]));
+  expect(required()).not.toContain("Zone WAF: Edit");
 
   writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({
     version: 1,
@@ -447,11 +451,7 @@ test("readFirewallEdgeNeeds includes default edge permissions when cloudflare-ed
     zoneChoices: {},
     migrationNote: null,
   }), { mode: 0o600 });
-  const savedTemplates = tokenTemplates(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }));
-  expect(savedTemplates.edge.permissions).toContain("Zone WAF: Edit");
-  expect(savedTemplates["dns+edge+panelGate"].permissions).toContain("Zone WAF: Edit");
-  expect(savedTemplates.panelGate.permissions).not.toContain("Zone WAF: Edit");
-  expect(savedTemplates.dns.permissions).not.toContain("Zone WAF: Edit");
+  expect(required()).toContain("Zone WAF: Edit");
 });
 
 test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the managed skip rule an emptied list removes", () => {
@@ -462,7 +462,7 @@ test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the ma
     defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] },
     approved: true, approvedAt: new Date().toISOString(), approvedDigest: "abc", knownZones: [], zoneChoices: {}, migrationNote: null,
   }), { mode: 0o600 });
-  expect(tokenTemplates(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid })).edge.permissions).not.toContain("Zone WAF: Edit");
+  expect(listedPermissions(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }), { includeDns: false, includeEdge: true }).find((row) => row.name === "waf")?.optional).toBe(true);
 
   writeFileSync(join(dir, "cloudflare-edge-status.json"), JSON.stringify({
     version: 1, checkedAt: null, zones: [], log: [], trackedManagedRules: { "0123456789abcdef0123456789abcdef": ["acme", "skip"] },
@@ -471,5 +471,4 @@ test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the ma
   expect(needs.cleanup).toEqual(["skip"]);
   const listed = listedPermissions(needs, { includeDns: false, includeEdge: true });
   expect(listed.find((row) => row.name === "waf")).toMatchObject({ optional: false, usedFor: "Cloudflare edge: removing the WAF skip rule" });
-  expect(tokenTemplates(needs).edge.permissions).toContain("Zone WAF: Edit");
 });

@@ -268,21 +268,24 @@ function defaultsCard(data: WpDashboard): string {
     const control = automatic ? `<span class="wp-note" title="${AUTOMATIC_TITLE}">Automatic</span>`
       : `<label class="wp-chosen-activate">Activate<span class="switch"><input type="checkbox"${plugin.activate ? " checked" : ""} onchange="setDefaultActivate(this)" aria-label="Activate ${name}"><span></span></span></label>`;
     return `
-          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.icon ? ` data-icon="${esc(plugin.icon)}"` : ""}${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
-            <span class="wp-plugin-icon">${icon}</span><span class="wp-chosen-text"><span class="wp-plugin-title">${name}</span><span class="wp-plugin-meta">WordPress.org</span></span>
+          <li data-slug="${esc(plugin.slug)}" data-name="${name}"${plugin.icon ? ` data-icon="${esc(plugin.icon)}"` : ""}${plugin.zip ? ` data-zip="${esc(plugin.zip)}"` : ""}${plugin.activate ? " data-activate" : ""}${automatic ? " data-automatic" : ""}>
+            <span class="wp-plugin-icon">${icon}</span><span class="wp-chosen-text"><span class="wp-plugin-title">${name}</span><span class="wp-plugin-meta">${plugin.zip ? "Uploaded zip" : "WordPress.org"}</span></span>
             ${control}<button class="wp-icon-button wp-default-remove" type="button" aria-label="Remove ${name}" title="Remove" onclick="removeDefault(this)"></button>
           </li>`;
   }).join("");
   return `
     <div class="card" id="wp-default-plugins">
       <div class="card-header"><h2>Default plugins</h2></div>
-      <p class="hint wp-defaults-note">The New WordPress Site form starts with these for every account that has not saved its own default there. Plugins can still be added or removed for each site.</p>${
+      <p class="hint wp-defaults-note">The <a href="/site/new/wordpress">New WordPress Site</a> form starts with these for every account that has not saved its own default there. Plugins can still be added or removed for each site.</p>${
   data.pluginDefaultsError ? `
       <div class="alert wp-defaults-alert" role="alert">${esc(data.pluginDefaultsError)}. Adding a plugin below replaces the file, and with it each account's own default.</div>` : ""}
-      <div class="wp-plugin-picker">
-        <input type="search" id="wp-default-search" data-keep placeholder="Add a WordPress.org plugin" autocomplete="off" aria-label="Search WordPress.org plugins to add"
-          aria-controls="wp-default-results" oninput="findDefaultSoon()" onkeydown="defaultSearchKey(event)">
-        <ul class="wp-plugin-results" id="wp-default-results" aria-label="WordPress.org plugins" hidden></ul>
+      <div class="wp-defaults-bar">
+        <div class="wp-plugin-picker">
+          <input type="search" id="wp-default-search" data-keep placeholder="Add a WordPress.org plugin" autocomplete="off" aria-label="Search WordPress.org plugins to add"
+            aria-controls="wp-default-results" oninput="findDefaultSoon()" onkeydown="defaultSearchKey(event)">
+          <ul class="wp-plugin-results" id="wp-default-results" aria-label="WordPress.org plugins" hidden></ul>
+        </div>
+        <label class="btn wp-defaults-upload" title="Up to 32 MB. Upload a newer zip of the same plugin to replace it.">Upload .zip<input type="file" id="wp-default-file" accept=".zip,application/zip" onchange="uploadDefault(this)"></label>
       </div>
       <ul class="wp-default-list" id="wp-default-list" aria-label="Default plugins" data-automatic="${esc(defaults.automatic.join(" "))}"${rows ? "" : " hidden"}>${rows}
       </ul>
@@ -291,12 +294,12 @@ function defaultsCard(data: WpDashboard): string {
 
 function newSitesCard(data: WpDashboard): string {
   const jobs = data.newSites ?? [];
+  if (!jobs.length) return "";
   const running = jobs.filter((job) => job.state === "queued" || job.state === "running");
   const finished = jobs.filter((job) => !running.includes(job));
   return `
     <div class="card card-table">
-      <div class="card-header wp-new-site-header"><h2>Plugins on new sites</h2><a class="btn" href="/site/new/wordpress">New WordPress site</a></div>
-      <p class="hint wp-card-note">Choose WordPress.org plugins or upload zips on CloudPanel's New WordPress Site form. Each is installed as the site's user; the page after creation says how it went.</p>${
+      <div class="card-header"><h2>Plugins on new sites</h2></div>${
   running.length ? `
       <div class="wp-jobs">${running.map((job) => `
         ${jobProgressHtml(job, `Plugins for ${job.domains[0] ?? ""}`)}`).join("")}
@@ -424,7 +427,7 @@ function panelPagesCard(data: WpDashboard): string {
     ["The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site.", "Off, a WP Login link sits beside it."],
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    ["Site managers get the New WordPress Site form's Plugins row too, WordPress.org plugins only, and can save their own default.", "Zip uploads stay with administrators."],
+    ["Site managers get the New WordPress Site form's Plugins row too, with WordPress.org plugins and the server's default plugins, and can save their own default.", "Zip uploads stay with administrators."],
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
     ["The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation.", "WP Login works without it."],

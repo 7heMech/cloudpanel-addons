@@ -116,7 +116,17 @@ function findAddons() {
   if (none) none.hidden = shown > 0;
 }
 
-function enableAddon(name, source) {
+async function enableAddon(name, source) {
+  const title = source && source.dataset ? source.dataset.installsDocker : '';
+  if (title && !await confirmAction({
+    title: 'Install Docker for ' + title + '?',
+    text: title + ' runs each of its sites in a Docker container, and Docker is not installed on this server.',
+    details: [
+      "Docker's own installer from get.docker.com adds its apt repository and installs Docker Engine. This takes a few minutes.",
+      'Disabling ' + title + ' later leaves Docker installed.',
+    ],
+    confirmLabel: 'Install Docker and enable',
+  })) return;
   clearNotice();
   startManagerJob('/api/addons/' + encodeURIComponent(name) + '/enable', 'Enabling ' + name, source, name);
 }

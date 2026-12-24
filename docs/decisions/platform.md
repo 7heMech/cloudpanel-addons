@@ -267,8 +267,9 @@ succeed. Refusals leave the file untouched with a reason: `busy`, `edited`,
 Re-baselining is safe for the master vhost and `global_settings` because
 disabling strips blocks from the live file instead of restoring saved text. It
 is never used for code-replacing mitigations such as System Tweaks' `clpctl`
-wrapper or remote backup compression, which keep pinned hashes and version sets
-verified on staging and checked by `tests/test-clpctl-guard.test.ts`. See
+wrapper or remote backup compression, which keep pinned hashes verified on
+staging and checked by `tests/test-clpctl-guard.test.ts` and
+`tests/test-backup-compression.test.ts`. See
 [the clpctl wrapper](system-tweaks.md#clpctl-injection) and
 [Retiring a mitigation](system-tweaks.md#retiring-a-mitigation).
 

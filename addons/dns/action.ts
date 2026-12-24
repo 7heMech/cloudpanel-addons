@@ -53,7 +53,7 @@ import {
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
   withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
-import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
+import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
@@ -199,10 +199,8 @@ export interface DnsState {
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
-  token: TokenTemplate;
-  tokens?: TokenTemplates;
+  tokens: TokenTemplates;
   firewallEnabled?: boolean;
-  redirectsEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
   log: LogLine[];
@@ -836,10 +834,8 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      token: tokenTemplate(edgeNeeds, { dns: true }),
-      tokens: tokenTemplates(edgeNeeds),
+      tokens: tokenTemplates(),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
-      redirectsEnabled: existsSync(addonConfigFile("redirects")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),
       customDomain: this.customDomain() ?? null,
