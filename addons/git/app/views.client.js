@@ -186,7 +186,13 @@ function followGitJob(id) {
   if (fleetPolling) return;
   fleetPolling = true;
   pollUntil(async function () {
-    await checkFleetJobs();
+    try {
+      await checkFleetJobs();
+    } catch (error) {
+      // That ends the polling; a deployment started after signing in again starts it anew.
+      if (error.signedOut) fleetPolling = false;
+      throw error;
+    }
     fleetPolling = fleetJobs.size > 0;
     return !fleetPolling;
   }, 4000);
@@ -195,14 +201,16 @@ function followGitJob(id) {
 async function checkFleetJobs() {
   // A repaint would close it.
   if (CLP_ROOT.querySelector('dialog[open]')) return;
+  // One followed from here on may have started after the list was read.
+  const asked = new Set(fleetJobs);
   const running = new Set();
   const ended = [];
   (await call('/api/jobs')).jobs.forEach(function (job) {
-    if (!fleetJobs.has(job.id)) return;
+    if (!asked.has(job.id)) return;
     if (job.state === 'done' || job.state === 'failed') ended.push(job);
     else running.add(job.id);
   });
-  const settled = Array.from(fleetJobs).filter(function (id) { return !running.has(id); });
+  const settled = Array.from(asked).filter(function (id) { return !running.has(id); });
   if (!settled.length) return;
   await refreshGit();
   settled.forEach(function (id) { fleetJobs.delete(id); });

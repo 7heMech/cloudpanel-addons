@@ -172,10 +172,10 @@ test("Instatic's dashboard asks nothing while a dialog is open, and stops when n
 describe("deployments on the Git fleet page", () => {
   type Job = { id: string; domain: string; state: string; error?: string; step?: string };
 
-  function fleet(jobs: Job[]) {
+  function fleet(jobs: Job[], onList: () => Answer | void = () => {}) {
     const rows = () => jobs.filter(({ state }) => state === "running").map(({ id }) => ({ getAttribute: () => id }));
     return page(`${JOB_WATCH_JS}\n${source("addons/git/app/views.client.js")}`, "{ followGitJob: followGitJob }", (path) => path.endsWith("/api/jobs")
-      ? { body: { ok: true, jobs } } : { body: { ok: true, html: "<p></p>" } }, { "tr[data-job]": rows });
+      ? onList() ?? { body: { ok: true, jobs } } : { body: { ok: true, html: "<p></p>" } }, { "tr[data-job]": rows });
   }
 
   test("are asked about together, with one refresh for those that ended since", async () => {
@@ -207,6 +207,36 @@ describe("deployments on the Git fleet page", () => {
     }
     expect(notices).toEqual(["ok: Deployment completed for a.example.com.", "ok: Deployment completed for b.example.com."]);
     expect(asked).toHaveLength(4);
+  });
+
+  test("one started while the list is on its way is followed until its own end", async () => {
+    const jobs: Job[] = [{ id: "a", domain: "a.example.com", state: "done" }];
+    const { api, notices, pass } = fleet(jobs, () => {
+      if (jobs.length > 1) return;
+      const body = { ok: true, jobs: [...jobs] };
+      jobs.push({ id: "b", domain: "b.example.com", state: "running" });
+      api.followGitJob("b");
+      return { body };
+    });
+    api.followGitJob("a");
+    await pass(8000);
+    jobs[1]!.state = "done";
+    await pass(4000);
+    expect(notices).toEqual(["ok: Deployment completed for a.example.com.", "ok: Deployment completed for b.example.com."]);
+  });
+
+  test("one started after signing in again is followed", async () => {
+    const jobs: Job[] = [{ id: "a", domain: "a.example.com", state: "running" }];
+    let signedOut = true;
+    const { api, asked, notices, pass } = fleet(jobs, () => signedOut ? { url: "/login", body: null } : undefined);
+    await pass(60_000);
+    expect(asked).toHaveLength(1);
+    signedOut = false;
+    jobs[0]!.state = "done";
+    jobs.push({ id: "b", domain: "b.example.com", state: "done" });
+    api.followGitJob("b");
+    await pass(4000);
+    expect(notices).toEqual(["error: Your panel session ended. Reload the page to sign in again.", "ok: 2 deployments completed."]);
   });
 
   test("their list names each job's outcome only, and only to an administrator", async () => {
