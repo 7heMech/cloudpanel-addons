@@ -45,6 +45,28 @@ test("every addon in the catalog declares its privileged action", () => {
   }
 });
 
+// Hooks that change the server while the addon is being enabled. A new addon
+// with one either says what it does or is listed here with why it need not.
+const ENABLES_QUIETLY: Record<string, string> = {
+  instatic: "its hook only reconnects sites made earlier; a missing Docker is said by lib/addon-changes.ts",
+  smtp: "its hook only reapplies profiles saved earlier; a missing Postfix is said by lib/addon-changes.ts",
+};
+
+test("an addon that changes the server when enabled says so in one or two sentences", () => {
+  const changes = ADDON_NAMES.filter((name) => {
+    const { activate, panelBlock, requiresUnits } = ADDONS[name]!;
+    return activate || panelBlock || requiresUnits?.length;
+  });
+  expect(changes.filter((name) => !ADDONS[name]!.enabling?.length && !ENABLES_QUIETLY[name])).toEqual([]);
+  expect(Object.keys(ENABLES_QUIETLY).filter((name) => !changes.includes(name) || ADDONS[name]!.enabling)).toEqual([]);
+  for (const name of ADDON_NAMES) {
+    const lines = ADDONS[name]!.enabling;
+    if (!lines) continue;
+    expect([1, 2]).toContain(lines.length);
+    for (const line of lines) expect(line).toMatch(/^[A-Z].*\.$/);
+  }
+});
+
 test("new-site work runs Redirects before DNS, and DNS before SMTP Relay", () => {
   const order = ADDON_NAMES.filter((name) => ADDONS[name]!.newSites);
   expect(order).toContain("redirects");

@@ -116,6 +116,7 @@ export const FIREWALL_ADDON = defineAddon({
   title: "Firewall",
   description: "Cloudflare-only sites, visitor IPs and edge defaults, Panel access, Hetzner or netcup firewalls, and UDP rules.",
   docs: "docs/firewall.md",
+  enabling: ["For sites behind Cloudflare, Nginx's access logs and PHP (REMOTE_ADDR) show each visitor's own IP instead of Cloudflare's. Nginx reloads; a switch on Firewall's page turns this off."],
   changed: [
     { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Sites, Cloudflare edge, Panel access and Protocols tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
     { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites or Sites through Cloudflare only at Hetzner or netcup off, lowering Panel access or moving it to another domain, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },

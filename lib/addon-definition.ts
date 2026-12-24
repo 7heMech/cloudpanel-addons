@@ -183,6 +183,14 @@ export interface AddonDefinition {
   recommended?: true;
   /** Operator-facing release notices tagged with the stable release they ship in (never an rc). Omit layout or speed tweaks. */
   changed?: { in: string; note: string }[];
+  /**
+   * What enabling changes on the server at once, before anyone sets anything
+   * up: one or two plain sentences, shown before the Addons page enables it and
+   * printed by `clp-addons enable`. Leave out for an addon that changes nothing
+   * until it is set up, which is then enabled without asking. A missing unit in
+   * `requiresUnits` and root's lock are added by `lib/addon-changes.ts`.
+   */
+  enabling?: string[];
   /** CloudPanel Twig template snippets reconciled as root by install, update, repair, and toggles. Pass `[]` when the addon injects no templates. */
   targets: AddonTarget[];
   /**

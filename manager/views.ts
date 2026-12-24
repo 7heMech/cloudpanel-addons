@@ -9,6 +9,7 @@ import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import { serviceInstalled } from "../lib/systemd";
+import { enableNotice } from "../lib/addon-changes";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
@@ -25,7 +26,7 @@ import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
 import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
-function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, dockerInstalled: () => boolean): string {
+function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, installed: (unit: string) => boolean): string {
   const spec = ADDONS[name];
   if (!spec) return "";
   const title = spec.title ?? spec.name;
@@ -38,9 +39,10 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
   const unlock = lock === "damaged"
     ? "Root's lock file cannot be read or trusted; root runs clp-addons lock on the server."
     : `Root runs clp-addons unlock ${spec.name} on the server to unlock.`;
-  const docker = !enabled && spec.requiresUnits?.includes("docker") && !dockerInstalled() ? ` data-installs-docker="${esc(title)}"` : "";
+  const enabling = enabled ? null : enableNotice(spec, { lock, installed });
+  const asks = enabling?.lines.length ? ` data-enable="${esc(JSON.stringify({ title, ...enabling }))}"` : "";
   const toggle = !enabled
-    ? `<button class="btn" type="button"${docker} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
+    ? `<button class="btn" type="button"${asks} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
     : lock !== "unlocked"
       ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
       : `<button class="btn" type="button" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
@@ -150,20 +152,20 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
   const since = options.since ?? "0.0.0";
   const seen = options.seen ?? [];
   const locks = options.locks ?? lockSnapshot();
-  const dockerInstalled = options.dockerInstalled ?? (() => serviceInstalled("docker"));
+  const unitInstalled = options.unitInstalled ?? serviceInstalled;
   const live = liveManagerJob(options.job ?? null);
   let unread = false;
   const rows = (names: string[], on: boolean) => names.map((name) => {
     const notice = addonNews(name, version, since, seen);
     if (notice) unread = true;
-    return addonRow(name, on, live, notice, locks, dockerInstalled);
+    return addonRow(name, on, live, notice, locks, unitInstalled);
   }).join("");
   const list = (title: string, names: string[], on: boolean) =>
     `<section class="card addon-list"><h2>${title} <span class="hint">${names.length}</span></h2>${rows(names, on)}</section>`;

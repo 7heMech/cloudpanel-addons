@@ -14,6 +14,10 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   title: "System Tweaks",
   description: "Server security, automatic updates, panel PHP, remote backup compression, SSH login message.",
   docs: "docs/system-tweaks.md",
+  enabling: [
+    "Its default protections for Nginx, PHP, phpMyAdmin, File Manager, clpctl and CloudPanel's sign-in switch on at once. Each has its own switch.",
+    "Your browser may ask you to accept a new certificate on port 8443. Sites behind a public proxy other than Cloudflare stop seeing their visitors' IPs, and site users can no longer run clpctl db:import.",
+  ],
   recommended: true,
   added: "2.0.0",
   changed: [

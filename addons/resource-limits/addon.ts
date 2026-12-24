@@ -19,6 +19,10 @@ export const RESOURCE_LIMITS_ADDON = defineAddon({
   title: "Resource Limits",
   description: "PHP worker limits and a shared memory budget for PHP, MySQL and Redis.",
   docs: "docs/resource-limits.md",
+  enabling: [
+    "When memory runs out, Linux stops sites' PHP workers before MySQL and Nginx. A switch under Memory turns this off.",
+    "While System Tweaks is off, abandoned temporary files in /tmp are deleted: ImageMagick's after 2 idle hours, PHP's and WordPress's after 24.",
+  ],
   changed: [
     { in: "2.2.0", note: "Resource Limits now splits into Memory, PHP sites and Categories tabs." },
     { in: "2.1.0", note: "Pending MySQL sizes show Restart MySQL; any administrator can restart it for every site." },

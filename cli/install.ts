@@ -1,7 +1,7 @@
 import { dashboardUrl, migrateOldAddonNames, resolveAddon, revertAddonRenames } from "./addons";
 import { enabledAddons } from "../addons/catalog";
 import { artifactNames, installArtifacts, installedTag } from "./artifacts";
-import { bootstrapProvision, applyEnable } from "./toggle";
+import { bootstrapProvision, applyEnable, sayEnabling } from "./toggle";
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
@@ -39,7 +39,7 @@ export async function cmdInstall(argv: string[]): Promise<void> {
     // Re-running the installer on an older box must not leave a renamed addon behind until repair.
     const renames = migrateOldAddonNames();
     try {
-      lockNewInstall(fresh, chosen.some((spec) => spec.name === "system-tweaks"));
+      lockNewInstall(fresh);
       applyLocal(specs.shift(), local, () => { artifactsInstalled = true; });
       for (const spec of specs) await applyEnable(spec.name);
     } catch (error) {
@@ -81,15 +81,13 @@ export function freshBox(manifest = ARTIFACT_MANIFEST_PATH, enabled = enabledAdd
  * locked, so the panel can switch its protections on but never off. It is
  * written before any addon is enabled, so System Tweaks enabled now starts
  * from its defaults. An existing box is never locked here, since its switches
- * may be off on purpose. The lock is `mentioned` only where System Tweaks is
- * being enabled; enabling it later says so then. True when it locked.
+ * may be off on purpose. Enabling System Tweaks says it is locked. True when it
+ * locked.
  */
-export function lockNewInstall(fresh: boolean, mentioned: boolean, files?: LockFiles): boolean {
+export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
   if (!fresh) return false;
   try {
-    if (!changeLock("system-tweaks", true, files)) return false;
-    if (mentioned) log.ok("System Tweaks is locked: the panel can switch its protections on but not off. Undo it with clp-addons unlock system-tweaks");
-    return true;
+    return changeLock("system-tweaks", true, files);
   } catch (error) {
     log.warn(`System Tweaks was not locked: ${lockFailure(error, files?.file)}`);
     return false;
@@ -114,9 +112,10 @@ function warnOutsidePanelRange(): void {
 }
 
 function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () => void): void {
-  if (spec) ensureRequiredUnits(spec);
   const installed = enabledAddons();
   const wasEnabled = installed.some((item) => item.name === spec?.name);
+  if (spec && !wasEnabled) sayEnabling(spec);
+  if (spec) ensureRequiredUnits(spec);
   const specs = [...installed.filter((item) => item.name !== spec?.name), ...(spec ? [spec] : [])];
   const artifacts = loadLocal(dir, artifactNames());
   ensureServiceUser();

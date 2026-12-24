@@ -194,21 +194,12 @@ test("a lock is added under the file lock, and a list root cannot trust is left 
 
 test("a fresh install locks System Tweaks; a re-run of the installer and an update do not", () => {
   const fresh = lockFiles();
-  expect(lockNewInstall(true, false, fresh)).toBe(true);
+  expect(lockNewInstall(true, fresh)).toBe(true);
   expect(lockState("system-tweaks", fresh.file, uid)).toBe("locked");
 
   const rerun = lockFiles();
-  expect(lockNewInstall(false, true, rerun)).toBe(false);
+  expect(lockNewInstall(false, rerun)).toBe(false);
   expect(existsSync(rerun.file)).toBe(false);
-
-  // The lock is mentioned only where System Tweaks is being enabled.
-  const said = spyOn(log, "ok").mockImplementation(() => {});
-  try {
-    lockNewInstall(true, false, lockFiles());
-    expect(said).not.toHaveBeenCalled();
-    lockNewInstall(true, true, lockFiles());
-    expect(said.mock.calls.flat().join()).toContain("clp-addons unlock system-tweaks");
-  } finally { said.mockRestore(); }
 
   // Update only says how: the box stays unlocked.
   expect(lockHint(true, rerun.file, uid)).toContain("clp-addons lock system-tweaks");

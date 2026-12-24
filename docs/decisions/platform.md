@@ -169,6 +169,17 @@ falls back to full install if unit files, the service user, a running manager,
 or the armed reconcile timer are missing, preventing a delta from running on
 top of a half-finished bootstrap.
 
+An addon that changes the server the moment it is enabled declares what it
+changes in `enabling`, in one or two sentences. `enableNotice` in
+`lib/addon-changes.ts` puts them together with what enabling would install
+(Docker or Postfix, when its service has no unit file) and with root's lock, if
+the addon is locked. The Addons page asks once with all of it; `clp-addons
+enable`, the menu, the installer and a panel job's output print it before
+anything changes and never wait, since scripts run them. With nothing to say,
+the page enables without asking. A test requires `enabling` from every addon
+with an `activate` hook, a `panelBlock` or a required unit, or a stated reason
+why it needs none.
+
 A managed unit file is rewritten if its content differs or if the path is not a
 plain `0644` file, catching symlinks or group-writable files for units that run
 as root. `systemctl daemon-reload` runs only when a managed definition changed.

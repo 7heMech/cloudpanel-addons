@@ -117,15 +117,13 @@ function findAddons() {
 }
 
 async function enableAddon(name, source) {
-  const title = source && source.dataset ? source.dataset.installsDocker : '';
-  if (title && !await confirmAction({
-    title: 'Install Docker for ' + title + '?',
-    text: title + ' runs each of its sites in a Docker container, and Docker is not installed on this server.',
-    details: [
-      "Docker's own installer from get.docker.com adds its apt repository and installs Docker Engine. This takes a few minutes.",
-      'Disabling ' + title + ' later leaves Docker installed.',
-    ],
-    confirmLabel: 'Install Docker and enable',
+  // Set by the server only where enabling changes something at once.
+  const asks = source && source.dataset && source.dataset.enable ? JSON.parse(source.dataset.enable) : null;
+  if (asks && !await confirmAction({
+    title: 'Enable ' + asks.title + '?',
+    text: 'This happens as soon as you enable it:',
+    details: asks.lines,
+    confirmLabel: asks.installs ? 'Install ' + asks.installs + ' and enable' : 'Enable',
   })) return;
   clearNotice();
   startManagerJob('/api/addons/' + encodeURIComponent(name) + '/enable', 'Enabling ' + name, source, name);

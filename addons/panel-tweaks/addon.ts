@@ -10,6 +10,7 @@ export const PANEL_TWEAKS_ADDON = defineAddon({
   name: "panel-tweaks",
   title: "Panel Tweaks",
   description: "UI improvements for CloudPanel: site search, sortable columns and CSV download, mobile layouts, SSL for new sites, and your own branding.",
+  enabling: ["CloudPanel's own pages change for every panel user at once: a Sites table with search and sorting, phone layouts, and a light or dark theme that follows the device. Each has its own switch."],
   changed: [
     { in: "2.2.0", note: "With Search, sort and extra columns on, Redirects' stand-in sites are hidden from CloudPanel's Sites page. A Redirects (n) control counts them and, for administrators, links to Redirects." },
     { in: "2.2.0", note: "Panel Tweaks now splits into Sites, Whole panel and Theme & Branding tabs, and aligns CloudPanel's Sites page margins with the rest of the panel." },

@@ -115,9 +115,9 @@ Addons UI -- provisions Docker itself when it is missing: download
 `get.docker.com` and run it, then `systemctl enable --now docker`
 (`ensureRequiredUnits` in `cli/provision.ts`). Enabling instatic
 never fails just because Docker was never installed; it only fails if that
-provisioning itself does not bring the unit up. On the Addons page, **Enable**
-first asks whether to install Docker when no `docker.service` unit file exists
-(`serviceInstalled` in `lib/systemd.ts`); the CLI and menu do not ask.
+provisioning itself does not bring the unit up. When no `docker.service` unit
+file exists (`serviceInstalled` in `lib/systemd.ts`), the Addons page says so
+and asks before enabling; the CLI and menu say it and go on.
 
 Upstream publishes `ghcr.io/corebunch/instatic` for `linux/arm64` from 1.0.0;
 earlier tags are `linux/amd64` only. On arm64 the version list leaves those

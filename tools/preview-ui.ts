@@ -3234,7 +3234,7 @@ const server = Bun.serve({
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
-        dockerInstalled: () => url.searchParams.has("docker"),
+        unitInstalled: () => url.searchParams.has("docker"),
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },

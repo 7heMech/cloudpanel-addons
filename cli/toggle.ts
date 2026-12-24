@@ -4,6 +4,7 @@ import { resolveAddon } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard, settlePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
+import { enableNotice } from "../lib/addon-changes";
 import { withOperationLock, withOperationLockSync } from "../lib/operation-lock";
 import {
   applyToggleUnits, ensureAuthHelperReady, ensureDirs, ensureRequiredUnits, ensureServiceUser, installUnits,
@@ -62,10 +63,16 @@ function undoEnable(spec: AddonSpec, before: AddonSpec[]): void {
   }
 }
 
+/** Said before anything changes, and never waited on: scripts run these commands. */
+export function sayEnabling(spec: AddonSpec): void {
+  for (const line of enableNotice(spec).lines) log.step(line);
+}
+
 async function enableAddon(spec: AddonSpec): Promise<void> {
-  ensureRequiredUnits(spec);
   const installed = enabledAddons();
   const wasEnabled = installed.some((item) => item.name === spec.name);
+  if (!wasEnabled) sayEnabling(spec);
+  ensureRequiredUnits(spec);
   const before = installed.filter((item) => item.name !== spec.name);
   const specs = [...before, spec];
 

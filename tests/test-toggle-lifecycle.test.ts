@@ -5,6 +5,7 @@ import {
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { ADDONS } from "../addons/catalog";
 
 /**
  * What a toggle is allowed to do.
@@ -30,6 +31,8 @@ interface Run {
   /** What addon hooks ran through the CLI binary. */
   cli: string[];
   warnings: string[];
+  /** Steps printed, each with how much provisioning had run by then. */
+  said: [string, number][];
   error?: string;
 }
 
@@ -44,6 +47,7 @@ const failing = JSON.parse(process.env.CLP_TEST_FAILING ?? "[]");
 const provision = [];
 const inject = [];
 const warnings = [];
+const said = [];
 const record = (bucket, name) => (...args) => { bucket.push(name); return undefined; };
 
 // Only the paths are redirected. The catalog derives each addon's config file
@@ -75,7 +79,7 @@ mock.module("./lib/log.ts", () => ({
   ...realLog,
   Fatal: TestFatal,
   fatal: (message) => { throw new TestFatal(message); },
-  log: { step: () => {}, ok: () => {}, warn: (message) => { warnings.push(message); }, err: () => {}, plain: () => {} },
+  log: { step: (message) => { said.push([message, provision.length]); }, ok: () => {}, warn: (message) => { warnings.push(message); }, err: () => {}, plain: () => {} },
   requireRoot: () => {},
 }));
 const realCommand = await import("./lib/command.ts");
@@ -95,7 +99,7 @@ mock.module("./lib/command.ts", () => ({
 // is most of what these tests assert.
 const realProvision = await import("./cli/provision.ts");
 const { daemonReload } = await import("./lib/systemd.ts");
-mock.module("./lib/systemd.ts", () => ({ unitActive: () => "active", daemonReload }));
+mock.module("./lib/systemd.ts", () => ({ unitActive: () => "active", serviceInstalled: () => false, daemonReload }));
 mock.module("./cli/provision.ts", () => ({
   ...realProvision,
   ensureDirs: record(provision, "ensureDirs"),
@@ -173,6 +177,7 @@ console.log(JSON.stringify({
   cron: existsSync(root + "/cron.d/instatic-backup"),
   cli: existsSync(root + "/cli-calls") ? readFileSync(root + "/cli-calls", "utf8").trim().split("\n") : [],
   warnings,
+  said,
   error,
 }));
 `;
@@ -250,6 +255,15 @@ test("a toggle does not re-run first-install work", () => {
   // The addon's own dependencies are still checked: that is about this addon,
   // not about whether the box has ever been set up.
   expect(run.provision).toContain("ensureRequiredUnits");
+});
+
+test("enable says what the addon changes before changing anything, once, and does not wait for an answer", () => {
+  const run = toggle([{ verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "stager" }]);
+  expect(run.error).toBeUndefined();
+  expect(run.said).toEqual(ADDONS.maintenance!.enabling!.map((line) => [line, 0]));
+
+  const docker = toggle([{ verb: "enable", addon: "instatic" }]);
+  expect(docker.said[0]).toEqual([expect.stringContaining("Docker is not installed."), 0]);
 });
 
 test("enabling on a box that was never installed runs the full bootstrap", () => {
