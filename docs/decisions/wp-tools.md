@@ -455,12 +455,13 @@ lock the addon holds, subsequent passes re-sync drift when the addon owns a
 row; CloudPanel's edit form rejects commands containing `clp`, `root`,
 `ubuntu`, or `www-data`, so those schedules cannot be edited in the panel.
 
-The command is `sleep <0-59>; flock -n ~ nice -n 10 /usr/bin/php<version>
+The command is `sleep <0-59>; flock -no ~ nice -n 10 /usr/bin/php<version>
 <wp-cli> --path=<root> --url=https://<domain> cron event run --due-now --quiet`
 as the site user, with minute `N-59/5` and the seconds hashed from the domain,
 so sites do not start together. WP-CLI ignores WordPress's cron lock, so
 `flock` skips a run while the last one is going; it holds the home directory
-itself, which leaves no file. The command without that start, as the first
+itself, which leaves no file, and `-o` frees it when WP-CLI ends even if a
+plugin left a process running. The command without that start, as the first
 release candidates of 2.2.0 wrote it, still counts as ours and is brought up to date in place. Invalid paths or hostnames are refused
 rather than shell-quoted. Because root writes every row for the site, schedule
 fields must match `[0-9A-Za-z*,/-]{1,16}` and commands cannot contain

@@ -113,7 +113,7 @@ test("turning on queues a pass that gives every WordPress site a CloudPanel cron
   const result = await reconcileWpCron(options());
   expect(result).toEqual({ added: 2, removed: 0, checked: 2, pending: 0, failed: [] });
   const [job] = jobs(1);
-  const start = /^sleep [1-5]?\d; flock -n ~ nice -n 10 /.exec(job!.command)![0];
+  const start = /^sleep [1-5]?\d; flock -no ~ nice -n 10 /.exec(job!.command)![0];
   const [php, wp, ...rest] = job!.command.slice(start.length).split(" ");
   expect(php).toBe("/usr/bin/php8.2");
   expect(wp).toMatch(WP);
@@ -199,6 +199,10 @@ test("sites start at seconds of their own, and a run is skipped while the last o
   expect(await run()).toBe(0);
   expect(readFileSync(join(home, "ran"), "utf8")).toBe("ran\nran\n");
   expect(readdirSync(home).sort()).toEqual(["htdocs", "ran"]);
+
+  // What a run leaves in the background does not hold up the next ones.
+  const leaves = line.replace(/sh -c .*$/, "sh -c 'sleep 3 > /dev/null 2>&1 &'");
+  for (let i = 0; i < 2; i++) expect(await Bun.spawn(["/bin/sh", "-c", leaves], { cwd: home, env: { PATH: process.env.PATH!, HOME: home } }).exited).toBe(0);
 });
 
 test("a site with a WP-Cron job of its own keeps it, and gets ours if it goes", async () => {
