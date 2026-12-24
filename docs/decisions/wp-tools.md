@@ -216,7 +216,27 @@ snapshots, transient Security ID, Dashboard record ID/key fingerprint, and
 step phases written ahead of each mutation; the UI receives a redacted view.
 Connected means child and Dashboard public-key fingerprints match.
 
-**Local Dashboard enforcement.** Automation enforces membership on every pass:
+**Local Dashboard enforcement.** Starting WordPress on every site each time
+would keep a server busy for nothing, so a timer pass asks the Dashboard once,
+per 64 sites, for the keys of the connected ones, and compares the inode, size and
+change time of each one's guard, loader and main Child file. It visits a site
+when either differs or a file is not in its usual place (a moved plugins folder),
+after an update brought another guard, and at least every 6 hours for what only
+the site's own database or the Child's other files hold. The files are read
+before a visit looks at the site, so a change during it brings another visit, as
+do the addon's own writes. No file watcher does this: the guard already keeps
+administrators from disconnecting, and a removal in the Dashboard leaves no file
+to watch.
+
+The first question covers the sites to visit in any case. Another is asked only
+when one as slow as the last fits in half the pass, so that visits keep the
+rest; the next pass goes on with the sites not asked about, so with a slow
+Dashboard a removal can take several passes to notice. An unusable Dashboard
+leaves the status of connected sites that need no visit alone, and is reported
+once if no site is visited. A visited site it gave no answer for turns into an
+error. Every other site is visited on every pass.
+
+On a visit, automation enforces membership:
 installing the Child plugin and connecting it run as successive steps (recording
 partial state for recovery rather than rolling back plugin installation),
 drifting or foreign-connected children disconnect and reconnect here, and failed

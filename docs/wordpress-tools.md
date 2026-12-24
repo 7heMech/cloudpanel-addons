@@ -126,7 +126,10 @@ activates and connects MainWP Child on each WordPress site as its first
 administrator. No user is created and no password is changed. A Child connected
 to another Dashboard is moved to this one, and one deactivated, disconnected or
 deleted is put back; a site the Dashboard already lists keeps its record, groups
-and notes. The Hosting Tools must-use plugin hides MainWP Child from
+and notes. A site whose MainWP Child was updated or deleted is noticed on the
+next pass, and so is one removed in the Dashboard, though with many sites and a
+slow Dashboard that can take a few passes. Anything else, such as a Child
+deactivated with WP-CLI, is noticed within 6 hours. The Hosting Tools must-use plugin hides MainWP Child from
 the site's Plugins list and stops its administrators deactivating or
 disconnecting it. A site the Dashboard cannot reach over HTTPS with a valid
 certificate shows **Waiting for HTTPS** and is tried again on the next pass. A
