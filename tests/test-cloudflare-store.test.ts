@@ -10,7 +10,7 @@ import {
   readCloudflareStore, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
   saveCloudflareConnection, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
-import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
+import { DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
 import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
@@ -452,6 +452,10 @@ test("readFirewallEdgeNeeds includes default edge permissions when cloudflare-ed
     migrationNote: null,
   }), { mode: 0o600 });
   expect(required()).toContain("Zone WAF: Edit");
+  // Noted rules need their permission before any zone is tracked for them.
+  writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({ defaults: EMPTY_EDGE_DEFAULTS }), { mode: 0o600 });
+  writeFileSync(join(dir, "cloudflare-edge-status.json"), JSON.stringify({ cleanupKeys: ["skip"], trackedManagedRules: {} }), { mode: 0o600 });
+  expect(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }).cleanup).toEqual(["skip"]);
 });
 
 test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the managed skip rule an emptied list removes", () => {

@@ -58,6 +58,11 @@ zones and writes nothing until you confirm. Once approved, new or newly
 discovered Cloudflare zones inherit those defaults automatically without
 per-site review holds.
 
+With many zones, Cloudflare's API limit keeps one review from reading them all
+(about 75 with every option set). The review says how many are left; the checks
+every 15 minutes read up to 150 each, apply safe changes and hold the others for
+you.
+
 Destructive changes and conflicts always stop for explicit confirmation instead
 of applying automatically:
 
