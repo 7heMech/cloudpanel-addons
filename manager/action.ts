@@ -49,7 +49,7 @@ import {
 } from "../lib/job-store";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
-import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
+import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView } from "./setup";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
@@ -99,6 +99,8 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
+  /** What a finished enable or disable could not do, or left for the administrator to do. */
+  warnings?: string[];
 }
 
 function newsRecord(options: CreateJobOptions): { since: string; seen: string[] } {
@@ -265,6 +267,18 @@ export function latestManagerJob(jobsDir = MANAGER_JOBS_DIR): string | null {
   return listJobIds(jobsDir)[0] ?? null;
 }
 
+/** Larger than any real set of them; the job's output has them all. */
+const MAX_WARNINGS_BYTES = 32 * 1024;
+
+function jobWarnings(dir: string): string[] {
+  try {
+    const stored: unknown = JSON.parse(jobGet(dir, "warnings", MAX_WARNINGS_BYTES) || "[]");
+    return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: ManagerJobView; log: string } | null {
   const dir = jobDir(jobsDir, id);
   if (!existsSync(dir)) return null;
@@ -275,6 +289,7 @@ export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: M
       addon: jobGet(dir, "addon"),
       ...jobCommonFields(dir),
       event: jobGet(dir, "event"),
+      warnings: jobWarnings(dir),
     },
     log: readJobLog(dir),
   };
@@ -541,19 +556,20 @@ export async function runManagerJob(
   const addon = jobGet(dir, "addon");
 
   // Before the job reads as ended, so no answer after it comes from the old checks.
+  const keepWarnings = (warnings: string[]) => { if (warnings.length) jobSet(dir, "warnings", JSON.stringify(warnings)); };
   const dropChecks = () => { if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile); };
 
   markJobRunning(dir);
   try {
     if (kind === "enable") {
       jobSet(dir, "step", `enabling ${addon}`);
-      await ops.enable(addon);
+      await collectWarnings(() => ops.enable(addon), keepWarnings);
     } else if (kind === "disable") {
       // Again here: root may have locked it while the job waited to start.
       const locked = disableLocked(addon, locks);
       if (locked) throw new Fatal(locked);
       jobSet(dir, "step", `disabling ${addon}`);
-      await ops.disable(addon);
+      await collectWarnings(() => ops.disable(addon), keepWarnings);
     } else if (kind === "update") {
       jobSet(dir, "step", "installing the latest release");
       await ops.update(() => {

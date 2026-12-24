@@ -191,6 +191,14 @@ export interface AddonDefinition {
    * `requiresUnits` and root's lock are added by `lib/addon-changes.ts`.
    */
   enabling?: string[];
+  /**
+   * What disabling leaves on the server, stops or sets back, each with how to
+   * remove it first: short plain sentences, shown before the Addons page
+   * disables it and printed by `clp-addons disable`. That its settings are kept
+   * and its additions to CloudPanel's pages are removed is said for every
+   * addon; leave out when that is all.
+   */
+  disabling?: string[];
   /** CloudPanel Twig template snippets reconciled as root by install, update, repair, and toggles. Pass `[]` when the addon injects no templates. */
   targets: AddonTarget[];
   /**

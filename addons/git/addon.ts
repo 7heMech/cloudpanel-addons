@@ -8,6 +8,7 @@ export const GIT_ADDON = defineAddon({
   name: "git",
   title: "Git Deploy",
   description: "Deploy a site from a Git remote and run a command afterwards.",
+  disabling: ["Pushes no longer deploy. Deployed files, repositories and deploy keys stay; to remove a site's repository settings, use Disconnect in Git Deploy first."],
   changed: [
     { in: "2.2.0", note: "A static site's repository is now kept in ~/.clp-addons-git, outside the document root, where visitors could download it. Repair moves existing ones; git still works in the site's directory." },
     { in: "2.2.0", note: "Site-scoped Git Deploy access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off). The fleet overview at /addons/git/ is now administrator-only." },

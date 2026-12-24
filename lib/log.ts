@@ -25,10 +25,23 @@ function fitProgress(message: string, columns = stdio.columns(1) ?? 80): string 
 
 export type OnProgress = (progress: string, done: boolean) => void;
 
+let collected: string[] | null = null;
+
+/** Runs `work` and hands every `log.warn` it made to `keep`, also when it throws. They are still printed. */
+export async function collectWarnings<T>(work: () => T | Promise<T>, keep: (warnings: string[]) => void): Promise<T> {
+  const mine: string[] = collected = [];
+  try {
+    return await work();
+  } finally {
+    collected = null;
+    keep(mine);
+  }
+}
+
 export const log = {
   step: (m: string) => { endRedraw(); console.log(`${paint("2", "›")} ${m}`); },
   ok: (m: string) => { endRedraw(); console.log(`${paint("32", "✓")} ${m}`); },
-  warn: (m: string) => { endRedraw(); console.warn(`${paint("33", "!", 2)} ${m}`); },
+  warn: (m: string) => { endRedraw(); collected?.push(m); console.warn(`${paint("33", "!", 2)} ${m}`); },
   err: (m: string) => { endRedraw(); console.error(`${paint("31", "✗", 2)} ${m}`); },
   plain: (m = "") => { endRedraw(); console.log(m); },
   progress: (m: string, done: boolean) => {

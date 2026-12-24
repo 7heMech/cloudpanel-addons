@@ -4,7 +4,7 @@
 // Everything here is about the seam that makes those safe to offer from a web
 // page: which verbs the root gateway will run at all, and the job record that
 // carries the outcome across the manager restart each of them ends with.
-import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +21,7 @@ import type { CliUpdateInfo } from "../lib/update-check";
 import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
 import { listJobIds } from "../lib/job-store";
+import { log } from "../lib/log";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
 
 function makeJobsDir(): string {
@@ -114,6 +115,25 @@ describe("the manager's job record", () => {
       expect(read?.job.error).toBe("");
       expect(read?.job.finishedAt).not.toBe("");
     } finally {
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps what a disable warned about, for the page to show", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const id = "20260908T120000Z-abcabc";
+      writeJob(jobsDir, id, { kind: "disable", addon: "dns", state: "queued" });
+      log.warn("said by something else before the job");
+      expect(await runManagerJob(id, {
+        ...NOOP_OPS,
+        disable: async () => { log.warn("Port 8443 may still be closed"); await Promise.resolve(); log.warn("two\nlines"); },
+      }, jobsDir)).toBe(0);
+      expect(readManagerJob(id, jobsDir)?.job.warnings).toEqual(["Port 8443 may still be closed", "two\nlines"]);
+      expect(printed).toHaveBeenCalledTimes(3);
+    } finally {
+      printed.mockRestore();
       rmSync(jobsDir, { recursive: true, force: true });
     }
   });
@@ -624,6 +644,18 @@ describe("the manager index", () => {
     expect(html).toContain("Updating clp-addons failed.");
     expect(html).toContain("checksum mismatch");
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
+  });
+
+  test("shows what a finished disable warned about until it is dismissed", async () => {
+    const job = {
+      id: "20260908T120000Z-aaaaaa", kind: "disable", addon: "firewall", state: "done",
+      step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
+    };
+    const html = await render(["instatic"], null, { job: { ...job, warnings: ["The tunnel for <panel> keeps running."] } });
+    expect(html).toContain("Disabled Firewall, but check this:");
+    expect(html).toContain("<li>The tunnel for &lt;panel&gt; keeps running.</li>");
+    expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
+    expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
   });
 
   // Serving nothing is a legitimate state now, so the page has to read as an

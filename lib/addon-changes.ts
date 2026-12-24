@@ -1,6 +1,6 @@
-// What an administrator is told before an addon is enabled: the Addons page
-// asks with these lines, and the CLI, the menu, the installer and a panel job's
-// output print them without asking.
+// What an administrator is told before an addon is enabled or disabled: the
+// Addons page asks with these lines, and the CLI, the menu, the installer and a
+// panel job's output print them without asking.
 import type { AddonDefinition } from "./addon-definition";
 import { lockState, type LockState } from "./root-locks";
 import { serviceInstalled } from "./systemd";
@@ -39,4 +39,13 @@ export function enableNotice(
       ? "repairs the lock file, which clp-addons lock explains" : `runs clp-addons unlock ${spec.name}`}.`);
   }
   return { lines, installs: missing.map((item) => item.name).join(" and ") };
+}
+
+/** What disabling leaves, stops or sets back, then what is true of every addon. */
+export function disableLines(spec: Pick<AddonDefinition, "targets" | "disabling">): string[] {
+  return [
+    ...(spec.disabling ?? []),
+    "Its settings are kept and used again if you enable it.",
+    ...(spec.targets.length ? ["What it added to CloudPanel's own pages is removed."] : []),
+  ];
 }

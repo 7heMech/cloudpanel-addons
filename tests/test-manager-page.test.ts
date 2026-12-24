@@ -4,6 +4,7 @@
 // browser's confirm() in a box this project does not style.
 import { beforeAll, describe, expect, test } from "bun:test";
 import { ADDONS, releaseChanges } from "../addons/catalog";
+import { disableLines } from "../lib/addon-changes";
 import { indexPage, notFoundPage, updatePage } from "../manager/views";
 
 let page = "";
@@ -92,15 +93,21 @@ describe("acting on a card", () => {
     return { ...fns, calls, named: (name: string) => calls.filter((item) => item.name === name) };
   };
 
+  // The lines the server put on the row's Disable button.
+  const disableButton = { get dataset() {
+    return { disable: /data-disable="([^"]*)" onclick="disableAddon\('instatic'/.exec(page)![1]!.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&amp;", "&") };
+  } };
+
   test("disabling asks through the shared dialog what it does and does not do", async () => {
     const page = cardFunctions();
-    await page.disableAddon("instatic", "Instatic CMS", null);
+    await page.disableAddon("instatic", "Instatic CMS", disableButton);
     const [dialog] = page.named("confirmAction");
     const options = dialog!.args[0] as { title: string; details: string[]; confirmLabel: string; danger: boolean };
     expect(options.title).toBe("Disable Instatic CMS?");
     expect(options.confirmLabel).toBe("Disable");
     expect(options.danger).toBe(true);
-    expect(options.details.join(" ")).toContain("its data is kept");
+    expect(options.details).toEqual(disableLines(ADDONS.instatic!));
+    expect(options.details.join(" ")).toContain("Docker stays installed");
     expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/instatic/disable"]);
   });
 
@@ -153,7 +160,7 @@ describe("acting on a card", () => {
 
   test("a declined dialog starts nothing", async () => {
     const page = cardFunctions({ confirmAction: async () => false });
-    await page.disableAddon("instatic", "Instatic CMS", null);
+    await page.disableAddon("instatic", "Instatic CMS", disableButton);
     expect(page.calls).toEqual([]);
   });
 

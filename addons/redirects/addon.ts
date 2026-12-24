@@ -11,6 +11,7 @@ export const REDIRECTS_ADDON = defineAddon({
   title: "Redirects",
   description: "Forward domains at Cloudflare's edge with Single Redirect rules, or with local stand-in sites.",
   docs: "docs/redirects.md",
+  disabling: ["Redirects keep working: their Cloudflare rules, DNS records and stand-in sites stay. To remove them, delete the redirects in Redirects first."],
   added: "2.2.0",
   changed: [
     {

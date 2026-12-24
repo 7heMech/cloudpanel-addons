@@ -7,6 +7,7 @@ export const STAGER_ADDON = defineAddon({
   name: "stager",
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
+  disabling: ["Staging sites stay in CloudPanel. To remove one, delete it there."],
   changed: [
     { in: "2.2.0", note: "A clone or promote is refused when it would leave less than 5% of the disk, or less than 512 MB, free. A promote is also refused when links in the two sites would make it lose the live site's uploads or configuration." },
     { in: "2.2.0", note: "Administrators can now delegate per-site Read or Site Write Stager access to Site Managers under Addons -> Access (defaults to Off; CloudPanel Users cannot be granted Stager access, cloning or promoting an Instatic site also needs Instatic Site Write, and the fleet list remains administrator-only)." },

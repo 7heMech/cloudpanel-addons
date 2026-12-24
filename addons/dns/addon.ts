@@ -11,6 +11,7 @@ export const DNS_ADDON = defineAddon({
   title: "DNS",
   description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
   docs: "docs/dns.md",
+  disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
   added: "2.0.0",
   changed: [
     { in: "2.2.0", note: "DNS now splits into Sites, Profiles, Mailcow, Settings and Activity tabs (with a first-run card before a DNS provider is connected), and supports PowerDNS Authoritative API v1 alongside Cloudflare." },

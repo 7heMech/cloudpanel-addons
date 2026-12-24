@@ -18,6 +18,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
     "Its default protections for Nginx, PHP, phpMyAdmin, File Manager, clpctl and CloudPanel's sign-in switch on at once. Each has its own switch.",
     "Your browser may ask you to accept a new certificate on port 8443. Sites behind a public proxy other than Cloudflare stop seeing their visitors' IPs, and site users can no longer run clpctl db:import.",
   ],
+  disabling: ["Every protection it added is taken off. The port 8443 certificate it generated stays, as do fail2ban and backups already compressed."],
   recommended: true,
   added: "2.0.0",
   changed: [

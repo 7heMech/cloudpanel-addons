@@ -67,6 +67,19 @@ test("an addon that changes the server when enabled says so in one or two senten
   }
 });
 
+test("an addon with a disable hook of its own says what disabling leaves or sets back", () => {
+  const quiet: Record<string, string> = { "panel-tweaks": "its hook only stops a pass; everything else is said for every addon" };
+  const hooked = ADDON_NAMES.filter((name) => {
+    const { deactivate, withdraw, withdrawn, panelBlock } = ADDONS[name]!;
+    return deactivate || withdraw || withdrawn || panelBlock;
+  });
+  expect(hooked.filter((name) => !ADDONS[name]!.disabling?.length && !quiet[name])).toEqual([]);
+  expect(Object.keys(quiet).filter((name) => !hooked.includes(name) || ADDONS[name]!.disabling)).toEqual([]);
+  for (const name of ADDON_NAMES) {
+    for (const line of ADDONS[name]!.disabling ?? []) expect(line).toMatch(/^[A-Z].*\.$/);
+  }
+});
+
 test("new-site work runs Redirects before DNS, and DNS before SMTP Relay", () => {
   const order = ADDON_NAMES.filter((name) => ADDONS[name]!.newSites);
   expect(order).toContain("redirects");

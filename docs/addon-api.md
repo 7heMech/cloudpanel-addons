@@ -92,6 +92,9 @@ If enabling changes the server before anyone sets anything up, say what changes 
 The Addons page asks with them and `clp-addons enable` prints them. Leave the field out when nothing changes, and the addon is enabled without a dialog.
 An addon with `activate`, `panelBlock` or `requiresUnits` must declare it, or be listed with a reason in `tests/test-addon-catalog.test.ts`.
 
+Say in `disabling` what stays on the server, stops or changes back, and how to remove what stays first. An addon with `deactivate`, `withdraw`, `withdrawn` or `panelBlock` must declare it, or be listed with a reason in the same test.
+What these hooks could not do goes through `log.warn`: the Addons page shows those lines after the job.
+
 Reference addons:
 
 - Server-wide admin addon (`defineAddon`, typed verb contracts, `createAddonApp`): `addons/smtp/` and `addons/redirects/`

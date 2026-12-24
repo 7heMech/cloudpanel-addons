@@ -3229,6 +3229,10 @@ const server = Bun.serve({
         id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
         step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
         createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
+      } : state === "warned" ? {
+        id: "20260910T093000Z-abc124", kind: "disable", addon: "firewall", state: "done", step: "disabled firewall", error: "",
+        createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "2026-09-10T09:30:09Z",
+        warnings: ["The Cloudflare Tunnel for panel.example.com keeps running as clp-addons-panel-tunnel.service; to remove it, enable Firewall and remove it under Panel access."],
       } : null;
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
@@ -3245,8 +3249,8 @@ const server = Bun.serve({
       const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
-        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(ADDONS[openDialog]!.title)}" hidden></div>`
-          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(!el)return;var on=document.querySelector('button[onclick*="enableAddon(\\''+el.dataset.addon+'\\'"]');if(on)on.click();else disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
+        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" hidden></div>`
+          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(!el)return;var on=document.querySelector('button[onclick*="enableAddon(\\''+el.dataset.addon+'\\'"]');if(!on)on=document.querySelector('button[onclick*="disableAddon(\\''+el.dataset.addon+'\\'"]');if(on)on.click()})</script></body>`));
     }
     if (path === "/addons/maintenance/" || path === "/addons/maintenance") {
       const fleet = maintenancePreviewFleet(url);

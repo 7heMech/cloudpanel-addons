@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ADDONS } from "../addons/catalog";
+import { disableLines } from "../lib/addon-changes";
 
 /**
  * What a toggle is allowed to do.
@@ -264,6 +265,12 @@ test("enable says what the addon changes before changing anything, once, and doe
 
   const docker = toggle([{ verb: "enable", addon: "instatic" }]);
   expect(docker.said[0]).toEqual([expect.stringContaining("Docker is not installed."), 0]);
+});
+
+test("disable says what stays before taking anything away, and only when there is something to disable", () => {
+  const run = toggle([{ verb: "disable", addon: "dns" }, { verb: "disable", addon: "dns" }], { enabled: ["dns"] });
+  expect(run.error).toBeUndefined();
+  expect(run.said).toEqual(disableLines(ADDONS.dns!).map((line) => [line, 0]));
 });
 
 test("enabling on a box that was never installed runs the full bootstrap", () => {

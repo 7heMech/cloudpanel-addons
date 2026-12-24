@@ -180,6 +180,17 @@ the page enables without asking. A test requires `enabling` from every addon
 with an `activate` hook, a `panelBlock` or a required unit, or a stated reason
 why it needs none.
 
+`disabling` declares what disabling leaves on the server, stops or sets back,
+and how to remove what stays first. `disableLines` adds what is true of every
+addon: its settings are kept and its additions to CloudPanel's pages go. The
+Addons page asks with it and `clp-addons disable` prints it. A test requires it
+from every addon with a disable hook or a `panelBlock`, or a stated reason.
+
+What a hook warns about with `log.warn` while a panel job enables or disables an
+addon is kept in the job's record, and the Addons page lists it in a notice
+until someone dismisses it in their browser or a newer job replaces it: a
+Cloudflare Tunnel left running, or a port that could not be opened again.
+
 A managed unit file is rewritten if its content differs or if the path is not a
 plain `0644` file, catching symlinks or group-writable files for units that run
 as root. `systemctl daemon-reload` runs only when a managed definition changed.

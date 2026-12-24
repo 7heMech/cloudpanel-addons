@@ -90,7 +90,10 @@ async function managerJobFinished(job) {
   }
   const shown = await repaintPage();
   findAddons();
-  if (shown && job && job.state === 'done') {
+  if (shown && job && job.state === 'done' && job.warnings && job.warnings.length) {
+    // The page's own notice says them all; the message only sends the eye there.
+    notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '. See what to check at the top of the page.', 'warn');
+  } else if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {
     notify('Job failed: ' + (job.error || job.step), 'error');
@@ -139,10 +142,7 @@ async function disableAddon(name, title, source) {
     // stop and match them up.
     title: 'Disable ' + (title || name) + '?',
     text: 'It stops appearing in CloudPanel and its pages stop answering.',
-    details: [
-      'Nothing it created is deleted: its data is kept and enabling it again returns the same instances.',
-      "Anything it injected into CloudPanel's own pages is removed.",
-    ],
+    details: JSON.parse(source.dataset.disable),
     confirmLabel: 'Disable',
     danger: true,
   });

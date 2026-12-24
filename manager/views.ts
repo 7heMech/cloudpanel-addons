@@ -9,7 +9,7 @@ import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import { serviceInstalled } from "../lib/systemd";
-import { enableNotice } from "../lib/addon-changes";
+import { disableLines, enableNotice } from "../lib/addon-changes";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import type { SetupView } from "./setup";
@@ -45,7 +45,7 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
     ? `<button class="btn" type="button"${asks} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
     : lock !== "unlocked"
       ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
-      : `<button class="btn" type="button" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
+      : `<button class="btn" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
   const actions = enabled && href
     ? `<a class="btn btn-primary" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
       ${toggle}`
@@ -104,7 +104,16 @@ function managerJobKey(job: ManagerJobView): string {
   return job.kind === "update" ? "update" : job.addon;
 }
 
-function managerJobFailure(job: ManagerJobView | null): string {
+function managerJobOutcome(job: ManagerJobView | null): string {
+  // The job's output leaves the page once the job is done, so its warnings are shown here.
+  if (job?.state === "done" && job.warnings?.length) {
+    const title = ADDONS[job.addon]?.title ?? job.addon;
+    return `<div class="notice" id="job-failure" data-job="${esc(job.id)}">
+  <strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(title)}, but check this:</strong>
+  <ul>${job.warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>
+  <button class="btn" type="button" onclick="dismissFailure('${escJs(job.id)}')">Dismiss</button>
+</div>`;
+  }
   const failure = job && job.state === "failed" ? job : null;
   const failureBlock = failure
     ? `<div class="alert" id="job-failure" data-job="${esc(failure.id)}">
@@ -183,7 +192,7 @@ export function indexPage(
   const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
   const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
-    managerJobFailure(options.job ?? null) +
+    managerJobOutcome(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
     search +
@@ -224,7 +233,7 @@ export function updatePage(
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
-  ${managerJobFailure(options.job ?? null)}
+  ${managerJobOutcome(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
     <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>

@@ -4,7 +4,7 @@ import { resolveAddon } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard, settlePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
-import { enableNotice } from "../lib/addon-changes";
+import { disableLines, enableNotice } from "../lib/addon-changes";
 import { withOperationLock, withOperationLockSync } from "../lib/operation-lock";
 import {
   applyToggleUnits, ensureAuthHelperReady, ensureDirs, ensureRequiredUnits, ensureServiceUser, installUnits,
@@ -121,6 +121,7 @@ function removeConfig(spec: AddonSpec): void {
 
 function disableAddon(spec: AddonSpec): void {
   const remaining = enabledAddons().filter((item) => item.name !== spec.name);
+  for (const line of disableLines(spec)) log.step(line);
 
   spec.deactivate?.();
   if (spec.withdraw) spec.withdraw(() => removeConfig(spec));
@@ -158,5 +159,5 @@ function disableAddon(spec: AddonSpec): void {
   // Last: with the config gone the addon is disabled whatever happens to the
   // block, and stopping there would leave its units and the panel identity behind.
   if (blockLeft) fatal(`${spec.name} is disabled, but its change to CloudPanel's Nginx settings could not be removed; run clp-addons repair to try again`);
-  log.ok(`${spec.name} disabled; its data under ${spec.stateDir} was kept`);
+  log.ok(`${spec.name} disabled; its data is in ${spec.stateDir}`);
 }

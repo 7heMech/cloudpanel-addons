@@ -13,6 +13,7 @@ export const MAINTENANCE_ADDON = defineAddon({
   title: "Maintenance Mode",
   description: "Show a per-site maintenance page with instant toggles and IP bypasses.",
   enabling: ["Every site's Nginx setup gets a check for maintenance mode, and Nginx reloads. Only sites you turn maintenance on for show the page."],
+  disabling: ["Sites in maintenance go online at once. Enabling it again puts them back into maintenance."],
   changed: [
     { in: "2.2.0", note: "Administrators can now delegate per-site Read or Site Write Maintenance Mode access to Site Managers and Users under Addons -> Access (defaults to Off). Fleet controls, global maintenance, global bypasses, and the default page remain administrator-only." },
     { in: "2.2.0", note: "The default maintenance page can be edited once on the Maintenance Mode page; every site without its own page serves the edited default." },
