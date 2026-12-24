@@ -466,8 +466,9 @@ forces standalone rendering. The loader starts fetching during HTML parse and
 hides panel content until mount, fallback, or timeout to avoid flashing
 CloudPanel's settings page. Non-admin tabs emit `hidden` with
 `data-clp-delegated-tab` and are revealed from
-`GET /addons/api/my-access?domain=<domain>`; Stager is never emitted for
-`ROLE_USER`. A single injected stylesheet rule keeps CloudPanel's tab strip on
+`GET /addons/api/my-access?domain=<domain>`, which `clpMyAccess` in
+`lib/my-access.ts` shares between the injected scripts of one page; Stager is
+never emitted for `ROLE_USER`. A single injected stylesheet rule keeps CloudPanel's tab strip on
 one scrollable row.
 
 ## Setup checklist

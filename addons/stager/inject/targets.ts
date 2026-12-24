@@ -3,6 +3,7 @@
 
 import type { AddonTarget } from "../../../lib/addon-target";
 import { STAGER_SITE_TYPES } from "../../../lib/delegated-addons";
+import { MY_ACCESS_JS } from "../../../lib/my-access";
 import { siteTabTarget, twigSiteTypes } from "../../../lib/site-tab-target";
 import { MENU_ONLY_CLASS, MENU_ONLY_STYLE } from "../../../lib/row-actions";
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
@@ -48,7 +49,7 @@ export const STAGER_TARGETS: AddonTarget[] = [
     required: false,
     snippet: () => `
               {% if is_granted('ROLE_SITE_MANAGER') and not is_granted('ROLE_ADMIN') %}
-              <script>${DELEGATED_CLONE_SCRIPT}</script>
+              <script>${MY_ACCESS_JS}\n${DELEGATED_CLONE_SCRIPT}</script>
               {% endif %}`,
   },
 ];
