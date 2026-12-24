@@ -7,7 +7,7 @@ import {
 } from "../lib/cloudflare/edge";
 import { cloudflareConnectionViews, removeCloudflareConnection, saveCloudflareConnection, type CloudflareStorePaths } from "../lib/cloudflare/store";
 import {
-  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
+  MAX_ZONES_PER_CHECK, checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
   edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge,
   type EdgeOptions,
 } from "../addons/firewall/edge";
@@ -301,6 +301,41 @@ describe("Cloudflare edge planner (lib/cloudflare/edge.ts)", () => {
 });
 
 describe("Firewall approve-once Cloudflare edge defaults", () => {
+  test("a check reads no more zones than Cloudflare's limit allows, new and longest unread ones first", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: MAX_ZONES_PER_CHECK + 10 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    await env.connect();
+    const approve = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    /** The zones whose settings a check read. */
+    const readBy = async (check: () => Promise<unknown>) => {
+      env.advance(15 * 60_000);
+      const from = env.cf.calls.length;
+      await check();
+      return new Set(env.cf.calls.slice(from).flatMap(({ path }) => /\/zones\/([^/]+)\/settings\/ssl/.exec(path)?.[1] ?? []));
+    };
+    const first = await readBy(() => reconcileCloudflareEdge(env.options));
+    expect(first.size).toBe(MAX_ZONES_PER_CHECK);
+    const missed = zones.filter((zone) => !first.has(zone.id));
+    env.cf.settings.set(`${missed[0]!.id}:ssl`, "strict");
+
+    const added = env.cf.zone("new.example", env.agency);
+    // A new site reads only the zone it brought, and once.
+    expect(await readBy(() => reconcileCloudflareEdge(env.options, true))).toEqual(new Set([added.id]));
+    expect((await readBy(() => reconcileCloudflareEdge(env.options, true))).size).toBe(0);
+
+    const second = await readBy(() => reconcileCloudflareEdge(env.options));
+    expect(second.size).toBe(MAX_ZONES_PER_CHECK);
+    expect(missed.every((zone) => second.has(zone.id))).toBe(true);
+    const view = edgePageView(env.options);
+    expect(view.zones).toHaveLength(zones.length + 1);
+    expect(view.zones.find((zone) => zone.zoneName === missed[0]!.name)!.status).toBe("needs_review");
+    // What waits for a decision still does when it is not read again.
+    env.advance(15 * 60_000);
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("11 zones left for the next check");
+    expect(edgePageView(env.options).zones.filter((zone) => zone.status === "needs_review")).toHaveLength(1);
+  });
+
   test("stays read-only before approval, approves once, and applies to new zones automatically with no review hold", async () => {
     const env = makeEnv();
     const zone1 = env.cf.zone("example.com", env.agency);
@@ -354,7 +389,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
 
     // New Cloudflare zone added later inherits approved defaults automatically with zero review hold.
     const zone2 = env.cf.zone("new-site.example", env.agency, "pending");
-    const reconciled = await reconcileCloudflareEdge(env.options, "New zone");
+    const reconciled = await reconcileCloudflareEdge(env.options, true);
     expect(reconciled).toContain("Applied approved defaults to 1 zone");
     expect(env.cf.settings.get(`${zone2.id}:ssl`)).toBe("strict");
     expect(env.cf.settings.get(`${zone2.id}:always_use_https`)).toBe("on");

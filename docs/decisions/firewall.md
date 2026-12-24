@@ -178,7 +178,12 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
-   zones and to zones changed in Cloudflare since, without per-site review. A
+   zones and to zones changed in Cloudflare since, without per-site review;
+   `newSites` reads new zones only. Cloudflare allows 1,200 calls in five minutes
+   for all of a user's tokens, and a zone takes up to four, so a check reads at
+   most 150 zones, new ones first and then those read longest ago. Up to 150,
+   each is read every 15 minutes, and up to 300 every 30; the rest keep their
+   last status. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone

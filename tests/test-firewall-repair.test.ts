@@ -1,14 +1,14 @@
 // Reading every Cloudflare zone costs three or four API calls each, so a repair reads them once.
 import { beforeEach, expect, mock, test } from "bun:test";
 
-const checks: (string | undefined)[] = [];
+const checks: (boolean | undefined)[] = [];
 let limited = 0;
 const replace = async (path: string, changes: Record<string, unknown>) => {
   const actual = await import(path);
   mock.module(path, () => ({ ...actual, ...changes }));
 };
 await replace("../addons/firewall/edge", {
-  reconcileCloudflareEdge: async (_options: unknown, cause?: string) => { checks.push(cause); return null; },
+  reconcileCloudflareEdge: async (_options: unknown, newOnly?: boolean) => { checks.push(newOnly); return null; },
 });
 await replace("../addons/firewall/action", {
   reconcileNewSites: async () => { limited++; return { discovered: 1, enabled: 1, failed: [] }; },
@@ -23,14 +23,14 @@ const { FIREWALL_ADDON } = await import("../addons/firewall/addon");
 
 beforeEach(() => { checks.length = 0; limited = 0; });
 
-test("a repair looks for new sites and checks the Cloudflare zones once, as a scheduled check", async () => {
+test("a repair looks for new sites and checks all Cloudflare zones once", async () => {
   expect(await FIREWALL_ADDON.repair!.run()).toBe("1 new site allow Cloudflare only");
   expect(limited).toBe(1);
   expect(checks).toEqual([undefined]);
 });
 
-test("a new site still has its zone checked right away", async () => {
+test("a new site has a new zone checked right away, and no other", async () => {
   expect(await FIREWALL_ADDON.newSites!.run()).toBe("1 new site allow Cloudflare only");
   expect(limited).toBe(1);
-  expect(checks).toEqual(["New zone"]);
+  expect(checks).toEqual([true]);
 });
