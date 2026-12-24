@@ -98,7 +98,7 @@ const protocols = { available: true, enabled: true, protocols: {}, udpPorts: [],
 const hetzner = { state: "absent" as const };
 const netcup = { state: "absent" as const };
 const panelGate = { error: "not read" };
-const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] };
+const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] };
 const cloudflare = {
   connections: [],
   templates: tokenTemplates(),
