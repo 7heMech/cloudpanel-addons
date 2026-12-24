@@ -241,8 +241,9 @@ then open `https://127.0.0.1:8443`. With SSH closed too, use the server's web
 console in Hetzner's console, or remove the firewalls from the server under
 **Firewalls** there.
 
-Setup suggests turning the switch on, and shows **Action needed** when
-Firewall has not been able to read Hetzner with the saved token for an hour.
+Setup's guide **Secure this server** has a step for the switch, and Setup shows
+**Action needed** when Firewall has not been able to read Hetzner with the saved
+token for an hour.
 
 ## netcup firewall
 

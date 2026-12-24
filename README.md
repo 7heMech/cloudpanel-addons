@@ -24,9 +24,9 @@ Requires a CloudPanel host that is either x86-64 with AVX2 (Intel 2013+, AMD
 On Arm, Instatic CMS runs version 1.0.0 or later.
 
 When it finishes, open the new **Addons** tab in CloudPanel and enable the
-addons you want. System Tweaks is recommended. **Setup** on the addon pages
-suggests what to set up next, checked against the server; skip any step you
-don't want. Installing enables no addons and leaves site vhosts, MySQL and
+addons you want. System Tweaks is recommended. **Setup** on the Addons page has
+step-by-step guides, such as securing the server; it reminds you of a guide only
+once you start it. Installing enables no addons and leaves site vhosts, MySQL and
 firewall rules untouched. It turns off PHP session upload progress on every
 PHP-FPM version, sites included, with a graceful reload. See the [FAQ](#faq)
 below.
