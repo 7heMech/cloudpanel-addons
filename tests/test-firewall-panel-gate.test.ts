@@ -4,10 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../lib/command";
-import { acquireFileLock } from "../lib/file-lock";
+import { acquireFileLock, withFileLockSync } from "../lib/file-lock";
 import {
   applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateActionNeeded, panelGateOffLocally, panelGateSummary, panelGateView,
-  repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
+  repairPanelGate as repairNginx, setPanelGate, syncPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
 } from "../addons/firewall/panel-gate";
 import {
   domainLockMisfit, hasPanelGate, hasSitesGate, hopMarkMisfit, panelGateMisfit, peerGeo, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark,
@@ -23,6 +23,17 @@ import { cleanUpServerAccess, gateClosedAtProvider, runFirewallCommand, switchPa
 import { log } from "../lib/log";
 import { FIREWALL_ACTIONS } from "../addons/firewall/setup";
 import { actionItems } from "../manager/setup";
+
+/** A repair and the pass it queues, one after the other. */
+async function repairPanelGate(options: GateOptions): Promise<string | null> {
+  const lines: (string | null)[] = [];
+  let failure: unknown;
+  for (const half of [repairNginx, syncPanelGate]) {
+    try { lines.push(await half(options)); } catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
+  return lines.filter(Boolean).join("; ") || null;
+}
 
 const uid = process.getuid!();
 const gid = process.getgid!();
@@ -165,6 +176,7 @@ function box(): Box {
         operationLockDir: join(dir, "locks"),
         certDir: join(dir, "certs"),
         cloudflareDir: join(dir, "cloudflare"),
+        cloudflareLockFile: join(dir, "cloudflare.lock"),
         panelDb: join(dir, "panel.db"),
         customDomain: join(dir, "custom-domain"),
         customDomainVhost: join(dir, "sites", "custom-domain.conf"),
@@ -1420,6 +1432,65 @@ describe("review fixes", () => {
     expect(JSON.stringify(b.cf.accessPolicies.get(state.policyId)!.include)).toContain("new@example.com");
   });
 
+  test("Cloudflare is asked without a lock repair needs, and an answer about a gate changed meanwhile is dropped", async () => {
+    const b = box();
+    await turnOn(b);
+    const calls = b.cf.calls.length;
+    repairNginx(b.options);
+    expect(b.cf.calls.length).toBe(calls);
+
+    let asked = 0;
+    b.cf.failOn = () => {
+      asked++;
+      withFileLockSync(join(b.options.paths!.operationLockDir!, "operation.lock"), 0, "operation lock held", () => {});
+      withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+      return false;
+    };
+    await syncPanelGate(b.options);
+    expect(asked).toBeGreaterThan(0);
+    expect(readGateState(b.options).drift).toEqual([]);
+
+    b.cf.accessApps.clear();
+    b.cf.failOn = () => { if (readGateState(b.options).on) withdrawPanelGate(b.options); return false; };
+    expect(await syncPanelGate(b.options)).toBeNull();
+    const state = readGateState(b.options);
+    expect(state).toMatchObject({ on: false, leftover: true });
+    expect(state.drift).toBeUndefined();
+  });
+
+  test("Cloudflare not answering ends the cleanup of a gate turned off before it takes a lock, and part way at its first unanswered call", async () => {
+    const b = box();
+    await turnOn(b);
+    withdrawPanelGate(b.options);
+    const api = b.options.fetch!;
+    let unanswered = 0;
+    let from = 0;
+    const slow = (at: number) => {
+      unanswered = 0;
+      from = at;
+      let calls = 0;
+      b.options.fetch = async (url, init) => {
+        if (calls++ < from) return api(url, init);
+        unanswered++;
+        if (!from) withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+        throw new Error("connection timed out");
+      };
+    };
+    for (const at of [0, 1]) {
+      slow(at);
+      await expect(syncPanelGate(b.options)).rejects.toThrow("Panel access: Cloudflare still has some of Cloudflare Access");
+      expect(unanswered).toBe(1);
+      expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    }
+    // Nor when the connection it was made with is gone, so another has to be found first.
+    writeFileSync(b.options.paths!.stateFile!, JSON.stringify({ ...readGateState(b.options), connectionId: "gone" }), { mode: 0o600 });
+    slow(0);
+    await expect(syncPanelGate(b.options)).rejects.toThrow("the request failed; check the address and the network");
+    expect(unanswered).toBe(1);
+    b.options.fetch = api;
+    expect(await syncPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+  });
+
   test("a certificate upload and an app create whose replies were lost are still undone", async () => {
     const b = box();
     b.cf.loseReplyOn = (method, path) => method === "POST" && path.endsWith("/hostnames/certificates");
@@ -1830,8 +1901,9 @@ describe("Server access", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     expect(attached(fake)).toContain("clp-addons-open-panel");
     // Repair takes the lines out first, and only then the certificate and what Cloudflare has.
+    await expect(syncPanelGate(b.options)).rejects.toThrow("are kept until repair takes that out");
     b.failing.clear();
-    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+    expect(await repairPanelGate(b.options)).toBe("Panel access put back: the custom domain's vhost as Open has it; Panel access: Cloudflare Access's objects are deleted");
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
     expect(existsSync(certFile(b))).toBe(false);
   });

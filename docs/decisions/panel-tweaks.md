@@ -516,10 +516,12 @@ page.
 
 A site's size is `du` over its home directory, plus its databases' directories
 under the MySQL data directory, which root can read without asking CloudPanel
-for the master password. The sweep runs from the addon's `repair` hook, so
+for the master password. The addon's `repair` hook starts the sweep, so
 it uses the existing fifteen-minute repair rather than a timer of its own. The
-hook reads the cached measurement time and only walks the disk when roughly six
-hours have passed; the timer therefore checks cheaply between sweeps. Enabling
+hook only reads the cached measurement time and, when roughly six hours have
+passed, queues `scan` with `queueAddonPass`: walking every site takes minutes,
+and repair holds the operation lock that toggles and template changes wait for.
+`scan` checks the switch and the time again under its own lock. Enabling
 the switch starts the first measurement immediately, and the operator can
 request another at any time. The latest measurement and that action stay
 visible beneath the switch title; only the longer explanation is in the

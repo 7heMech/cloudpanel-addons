@@ -8,7 +8,7 @@ import { ANYONE, openToOthers, parseCloudflareRanges, sshMissing, type Guard } f
 import * as rootState from "../lib/root-state";
 import {
   connectNetcup, disconnectNetcup, isPublicAddress, keepNetcupTimeSync, netcupOpenRules, netcupRules, netcupSetupState, netcupSignature, netcupView,
-  netcupGateClosed, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
+  netcupGateClosed, netcupListChanged, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
 } from "../addons/firewall/netcup";
 import { NetcupApi, NetcupAuth, NetcupError, type NetcupRule } from "../addons/firewall/netcup-api";
 import { netcupActions } from "../addons/firewall/setup";
@@ -391,10 +391,12 @@ describe("rules", () => {
     expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
     expect(netcupSignature(web.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
     const calls = fake.calls.length;
-    expect(await syncNetcup("ranges", server.options)).toBeNull();
-    expect(fake.calls).toHaveLength(calls);
+    expect(netcupListChanged(server.options)).toBe(false);
     writeFileSync(join(server.dir, "ips"), CLOUDPANEL_IPS.replace("allow 131.0.72.0/22;\n", ""));
-    expect(await syncNetcup("ranges", server.options)).toBe("1 netcup policy set to Cloudflare's list");
+    expect(netcupListChanged(server.options)).toBe(true);
+    expect(fake.calls).toHaveLength(calls);
+    expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
+    expect(netcupListChanged(server.options)).toBe(false);
     expect(web.rules!.flatMap((rule) => rule.sources ?? [])).not.toContain("131.0.72.0/22");
   });
 
@@ -1537,6 +1539,28 @@ describe("port 8443 follows the Panel gate", () => {
     expect(fake.userPolicies().sort()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-512345"]);
   });
 
+  test("repair leaves 8443 as it is when Panel access changes while it waits, and holds netcup's lock no longer than its own part", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    const before = fake.userPolicies();
+    expect(before).toContain("clp-addons-open-panel");
+    gate(server, true);
+    const writes = fake.writes().length;
+    let done = false;
+    let synced: Promise<string | null>;
+    await withFileLock(server.options.gate!.paths!.lockFile!, 0, "gate lock held", async () => {
+      synced = syncNetcup("repair", server.options).finally(() => { done = true; });
+      // It has taken netcup's lock by now, and gives it up only to wait for the gate's.
+      await withFileLock(server.options.paths!.lockFile!, 10, "netcup's lock held", async () => {});
+      expect(done).toBe(false);
+      gate(server, false);
+    });
+    expect(await synced!).toBeNull();
+    expect(fake.writes()).toHaveLength(writes);
+    expect(fake.userPolicies()).toEqual(before);
+  });
+
   test("with netcup's firewall off there is nothing to follow", async () => {
     const fake = new FakeNetcup();
     const server = await connected(fake);
@@ -1911,6 +1935,30 @@ FallbackNTP=
     server.options.run = working;
     expect(await syncNetcup("repair", server.options)).toBe("systemd-timesyncd pointed at time.cloudflare.com and ptbtime1.ptb.de");
     expect(restarts(calls)).toBe(2);
+  });
+
+  test("repair takes the drop-in off once 8443 following Panel access took the last policy off, and says so", async () => {
+    for (const restarted of [true, false]) {
+      const fake = new FakeNetcup();
+      const server = await connected(fake);
+      timesyncd(server);
+      await turn(server, true);
+      const web = fake.named("clp-addons-cloudflare-web").map((policy) => policy.id);
+      const { firewall } = fake.servers[0]!;
+      firewall.user = firewall.user.filter((id) => !web.includes(id));
+      gate(server, true);
+      const run = server.options.run!;
+      if (!restarted) server.options.run = (command, args) => args[0] === "try-restart" ? { ok: false, stdout: "", stderr: "refused" } : run(command, args);
+      const followed = "netcup: clp-addons-open-panel taken off, clp-addons-rules-512345 taken off, so port 8443 follows Panel access";
+      if (restarted) {
+        expect(await syncNetcup("repair", server.options)).toContain(`${followed}; systemd-timesyncd no longer pointed at time.cloudflare.com and ptbtime1.ptb.de`);
+      } else {
+        const failure = await refusal(syncNetcup("repair", server.options));
+        expect(failure).toStartWith("netcup time sync: restarting systemd-timesyncd failed");
+        expect(failure).toContain(followed);
+      }
+      expect(existsSync(dropIn(server))).toBe(!restarted);
+    }
   });
 
   test("a failed restart that leaves timesyncd failed is retried by the next repair", async () => {

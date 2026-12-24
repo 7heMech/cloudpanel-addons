@@ -71,6 +71,8 @@ export interface ConnectionReport {
   refused?: string[];
   /** Permissions the run saw work, never stored. */
   allowed?: string[];
+  /** The provider could not be asked, so the last check stands; never stored. */
+  transient?: true;
 }
 
 interface ZoneRef {
@@ -371,7 +373,7 @@ export class DnsRun {
         return { ...report, error: connection.provider === "powerdns" ? "No API key is saved for this connection" : "No token is saved for this connection" };
       }
       const checked = await provider.discover(readTokens);
-      if (!checked.active) return { ...report, status: checked.status, error: checked.error };
+      if (!checked.active) return { ...report, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       const zoneNames = [...new Set(checked.zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
       return {
         ...report,

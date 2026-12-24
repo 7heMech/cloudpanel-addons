@@ -475,14 +475,15 @@ function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (zone.status === "error") {
     return `${badgeHtml("Error", "bad")}<span class="hint fw-edge-clamp" title="${esc(zone.error ?? "")}">${esc(zone.error ?? "Read failed")}</span>`;
   }
+  const stale = zone.error ? `<span class="hint fw-edge-clamp" title="${esc(zone.error)}">${esc(`Last check failed: ${zone.error}`)}</span>` : "";
   if (zone.status === "conflict") {
     const first = zone.conflicts[0] ?? "Conflicting Cloudflare rules";
-    return `${badgeHtml("Conflict", "bad")}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>`;
+    return `${badgeHtml("Conflict", "bad")}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>${stale}`;
   }
   if (zone.status === "needs_review") {
     const guarded = zone.changes.find((change) => change.destructive || change.conflict);
     const reason = guarded?.reason ?? `${plural(zone.changes.length, "change")} require confirmation`;
-    return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>`;
+    return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>${stale}`;
   }
   if (zone.status === "pending") {
     const hint = approved
@@ -611,7 +612,8 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       </form>
     </div>`;
 
-  const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}` : "Not checked yet";
+  const earlier = edge.zones.filter((zone) => zone.checkedAt && edge.checkedAt && zone.checkedAt < edge.checkedAt).length;
+  const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}${earlier ? `, ${earlier} of them earlier` : ""}` : "Not checked yet";
   const zoneRows = edge.zones.map((zone) => `
     <tr data-zone-key="${esc(zone.zoneKey)}">
       <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>

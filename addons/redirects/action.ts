@@ -278,7 +278,7 @@ class Action {
       fetch: this.options.fetch,
       backoff: backoffUntil,
       standIns: this.standIns(),
-      storedTokens: Object.fromEntries(reports.filter((report) => report.active).map((report) => [report.id, report.token])),
+      storedTokens: Object.fromEntries(reports.map((report) => [report.id, report.token])),
       tracked: this.files.status().redirectRules,
       reviewed,
     });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applicationLabel, DEFAULT_TWEAKS, DEFAULT_PANEL_TWEAKS_PATHS, executePanelTweaksAction,
-  scanDiskUsage,
+  panelTweaksUpkeep,
   type MeasureJobView, type MeasureStarted, type PanelTweaksActionOptions, type PanelTweaksState, type ScanResult,
   type SetTweaksResult,
 } from "../addons/panel-tweaks/action";
@@ -949,6 +949,7 @@ test("a request that names no tweak, or names one with the wrong type, is refuse
 });
 
 test("the sweep measures every site's home and its databases, and caches the answer", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   mkdirSync(join(panelRoot(), "mysql", "shopdb"), { recursive: true });
   const asked: string[][] = [];
   const progress: { completed: number; total: number; site: string }[] = [];
@@ -978,23 +979,34 @@ test("the sweep measures every site's home and its databases, and caches the ans
   expect(docs.disk?.databaseBytes).toBe(0);
 });
 
-test("unattended measurements reuse the result for six hours", async () => {
-  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
+test("repair queues a sweep about every six hours, and never walks the disk itself", async () => {
   let measurements = 0;
+  let queued = 0;
   const at = (iso: string) => options({
     now: () => new Date(iso),
+    queueSweep: () => { queued++; return true; },
     run: () => {
       measurements++;
       return { ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 };
     },
   });
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect(queued).toBe(0);
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
 
-  expect(await scanDiskUsage(at("2026-09-20T00:00:00Z"))).toBe("2 sites measured");
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect([queued, measurements]).toEqual([1, 0]);
+  expect(await act<ScanResult>(["scan"], at("2026-09-20T00:00:00Z"))).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T05:59:59Z"))).toBeNull();
-  expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T06:00:00Z"))).toBe("2 sites measured");
-  expect(measurements).toBe(4);
+  await panelTweaksUpkeep(at("2026-09-20T05:59:59Z"));
+  expect(queued).toBe(1);
+  await panelTweaksUpkeep(at("2026-09-20T06:00:00Z"));
+  expect(queued).toBe(2);
+});
+
+test("a queued sweep does nothing once the switch is off", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: false }) });
+  expect(await act<ScanResult | null>(["scan"], { run: () => { throw new Error("measured"); } })).toBeNull();
 });
 
 const UNIT_OK = { ok: true, stdout: "", stderr: "" };
@@ -1070,10 +1082,10 @@ test("the scheduled sweep leaves the disk to a measurement an operator started",
   await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   const { job } = await act<MeasureStarted>(["measure"], { startJob: () => UNIT_OK });
   let measurements = 0;
-  const sweep = options({ run: () => { measurements++; return du(1)(); } });
-  expect(await scanDiskUsage(sweep)).toBeNull();
-  jobSet(jobDir(sweep.paths!.jobsDir!, job.id), "state", "done");
-  expect(await scanDiskUsage(sweep)).toBe("2 sites measured");
+  const sweep = { run: () => { measurements++; return du(1)(); } };
+  expect(await act<ScanResult | null>(["scan"], sweep)).toBeNull();
+  jobSet(jobDir(options().paths!.jobsDir!, job.id), "state", "done");
+  expect(await act<ScanResult>(["scan"], sweep)).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
 });
 
@@ -1128,6 +1140,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
 });
 
 test("a site whose account has gone is skipped rather than guessed at", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   writeFileSync(join(panelRoot(), "passwd"), `shop:x:${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}::${join(panelRoot(), "home", "shop")}:/bin/sh\n`);
   const result = await act<ScanResult>(["scan"], {
     run: () => ({ ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 }),

@@ -269,8 +269,11 @@ detected server IPs for Client IP Address Filtering. Refusals returning bare
 
 Saving a connection and running a full check verify the token and read its
 policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
-API Tokens: Read or Account API Tokens: Read. Partial checks and transient
-429 or 5xx failures keep the previous read. Without self-read permission, the
+API Tokens: Read or Account API Tokens: Read. Partial checks,
+timeouts, 429s and 5xx failures keep the previous read, with the connection's
+accounts and zones and each site's zone; `withLastRead` in
+`lib/cloudflare/store.ts` decides it for every addon. A token Cloudflare
+refuses or calls inactive keeps none of it. Without self-read permission, the
 connection still works and displays permissions Cloudflare refused; partial
 checks accumulate refusals, and a full check clears those of permissions it saw
 work, so one addon's check never clears what another found. Refusals always
