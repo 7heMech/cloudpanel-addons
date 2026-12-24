@@ -54,9 +54,13 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. Opening an addon row marks its notices read; **Mark all read**
-marks every addon without enabling any. A New row shows its unread `changed`
-notes too. A row of an addon that is off shows New at most, never Changed or
-notes, and only enabled addons' notices light [the Addons badge](#setup-checklist).
+marks every addon without enabling any. So does enabling an addon that was off,
+in the panel or with `clp-addons`, for that addon alone: what changed before it
+was in use here is no news. If that fails, the enable only warns. An addon an
+update enables by itself keeps its notices unread, since they say why it is on.
+A New row shows its unread `changed` notes too. A row of an addon that is off
+shows New at most, never Changed or notes, and only enabled addons' notices
+light [the Addons badge](#setup-checklist).
 
 The Updates page lists every notice of the newest release that has any, up to
 the installed one, whether or not it was read, from `releaseChanges` in
@@ -476,8 +480,10 @@ one scrollable row.
 
 Nothing nudges an administrator unless something in use is broken, or they
 asked for it: people install the addons to use one of them. So a step that is
-open is no reason to show anything. Only a guide the administrator started,
-Action needed, and unread release notices of enabled addons are.
+open is no reason to show anything. Only these are: a guide the administrator
+started, Action needed, unread release notices of enabled addons, and, until
+root has an answer, the question about usage sharing, which the pop-up and the
+Setup page ask.
 
 `/addons/setup` asks what the administrator wants to do and lists six guides
 from `manager/setup-guides.ts`, Secure this server first, because hardening
@@ -495,12 +501,19 @@ name checked steps from several addons beside steps marked by hand.
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
   drop the guide from `guides`, unless the administrator changed something
   meanwhile. A step undone later therefore does not start it again; a real
-  problem belongs in Action needed.
+  problem belongs in Action needed. Its row in the list then says that its
+  steps are done, or with the skipped mark that they were skipped.
 - **Starting one again** goes on where it was while a step is open. With none
   open it first clears the skips and marks of its steps.
 - **Steps marked by hand** are those no check can judge from local state, such
   as whether every site is proxied. They have Mark as done, kept in `marked`
-  for that administrator, once their addon is on.
+  for that administrator, once their addon is on. While it is off the mark is
+  kept but does not count, and the bar back from such a step says to mark it.
+
+After an action the page is drawn anew and the keyboard focus goes to what
+stands in the control's place: after Skip or Mark as done the guide's next open
+step, after undoing either that step, and once a guide ended its row in the
+list.
 
 The header shows a Setup link, replacing the root shell shortcut on phones,
 only while a started guide has an open step or something needs action. The
@@ -527,11 +540,15 @@ An **Action needed** card above the guides surfaces urgent problems declared on
 `AddonDefinition.actionNeeded`, such as missing Cloudflare permissions or Nginx
 answering unknown hostnames. Only enabled addons and the manager raise them.
 They cannot be skipped, show the header link with an amber badge, and need no
-started guide. Failed or timed-out checks never raise Action needed items. Each
-names the addon that raised it, or Addons for the manager's own, and links the
-page and card that fixes it as Fix, or under its own `label` when the link is a
-guide or another account's page; one only a root shell fixes has no link. A
-step-up notice about the viewer's own account is shown in their own words.
+started guide. One is only listed there: the suggestion to set up 2FA to an
+administrator without any that counts, as nothing is broken and the refusal
+that needs it says so. It is `quiet`, which leaves it out of the badge, the
+header link and the pop-up. Failed or timed-out checks never raise Action
+needed items. Each names the addon that raised it, or Addons for the manager's
+own, and links the page and card that fixes it as Fix, or under its own `label`
+when the link is a guide or another account's page; one only a root shell fixes
+has no link. A step-up notice about the viewer's own account is shown in their
+own words.
 
 Every check re-runs from local state, so a done step can go back to `todo`
 without undoing skips. `setup.json` in the manager's state directory keeps each
@@ -554,8 +571,10 @@ state, and stopping the last guide there hides it at once unless something
 needs action. Checks read local files, SQLite, and local services only, never external networks or DNS, with a
 10-second limit per check and a one-minute pre-skip server cache; opening
 `/addons/setup` checks fresh. `clp-addons setup off` writes
-`/etc/clp-addons/setup-off` to disable checks and hide Setup's guides, link and
-pop-up for everyone; `setup on` removes it. CloudPanel's own pages show no
+`/etc/clp-addons/setup-off`, which ends the checks, the guides, the header link
+and the pop-up for everyone; `setup on` removes it. The Addons page keeps its
+Setup button, which then opens a page saying how to turn Setup on, and unread
+release notices still light the badge. CloudPanel's own pages show no
 Setup link, only the badge and the pop-up below.
 
 The pop-up and the bar back to Setup are a shadow root mounted on addon pages
