@@ -395,6 +395,20 @@ test("the newest logs of both kinds are the ones copied", () => {
   expect(readdirSync(join(f.dir, "nginx-logs", "shop")).sort()).toEqual(["access.log", "error.log", ...wanted].sort());
 });
 
+test("the current logs are copied before any rotated one", () => {
+  const f = fixture();
+  const own = join(f.dir, "home", "shop", "logs", "nginx");
+  mkdirSync(own, { recursive: true });
+  writeFileSync(join(own, "error.log"), "today\n");
+  // Neither says how old it is, and either takes all that may be copied.
+  for (const name of ["access.log.0", "access.log.gz"]) {
+    writeFileSync(join(own, name), "");
+    truncateSync(join(own, name), 64 * 1024 * 1024);
+  }
+  syncVarnishBackends(f.options);
+  expect(readFileSync(join(f.dir, "nginx-logs", "shop", "error.log"), "utf8")).toBe("today\n");
+});
+
 test("only the run that made root's directory copies logs into it", () => {
   const f = fixture();
   const own = join(f.dir, "home", "shop", "logs", "nginx");

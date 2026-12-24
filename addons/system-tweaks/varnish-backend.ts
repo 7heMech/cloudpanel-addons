@@ -194,7 +194,7 @@ function openDirNoFollow(path: string): number | null {
 /**
  * The last `limit` bytes of a regular file with one link, opened without
  * following a link or blocking on a FIFO, and whether that is all of it, with
- * nothing written to it meanwhile. With `onlyWhole`, a longer one is not read.
+ * nothing written to it meanwhile. With `onlyWhole`, null when it is not.
  */
 function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES, onlyWhole = false): { data: Buffer; whole: boolean; info: Stats } | null {
   let fd: number;
@@ -214,7 +214,8 @@ function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES, onlyWhole = fa
       if (n === 0) break;
       read += n;
     }
-    return { data: data.subarray(0, read), whole: read === info.size && fstatSync(fd).size === read, info };
+    const whole = read === info.size && fstatSync(fd).size === read;
+    return onlyWhole && !whole ? null : { data: data.subarray(0, read), whole, info };
   } catch {
     return null;
   } finally {
@@ -282,8 +283,9 @@ function withHomeLogs(site: Site, paths: VarnishBackendPaths, use: (logsFd: numb
   }
 }
 
-/** A log's place from newest to oldest: 0 for the current one, then by its number, or by its date. */
+/** A log's place from newest to oldest: the current one, then by its number, or by its date. */
 function logAge(name: string): number {
+  if (name.endsWith(".log")) return -1;
   const [, date, number] = /\.log(?:-([0-9-]+)|\.([0-9]+))?/.exec(name) ?? [];
   return date ? 99_999_999 - Number(date.replaceAll("-", "")) : Number(number ?? 0);
 }
