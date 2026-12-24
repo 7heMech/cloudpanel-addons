@@ -136,8 +136,6 @@ export interface RedirectsState {
   waitUntil: number;
   tokens: TokenTemplates;
   serverIps: string[];
-  dnsEnabled: boolean;
-  firewallEnabled: boolean;
   log: LogLine[];
 }
 
@@ -280,7 +278,7 @@ class Action {
       fetch: this.options.fetch,
       backoff: backoffUntil,
       standIns: this.standIns(),
-      storedTokens: Object.fromEntries(reports.filter((report) => report.active).map((report) => [report.id, report.token])),
+      storedTokens: Object.fromEntries(reports.map((report) => [report.id, report.token])),
       tracked: this.files.status().redirectRules,
       reviewed,
     });
@@ -350,10 +348,8 @@ class Action {
       zones: cf.zones,
       checkedAt: status.checkedAt,
       waitUntil: cf.backoffUntil,
-      tokens: tokenTemplates(edge),
+      tokens: tokenTemplates(),
       serverIps,
-      dnsEnabled: existsSync(addonConfigFile("dns")),
-      firewallEnabled: existsSync(addonConfigFile("firewall")),
       log: this.files.log().slice(0, PAGE_LOG),
     };
   }

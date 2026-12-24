@@ -267,6 +267,22 @@ describe("the helper", () => {
     }
   });
 
+  test("splits a flood of output into lines the manager accepts, losing nothing", async () => {
+    const proc = Bun.spawn(["bun", "cli/index.ts", "terminal-pty"], {
+      cwd: REPO, stdin: "pipe", stdout: "pipe", env: { PATH: process.env.PATH, HOME: tmpdir(), SHELL: "/bin/sh" },
+    });
+    proc.stdin.write(`${JSON.stringify({ i: "head -c 4000000 /dev/zero | tr '\\0' '\\1'; exit\n" })}\n`);
+    await proc.stdin.flush();
+    const lines = (await new Response(proc.stdout).text()).trim().split("\n");
+    let flood = 0;
+    for (const line of lines) {
+      const message = parseHelperLine(line);
+      if (!message) throw new Error(`the manager refuses a line of ${line.length} bytes`);
+      if (message.kind === "output") flood += message.bytes.filter((byte) => byte === 1).length;
+    }
+    expect(flood).toBe(4_000_000);
+  });
+
   test("hangs up on a line it does not accept", async () => {
     const proc = Bun.spawn(["bun", "cli/index.ts", "terminal-pty"], {
       cwd: REPO, stdin: "pipe", stdout: "pipe", env: { PATH: process.env.PATH, HOME: tmpdir(), SHELL: "/bin/sh" },
@@ -528,8 +544,8 @@ describe("the manager's sessions", () => {
 
   test("serves vendored xterm and WebGL scripts with immutable cache and Vary headers", async () => {
     for (const [assetPath, marker] of [
-      ["/assets/xterm-6.0.0/xterm.js", "xterm.js"],
-      ["/assets/addon-webgl-0.19.0/addon-webgl.js", "WebglAddon"],
+      ["/assets/xterm-6.0.0-mjs/xterm.js", "xterm.js"],
+      ["/assets/addon-webgl-0.19.0-mjs/addon-webgl.js", "WebglAddon"],
     ] as const) {
       for (const headers of [{}, { "Accept-Encoding": "gzip, deflate, br" }] as Record<string, string>[]) {
         const res = await handleTerminal(

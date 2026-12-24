@@ -52,6 +52,8 @@ export interface NewSiteChoice {
   domain: string;
   plugins: { slug: string; activate: boolean }[];
   uploads: { id: string; activate: boolean }[];
+  /** Zips among the server's default plugins, by the id root keeps them under. */
+  defaults: { id: string; activate: boolean }[];
   /** The site manager the choice is for; root holds them to what an administrator allowed. */
   asUser?: string;
   /** The WordPress administrator to turn two-factor sign-in on for. */
@@ -159,6 +161,7 @@ export const wpToolsService = {
       `--domain=${choice.domain}`,
       ...(choice.plugins.length ? [`--plugins=${list(choice.plugins.map((plugin) => ({ key: plugin.slug, activate: plugin.activate })))}`] : []),
       ...(choice.uploads.length ? [`--uploads=${list(choice.uploads.map((upload) => ({ key: upload.id, activate: upload.activate })))}`] : []),
+      ...(choice.defaults.length ? [`--defaults=${list(choice.defaults.map((plugin) => ({ key: plugin.id, activate: plugin.activate })))}`] : []),
       ...(choice.asUser ? [`--as-user=${choice.asUser}`] : []),
       ...(choice.twoFactorUser ? [`--two-factor-user=${choice.twoFactorUser}`] : []),
     ]);

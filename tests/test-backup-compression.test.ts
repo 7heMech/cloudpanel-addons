@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import {
   type BackupCompressionOptions,
 } from "../addons/system-tweaks/backup-compression";
 import { executeSystemTweaksAction, readSettings } from "../addons/system-tweaks/action";
+import { panelCodeFingerprint } from "../addons/system-tweaks/panel-code";
 import { handle } from "../addons/system-tweaks/app";
 
 // The contract that the pinned CloudPanel command exposes. Actual CloudPanel
@@ -21,8 +21,7 @@ function backup($siteUser, $tarCreator, $sources, $excludes) {
   } finally { cleanup($destinationFile); }
 }
 `;
-const TAR = "fixture tar builder";
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const TAR = "<?php function tar() { return 1; }";
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -33,13 +32,18 @@ function fixture() {
   const tarCommand = join(dir, "TarCreateCommand.php");
   writeFileSync(remoteCommand, ORIGINAL, { mode: 0o750 });
   writeFileSync(tarCommand, TAR);
+  const executor = join(dir, "CommandExecutor.php");
+  writeFileSync(executor, TAR);
+  const creator = join(dir, "TarCreator.php");
+  writeFileSync(creator, TAR);
+  const tar = panelCodeFingerprint(TAR);
   const calls: string[][] = [];
   const options: BackupCompressionOptions = {
-    paths: { remoteCommand, tarCommand }, version: "2.5.4-3",
-    fingerprints: { remote: sha(ORIGINAL), tar: sha(TAR) },
+    paths: { remoteCommand, tarCreator: creator, tarCommand, command: tarCommand, commandExecutor: executor, process: tarCommand },
+    checkedCode: { remoteCommand: panelCodeFingerprint(ORIGINAL), tarCreator: tar, tarCommand: tar, command: tar, commandExecutor: tar, process: tar },
     run: (command, args) => { calls.push([command, ...args]); return { ok: true, stdout: "", stderr: "" }; },
   };
-  return { dir, remoteCommand, tarCommand, calls, options, read: () => readFileSync(remoteCommand, "utf8") };
+  return { dir, remoteCommand, creator, tarCommand, executor, calls, options, read: () => readFileSync(remoteCommand, "utf8") };
 }
 const ON = { ...DEFAULT_BACKUP_COMPRESSION, enabled: true };
 
@@ -69,8 +73,9 @@ test("filename, tar compression and excludes move together; turning off restores
   expect(f.read()).toContain("'/usr/bin/zstd -9 -T2 --long=27'");
   expect(f.read().split("$destinationFile .= '.zst';")).toHaveLength(2);
   expect(backupCompressionStatus(ON, f.options).active).toBe(false);
-  // Restore does not depend on the current package or on zstd still being installed.
-  expect(reconcileBackupCompression(DEFAULT_BACKUP_COMPRESSION, { ...f.options, version: "next", run: () => { throw new Error("must not execute"); } })).toBe(true);
+  // Restore does not depend on the code it calls or on zstd still being installed.
+  writeFileSync(f.tarCommand, "<?php next();");
+  expect(reconcileBackupCompression(DEFAULT_BACKUP_COMPRESSION, { ...f.options, run: () => { throw new Error("must not execute"); } })).toBe(true);
   expect(f.read()).toBe(ORIGINAL);
   expect(lstatSync(f.remoteCommand).mode & 0o777).toBe(0o750);
 });
@@ -97,18 +102,20 @@ test("a block from before long mode is upgraded by repair and restored by disabl
   expect(f.read()).toBe(ORIGINAL);
 });
 
-test("unknown versions, modified source and a changed tar builder are refused before writes", () => {
+test("modified source and changed code behind it are refused before writes", () => {
   const f = fixture();
-  expect(() => reconcileBackupCompression(ON, { ...f.options, version: "2.6.0" })).toThrow("has not been checked");
-  expect(f.read()).toBe(ORIGINAL);
-  writeFileSync(f.tarCommand, "different tar semantics");
-  expect(() => reconcileBackupCompression(ON, f.options)).toThrow("tar command has changed");
-  expect(f.read()).toBe(ORIGINAL);
-  writeFileSync(f.tarCommand, TAR);
-  writeFileSync(f.remoteCommand, ORIGINAL + "// operator edit");
+  for (const file of [f.creator, f.tarCommand, f.executor]) {
+    for (const changed of ["<?php function tar() { return 2; }", "not PHP at all"]) {
+      writeFileSync(file, changed);
+      expect(() => reconcileBackupCompression(ON, f.options)).toThrow("running tar has changed");
+      expect(f.read()).toBe(ORIGINAL);
+    }
+    writeFileSync(file, TAR);
+  }
+  writeFileSync(f.remoteCommand, ORIGINAL + "edited();");
   expect(backupCompressionStatus(ON, f.options)).toMatchObject({ active: false, supported: false });
-  expect(() => reconcileBackupCompression(ON, f.options)).toThrow("not a version this tweak supports");
-  expect(f.read()).toBe(ORIGINAL + "// operator edit");
+  expect(() => reconcileBackupCompression(ON, f.options)).toThrow("not what this tweak was checked against");
+  expect(f.read()).toBe(ORIGINAL + "edited();");
 });
 
 test("edited managed code and symlinks are never replaced on disable", () => {
@@ -124,12 +131,11 @@ test("edited managed code and symlinks are never replaced on disable", () => {
   expect(readFileSync(f.tarCommand, "utf8")).toBe(TAR);
 });
 
-test("repair withdraws a recognized patch if its runtime or package is no longer supported", () => {
-  for (const failure of ["package", "zstd", "tar"]) {
+test("repair withdraws a recognized patch if its runtime or the code behind it is no longer supported", () => {
+  for (const failure of ["zstd", "tar"]) {
     const f = fixture();
     reconcileBackupCompression(ON, f.options);
-    if (failure === "package") f.options.version = "2.6.0";
-    if (failure === "tar") writeFileSync(f.tarCommand, "an upstream change");
+    if (failure === "tar") writeFileSync(f.tarCommand, "<?php upstream();");
     if (failure === "zstd") f.options.run = () => ({ ok: false, stdout: "", stderr: "missing" });
     expect(() => reconcileBackupCompression(ON, f.options)).toThrow();
     expect(f.read()).toBe(ORIGINAL);

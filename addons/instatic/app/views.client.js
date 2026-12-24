@@ -15,18 +15,34 @@ async function act(domain, verb) {
 async function takeSnapshot(domain) {
   busy(true);
   try {
-    const res = await call('/api/instances/' + encodeURIComponent(domain) + '/snapshot', { method: 'POST' });
+    const reply = await call('/api/instances/' + encodeURIComponent(domain) + '/snapshot', { method: 'POST' });
+    paintWorking(reply);
     busy(false);
-    const snap = res && res.data && res.data.snapshot;
-    const snapFile = snap ? snap.split('/').pop() : '';
-    document.getElementById('snapshot-title').textContent = 'Snapshot created \u2014 ' + domain;
-    document.getElementById('snapshot-file').textContent = snapFile || 'Snapshot archive created';
-    document.getElementById('snapshot-path').textContent = snap || '(stored in instance snapshots directory)';
-    document.getElementById('snapshot-dialog').showModal();
+    watchJob(reply.data.job, null, function (job) { return snapshotFinished(domain, job); });
   } catch (e) {
     busy(false);
     notify('Snapshot failed: ' + e.message, 'error');
   }
+}
+
+async function snapshotFinished(domain, job) {
+  // The outcome is told whether or not the rows can be read again.
+  const reply = await call('/api/dashboard').catch(function () { return {}; });
+  if (!CLP_ROOT.querySelector('dialog[open]')) paintWorking(reply);
+  if (job.state !== 'done') return notify('Snapshot of ' + domain + ' failed: ' + (job.error || job.step), 'error');
+  const path = job.archive || '';
+  if (CLP_ROOT.querySelector('dialog[open]')) return notify('Snapshot of ' + domain + ' saved to ' + path, 'ok');
+  document.getElementById('snapshot-title').textContent = 'Snapshot created \u2014 ' + domain;
+  document.getElementById('snapshot-file').textContent = path.split('/').pop();
+  document.getElementById('snapshot-path').textContent = path;
+  document.getElementById('snapshot-dialog').showModal();
+}
+
+function paintWorking(reply) {
+  if (!reply.html) return;
+  repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+  paintFleetSelection();
+  watchDashboard();
 }
 
 async function showLogs(domain, port) {
@@ -135,21 +151,20 @@ async function bulkInstatic(verb, tag) {
   }
 }
 
-let dashboardTimer = null;
+let stopDashboard = function () {};
 function watchDashboard() {
-  clearTimeout(dashboardTimer);
-  const card = CLP_ROOT.getElementById('instatic-sites');
-  if (!card || !card.hasAttribute('data-working')) return;
-  dashboardTimer = setTimeout(async function () {
-    try {
-      const reply = await call('/api/dashboard');
-      if (reply.html && !CLP_ROOT.querySelector('dialog[open]')) {
-        repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
-        paintFleetSelection();
-      }
-    } catch (error) {
+  stopDashboard();
+  const working = function () { return CLP_ROOT.querySelector('#instatic-sites[data-working]') !== null; };
+  if (!working()) return;
+  stopDashboard = pollUntil(async function () {
+    // A repaint would close it.
+    if (CLP_ROOT.querySelector('dialog[open]')) return false;
+    const reply = await call('/api/dashboard');
+    if (reply.html && !CLP_ROOT.querySelector('dialog[open]')) {
+      repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+      paintFleetSelection();
     }
-    watchDashboard();
+    return !working();
   }, 4000);
 }
 
@@ -166,8 +181,8 @@ async function askDelete(domain) {
   busy(true);
   try {
     const reply = await call('/api/instances/' + encodeURIComponent(domain) + '/delete', { method: 'POST' });
-    if (reply.html) repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
-    notify(domain + ' deleted.', 'ok');
+    paintWorking(reply);
+    notify('Deleting ' + domain + '. Its row goes away when it is done.', 'ok');
   } catch (e) {
     notify('Delete failed: ' + e.message, 'error');
   } finally {

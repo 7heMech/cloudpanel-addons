@@ -1,17 +1,16 @@
 import type { BunPlugin } from "bun";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CLI_ADDON_NAMES } from "../cli/addon-dispatch";
-import { CLI_ARTIFACT } from "../lib/paths";
+import { CLI_ARTIFACT, packedName } from "../lib/paths";
 import { DEV_VERSION } from "../lib/version";
 import { embeddedTexts, ROOT, textReportSource } from "./browser-assets";
 import { buildPlugins, hostCompileTarget, SOURCE_MAP_DIR, TRIM_OPTIONS } from "./build";
 import { noopDebugPlugin, packedTriePlugin, sigstorePlugin } from "./dependency-plugins";
 import { dependencyReport } from "./dependency-probe";
 
-const MAX_BINARY_BYTES = 50 * 1024 * 1024;
 const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // Features in TRIM_OPTIONS.remove that Bun attributes to repo call sites via
 // shared subsystems (e.g. fetch tagging s3, DecompressionStream("deflate-raw")
@@ -159,18 +158,16 @@ function checkCompiledModules(): void {
   console.log(`[smoke:binary] compiled modules ok (${sources.length} sources, none of ${ABSENT_MODULES.length + ABSENT_PACKAGES.length} unwanted ones)`);
 }
 
-function checkBinarySize(binaryPath: string): void {
+/** `tools/sizes.ts` holds the sizes to their limits. */
+function checkBinary(binaryPath: string): void {
   try {
     accessSync(binaryPath, constants.X_OK);
   } catch {
     fail(`compiled binary is missing or not executable: ${binaryPath}`);
   }
-  const { size } = statSync(binaryPath);
-  const mib = (size / (1024 * 1024)).toFixed(2);
-  if (size > MAX_BINARY_BYTES) {
-    fail(`binary size ${mib} MiB (${size} bytes) exceeds budget of ${(MAX_BINARY_BYTES / (1024 * 1024)).toFixed(0)} MiB`);
-  }
-  console.log(`[smoke:binary] binary size ok: ${mib} MiB (${size.toLocaleString("en-US")} bytes)`);
+  const packed = packedName(binaryPath);
+  if (!existsSync(packed) || !readFileSync(binaryPath).equals(Bun.gunzipSync(readFileSync(packed)))) fail(`${packed} does not hold the binary beside it`);
+  console.log("[smoke:binary] binary and its gzipped copy ok");
 }
 
 interface RunOptions {
@@ -411,7 +408,7 @@ async function main(): Promise<void> {
     const plugins = await buildPlugins();
     await checkTrimGate(workDir, plugins);
     await checkNoServerIntl();
-    checkBinarySize(binaryPath);
+    checkBinary(binaryPath);
     checkCompiledModules();
 
     // Hostile working directory: disabled dotenv/bunfig autoload must ignore

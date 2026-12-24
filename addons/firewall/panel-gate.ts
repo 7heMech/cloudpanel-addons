@@ -58,6 +58,7 @@ interface GatePaths {
   operationLockDir: string;
   certDir: string;
   cloudflareDir: string;
+  cloudflareLockFile: string;
   panelDb: string;
   customDomain: string;
   customDomainVhost: string;
@@ -83,6 +84,7 @@ export const DEFAULT_GATE_PATHS: GatePaths = {
   operationLockDir: LOCK_DIR,
   certDir: "/etc/clp-addons/panel-gate",
   cloudflareDir: CLOUDFLARE_STATE_DIR,
+  cloudflareLockFile: `${LOCK_DIR}/cloudflare.lock`,
   panelDb: PANEL_DB,
   customDomain: PANEL_CUSTOM_DOMAIN_FILE,
   customDomainVhost: PANEL_CUSTOM_DOMAIN_VHOST,
@@ -599,6 +601,11 @@ export function withPanelGateLocks<T>(operation: string, body: () => Promise<T>,
   return withNginxLocks(gatePaths(options), operation, body);
 }
 
+/** The gate's lock alone, for the pass repair queues, which edits no Nginx file: Panel access stays as `body` reads it. */
+export function withPanelGateLock<T>(body: () => Promise<T>, options: GateOptions = {}): Promise<T> {
+  return withGateLock(gatePaths(options), body);
+}
+
 /** Waits until Cloudflare presents the certificate for the hostname; Nginx must not ask for it sooner. */
 async function waitDeployed(api: CloudflareApi, zoneId: string, hostname: string, certId: string, options: GateOptions): Promise<void> {
   const sleep = options.sleep ?? ((ms: number) => Bun.sleep(ms));
@@ -790,20 +797,33 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
   }
 }
 
+const gateConnection = (paths: GatePaths, state: GateState, options: GateOptions) =>
+  connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+
 /** Deletes what Cloudflare still has of the gate; what fails stays recorded for the next repair. */
-async function cleanUpCloudflare(paths: GatePaths, state: GateState, options: GateOptions): Promise<string[]> {
+async function cleanUpCloudflare(
+  paths: GatePaths, state: GateState, options: GateOptions, found?: Awaited<ReturnType<typeof gateConnection>>,
+): Promise<string[]> {
   if (!leftIn(state)) {
     if (state.leftover) writeGate(paths, { ...state, leftover: undefined });
     return [];
   }
-  const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+  const reached = found ?? await gateConnection(paths, state, options);
   if (!("api" in reached) || !state.zoneId || !state.accountId) {
+    if ("unanswered" in reached && reached.unanswered) return [reached.unanswered];
     return ["lacks" in reached && reached.lacks ? `no Cloudflare connection for that zone holds ${reached.lacks.join(" and ")}` : "no Cloudflare connection reaches the zone they are in"];
   }
   const { api } = reached;
   const failures: string[] = [];
+  let unanswered = false;
   const step = async (label: string, run: () => Promise<unknown>, done: () => void = () => {}): Promise<boolean> => {
-    try { await run(); done(); return true; } catch (error) { failures.push(`${label}: ${errorMessage(error)}`); return false; }
+    if (unanswered) return false;
+    try { await run(); done(); return true; }
+    catch (error) {
+      failures.push(`${label}: ${errorMessage(error)}`);
+      unanswered = error instanceof ProviderError && error.status === 0;
+      return false;
+    }
   };
   // A run cut off right after making an application saved its policy alone, which Cloudflare keeps while the application uses it.
   const unsaved = async (domain: string, name: string) =>
@@ -1241,47 +1261,90 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
   return { drift, synced };
 }
 
+const NGINX_FAILURE = "Panel access's Nginx edits could not be put back";
+
 /**
- * Repair: the Nginx parts as the level in force has them; under Cloudflare
- * Access, the Access policy's emails and the drift the page shows; otherwise
- * what Cloudflare still has of an Access turned off.
+ * Repair's own half: the Nginx parts as the level in force has them, without
+ * asking Cloudflare anything. Under Cloudflare Access a failure is also kept
+ * as drift for the page.
  */
-export async function repairPanelGate(options: GateOptions = {}): Promise<string | null> {
+export function repairPanelGate(options: GateOptions = {}): string | null {
   const paths = gatePaths(options);
   let line: string | null = null;
-  let nginxFailure: string | null = null;
+  let failure: string | null = null;
   try { line = keepPanelGateNginx(options); }
-  catch (error) { nginxFailure = `Panel access's Nginx edits could not be put back: ${errorMessage(error)}`; }
-  if (!existsSync(paths.stateFile)) {
-    if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
-    return line;
+  catch (error) { failure = `${NGINX_FAILURE}: ${errorMessage(error)}`; }
+  if (existsSync(paths.stateFile)) {
+    withNginxLocksSync(paths, "repair", () => {
+      const state = readGate(paths);
+      const level = levelOf(state);
+      if (level === "access") {
+        const others = (state.drift ?? []).filter((entry) => !entry.startsWith(NGINX_FAILURE));
+        if (failure || others.length !== (state.drift ?? []).length) writeGate(paths, { ...state, drift: [...failure ? [failure] : [], ...others] });
+      } else if (level === "domain") {
+        if (!failure) removeUnusedCertificate(paths);
+      } else {
+        // A run that stopped part way may have left an edit that asks for a certificate Cloudflare is about to forget.
+        try { nginxOff(paths, options); }
+        catch (error) { throw new Error(`Panel access: its Nginx lines could not be taken out, so Cloudflare Access's objects are kept: ${errorMessage(error)}`); }
+      }
+    });
   }
-  return withNginxLocks(paths, "repair", async () => {
-    const state = readGate(paths);
-    if (state.level === "domain") {
-      if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
-      removeUnusedCertificate(paths);
-      if (!state.leftover) return line;
-      const failures = await cleanUpCloudflare(paths, state, options);
-      if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
-      return [line, "Panel access: Cloudflare Access's objects are deleted"].filter(Boolean).join("; ");
-    }
-    if (!state.on) {
-      // A run that stopped part way may have left an edit that asks for a certificate Cloudflare is about to forget.
-      try { nginxOff(paths, options); }
-      catch (error) { throw new Error(`Panel access: its Nginx lines could not be taken out, so Cloudflare Access's objects are kept: ${errorMessage(error)}`); }
-      if (!state.leftover) return line;
-      const failures = await cleanUpCloudflare(paths, state, options);
-      if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
-      return "Panel access: Cloudflare Access's objects are deleted";
-    }
+  if (failure) throw new Error(`Panel access: ${failure}`);
+  return line;
+}
+
+/** Whether `syncPanelGate` has anything to ask Cloudflare. */
+export function panelGateUsesCloudflare(options: GateOptions = {}): boolean {
+  const paths = gatePaths(options);
+  if (!existsSync(paths.stateFile)) return false;
+  const state = readGate(paths);
+  return levelOf(state) === "access" || Boolean(state.leftover);
+}
+
+/**
+ * The Cloudflare half, queued by repair: under Cloudflare Access, the Access
+ * policy's emails and the drift the page shows; otherwise what Cloudflare still
+ * has of an Access turned off. It never takes the operation lock, and reads
+ * Cloudflare before it takes the gate's, which repair waits for.
+ */
+export async function syncPanelGate(options: GateOptions = {}): Promise<string | null> {
+  const paths = gatePaths(options);
+  if (!panelGateUsesCloudflare(options)) return null;
+  const state = readGate(paths);
+  if (levelOf(state) === "access") {
     let found: Awaited<ReturnType<typeof cloudflareDrift>>;
     try { found = await cloudflareDrift(paths, state, options); }
     catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
-    const drift = [...nginxFailure ? [nginxFailure] : [], ...found.drift];
-    writeGate(paths, { ...state, drift, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
-    if (nginxFailure) throw new Error(`Panel access: ${nginxFailure}`);
-    return [line, found.synced ? "Panel access: Access policy follows the panel users" : null].filter(Boolean).join("; ") || null;
+    return withGateLock(paths, async () => {
+      const current = readGate(paths);
+      const changed = levelOf(current) !== "access"
+        || (["hostname", "zoneId", "appId", "policyId", "certId", "acmeAppId", "acmePolicyId"] as const).some((key) => current[key] !== state[key]);
+      if (changed) return null;
+      const nginx = (current.drift ?? []).filter((entry) => entry.startsWith(NGINX_FAILURE));
+      writeGate(paths, { ...current, drift: [...nginx, ...found.drift], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
+      return found.synced ? "Panel access: Access policy follows the panel users" : null;
+    });
+  }
+  // Before the lock, so Cloudflare not answering keeps nothing else waiting.
+  const reached = leftIn(state) ? await gateConnection(paths, state, options) : undefined;
+  let unanswered = reached && "unanswered" in reached ? reached.unanswered : null;
+  if (reached && "api" in reached) {
+    try { await reached.api.accounts(); }
+    catch (error) { if (error instanceof ProviderError && error.status === 0) unanswered = errorMessage(error); }
+  }
+  if (unanswered) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${unanswered}`);
+  return withGateLock(paths, async () => {
+    const current = readGate(paths);
+    if (levelOf(current) === "access" || !current.leftover) return null;
+    // Another Access was turned on and off meanwhile: the next repair deletes what is left of that one.
+    if ((["connectionId", "hostname", "zoneId", "accountId"] as const).some((key) => current[key] !== state[key])) return null;
+    if (asksForCertificate(paths)) {
+      throw new Error("Panel access: the custom domain's vhost may still ask for Cloudflare's certificate, so Cloudflare Access's objects are kept until repair takes that out");
+    }
+    const failures = await cleanUpCloudflare(paths, current, options, reached);
+    if (failures.length) throw new Error(`Panel access: Cloudflare still has some of Cloudflare Access: ${failures.join("; ")}`);
+    return "Panel access: Cloudflare Access's objects are deleted";
   });
 }
 

@@ -97,7 +97,7 @@ export function automaticCheck(state: DnsSetupState): SetupCheck {
 export function permissionActions(state: DnsSetupState): ActionNeeded[] {
   return state.policy.connections.flatMap((connection) => {
     const report = state.reports.find((entry) => entry.id === connection.id);
-    if (!report?.active || !state.tokens.has(connection.id)) return [];
+    if (!(report?.active || report?.token?.readable) || !state.tokens.has(connection.id)) return [];
     const { missing } = connectionPermissions(report, undefined, { includeDns: true, includeEdge: false, requirePanelGate: false });
     if (!missing.length) return [];
     return [{

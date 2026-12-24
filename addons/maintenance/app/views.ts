@@ -115,10 +115,10 @@ function pageEditor(
   const disabled = preview ? " disabled" : "";
   return `<details class="disclosure" id="${copy.id}"${attrs}>
       <summary><span><span class="summary-title">${esc(copy.title)}</span><span class="hint" id="template-kind">${esc(page.custom ? copy.kinds[0] : copy.kinds[1])}</span></span></summary>
-      <p class="hint">${esc(copy.hint)}</p>
       <div class="toolbar editor-toolbar">
+        <p class="hint">${esc(copy.hint)}</p>
         <div class="editor-tabs" role="tablist" hidden><button class="btn" type="button" data-editor-tab="editor" aria-selected="false"${disabled}${preview ? "" : " onclick=\"showEditorTab('editor')\""}>HTML / CSS</button><button class="btn" type="button" data-editor-tab="preview" aria-selected="true"${disabled}${preview ? "" : " onclick=\"showEditorTab('preview')\""}>Preview</button></div>
-        <label class="switch-field toolbar-end" for="edit-template">Edit<span class="switch"><input id="edit-template" type="checkbox"${disabled}${preview ? "" : ' onchange="changeTemplateMode(this.checked)"'}><span></span></span></label>
+        <label class="switch-field" for="edit-template">Edit<span class="switch"><input id="edit-template" type="checkbox"${disabled}${preview ? "" : ' onchange="changeTemplateMode(this.checked)"'}><span></span></span></label>
       </div>
       <textarea id="template-editor" aria-label="${esc(copy.label)}" spellcheck="false" hidden>${esc(page.html)}</textarea>
       <div id="template-ace" hidden></div>

@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { renderLayout } from "../lib/app-ui";
 import { CLI_VERSION } from "../lib/version";
-import { headerTarget, headerUpdateScript } from "../lib/panel-nav";
+import { headerTarget, headerUpdateScript, panelUpdateParts } from "../lib/panel-nav";
 import { isPrerelease } from "../lib/semver";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +21,9 @@ afterEach(() => {
 
 test("native header follows the manager's update state and clears a restored stale notice", async () => {
   const listeners: Record<string, (event?: { persisted?: boolean }) => void> = {};
-  type UpdateInfo = { current: string; latest: string; hasUpdate: boolean; urgent?: boolean };
+  type UpdateInfo = { current: string; latest: string; hasUpdate: boolean; urgent?: boolean; panel?: { css: string; html: string } | null };
+  const parts = panelUpdateParts();
+  const styles: { id: string; textContent: string }[] = [];
   type FakeResponse = { ok: boolean; json: () => Promise<{ ok: true; data: UpdateInfo }> };
   let info: UpdateInfo = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
   let notice: any = null;
@@ -44,6 +46,7 @@ test("native header follows the manager's update state and clears a restored sta
   const classes = new Set<string>();
   const header = {
     querySelector: () => ({ insertAdjacentElement: (_where: string, inserted: unknown) => { notice = inserted; } }),
+    appendChild: (style: { id: string; textContent: string }) => styles.push(style),
     classList: {
       add: (name: string) => classes.add(name),
       remove: (name: string) => classes.delete(name),
@@ -51,14 +54,14 @@ test("native header follows the manager's update state and clears a restored sta
   };
   const document = {
     readyState: "complete",
-    getElementById: () => notice,
+    getElementById: (id: string) => id === "clp-addons-update-style" ? styles[0] ?? null : notice,
     querySelector: () => header,
-    createElement: () => ({ innerHTML: "", firstElementChild: element }),
+    createElement: (tag: string) => tag === "style" ? { id: "", textContent: "" } : { innerHTML: "", firstElementChild: element },
   };
   const window = { addEventListener: (name: string, listener: (event?: { persisted?: boolean }) => void) => { listeners[name] = listener; } };
   const responseFor = (data: UpdateInfo): FakeResponse => ({
     ok: true,
-    json: async () => ({ ok: true, data }),
+    json: async () => ({ ok: true, data: { ...(data.hasUpdate ? { panel: parts } : {}), ...data } }),
   });
   const fetch = async (url: string) => {
     fetchedUrl = url;
@@ -76,7 +79,7 @@ test("native header follows the manager's update state and clears a restored sta
   const focusAfter = (ms: number) => { clock += ms; listeners.focus!(); };
   new Function("window", "document", "fetch", "Date", headerUpdateScript())(window, document, fetch, { now: () => clock });
   await Bun.sleep(0);
-  expect(fetchedUrl).toBe("/addons/api/update");
+  expect(fetchedUrl).toBe("/addons/api/update?panel=1");
   expect(label.textContent).toBe("Addons · v1.1.0 available");
   expect(badge.title).toBe("clp-addons v1.1.0 available");
   expect(changelog.href).toBe("https://github.com/7heMech/cloudpanel-addons/releases/tag/v1.1.0");
@@ -102,6 +105,13 @@ test("native header follows the manager's update state and clears a restored sta
   expect(elementClasses.has("is-urgent")).toBe(false);
 
   info = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
+  focusAfter(60_000);
+  await Bun.sleep(0);
+  expect(notice).toBeNull();
+  expect(classes.has("clp-addons-has-update")).toBe(false);
+
+  // A manager from before the block was slimmed sends no markup; the header stays the panel's own.
+  info = { current: "1.0.0", latest: "1.1.0", hasUpdate: true, panel: null };
   focusAfter(60_000);
   await Bun.sleep(0);
   expect(notice).toBeNull();
@@ -138,6 +148,8 @@ test("native header follows the manager's update state and clears a restored sta
   expect(fetchCount).toBe(beforeQueuedCheck + 2);
   expect(notice).toBeNull();
   expect(classes.has("clp-addons-has-update")).toBe(false);
+  // However often the notice comes and goes, its stylesheet is added once.
+  expect(styles).toEqual([{ id: "clp-addons-update-style", textContent: parts.css }]);
 });
 
 describe("version comparison", () => {
@@ -194,9 +206,9 @@ describe("the addon's own layout", () => {
 describe("the snippet injected into CloudPanel's header", () => {
   const snippet = () => headerTarget().snippet("https://addons.example.com/addons/");
 
-  test("carries the badge style and the update check", () => {
+  test("carries the update check, and leaves the notice's style and markup to the manager", () => {
     const snip = snippet();
-    expect(snip).toInclude("clp-addon-update-badge");
+    expect(snip).not.toMatch(/#clp-addons-update-notice[ .]|Changelog/);
     expect(snip).toInclude("window.__clpAddonsUpdateInit");
     expect(snip).toInclude("https://addons.example.com/addons/api/update");
   });
@@ -225,15 +237,16 @@ describe("the snippet injected into CloudPanel's header", () => {
   });
 
   test("offers an update link beside the changelog", () => {
-    expect(snippet()).toInclude("https://addons.example.com/addons/update");
+    const { html } = panelUpdateParts();
+    expect(html).toInclude('href="/addons/update"');
+    expect(html.indexOf("clp-addon-changelog-link")).toBeLessThan(html.indexOf("clp-addon-update-link"));
   });
 
   test("keeps narrow-screen navigation above the update row", () => {
-    const snip = snippet();
-    expect(snip).toInclude("@media (max-width: 960px)");
-    expect(snip).toInclude(".header.clp-addons-has-update .nav-link-container,");
-    expect(snip).toInclude("order: 2; flex: 1 0 100%");
-    expect(snip).toInclude(".header #clp-addons-update-notice { order: 3");
+    const css = panelUpdateParts().css.replace(/\s+/g, " ");
+    const narrow = css.slice(css.indexOf("@media (width <= 960px)"));
+    expect(narrow).toMatch(/\.header\.clp-addons-has-update \.nav-link-container, [^{]*\{[^}]*flex: 1 0 100%; order: 2;/);
+    expect(css).toMatch(/@media \(width <= 1250px\) \{ \.header #clp-addons-update-notice \{[^}]*order: 3;/);
   });
 
   // The panel renders this header for every signed-in user, so the guard is

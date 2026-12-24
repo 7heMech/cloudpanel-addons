@@ -33,7 +33,7 @@ test("watchJobRecord emits its initial snapshot and changes", async () => {
   const { root, dir } = makeJob();
   try {
     const seen: Array<ReturnType<typeof snapshot>> = [];
-    const watching = watchJobRecord({ dir, intervalMs: 5, read: () => snapshot(dir), emit: (value) => seen.push(value as ReturnType<typeof snapshot>) });
+    const watching = watchJobRecord({ dir, intervalMs: 5, logIntervalMs: 0, read: () => snapshot(dir), emit: (value) => seen.push(value as ReturnType<typeof snapshot>) });
     await waitFor(() => seen.length === 1);
 
     jobSet(dir, "step", "copying");
@@ -62,7 +62,7 @@ test("watchJobRecord stops after a terminal state", async () => {
   const { root, dir } = makeJob();
   try {
     const seen: unknown[] = [];
-    const watching = watchJobRecord({ dir, intervalMs: 5, read: () => snapshot(dir), emit: (value) => seen.push(value) });
+    const watching = watchJobRecord({ dir, intervalMs: 5, logIntervalMs: 0, read: () => snapshot(dir), emit: (value) => seen.push(value) });
     await waitFor(() => seen.length === 1);
     jobSet(dir, "state", "done");
     await watching;
@@ -89,6 +89,48 @@ test("watchJobRecord stops on abort and does not emit unchanged records", async 
     expect(seen).toHaveLength(1);
     controller.abort();
     await watching;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJobRecord sends output alone at its own pace, and a step at once", async () => {
+  const { root, dir } = makeJob();
+  try {
+    const seen: ReturnType<typeof snapshot>[] = [];
+    const watching = watchJobRecord({ dir, intervalMs: 5, logIntervalMs: 60_000, read: () => snapshot(dir), emit: (value) => seen.push(value as ReturnType<typeof snapshot>) });
+    const log = join(dir, "log");
+    for (let line = 0; line < 5; line++) {
+      appendFileSync(log, `line ${line}\n`);
+      await Bun.sleep(20);
+    }
+    expect(seen).toHaveLength(1);
+    jobSet(dir, "step", "Next");
+    await waitFor(() => seen.length === 2);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.log).toContain("line 4");
+    appendFileSync(log, "last\n");
+    jobSet(dir, "state", "done");
+    await watching;
+    expect(seen).toHaveLength(3);
+    expect(seen[2]!.log).toContain("last");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJobRecord still sends output that no later change follows", async () => {
+  const { root, dir } = makeJob();
+  const abort = new AbortController();
+  try {
+    const seen: ReturnType<typeof snapshot>[] = [];
+    const watching = watchJobRecord({ dir, intervalMs: 5, logIntervalMs: 50, signal: abort.signal, read: () => snapshot(dir), emit: (value) => seen.push(value as ReturnType<typeof snapshot>) });
+    appendFileSync(join(dir, "log"), "waiting for the network\n");
+    await waitFor(() => seen.length === 2);
+    abort.abort();
+    await watching;
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.log).toContain("waiting for the network");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

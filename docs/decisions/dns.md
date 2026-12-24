@@ -250,14 +250,18 @@ DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
 Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
 URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, and Panel access.
+Cloudflare edge defaults, Panel access, and the tunnel to the panel. Every scope
+starts checked on every page, and a scope asks for all it can use whatever the
+settings use today, so enabling a feature later does not mean editing the token.
+The cost is a wider token for operators who use one addon; they can uncheck
+scopes, and the dialog asks to limit the token to the server's addresses.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
-`redirects`, `edge`, `panelGate`, and `shared`, and purpose. The template URL
-uses Cloudflare's documented keys plus undocumented dashboard keys
-`config_settings`, `zone_waf`, and `dynamic_redirect`; because Cloudflare drops
-unknown keys silently, the dialog also lists every permission by name and shows
+`redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
+template URL uses Cloudflare's documented keys plus undocumented dashboard keys
+`config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
+Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows
 detected server IPs for Client IP Address Filtering. Refusals returning bare
 "Authentication error" are reported with the required permission label.
 
@@ -265,8 +269,11 @@ detected server IPs for Client IP Address Filtering. Refusals returning bare
 
 Saving a connection and running a full check verify the token and read its
 policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
-API Tokens: Read or Account API Tokens: Read. Partial checks and transient
-429 or 5xx failures keep the previous read. Without self-read permission, the
+API Tokens: Read or Account API Tokens: Read. Partial checks,
+timeouts, 429s and 5xx failures keep the previous read, with the connection's
+accounts and zones and each site's zone; `withLastRead` in
+`lib/cloudflare/store.ts` decides it for every addon. A token Cloudflare
+refuses or calls inactive keeps none of it. Without self-read permission, the
 connection still works and displays permissions Cloudflare refused; partial
 checks accumulate refusals, and a full check clears those of permissions it saw
 work, so one addon's check never clears what another found. Refusals always
@@ -349,14 +356,18 @@ readiness, a generic reason for non-admins to hide sibling domains and provider
 errors, pending or newly created zone nameservers, `zoneCreated`, and cert
 names from HTTP profile addresses or unobstructed wildcards only. Non-admin
 calls hit providers only for sites created within 15 minutes and reuse cached
-checks for older sites to protect `dns.lock` and rate limits. Newly created
+checks for older sites to protect `dns.lock` and rate limits. The pass that
+gives a new site its roles also answers for it, unless its DNS is not ready
+yet, which is tried once more. Newly created
 zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
 for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
 even on PowerDNS Native zones that immediately report `status: "active"`. With
 `--ssl`, `provision` records an automatic SSL request; the 15-minute pass
 retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
 15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. Real certificates end the request; unassigned sites drop it.
+`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs, so each
+site is judged again, by its last saved plan, when its turn comes. Real
+certificates end the request; unassigned sites drop it.
 
 On a site's SSL/TLS tab, users with admin or delegated DNS access fetch
 `GET /addons/dns/api/site/detail?cached=1` to render a compact DNS and SSL card
@@ -395,8 +406,8 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   the blocking write, and refuse when no role in the zone gives such a name an
   address. Provider write failures return a generic error to delegated callers
   and log details to the journal; validation errors return as-is.
-- **Manual SSL retry.** Limited to once per site per five minutes via
-  `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
+- **Manual SSL retry.** Limited to once per site per five minutes, from the
+  start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
   other DNS work or overlap. Checks keep a request with a recent manual
   attempt, so the limit outlives an old finished one.
@@ -425,7 +436,8 @@ Repair queues transient `clp-addon-dns-reconcile` via `queueAddonPass` with a
 holding the global operation lock across provider calls. Writing actions take
 `dns.lock`; page reads use the last saved check. Zones process in parallel with
 ordered writes per zone. HTTP calls enforce a 15-second deadline, 8 MiB body
-cap, and no redirects. Any 429 persists `Retry-After`, defaulting to five
+cap, and no redirects. When a write gets no reply, the zone's remaining writes
+wait for the next check. Any 429 persists `Retry-After`, defaulting to five
 minutes, blocking further calls to that provider across runs until expiry.
 Paginated Cloudflare lists whose count drifts or repeats or misses entries
 retry after 0.5s and 1.5s, then fail if still inconsistent.

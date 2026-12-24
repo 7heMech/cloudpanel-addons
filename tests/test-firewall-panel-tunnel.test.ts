@@ -69,7 +69,7 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
     fetch: async (url, init) => url.startsWith("https://pkg.cloudflare.com/") ? new Response(KEY) : cf.fetch(url, init),
     gate: { paths: {
       stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "gate.lock"), operationLockDir: join(dir, "locks"),
-      cloudflareDir: join(dir, "cloudflare"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
+      cloudflareDir: join(dir, "cloudflare"), cloudflareLockFile: join(dir, "cloudflare.lock"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
     } },
   };
   const at = () => cf.recordsOf("example.com").filter((record) => record.name === HOST)
@@ -363,7 +363,7 @@ describe("the card", () => {
     const none = box();
     writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
     writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
-    expect((await card(none)).html).toContain("panelTunnel: true })\">Connect Cloudflare</button>");
+    expect((await card(none)).html).toContain("fwEditCloudflare('')\">Connect Cloudflare</button>");
     const lacking = await card(box(["DNS Write", "API Tokens Read"]));
     expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
     expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');

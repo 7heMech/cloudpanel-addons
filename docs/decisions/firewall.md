@@ -178,7 +178,15 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
-   zones and to zones changed in Cloudflare since, without per-site review. A
+   zones and to zones changed in Cloudflare since, without per-site review;
+   `newSites` reads only zones no check has seen. Cloudflare allows 1,200 calls in five minutes
+   for all of a user's tokens, and a zone takes up to four, so a check reads at
+   most 150 zones, new ones first and then those read longest ago. Up to 150,
+   each is read every 15 minutes, and up to 300 every 30; the rest keep their
+   last status, and the page says how many were read earlier. Zones Cloudflare
+   did not answer for go ahead of the others but take at most half of a check,
+   so ones that keep failing never hold up the rest, and a refused permission
+   counts as granted only once every zone answered after the refusal. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
@@ -190,7 +198,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    while multiple, compound, or competing foreign rules block until resolved in
    Cloudflare. Saved `zoneChoices` resolve before single-candidate fallback so
    outages never switch accounts. Guarded zones raise Setup Action needed and
-   apply only after per-zone confirmation. Editing approved defaults requires a
+   apply only after per-zone confirmation, and stay listed with the error while
+   a timeout, 429 or 5xx keeps Cloudflare from being read. Editing approved defaults requires a
    fleet review; pausing disables enforcement immediately without writes.
 
 ### Token permissions and upgrade migration
@@ -199,9 +208,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 `lib/cloudflare/tokens.ts` are required on Firewall when active or while
 `trackedManagedRules` awaits cleanup as `pendingRuleCleanup`, and optional on
 DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
-to DNS, Redirects, and Manager. The shared Connect Cloudflare dialog lets
-operators combine checkboxes for DNS records, redirect domains, Cloudflare edge
-defaults, Panel access, and the tunnel to the panel.
+to DNS, Redirects, and Manager. New tokens ask for all three whatever the
+defaults use; see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -469,7 +477,7 @@ clean-up, which finds an application whose id was never saved by its name. If Cl
 hostname is not locked and is refused by port 8443's Host check; Setup flags
 it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
-repair separately checks Cloudflare drift and syncs active user emails into the
+the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
 
@@ -604,8 +612,8 @@ put back and what went on stays, `clp-addons-rules-<id>` included. A failed
 undo does not stop the rest. An open firewall stranded beside its Cloudflare
 role triggers a card warning and repair removal.
 
-Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
-when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
+Repair's queued pass checks owned firewalls every 15 minutes; anchor repair
+queues it only when the parsed IP-list hash differs from `hetzner.json`. Disabling Firewall leaves
 Hetzner firewalls intact so ports are not unexpectedly closed or opened, except
 that 8443 follows Panel access going to Open.
 
@@ -654,12 +662,36 @@ one hour old, representing four missed 15-minute repairs.
 
 ## Provider firewalls
 
+Repair and the anchor watcher hold the operation lock, which addon toggles,
+template changes, and Panel access wait for, so neither asks a provider
+anything. They keep the vhosts, ufw, and the tunnel themselves, then queue
+`provider-sync` with `queueAddonPass` when Cloudflare Access, the edge
+defaults, Hetzner, or netcup is in use. `syncProviders` runs those four in that
+order outside the operation lock, each with its own. It reads Cloudflare before
+taking Panel access's lock and drops the answer if the level changed meanwhile;
+only deleting Access's leftovers holds that lock while Cloudflare answers. That
+waits while the vhost still asks for the certificate, starts only once
+Cloudflare has answered a call made before the lock, which is also when the
+connection to use is chosen, and stops at the first call without a reply. Hetzner and netcup are read without Panel access's lock;
+only when port 8443 is out of line does the pass release the provider's lock,
+take Panel access's and then the provider's, and read both again, so the level
+cannot change until 8443 follows it. Disabling Firewall stops the pass before
+it opens anything, while holding both provider locks: a pass cut off between a
+request to close 8443 and its end could close it after it was opened again, and
+one cut off while signing in at netcup could lose the new sign-in. A watcher that finds the pass running leaves the list to the
+next repair.
+
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review
 safeguards, card views, and Setup state. Each provider maps firewalls to a
 `Guard` evaluated first-match-wins over port subranges, source-port ranges
 where client connections span 1024 to 65535 and port 0 matches nothing, and
 address intervals, erring safe on unreadable rules.
+
+The page never waits for either. With a saved credential, `list` returns only
+the switch as last seen, and the browser reads the card through the `hetzner`
+or `netcup` action, reusing the answer for a minute until a change to a
+provider, Panel access, or the protocols.
 
 ### Port 8443 at the provider
 
@@ -691,7 +723,7 @@ provider, both ways, so a provider never closes 8443 at Open or opens it at a
 locked level; closing needs no review because the panel already drops every
 non-loopback connection to 8443. A provider failure leaves the Panel access
 change in place: its notice says so, the card lists the difference, and
-repair, which runs Panel access before the providers, retries. Repair follows
+repair's queued pass, which runs Panel access before the providers, retries. It follows
 Panel access even when Cloudflare's list cannot be read, leaving only the Cloudflare
 role's rules. Following refuses, shown on the card and in repair, when it would
 close any other watched port or HTTP/3, take `clp-addons-rules-<id>` off while

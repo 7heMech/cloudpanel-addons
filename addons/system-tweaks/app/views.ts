@@ -417,8 +417,7 @@ export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: 
       </div>${statusList(state.updates, now)}${coverageDetails(state.updates)}
     </div>`;
   const bans = "error" in state.loginJails ? 0 : state.loginJails.bans.length;
-  const backupAttention = state.backupCompression.problem || (state.backupCompression.enabled && !state.backupCompression.active)
-    ? "warn" : undefined;
+  const backupAttention = state.backupCompression.enabled && !state.backupCompression.active ? "warn" : undefined;
   const tabs: SectionTab[] = [
     { id: "updates", label: "Updates", attention: updatesAttention(state.updates, now), content: updatesPanel },
     { id: "hardening", label: "Hardening", attention: hardeningAttention(state, lock), content: hardeningCard(state, lock) },

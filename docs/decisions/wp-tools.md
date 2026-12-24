@@ -216,7 +216,27 @@ snapshots, transient Security ID, Dashboard record ID/key fingerprint, and
 step phases written ahead of each mutation; the UI receives a redacted view.
 Connected means child and Dashboard public-key fingerprints match.
 
-**Local Dashboard enforcement.** Automation enforces membership on every pass:
+**Local Dashboard enforcement.** Starting WordPress on every site each time
+would keep a server busy for nothing, so a timer pass asks the Dashboard once,
+per 64 sites, for the keys of the connected ones, and compares the inode, size and
+change time of each one's guard, loader and main Child file. It visits a site
+when either differs or a file is not in its usual place (a moved plugins folder),
+after an update brought another guard, and at least every 6 hours for what only
+the site's own database or the Child's other files hold. The files are read
+before a visit looks at the site, so a change during it brings another visit, as
+do the addon's own writes. No file watcher does this: the guard already keeps
+administrators from disconnecting, and a removal in the Dashboard leaves no file
+to watch.
+
+The first question covers the sites to visit in any case. Another is asked only
+when one as slow as the last fits in half the pass, so that visits keep the
+rest; the next pass goes on with the sites not asked about, so with a slow
+Dashboard a removal can take several passes to notice. An unusable Dashboard
+leaves the status of connected sites that need no visit alone, and is reported
+once if no site is visited. A visited site it gave no answer for turns into an
+error. Every other site is visited on every pass.
+
+On a visit, automation enforces membership:
 installing the Child plugin and connecting it run as successive steps (recording
 partial state for recovery rather than rolling back plugin installation),
 drifting or foreign-connected children disconnect and reconnect here, and failed
@@ -307,7 +327,7 @@ finish as unlisted `not-created` jobs and delete their uploads.
 ### Installing
 
 WordPress.org plugins install before uploaded ZIPs so add-ons find base plugins
-active. Preexisting folders are kept and activated if requested. Root fetches
+active; zips from the server's default come between them. Preexisting folders are kept and activated if requested. Root fetches
 `api.wordpress.org` `plugin_information`, requires `download_link` to match
 `https://downloads.wordpress.org/plugin/<name>.zip` with no redirects and a
 64 MiB cap, enforces slug regex `^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$`, and
@@ -331,7 +351,7 @@ placeholder, as does an icon that fails to load.
 
 Browsers upload up to 32 MiB to the manager, forwarded to root in ordered
 704 KiB base64 chunks under the 1 MiB gateway cap into root-only
-`/var/lib/clp-addons/wp-tools/uploads/<id>/`, max 20 staged uploads. Unclaimed
+`/var/lib/clp-addons/wp-tools/uploads/<id>/`, max 20 not yet claimed by a job. Unclaimed
 uploads expire after 6 hours, claimed ones after 2 days via repair upkeep, and
 finished jobs delete theirs immediately.
 
@@ -354,7 +374,7 @@ validated `new-site` calls.
 ### Who may choose
 
 `ROLE_ADMIN` always has the picker and ZIP uploads; `ROLE_SITE_MANAGER` gets
-WordPress.org search only when **Site managers choose plugins for new sites**
+WordPress.org search and the server's default plugins only when **Site managers choose plugins for new sites**
 is enabled in root-owned `0600`
 `/var/lib/clp-addons/wp-tools/new-site-access.json`, which triggers template
 reconciliation because Twig gates the markup. ZIP uploads remain admin-only.
@@ -372,14 +392,25 @@ logs for all callers. `ROLE_USER` is rejected everywhere.
 ### Defaults
 
 Server defaults live on the **New sites** tab, and permitted accounts can save
-or reset per-account defaults from the New WordPress Site form, supporting up
-to 20 WordPress.org plugins only. Stored in root-owned `0600`
+or reset per-account defaults from the New WordPress Site form, up to 20 plugins
+each. Stored in root-owned `0600`
 `/var/lib/clp-addons/wp-tools/plugin-defaults.json` with accounts as a list to
 avoid `__proto__` collisions. Account default routes `GET` and
 `POST /api/my-new-site-defaults` are `own-account` verbs whose caller comes
 from the gateway's session check, verified active in SQLite. Repair prunes
-deleted accounts' defaults unless the panel lists zero accounts. Defaults naming plugins later claimed by automation render as **Automatic** and
-are omitted from recorded choices and subsequent saves.
+deleted accounts' defaults unless the panel lists zero accounts. Defaults naming
+plugins later claimed by automation render as **Automatic** and are omitted from
+recorded choices and subsequent saves.
+
+A server default may be a ZIP. Saving links the finished upload into root-only
+`/var/lib/clp-addons/wp-tools/default-plugins/<upload id>.zip` and records the
+folder and name root read from it, never the browser's. Browsers name one only
+by that id, in `new-site --defaults`, which root looks up in the server's list
+alone, so site managers may use one without being able to add one. Each job gets
+its own hard link as a claimed upload, so replacing or removing the default
+cannot break a waiting job and waiting jobs take no space. An account's default may keep a ZIP the server has; it
+follows a replacement and drops a removal. ZIPs no default names are deleted
+after a successful save and by repair. ZIP defaults do not update themselves.
 
 ### Two-factor sign-in for new sites
 
@@ -455,9 +486,14 @@ lock the addon holds, subsequent passes re-sync drift when the addon owns a
 row; CloudPanel's edit form rejects commands containing `clp`, `root`,
 `ubuntu`, or `www-data`, so those schedules cannot be edited in the panel.
 
-The command is `/usr/bin/php<version> <wp-cli> --path=<root>
---url=https://<domain> cron event run --due-now --quiet` as the site user, with
-minute `N-59/5` hashed from the domain. Invalid paths or hostnames are refused
+The command is `sleep <0-59>; flock -no ~ nice -n 10 /usr/bin/php<version>
+<wp-cli> --path=<root> --url=https://<domain> cron event run --due-now --quiet`
+as the site user, with minute `N-59/5` and the seconds hashed from the domain,
+so sites do not start together. WP-CLI ignores WordPress's cron lock, so
+`flock` skips a run while the last one is going; it holds the home directory
+itself, which leaves no file, and `-o` frees it when WP-CLI ends even if a
+plugin left a process running. The command without that start, as the first
+release candidates of 2.2.0 wrote it, still counts as ours and is brought up to date in place. Invalid paths or hostnames are refused
 rather than shell-quoted. Because root writes every row for the site, schedule
 fields must match `[0-9A-Za-z*,/-]{1,16}` and commands cannot contain
 `[\x00\n\x0b\x0c]`. `/etc/cron.d/<user>` is replaced only when it is a

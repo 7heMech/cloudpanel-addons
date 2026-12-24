@@ -99,7 +99,7 @@ const RELEASES_TTL_S = 300;
 const DOWNLOAD_TIMEOUT_MS = 300_000;
 /** Only this repository's release tags and asset names, so the route is no open proxy. */
 export const RELEASE_TAG_RE = /^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-rc\.[0-9]{1,4})?$/;
-export const RELEASE_FILE_RE = /^(?:SHA256SUMS(?:\.sig)?|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64))$/;
+export const RELEASE_FILE_RE = /^(?:SHA256SUMS(?:\.sig)?|attestations\.jsonl|cloudpanel\.json|install\.sh|clp-addons-linux-(?:x64|arm64)(?:\.gz)?)$/;
 const RELEASES_STALE_S = 86_400;
 const TAG_LOOKUP_TTL_S = 3600;
 const POLICY_TTL_S = 60;

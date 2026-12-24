@@ -89,7 +89,7 @@ block in `/var/log/unattended-upgrades/unattended-upgrades.log` or `.1.gz`; and
 
 ## Remote backup compression
 
-`backup-compression.ts` patches CloudPanel 2.5.4-3's
+`backup-compression.ts` patches CloudPanel's
 `RemoteBackupCreateCommand` to append `.zst` and pass
 `--use-compress-program='/usr/bin/zstd -LEVEL -TTHREADS --long=27'` to
 CloudPanel's untouched `TarCreateCommand` builder. Compression level 1 to 12,
@@ -100,14 +100,19 @@ excludes, six-hour timeout, Rclone, and retention intact. Because CloudPanel's
 File Manager does not extract `.tar.zst`, the UI notes that restoration uses
 SSH.
 
-Applying requires package version `2.5.4-3` and pinned SHA-256 hashes of both
-`RemoteBackupCreateCommand` and the tar builder. Managed sources are recognized
-only when stripping the exact generated block, or an earlier block without
-`--long`, reproduces the original hash, letting disable restore exact original
+Applying requires `RemoteBackupCreateCommand`, the `TarCreator` call it replaces
+and the classes that run `tar` to do what was checked, whatever the CloudPanel version. Their bytes
+cannot tell: CloudPanel obfuscates each distro's package separately, so the same
+code differs in each, and again in every rebuild. `panel-code.ts` decodes the
+strings, follows the `goto`s, numbers the labels and hashes the result, so one
+fingerprint per file covers every distro and any release that leaves the code
+alone. It throws on PHP it cannot read, which counts as changed. Managed sources
+are recognized only when stripping the exact generated block, or an earlier block
+without `--long`, leaves the checked code, letting disable restore exact original
 bytes without a backup copy. Enabling verifies `zstd` and lints via
-`php8.1 -n -l` before replacing, preserving ownership and mode. If CloudPanel
-updates to an unsupported version while patched, repair restores the original
-command and keeps the operator's preference. On a known package rewrite,
+`php8.1 -n -l` before replacing, preserving ownership and mode. If one of
+those other classes changes while patched, repair restores the original command
+and keeps the operator's preference; a changed command itself is left in place. On a known package rewrite,
 `repair --anchors-only` reapplies it within seconds. Verified by
 `tests/integration/integration-backup-compression.ts`. See
 [System Tweaks](../system-tweaks.md#remote-backup-compression).
@@ -298,8 +303,12 @@ Repair fixes copies released versions made without that: an include or
 CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and
 log lines move to the site's own folder. All file access in user
 homes uses `O_NOFOLLOW` directory descriptors and fd-based `chown` and `chmod`,
-copying at most the last 64 MiB per single-link log file. Deleted sites' log
-directories purge once no database row or `sites-enabled` vhost references them
+copying single-link log files only. Nginx's own logs are copied once, into a
+site's new log directory, by the run that makes it: the current ones first and
+then the newest, at most 32 files and 64 MiB together. Runs wait for each other,
+for up to 30 seconds. Whatever is not copied whole, and any
+directory found at `~/logs/nginx` later, is moved aside in the site's home. Switching off copies at most the last 64 MiB per
+log. Deleted sites' log directories purge once no database row or `sites-enabled` vhost references them
 so reused usernames never inherit old logs. Switching off restores
 placeholders, home logs, preserving overflow or uncopied files in
 `/var/log/clp-addons-nginx-kept/`, and CloudPanel's logrotate file, rolling
@@ -392,12 +401,12 @@ flags and unknown options. `system:permissions:reset --path` is restricted to
 `db:export --file` stays shell-safe inside `/home/<caller>`, running with CWD
 in the caller's home.
 
-Pinning in `clpctl-guard.ts` gates installation on `KNOWN_VERSIONS` set to
-`2.5.4-3`, `KNOWN_ORIGINAL_SHA256`, and `SHIPPED_WRAPPER_SHA256`, saving the
-original to `clpctlWrapper.orig` first. Unknown originals or versions pause
-without bricking `clpctl`. Once installed, our wrapper remains active across
-CloudPanel version bumps until an upgrade restores the original wrapper, when
-the version gate re-applies. Disabling restores `clpctlWrapper.orig` and keeps
+Pinning in `clpctl-guard.ts` gates installation on the wrapper's bytes,
+`KNOWN_ORIGINAL_SHA256` and `SHIPPED_WRAPPER_SHA256`, saving the original to
+`clpctlWrapper.orig` first. An unknown original pauses it without bricking
+`clpctl`. CloudPanel's version is not checked: ours lets through less than the
+wrapper it hands on to, so pausing on a version bump would only reopen the way
+to root. Disabling restores `clpctlWrapper.orig` and keeps
 it if an unrecognized wrapper stands in place. The sudoers rule is left
 untouched, and `varnish-cache:purge` SSRF remains an upstream issue. Covered by
 `tests/test-clpctl-guard.test.ts`.

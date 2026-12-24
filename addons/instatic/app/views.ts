@@ -28,25 +28,27 @@ function stateClass(state: string): string {
   return ({ running: "tone-ok", exited: "tone-warn", created: "tone-warn", paused: "tone-warn" } as Record<string, string>)[state] ?? "tone-bad";
 }
 
+const active = (job: InstaticJobView | undefined) => job?.state === "queued" || job?.state === "running";
+
+/** One still active is always its site's last, also when both were made within a second. */
 function newestJobs(jobs: InstaticJobView[]): Map<string, InstaticJobView> {
   const newest = new Map<string, InstaticJobView>();
   for (const job of jobs) {
     const seen = newest.get(job.domain);
-    if (!seen || job.createdAt > seen.createdAt) newest.set(job.domain, job);
+    if (!seen || active(job) || (!active(seen) && job.createdAt > seen.createdAt)) newest.set(job.domain, job);
   }
   return newest;
 }
 
-const active = (job: InstaticJobView | undefined) => job?.state === "queued" || job?.state === "running";
-
-/** An update shows on its instance's row instead. */
+/** Every other job shows on its instance's row instead. */
 export function pendingCreations(jobs: InstaticJobView[], instances: InstanceView[]): InstaticJobView[] {
   return [...newestJobs(jobs).values()]
-    .filter((job) => job.kind !== "update")
+    .filter((job) => job.kind === undefined || job.kind === "create")
     .filter((job) => active(job) || (job.state === "failed" && !instances.some((i) => i.domain === job.domain)))
     .sort((a, b) => compareAscii(b.createdAt, a.createdAt));
 }
 
+const RUNNING_LABELS = { create: "Creating", update: "Updating", snapshot: "Taking snapshot", delete: "Deleting" };
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
 
 /** How a site's Instatic sends mail through this server's Postfix, and so through SMTP Relay. */
@@ -83,6 +85,7 @@ export function dashboardView(
   const outdated = instances.filter(behindOf).length;
   const creations = pendingCreations(jobs, instances);
   const newest = newestJobs(jobs);
+  const newestVersions = newestJobs(jobs.filter((job) => job.kind !== "snapshot" && job.kind !== "delete"));
   const working = jobs.some(active);
 
   const jobRows = creations.map((job) => `<tr>
@@ -103,19 +106,26 @@ export function dashboardView(
       const d = escJs(i.domain);
       const deleteButton = canDelete ? `<button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>` : "";
       const job = newest.get(i.domain);
-      const updating = job?.kind === "update" && active(job) ? job : null;
+      const running = job?.kind && job.kind !== "create" && active(job) ? job : null;
+      const failedArchive = (job?.kind === "snapshot" || job?.kind === "delete") && job.state === "failed" ? job : null;
       // A failed update leaves the instance on its old version.
-      const failedUpdate = job?.kind === "update" && job.state === "failed" && job.tag !== i.tag ? job : null;
-      const update = !canWrite || updating ? ""
+      const version = newestVersions.get(i.domain);
+      const failedUpdate = version?.kind === "update" && version.state === "failed" && version.tag !== i.tag ? version : null;
+      const failures = [
+        failedArchive && `${failedArchive.kind === "delete" ? "Delete" : "Snapshot"} failed`,
+        failedUpdate && `Update to ${esc(failedUpdate.tag)} failed`,
+      ].flatMap((text, n) => text ? [`<div class="hint tone-bad">${text} · <a href="${BASE}/jobs/${esc((n ? failedUpdate : failedArchive)!.id)}">Log</a></div>`] : []).join("");
+      const update = !canWrite || running ? ""
         : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
-      const actions = !canWrite
+      // While a job holds the site, root refuses anything that changes it.
+      const actions = !canWrite || (running && !missing)
         ? `${missing ? "" : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>`}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>`
         : missing
           ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${deleteButton}`
+    ${running ? "" : deleteButton}`
           : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
     <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>
     ${
@@ -129,7 +139,7 @@ export function dashboardView(
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
       // A phone has no room for the menu, so the row carries the common buttons.
-      const phoneActions = !canWrite || missing ? actions
+      const phoneActions = !canWrite || missing || running ? actions
         : `${i.state === "running"
           ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
           : `<button class="btn" onclick="act('${d}','start')">Start</button>`}
@@ -137,16 +147,15 @@ export function dashboardView(
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
-      const state = missing
-        ? '<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>'
-        : updating
-          ? `<span class="badge state-running">Updating</span><div class="hint">${esc(updating.step)} · <a href="${BASE}/jobs/${esc(updating.id)}">Log</a></div>`
-          : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>${failedUpdate
-            ? `<div class="hint tone-bad">Update to ${esc(failedUpdate.tag)} failed · <a href="${BASE}/jobs/${esc(failedUpdate.id)}">Log</a></div>` : ""}`;
-      const tone = missing || failedUpdate ? "bad" : updating ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
+      const state = running
+        ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
+        : missing
+          ? `<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>${failures}`
+          : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>${failures}`;
+      const tone = missing || failures ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
       return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
-  ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || updating ? " disabled" : ""}></td>` : ""}
+  ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || running ? " disabled" : ""}></td>` : ""}
   <td class="site-cell">${esc(i.domain)}</td>
   <td data-label="Version">
     <span class="badge">${esc(i.tag)}</span>
@@ -262,11 +271,19 @@ function certificateText(job: InstaticJobView): string {
 export function jobView(job: InstaticJobView, logText: string): string {
   const finished = job.state === "done" || job.state === "failed";
   const done = job.state === "done";
-  const update = job.kind === "update";
+  const kind = job.kind ?? "create";
+  const update = kind === "update";
+  const archives = kind === "snapshot" || kind === "delete";
+  const heading = {
+    create: ["New Instatic site", `Creating an Instatic site at ${esc(job.domain)}.`],
+    update: ["Update", `${esc(job.domain)} from ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`],
+    snapshot: ["Snapshot", `The database and files of ${esc(job.domain)}. Only the five most recent snapshots are kept.`],
+    delete: ["Delete", `${esc(job.domain)} is archived first; if that fails, nothing is deleted.`],
+  }[kind];
   const certificateWarning = done && job.certificate === "failed"
     ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
-  const links = done && update
+  const links = archives ? "" : done && update
     ? `<div class="actions job-links"><a class="btn btn-primary" href="${BASE}/">Back to sites</a>
           <a class="btn" href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a></div>`
     : done
@@ -279,10 +296,8 @@ export function jobView(job: InstaticJobView, logText: string): string {
   return `
     <div class="page-heading">
       <div>
-        <h1>${update ? "Update" : "New Instatic site"}</h1>
-        <p>${update
-    ? `${esc(job.domain)} from ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`
-    : `Creating an Instatic site at ${esc(job.domain)}.`}</p>
+        <h1>${heading[0]}</h1>
+        <p>${heading[1]}</p>
       </div>
       <a class="btn" href="${BASE}/">Back to sites</a>
     </div>
@@ -292,10 +307,11 @@ export function jobView(job: InstaticJobView, logText: string): string {
       ${job.error ? `<div class="alert job-alert">${esc(job.error)}</div>` : ""}
       ${certificateWarning}
       <dl class="kv job-timing">
-        <dt>Domain</dt><dd>${done ? `<a href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">${esc(job.domain)}</a>` : esc(job.domain)}</dd>
+        <dt>Domain</dt><dd>${done && kind !== "delete" ? `<a href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">${esc(job.domain)}</a>` : esc(job.domain)}</dd>
         <dt>Version</dt><dd>${esc(job.tag)}</dd>
-        <dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>
-        ${done && !update ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}
+        ${archives ? "" : `<dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>`}
+        ${job.archive ? `<dt>Archive</dt><dd class="mono">${esc(job.archive)}</dd>` : ""}
+        ${done && kind === "create" ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}
         <dt>Started</dt><dd>${esc(whenText(job.startedAt || job.createdAt))}</dd>
         ${job.finishedAt ? `<dt>Finished</dt><dd>${esc(whenText(job.finishedAt))}</dd>` : ""}
       </dl>

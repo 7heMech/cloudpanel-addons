@@ -3,7 +3,7 @@ import { loginJailsStatus, PANEL_JAIL, type LoginJailsStatus } from "./login-jai
 import { panelCertStatus, type PanelCertStatus } from "./panel-cert";
 import { phpMyAdminStatus, type PhpMyAdminStatus } from "./phpmyadmin";
 import { realIpStatus, type RealIpStatus } from "./real-ip";
-import { updatesStatus, type UpdatesStatus } from "./updates";
+import { updatesSwitch, type UpdatesStatus } from "./updates";
 import { systemRun, type Run } from "../../lib/apt";
 
 const PAGE = "/addons/system-tweaks/";
@@ -56,7 +56,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   {
     id: "login-jails", level: "secure", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
     why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
-    check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { bans: false })),
+    check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { details: false })),
   },
   {
     id: "real-ip", level: "secure", title: "Forged visitor IPs", href: `${PAGE}#tweak-blockForgedRealIp`,
@@ -71,6 +71,6 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   {
     id: "updates", level: "secure", title: "Automatic updates", href: `${PAGE}#st-updates`,
     why: "Installs distro and CloudPanel PHP security updates automatically via unattended-upgrades.",
-    check: () => updatesCheck(updatesStatus({ run: quick })),
+    check: () => updatesCheck(updatesSwitch({ run: quick })),
   },
 ];

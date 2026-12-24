@@ -524,8 +524,8 @@ export function sshLogin(config: Map<string, string>): SshLogin | null {
   };
 }
 
-/** `bans: false` leaves out who is banned, which takes a fail2ban call for each jail. */
-export function loginJailsStatus(options: LoginJailOptions = {}, { bans: withBans = true } = {}): LoginJailsStatus {
+/** `details: false` leaves out who is banned and what sshd accepts, which take a command each. */
+export function loginJailsStatus(options: LoginJailOptions = {}, { details = true } = {}): LoginJailsStatus {
   const ctx = contextOf(options);
   const problems: string[] = [];
   let panelLog: boolean | null = null;
@@ -540,14 +540,14 @@ export function loginJailsStatus(options: LoginJailOptions = {}, { bans: withBan
       customDomain = { name: name ?? ctx.paths.domainVhost, logged: wanted === vhost, supported: wanted !== null };
     }
   } catch (error) { problems.push(errorMessage(error)); }
-  const sshd = sshLogin(sshdConfig(ctx));
+  const sshd = details ? sshLogin(sshdConfig(ctx)) : null;
   const missing = missingPackages(options);
   if (missing.includes("fail2ban")) {
     return { missing, service: "inactive", running: [], panelLog, customDomain, bans: [], sshd, problem: problems.join("; ") };
   }
   const state = unitState(ctx);
   const running = state.active ? runningJails(ctx).filter((name) => (LOGIN_JAILS as readonly string[]).includes(name)) : [];
-  const bans = (withBans ? running : []).flatMap((jail) => {
+  const bans = (details ? running : []).flatMap((jail) => {
     const result = ctx.run("fail2ban-client", ["get", jail, "banip", "--with-time"]);
     return result.ok ? parseBans(jail, result.stdout) : [];
   });

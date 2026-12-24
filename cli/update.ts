@@ -11,14 +11,14 @@ import { reconcilePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, keepNewsSince, recordNewsSince } from "../manager/action";
 import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
-import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, RECONCILE_SERVICE } from "../lib/paths";
+import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, packedName, RECONCILE_SERVICE } from "../lib/paths";
 import {
   ensureAuthHelperReady, ensureDirs, ensureServiceUser, installUnits, reconcilePanelIdentity, removeLegacyUnits,
   startUnits, writeConfig,
 } from "./provision";
 import { unitActive } from "../lib/systemd";
 import { CLI_VERSION } from "../lib/version";
-import { type FetchedArtifact, fetchVerified, resolveRelease, verifyAttestation } from "./release";
+import { type FetchedArtifact, fetchVerified, resolveRelease, unpackArtifacts, verifyAttestation } from "./release";
 import type { OnProgress } from "../lib/log";
 import { fatal, log, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";
@@ -200,8 +200,11 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
     (options.onStep ?? log.step)(`installing clp-addons ${release.tag}`);
     const sums = new Map<string, string>();
     const range = await checkPanelRange(release, target, options, sums);
-    artifacts = await fetchVerified(release, artifactNames(), options.onStep, options.onProgress, { sums });
-    await verifyAttestation(release, [...range, ...artifacts], flags["skip-attestation"] === true);
+    const names = artifactNames();
+    const wanted = names.map((name) => release.assets.has(packedName(name)) ? packedName(name) : name);
+    const fetched = await fetchVerified(release, wanted, options.onStep, options.onProgress, { sums });
+    await verifyAttestation(release, [...range, ...fetched], flags["skip-attestation"] === true);
+    artifacts = unpackArtifacts(release, fetched, names, sums);
   }
 
   if (artifacts) {

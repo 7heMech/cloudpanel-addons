@@ -195,16 +195,20 @@ can start after.
 
 ## xterm.js
 
-`@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-webgl` are vendored
-unmodified under `addons/terminal/app/vendor/` with their licence and the
+`@xterm/xterm` 6.0.0, `@xterm/addon-fit` and `@xterm/addon-webgl` 0.19.0 are
+vendored under `addons/terminal/app/vendor/` with their licence and the
 tarball's integrity hash, and served from versioned paths with a year-long
-cache. The build pre-gzips `xterm.js` and `addon-webgl.js` at level 9 into
-`$bunfs`, keeps `addon-fit.js` as inline text, and minifies `xterm.css` like
-every other stylesheet. `staticAssetResponse` sends the gzipped bytes when
-`Accept-Encoding` allows gzip and decompresses them on demand otherwise. The popup is
-the one page whose content security policy allows `'self'` scripts and styles.
-Its xterm scripts load at the end of the body, so the window and its
-Connecting badge draw while they download; the stylesheet stays in the head.
+cache. `xterm.js` and `addon-webgl.js` are the packages' own `lib/xterm.mjs` and
+`lib/addon-webgl.mjs`, much smaller than the `.js` builds beside them. The code
+is unchanged; it is wrapped in a strict function whose last line sets the global
+the `.js` build would, so both stay classic scripts. Each file's header names
+its source. The build pre-gzips both into `$bunfs`, keeps `addon-fit.js` as
+inline text, and minifies `xterm.css` like every other stylesheet.
+`staticAssetResponse` sends the gzipped bytes when `Accept-Encoding` allows gzip
+and decompresses them on demand otherwise. The popup is the one page whose
+content security policy allows `'self'` scripts and styles. Its xterm scripts
+load at the end of the body, so the window and its Connecting badge draw while
+they download; the stylesheet stays in the head.
 
 The popup draws with the WebGL renderer, since xterm's default DOM renderer
 cannot keep up with a full-screen program such as `htop` redrawing every cell.

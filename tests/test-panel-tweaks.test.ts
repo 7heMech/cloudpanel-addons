@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applicationLabel, DEFAULT_TWEAKS, DEFAULT_PANEL_TWEAKS_PATHS, executePanelTweaksAction,
-  scanDiskUsage,
+  panelTweaksUpkeep,
   type MeasureJobView, type MeasureStarted, type PanelTweaksActionOptions, type PanelTweaksState, type ScanResult,
   type SetTweaksResult,
 } from "../addons/panel-tweaks/action";
@@ -193,7 +193,7 @@ test("a phone's desktop mode keeps the desktop table", () => {
   const snippet = sites({ sitesMobile: true, actionMenu: true });
   expect(snippet.match(/<style data-clp-tweaks-narrow>/g)).toHaveLength(2);
   expect(snippet.indexOf("<style data-clp-tweaks-narrow>")).toBeLessThan(snippet.indexOf('id="clp-tweaks-toolbar"'));
-  const at = snippet.indexOf("<script>if (document.documentElement.clientWidth > screen.width)");
+  const at = snippet.search(/<script>[^<]*clientWidth > screen\.width/);
   expect(at).toBeGreaterThan(-1);
   const script = snippet.slice(at + "<script>".length, snippet.indexOf("</script>", at));
   const run = (clientWidth: number, screenWidth: number) => {
@@ -483,7 +483,7 @@ test("the narrow-screen table, the row menu and the header are each in or out of
     .toBeLessThan(on.indexOf(String.raw`<div class="clp-tweaks-toolbar"`));
 
   expect(panelMobileSnippet(false)).toBe("");
-  expect(panelMobileSnippet(true)).toContain("@media (max-width: 760px)");
+  expect(panelMobileSnippet(true)).toContain("@media (width <= 760px)");
 });
 
 // A site's own tabs -- certificates, databases, users, cron jobs, security --
@@ -518,14 +518,14 @@ test("the mobile layout turns a site tab's tables into labelled cards", () => {
 // halves, so the mobile layout fits those too: one centred column of cards,
 // and whole-row fields below Bootstrap's own stacking point.
 test("the mobile layout fits the new-site chooser and its forms to a phone", () => {
-  const snippet = panelMobileSnippet(true);
-  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; }");
+  const snippet = panelMobileSnippet(true).replace(/;(?=\s*\})/g, "").replace(/\s+/g, " ");
+  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px }");
   expect(snippet).toContain("body .site-type-container .application,");
-  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto;");
-  expect(snippet).toContain("@media (max-width: 576px)");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100%; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0; }");
+  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto");
+  expect(snippet).toContain("@media (width <= 576px)");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100% }");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px }");
+  expect(snippet).toContain("body .new-site-container .card-form .row:has( > .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0 }");
   for (const sequence of ["{{", "{%", "{#"]) expect(snippet).not.toContain(sequence);
 });
 
@@ -949,6 +949,7 @@ test("a request that names no tweak, or names one with the wrong type, is refuse
 });
 
 test("the sweep measures every site's home and its databases, and caches the answer", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   mkdirSync(join(panelRoot(), "mysql", "shopdb"), { recursive: true });
   const asked: string[][] = [];
   const progress: { completed: number; total: number; site: string }[] = [];
@@ -978,23 +979,34 @@ test("the sweep measures every site's home and its databases, and caches the ans
   expect(docs.disk?.databaseBytes).toBe(0);
 });
 
-test("unattended measurements reuse the result for six hours", async () => {
-  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
+test("repair queues a sweep about every six hours, and never walks the disk itself", async () => {
   let measurements = 0;
+  let queued = 0;
   const at = (iso: string) => options({
     now: () => new Date(iso),
+    queueSweep: () => { queued++; return true; },
     run: () => {
       measurements++;
       return { ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 };
     },
   });
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect(queued).toBe(0);
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
 
-  expect(await scanDiskUsage(at("2026-09-20T00:00:00Z"))).toBe("2 sites measured");
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect([queued, measurements]).toEqual([1, 0]);
+  expect(await act<ScanResult>(["scan"], at("2026-09-20T00:00:00Z"))).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T05:59:59Z"))).toBeNull();
-  expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T06:00:00Z"))).toBe("2 sites measured");
-  expect(measurements).toBe(4);
+  await panelTweaksUpkeep(at("2026-09-20T05:59:59Z"));
+  expect(queued).toBe(1);
+  await panelTweaksUpkeep(at("2026-09-20T06:00:00Z"));
+  expect(queued).toBe(2);
+});
+
+test("a queued sweep does nothing once the switch is off", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: false }) });
+  expect(await act<ScanResult | null>(["scan"], { run: () => { throw new Error("measured"); } })).toBeNull();
 });
 
 const UNIT_OK = { ok: true, stdout: "", stderr: "" };
@@ -1070,10 +1082,10 @@ test("the scheduled sweep leaves the disk to a measurement an operator started",
   await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   const { job } = await act<MeasureStarted>(["measure"], { startJob: () => UNIT_OK });
   let measurements = 0;
-  const sweep = options({ run: () => { measurements++; return du(1)(); } });
-  expect(await scanDiskUsage(sweep)).toBeNull();
-  jobSet(jobDir(sweep.paths!.jobsDir!, job.id), "state", "done");
-  expect(await scanDiskUsage(sweep)).toBe("2 sites measured");
+  const sweep = { run: () => { measurements++; return du(1)(); } };
+  expect(await act<ScanResult | null>(["scan"], sweep)).toBeNull();
+  jobSet(jobDir(options().paths!.jobsDir!, job.id), "state", "done");
+  expect(await act<ScanResult>(["scan"], sweep)).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
 });
 
@@ -1128,6 +1140,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
 });
 
 test("a site whose account has gone is skipped rather than guessed at", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   writeFileSync(join(panelRoot(), "passwd"), `shop:x:${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}::${join(panelRoot(), "home", "shop")}:/bin/sh\n`);
   const result = await act<ScanResult>(["scan"], {
     run: () => ({ ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 }),
