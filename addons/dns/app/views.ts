@@ -6,6 +6,7 @@ import {
   fleetFilterHtml, filterWord, formFieldHtml, plural, sectionShellHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -518,7 +519,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const hasCloudflare = state.connections.some((connection) => connection.provider === "cloudflare");
   const hasPowerDns = state.connections.some((connection) => connection.provider === "powerdns");
   const waiting = state.waitUntil > now
-    ? `<div class="notice">A DNS provider or Mailcow asked this server to wait until ${esc(new Date(state.waitUntil).toISOString().slice(11, 16))} UTC. Checks resume after that.</div>` : "";
+    ? `<div class="notice">A DNS provider or Mailcow asked this server to wait until ${waitClock(state.waitUntil)} UTC. Checks resume after that.</div>` : "";
   const pageAction = state.connections.length
     ? '<div class="page-actions"><button class="btn" type="button" onclick="dnsCheck(this)">Check now</button></div>'
     : "";

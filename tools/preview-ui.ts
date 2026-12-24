@@ -971,14 +971,14 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers) });
 }
 
-/** ?edge=unapproved|migration|stale|error: Firewall's Cloudflare edge defaults states. */
+/** ?edge=unapproved|migration|stale|waiting|reading|error: Firewall's Cloudflare edge defaults states. */
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
   if (mode === "error") return { error: "Cloudflare edge defaults could not be read: file is malformed" };
   if (!connected) {
     return {
       connected: false, defaults: PREVIEW_EDGE_DEFAULTS, approved: false, approvedAt: null,
-      needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [],
+      needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, zones: [], unread: 0, log: [],
     };
   }
   const unapproved = mode === "unapproved" || mode === "migration";
@@ -1006,6 +1006,8 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
     needsApproval: unapproved,
     migrationNote,
     checkedAt: previewAt(4),
+    waitUntil: mode === "waiting" ? Date.now() + 4 * 60_000 : 0,
+    unread: mode === "reading" ? 245 : 0,
     zones: unapproved ? [
       edgeZone("1", "example.com", "cf-1", "Agency", "Example Agency", {
         current: { ssl: "Full", alwaysHttps: "Off", acmeRule: false },
@@ -1042,7 +1044,7 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
   };
 }
 
-/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
+/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|stale|waiting|reading|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
 function firewallPreviewState(url: URL) {
   const all = url.searchParams.get("sites");
   const sites = [...cloudflareSites, ...(url.searchParams.has("many") ? cloudflareMoreSites : [])].map((site) => all === "all"

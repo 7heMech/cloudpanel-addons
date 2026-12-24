@@ -8,7 +8,9 @@ installed on the staging CloudPanel box, and a release's pull request into
 `main` is installed again as it would merge, so a change is observed on a real
 panel before it reaches a release. A pull request into `dev` is not deployed:
 several are often open at once, and the one box should hold `dev` rather than
-whichever of them pushed last. A push to `dev` of a commit already on `main` is
+whichever of them pushed last. That holds for one stacked on the release's pull
+request too: GitHub matches it to the workflow's `main` filter, so the gate job
+checks its own base. A push to `dev` of a commit already on `main` is
 not deployed either: that is `dev` reset to a merged release, which its pull
 request already installed. A change only to the clp.7he.dev Worker, its page
 or docs is not deployed, since it does not change the binary. Trying one first is
