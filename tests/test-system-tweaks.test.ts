@@ -1001,9 +1001,11 @@ test("Setup learns whether updates are on without reading the package lists", as
 test("the distro comes from os-release, and from lsb_release only without it", () => {
   const b = box();
   const { osRelease } = b.options.updates!.paths!;
-  writeFileSync(osRelease!, 'ID=ubuntu\nVERSION_CODENAME=noble\n');
   b.commands.length = 0;
-  expect(updatesStatus(b.options.updates).distro).toEqual({ id: "Ubuntu", codename: "noble" });
+  for (const quote of ["", '"', "'"]) {
+    writeFileSync(osRelease!, `ID=${quote}ubuntu${quote}\nVERSION_CODENAME=${quote}noble${quote}\n`);
+    expect(updatesStatus(b.options.updates).distro).toEqual({ id: "Ubuntu", codename: "noble" });
+  }
   expect(b.commands.some((command) => command.startsWith("lsb_release"))).toBe(false);
   rmSync(osRelease!);
   expect(updatesStatus(b.options.updates).distro).toEqual({ id: "Debian", codename: "bookworm" });

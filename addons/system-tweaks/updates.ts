@@ -381,7 +381,7 @@ function compareVersions(a: string, b: string): number {
 function distroOf(ctx: Context): { id: string; codename: string } {
   let text = "";
   try { text = readFileSync(ctx.paths.osRelease, "utf8"); } catch {}
-  const field = (name: string) => new RegExp(`^${name}="?([^"\\n]*)"?$`, "m").exec(text)?.[1] ?? "";
+  const field = (name: string) => new RegExp(`^${name}=(["']?)([^"'\\n]*)\\1$`, "m").exec(text)?.[2] ?? "";
   const raw = field("ID");
   const release = { id: raw === "debian" ? "Debian" : raw === "ubuntu" ? "Ubuntu" : raw, codename: field("VERSION_CODENAME") };
   if (release.id && release.codename) return release;

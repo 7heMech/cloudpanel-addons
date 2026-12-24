@@ -114,6 +114,8 @@ export function setupOpened(user: string, view: SetupView, req: Request, epoch?:
     clearQuiet(user);
     return;
   }
+  // The answer Setup opened with is newer than any begun before it, which no page may keep or share from here on.
+  if (epoch === quietEpoch) epoch = ++quietEpoch;
   keepQuiet(user, view, req, epoch);
   if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
     void setupAction(user, firstRunArgs("seen", req)).catch(() => {}).finally(() => clearDue(user));

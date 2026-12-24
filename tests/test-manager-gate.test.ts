@@ -899,7 +899,7 @@ mock.module("./manager/service.ts", () => ({
   managerAction: async () => ({ ok: true, data: [] }),
   setupAction: async (...args) => { setupCalls++; return setupImpl(...args); },
 }));
-const { handleManagerRoute, setupOpened } = await import("./manager/index.ts");
+const { currentQuietEpoch, handleManagerRoute, setupOpened } = await import("./manager/index.ts");
 const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=t", "X-CLP-Addons-CSRF": "t" };
 const auth = { user: "ops", roles: ["ROLE_ADMIN"] };
 const call = (path, init = {}) => handleManagerRoute(new Request("https://panel.example/addons" + path, init), path.split("?")[0], null, null, auth);
@@ -1087,6 +1087,18 @@ now += 61_000;
 same((await header()).show, false, "after the change");
 same(setupCalls, before + 3, "a page after the change asks root itself");
 await older(open);
+
+// Setup opened, with its pop-up long closed, while root still answered a page.
+now += 61_000;
+const outdated = await hold(() => header());
+setupOpened("ops", answer().data, new Request("https://panel.example/addons/setup"), currentQuietEpoch());
+setupImpl = async () => answer();
+before = setupCalls;
+const bar = call("/api/setup/guide?bar=updates");
+same(setupCalls, before + 1, "a page after Setup opened asks root itself");
+await bar;
+await outdated(open);
+same((await header()).show, false, "the outdated answer is not kept");
 
 now += 61_000;
 setupImpl = async () => { throw new Error("gateway gone"); };

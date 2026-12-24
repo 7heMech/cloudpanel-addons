@@ -605,9 +605,9 @@ even one whose answer fails, drops all of that administrator's entries before
 its own answer may be kept; opening Setup while an update summary is due drops
 them too, and once root has recorded a pop-up as seen, one kept as due goes.
 Marking notices read, a usage-sharing answer, switching an addon on or
-off and reading that job's end drop everyone's. Each of these advances an epoch,
-so a root answer begun before it is never kept; of two changes at once, the
-later answer is not kept either.
+off and reading that job's end drop everyone's. Each of these, and opening Setup
+at all, advances an epoch, so a root answer begun before it is never kept or
+shared; of two changes at once, the later answer is not kept either.
 
 While an enable or disable job is queued or running with a live runner, root
 marks its Setup answers `jobActive` and neither root nor the web server keeps
