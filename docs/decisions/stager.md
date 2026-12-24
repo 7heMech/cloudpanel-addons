@@ -14,13 +14,41 @@ and writing CloudPanel's `#{"rootDirectory",...}` template header so copies keep
 their source's subdirectory root and Varnish flag, failing the clone before
 copying files if the target root cannot match), and writes the new database
 credentials into supported application configuration: a `wp-config.php` or
-`.env` in the copy or in its root directory, such as `public`; `export` in front
+`.env` of the copy; `export` in front
 of a `.env` key is kept. Until that is rewritten the copy names the live
 database, and the WP-CLI step that follows would rewrite the live site's URLs.
 So a source with a database fails the clone, which is then removed, when neither
 file is found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD`
 as anything but one quoted value, or when a `.env` sets `DATABASE_URL` or
 `DB_URL` or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`.
+
+The text of a `wp-config.php` does not settle which database it uses: an
+included file, a condition or another way of defining a constant can decide it.
+So after rewriting it, `addons/stager/clone-database.ts` has the site's own PHP
+version run WordPress's `wp-load.php` as the copy's user, with a stand-in for
+`wp-settings.php` that answers with the credentials and ends there. The
+stand-in is in place only for that run and answers nothing to a visitor. The
+clone fails unless `DB_NAME`, `DB_USER` and `DB_PASSWORD` are then the copy's
+own; PHP compares the password itself and answers only yes or no. This is PHP's
+command line, so a file that asks for `PHP_SAPI`, or settings only PHP-FPM gets
+from a `fastcgi_param` or a `.user.ini`, can still answer a visitor differently.
+WP-CLI is asked the same of its open connection before any URL is rewritten,
+because a `wp-content/db.php` can choose another database; when WP-CLI cannot
+load the copy, the URLs are left as they are and a note says so.
+
+The files are looked for in every directory from the root directory up to the
+site's own. WordPress may also lie below the root directory, where its
+`index.php` says, and its `wp-config.php` beside it or one level above.
+Without a WordPress, a `.env` goes before a leftover `wp-config.php`. A `.env`
+above the root directory goes before one inside it, as Laravel reads it. Any
+other `wp-config.php` or `.env` that names the live database is rewritten too.
+When it cannot be rewritten, a note says so and the clone goes on, because the
+application does not read it on its own.
+
+Of a failed check the job tells only the kind of error and its place, because
+what PHP says can hold a credential. Laravel's `bootstrap/cache/config.php` is removed from the copy,
+because Laravel reads that instead of the `.env` and it holds the live
+credentials. A promote leaves it out of the new release for the same reason.
 
 The site's database is the one its `wp-config.php` or `.env` names. When neither
 names one, a site's only database is used. A clone or promote is refused when
@@ -136,7 +164,7 @@ addon's.
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-in its site directory and in its root directory, such as `public`:
+in every directory a clone looks in:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
