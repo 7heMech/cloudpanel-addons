@@ -516,7 +516,8 @@ step, after undoing either that step, and once a guide ended its row in the
 list.
 
 The header has no Setup link, so it never gains or loses an item: the badge on
-its Addons link leads to the Addons page, whose Setup button says why while
+its Addons link leads to the Addons page, whose Setup button, beside the title and
+so below that link, says why while
 there is a reason. That is what needs action with the amber mark, else the
 steps left with the dot, counted as the guides' own progress counts them and
 once where several started guides list a step. Unread release notices leave the

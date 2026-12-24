@@ -571,7 +571,7 @@ describe("the manager index", () => {
 
   test("always links Setup, which the header does not", async () => {
     for (const enabled of [[], ["dns"]]) {
-      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
+      expect(await render(enabled, null, { available: ["stager"] })).toContain('<div class="addons-title"><h1>Addons</h1><a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
     }
   });
 
