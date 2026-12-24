@@ -11,7 +11,9 @@
 # release is tried on the panel before it lands. A pull request into dev does
 # not: several are often open at once, and each one taking the one box in turn
 # left staging on whichever pushed last rather than on dev. Its merge deploys
-# it. To try one first, run `bun run deploy:stg` from its branch. Pushing to dev,
+# it. GitHub also starts this for a pull request stacked on the release's, whose
+# own base is another branch, so the gate looks at that base itself. To try one
+# first, run `bun run deploy:stg` from its branch. Pushing to dev,
 # or re-running this from a pull request, puts back the state you want. A pull
 # request from a fork is skipped rather than failed: it cannot read these
 # secrets, and it must not -- the deploy authenticates as root on a live machine.
@@ -60,7 +62,10 @@ permissions: {}
 
 jobs:
   gate:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
