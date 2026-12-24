@@ -35,7 +35,7 @@ async function protectNewSites(options?: Record<string, unknown>): Promise<strin
   const limited = await limitNewSites(options);
   if (limited) lines.push(limited);
   try {
-    const edgeLine = await reconcileCloudflareEdge(undefined, "New zone");
+    const edgeLine = await reconcileCloudflareEdge(undefined, true);
     if (edgeLine) lines.push(edgeLine);
   } catch (error) {
     log.warn(`Firewall Cloudflare edge: ${errorMessage(error)}`);

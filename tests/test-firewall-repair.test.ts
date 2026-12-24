@@ -2,7 +2,7 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 
 const done: string[] = [];
-const checks: (string | undefined)[] = [];
+const checks: (boolean | undefined)[] = [];
 let inUse = true;
 let listChanged = false;
 let failing = "";
@@ -19,7 +19,7 @@ await replace("../lib/job-store", {
   queueAddonPass: ({ addon, verb }: { addon: string; verb: string }) => { done.push(`queue ${addon} ${verb}`); return true; },
 });
 await replace("../addons/firewall/edge", {
-  reconcileCloudflareEdge: async (_options: unknown, cause?: string) => { checks.push(cause); return step("edge"); },
+  reconcileCloudflareEdge: async (_options: unknown, newOnly?: boolean) => { checks.push(newOnly); return step("edge"); },
   cloudflareEdgeActive: () => inUse,
 });
 await replace("../addons/firewall/visitor-ip", { keepVisitorIp: () => step("visitor IPs") });
@@ -70,7 +70,7 @@ test("the pass checks the zones once, Panel access before the providers, each wh
   expect(done).toEqual(["Panel access at Cloudflare", "edge", "Hetzner", "netcup"]);
 });
 
-test("a new site still has its zone checked right away", async () => {
+test("a new site has a new zone checked right away, and no other", async () => {
   expect(await FIREWALL_ADDON.newSites!.run()).toBe("1 new site allow Cloudflare only");
-  expect(checks).toEqual(["New zone"]);
+  expect(checks).toEqual([true]);
 });
