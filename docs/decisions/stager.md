@@ -148,8 +148,7 @@ would be worse than any missed edit. The two configuration files are then
 copied from the live root into the staged one before the rename. A root that went live without a `wp-config.php` and gained
 one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
-gigabytes, so the staging copy's is left out, unless a link hides it from `tar`,
-and the live site's is moved
+gigabytes, so the staging copy's is left out, and the live site's is moved
 onto the new root after the switch: the cost is a rename rather than a second
 copy, and a moment without it costs images. A staging copy in which one of these
 paths lies behind a link that leads out of it, as a shared `wp-content` does, is
@@ -158,8 +157,8 @@ real place, once, whatever links lead to it, and it goes to the real place in th
 release: those may differ, as where `current` leads to `releases/5` and
 `releases/6`. Refused is a site where two of these places are one on the other
 side, where one lies inside another's uploads, or where one is itself a link,
-unless that leads straight out of the site or straight to another of these
-places: through any other folder of the site it would reach the staging copy's
+unless that leads out of the site and never back in, or straight to another of
+these places: through any other folder of the site it would reach the staging copy's
 file there, and so its database.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
@@ -175,7 +174,8 @@ exported first and kept with the job. It keeps its container, port, key, users
 and integration secrets; the operator must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every
-rename of the root itself, runs as that site's user; a retired root or an
+rename of the root itself, runs as that site's user; root only looks whether a
+path is there and what kind it is; a retired root or an
 unfinished release is removed through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source

@@ -371,6 +371,10 @@ test("uploads are moved from where they really are, and a promote whose links di
     [(root) => ({ live: { "media": join(root, "shared"), "wp-content/uploads": "../media/../uploads" } }), "wp-content/uploads is a link that would lead elsewhere"],
     // One set of uploads links to the other, and both are kept.
     [() => ({ live: { "public/wp-content/uploads": "../../wp-content/uploads" } }), UPLOADS],
+    // The same, where the other leads out of the site.
+    [(root) => ({ live: { "wp-content/uploads": join(root, "shared", "uploads"), "public/wp-content/uploads": "../../wp-content/uploads" } }), UPLOADS],
+    // Out of the site, back in through a link of its own, and out again.
+    [(root) => ({ live: { "../ext": "live.example.test/via", "via": join(root, "shared"), "wp-content/uploads": "../../ext/uploads" } }), "wp-content/uploads is a link that would lead elsewhere"],
     // Leads out of the site, so it still leads there after the switch.
     [(root) => ({ live: { "wp-content/uploads": join(root, "shared", "uploads") } }), UPLOADS],
   ];
@@ -381,11 +385,12 @@ test("uploads are moved from where they really are, and a promote whose links di
         const { ctx, read } = assembled(root);
         const { live = {}, stage = {} } = layout(root);
         mkdirSync(join(root, "shared", "uploads"), { recursive: true });
+        writeFileSync(join(root, "shared", "uploads", "a.jpg"), "a");
         mkdirSync(join(ctx.dstRoot, "media"));
         for (const folder of ["wp-content", "public/wp-content"]) mkdirSync(join(ctx.stageRoot, folder), { recursive: true });
         for (const [base, links] of [[ctx.dstRoot, live], [ctx.stageRoot, stage]] as const) {
           for (const [name, target] of Object.entries(links)) {
-            rmSync(join(base, name), { recursive: true });
+            rmSync(join(base, name), { recursive: true, force: true });
             symlinkSync(target, join(base, name));
           }
         }

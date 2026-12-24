@@ -2366,9 +2366,30 @@ function placeIn(user: string, root: string, path: string): string | null {
   return found.startsWith(`${base}/`) ? found.slice(base.length + 1) : null;
 }
 
+/** Whether following `path` link by link ever comes to one of `roots`; `realpath` tells only where it ends. */
+function passesThrough(user: string, path: string, roots: string[]): boolean {
+  const names = path.split("/");
+  let [at, links] = ["/", 0];
+  while (names.length) {
+    const name = names.shift()!;
+    if (name === "" || name === ".") continue;
+    const next = join(at, name);
+    if (roots.some((root) => next === root || next.startsWith(`${root}/`))) return true;
+    const link = name === ".." ? "" : asSiteUser(user, "readlink", ["-z", "--", next]).stdout.split("\0")[0];
+    if (!link) {
+      at = next;
+      continue;
+    }
+    if (++links > 40) return true;
+    if (link.startsWith("/")) at = "/";
+    names.unshift(...link.split("/"));
+  }
+  return false;
+}
+
 /**
  * Whether the link at `place` leads to the same thing once the release is live:
- * straight to another of `places`, or straight out of the site. One that goes
+ * straight to another of `places`, or out of the site for good. One that goes
  * through anything else in the site would meet the staging copy's there.
  */
 function linkHolds(ctx: PromoteContext, place: PreservedPlace, places: PreservedPlace[]): boolean {
@@ -2382,14 +2403,11 @@ function linkHolds(ctx: PromoteContext, place: PreservedPlace, places: Preserved
   // A document root that is a link itself gives way to a real one beside it.
   const next = join(htdocs, basename(ctx.dstRoot));
   const [before, after] = [resolve(base, dirname(place.from), link), resolve(next, dirname(place.to), link)];
-  const found = placeIn(ctx.dstUser, base, place.from);
-  if (found === null) {
-    return before === after && ![base, next, ctx.dstRoot].some((root) => before === root || before.startsWith(`${root}/`));
-  }
-  const target = places.find(({ from }) => from === found);
-  return target !== undefined
-    && [base, ctx.dstRoot].some((root) => before === join(root, target.from))
-    && [next, ctx.dstRoot].some((root) => after === join(root, target.to));
+  // Another place that is a link too is checked on its own.
+  return places.some((target) => target.from !== place.from
+      && [base, ctx.dstRoot].some((root) => before === join(root, target.from))
+      && [next, ctx.dstRoot].some((root) => after === join(root, target.to)))
+    || (before === after && !passesThrough(ctx.dstUser, before, [base, next, ctx.dstRoot]));
 }
 
 /**
