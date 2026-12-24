@@ -319,6 +319,15 @@ describe("what a runner writes", () => {
         expect(kept.length).toBeGreaterThan(200_000);
         expect(kept).toEqual(Array.from({ length: kept.length }, (_, i) => `✓ line ${lines - kept.length + i}`));
 
+        // A write that alone is over the half leaves nothing older before its own end.
+        const large = Array.from({ length: 200_000 }, (_, i) => `new line ${String(i).padStart(20, "0")}\n`);
+        diagnostic(large.join(""));
+        const newest = readFileSync(log, "utf8").split("\n").slice(1, -1);
+        expect(newest).toEqual(large.slice(-newest.length).map((line) => line.trimEnd()));
+        // One a little under it is joined to whole older lines only.
+        diagnostic(`${"x".repeat(MAX_JOB_LOG_BYTES / 2 - 40)}\n`);
+        expect(readFileSync(log, "utf8").split("\n")[1]).toMatch(/^(new line \d{20}|x+)$/);
+
         // One write larger than the whole log, without a line break to cut at.
         diagnostic("✓".repeat(MAX_JOB_LOG_BYTES));
         const text = readFileSync(log, "utf8");

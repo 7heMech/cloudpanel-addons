@@ -5,7 +5,7 @@
 import { errorMessage } from "./errors";
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
+  closeSync, constants, fchmodSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, rmSync,
   statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { writeFileAtomic } from "./atomic-write";
@@ -128,32 +128,48 @@ function newestOutput(bytes: Buffer, max: number): Buffer {
   return bytes.subarray(start);
 }
 
-/** Cuts a full log to its newest half, so that this is rare, and returns what of `bytes` goes after it. */
-function makeRoom(fd: number, bytes: Buffer): Buffer {
-  const { size } = fstatSync(fd);
-  if (size + bytes.length <= MAX_JOB_LOG_BYTES) return bytes;
+function writeAll(fd: number, bytes: Buffer, position: number | null): void {
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = writeSync(fd, bytes, offset, bytes.length - offset, position === null ? null : position + offset);
+    if (written <= 0) throw new Error("nothing was written");
+    offset += written;
+  }
+}
+
+/**
+ * Leaves the newest half of a full log and `bytes`, so that this is rare. It is
+ * written over the log's start before the rest is cut off: that needs no new disk
+ * space, and a reader never meets an empty log.
+ */
+function rewriteLog(fd: number, size: number, bytes: Buffer): void {
   const max = MAX_JOB_LOG_BYTES / 2;
-  const added = newestOutput(bytes, max);
-  const length = Math.min(size, max - added.length);
-  const kept = Buffer.alloc(length);
-  const read = length ? readSync(fd, kept, 0, length, size - length) : 0;
-  ftruncateSync(fd, 0);
-  return Buffer.concat([LOG_CUT_NOTICE, newestOutput(kept.subarray(0, read), read - 1), added]);
+  // One byte too many has the first line, which may be half a line, dropped.
+  const kept = Buffer.alloc(Math.min(size, Math.max(0, max + 1 - bytes.length)));
+  let read = 0;
+  while (read < kept.length) {
+    const got = readSync(fd, kept, read, kept.length - read, size - kept.length + read);
+    if (got <= 0) throw new Error("the log ended early");
+    read += got;
+  }
+  const newest = Buffer.concat([LOG_CUT_NOTICE, newestOutput(Buffer.concat([kept, bytes]), max)]);
+  // Opened again, as the transcript's own descriptor only appends.
+  const over = openSync(`/proc/self/fd/${fd}`, constants.O_WRONLY);
+  try {
+    writeAll(over, newest, 0);
+    ftruncateSync(over, newest.length);
+  } finally {
+    closeSync(over);
+  }
 }
 
 function writeTranscript(fd: number, text: string): void {
-  let bytes: Buffer = Buffer.from(text);
-  try { bytes = makeRoom(fd, bytes); } catch { return; }
-  let offset = 0;
-  while (offset < bytes.length) {
-    try {
-      const written = writeSync(fd, bytes, offset, bytes.length - offset, null);
-      if (written <= 0) return;
-      offset += written;
-    } catch {
-      return;
-    }
-  }
+  const bytes = Buffer.from(text);
+  try {
+    const { size } = fstatSync(fd);
+    if (size + bytes.length > MAX_JOB_LOG_BYTES) rewriteLog(fd, size, bytes);
+    else writeAll(fd, bytes, null);
+  } catch {}
 }
 
 export function diagnostic(text: string): void {
