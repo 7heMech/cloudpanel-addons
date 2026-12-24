@@ -819,6 +819,54 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
   });
 
+  test("zones skipped once their connection nears its limit during a check take no place of others", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [second],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    for (let i = 0; i < MAX_ZONES_PER_CHECK + 10; i++) env.cf.zone(`a${String(i).padStart(3, "0")}.example`, env.agency);
+    for (let i = 0; i < 4; i++) env.cf.zone(`b${i}.example`, second);
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    let left = 340;
+    await checkCloudflareEdge({
+      ...env.options,
+      fetch: async (address, init) => {
+        const first = new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`;
+        const reply = await env.cf.fetch(address, init);
+        reply.headers.set("Ratelimit", `"default";r=${first ? --left : 1100};t=60`);
+        reply.headers.set("Ratelimit-Policy", '"default";q=1200;w=300');
+        return reply;
+      },
+    });
+    const names = edgePageView(env.options).zones.map((zone) => zone.zoneName);
+    expect(names.filter((name) => name.startsWith("a")).length).toBeGreaterThan(5);
+    expect(names.filter((name) => name.startsWith("b"))).toHaveLength(4);
+    expect(names.length).toBeLessThan(30);
+  });
+
+  test("the zones a turned-off rule may be left on are saved before the new defaults are", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 200; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] } }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const { review: cleared } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    const config = join(env.dir, "firewall", "cloudflare-edge.json");
+    // The new defaults cannot be saved, so what is on disk is what came before them.
+    await expect(confirmCloudflareEdge(cleared!.token, {
+      ...env.options, env: { CLP_ADDONS_STEP_UP: "1" },
+      fetch: (address, init) => {
+        if (/\/zones\/[^/?]+\//.test(String(address)) && statSync(config).isFile()) { rmSync(config); mkdirSync(config); }
+        return env.cf.fetch(address, init);
+      },
+    })).rejects.toThrow();
+    const saved = JSON.parse(readFileSync(join(env.dir, "firewall", "cloudflare-edge-status.json"), "utf8"));
+    expect(env.cf.zones.filter((zone) => saved.trackedManagedRules[zone.id]?.includes("skip"))).toHaveLength(200);
+  });
+
   test("a review that uses up the limit says until when to wait before confirming", async () => {
     const env = makeEnv();
     for (let i = 0; i < 10; i++) env.cf.zone(`a${i}.example`, env.agency);

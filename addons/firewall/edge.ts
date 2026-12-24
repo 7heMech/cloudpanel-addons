@@ -327,12 +327,6 @@ function statusFor(paths: EdgePaths, config: EdgeConfig): EdgeStatusFile {
   return status;
 }
 
-/** Saves which rules a change of defaults leaves behind, before it takes effect. */
-function rememberTurnedOff(paths: EdgePaths, status: EdgeStatusFile, prev: EdgeDefaults, next: EdgeDefaults): void {
-  status.cleanupKeys = parseRuleKeys([...status.cleanupKeys ?? [], ...turnedOffRuleKeys(prev, next)]);
-  writeEdgeStatus(paths, status);
-}
-
 /**
  * What a run leaves to track. Every zone it reached is tracked for the rules
  * that may be left, until a read settles it; a connection that could not be
@@ -345,6 +339,13 @@ function rulesAfter(status: EdgeStatusFile, discovery: DiscoveryResult, evaluate
     trackedManagedRules: updateTrackedManagedRules(status, evaluated, keys, [...knownZones, ...reached]),
     cleanupKeys: discovery.connectionErrors.length ? keys : [],
   };
+}
+
+/** Saves which rules a change of defaults leaves behind, and on which zones, before it takes effect. */
+function rememberTurnedOff(paths: EdgePaths, status: EdgeStatusFile, config: EdgeConfig, next: EdgeDefaults, discovery?: DiscoveryResult): void {
+  status.cleanupKeys = parseRuleKeys([...status.cleanupKeys ?? [], ...turnedOffRuleKeys(config.defaults, next)]);
+  if (discovery) status.trackedManagedRules = rulesAfter(status, discovery, [], config.knownZones).trackedManagedRules;
+  writeEdgeStatus(paths, status);
 }
 
 /**
@@ -570,7 +571,7 @@ async function discoverZones(
 
   // Prefer a connection whose stored token report holds the required edge permissions.
   const status = readEdgeStatus(paths);
-  const needs = { ...defaults, cleanup: pendingRuleCleanup(defaults, status.trackedManagedRules ?? {}) };
+  const needs = { ...defaults, cleanup: pendingRuleCleanup(defaults, status.trackedManagedRules ?? {}, status.cleanupKeys) };
   const connScore = (connId: string): number => {
     const stored = store.reports.find((entry) => entry.id === connId);
     if (!stored?.token?.readable) return 0;
@@ -751,7 +752,7 @@ async function readZones(
   status: EdgeStatusFile,
   defaults: EdgeDefaults,
   prevDefaults: EdgeDefaults | null,
-  decision = false,
+  { decision = false, most = Infinity }: { decision?: boolean; most?: number } = {},
 ): Promise<EvaluatedZone[]> {
   const read = new Map<DiscoveredZone, EvaluatedZone>();
   const queue = zones.values();
@@ -763,6 +764,8 @@ async function readZones(
       const { value: zone, done } = queue.next();
       if (done) return;
       if (!useRest && nearLimit(zone.backoff)) continue;
+      // One left out above takes no place.
+      if (most-- <= 0) return;
       const entry = await evaluateZone(zone, defaults, prevDefaults, prevManagedFor(status, zone.zone.id));
       if (!entry.unasked || !askedToWait(backoff)) read.set(zone, entry);
     }
@@ -862,7 +865,7 @@ function statusesOf(last: EdgeZoneStatus[], evaluated: EvaluatedZone[], approved
 }
 
 /**
- * The zones a check reads: new ones, then those Cloudflare did not answer for
+ * The order a check reads zones in: new ones, then those Cloudflare did not answer for
  * and the ones asked for longest ago in turn, so that failing zones never keep
  * the others waiting, also when the limit ends the check early.
  */
@@ -873,7 +876,7 @@ function dueZones(zones: DiscoveredZone[], last: Map<string, EdgeZoneStatus>): D
   const unanswered = byAge.filter(({ zoneKey }) => last.get(zoneKey)?.triedAt).slice(0, MAX_ZONES_PER_CHECK / 2);
   const others = byAge.filter(({ zoneKey }) => last.has(zoneKey) && !last.get(zoneKey)!.triedAt);
   const inTurn = others.flatMap((zone, index) => [...unanswered.slice(index, index + 1), zone]);
-  return [...new Set([...fresh, ...inTurn, ...unanswered, ...byAge])].slice(0, MAX_ZONES_PER_CHECK);
+  return [...new Set([...fresh, ...inTurn, ...unanswered, ...byAge])];
 }
 
 /** The last status of the zones whose connections could not be asked, but for the names this check settled. */
@@ -1216,7 +1219,7 @@ export function edgePageView(options?: EdgeOptions): EdgePageView {
 
 /**
  * Reading a zone takes up to four calls, and Cloudflare allows 1,200 in five
- * minutes for all of a user's tokens. This leaves half for DNS and other servers.
+ * minutes for all of a user's tokens. Only zones it reads count. This leaves half for DNS and other servers.
  */
 export const MAX_ZONES_PER_CHECK = 150;
 
@@ -1255,8 +1258,8 @@ export async function checkCloudflareEdge(
     const discovery = await discoverZones(paths, config, options, config.defaults);
     const known = new Set(config.knownZones);
     const last = new Map(status.zones.map((zone) => [zone.zoneKey, zone]));
-    const due = dueZones(readableZones(discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey))), last);
-    const evaluated = await readZones(due, discovery.backoff, status, config.defaults, null);
+    const due = dueZones(discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey)), last);
+    const evaluated = await readZones(due, discovery.backoff, status, config.defaults, null, { most: MAX_ZONES_PER_CHECK });
     if (!evaluated.length && (due.length > 0 || askedToWait(discovery.backoff))) {
       const { unread } = unreadZones(discovery.zones, [], status.zones);
       if (unread > (status.unread ?? 0)) writeEdgeStatus(paths, { ...status, unread });
@@ -1386,7 +1389,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     if (body.pause === true) {
       clearPending(paths);
       // A draft saved while paused no longer says what was on.
-      if (isApprovedActive(config)) rememberTurnedOff(paths, status, config.defaults, EMPTY_EDGE_DEFAULTS);
+      if (isApprovedActive(config)) rememberTurnedOff(paths, status, config, EMPTY_EDGE_DEFAULTS);
       writeEdgeConfig(paths, { ...config, approved: false, approvedAt: null, approvedDigest: null });
       return { notice: "Automatic Cloudflare edge defaults paused. Existing zones are unchanged." };
     }
@@ -1412,7 +1415,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     refuseWhileWaiting(discovery.backoff);
     requireReadableConnections(discovery, !currentlyApproved);
     const scope = reviewZones(readableZones(discovery.zones), status, nextDefaults, config.defaults);
-    const evaluated = await readZones(scope, discovery.backoff, status, nextDefaults, config.defaults, true);
+    const evaluated = await readZones(scope, discovery.backoff, status, nextDefaults, config.defaults, { decision: true });
     if (scope.length > 0 && !evaluated.length) refuseWaiting(discovery.backoff);
     const later = discovery.zones.length - evaluated.length;
     const nowIso = new Date(now()).toISOString();
@@ -1425,7 +1428,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
     if (!hasAnyChangeOrConflict) {
       refuseLoweringWithoutStepUp(config, nextDefaults, evaluated, options);
       clearPending(paths);
-      rememberTurnedOff(paths, status, config.defaults, nextDefaults);
+      rememberTurnedOff(paths, status, config, nextDefaults, discovery);
       const knownZones = [...new Set([...config.knownZones, ...evaluated.map((entry) => entry.discovered.zoneKey)])].sort();
       writeEdgeConfig(paths, {
         ...config,
@@ -1588,7 +1591,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
   }
 
   const prevDefaults = pending.kind === "zone" ? null : config.defaults;
-  const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults, true);
+  const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults, { decision: true });
   if (evaluated.length < scopedZones.length) refuseForNow(discovery.backoff);
 
   const fresh = buildReview(
@@ -1662,7 +1665,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       knownZones: [...known].sort(),
       migrationNote: null,
     };
-  if (pending.kind !== "zone") rememberTurnedOff(paths, status, config.defaults, pending.nextDefaults);
+  if (pending.kind !== "zone") rememberTurnedOff(paths, status, config, pending.nextDefaults, discovery);
   writeEdgeConfig(paths, nextConfig);
 
   const updated = statusesOf(status.zones, afterEvaluated, approveNow, nowIso);
@@ -1773,7 +1776,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
       if (!store.tokens[connection.id]) continue;
       const report = store.reports.find((entry) => entry.id === connection.id);
       if (!report?.active && !report?.token?.readable) continue;
-      const needs = { ...config.defaults, cleanup: pendingRuleCleanup(config.defaults, status.trackedManagedRules ?? {}) };
+      const needs = { ...config.defaults, cleanup: pendingRuleCleanup(config.defaults, status.trackedManagedRules ?? {}, status.cleanupKeys) };
       const { missing } = connectionPermissions(report, needs, {
         includeDns: false,
         includeEdge: true,
