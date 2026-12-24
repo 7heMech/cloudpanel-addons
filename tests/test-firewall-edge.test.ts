@@ -13,7 +13,7 @@ import { connections, findZone } from "../addons/firewall/panel-cloudflare";
 import {
   MAX_ZONES_PER_CHECK, checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
   edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge,
-  type EdgeOptions,
+  type EdgeOptions, type EdgeZoneStatus,
 } from "../addons/firewall/edge";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
@@ -386,6 +386,15 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(statusOf(oldest.zoneId)!.error).not.toBeNull();
     await check();
     expect(statusOf(oldest.zoneId)!.error).toBeNull();
+
+    // As many as fill a check never answer, and the others are still read.
+    const silent = new Set([...edgePageView(env.options).zones].sort((a, b) => a.checkedAt! < b.checkedAt! ? -1 : 1).slice(0, MAX_ZONES_PER_CHECK).map((zone) => zone.zoneId));
+    const others = zones.filter((zone) => !silent.has(zone.id));
+    const down = answer(503, (path) => [...silent].some((id) => path.includes(id)));
+    await check(down);
+    for (const zone of others) env.cf.settings.set(`${zone.id}:ssl`, "full");
+    await check(down);
+    expect(others.map((zone) => statusOf(zone.id)!.status)).toEqual(others.map(() => "synced"));
   });
 
   test("a new site's check leaves the zones it does not read as they are, and says nothing about them", async () => {
@@ -1237,6 +1246,20 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(midSetup).toContain('id="fw-edge-approval-banner"');
     expect(midSetup).toContain('id="fw-edge-form"');
     expect(midSetup).toContain("Review and approve defaults");
+
+    const zone = (zoneName: string, checkedAt: string): EdgeZoneStatus => ({
+      zoneKey: `cf-1:${zoneName}`, zoneId: zoneName, zoneName, zoneStatus: "active", connectionId: "cf-1", connectionLabel: "Agency", accountName: "",
+      current: {}, changes: [], conflicts: [], error: null, status: "synced", managedRules: [], checkedAt,
+    });
+    const partlyRead = dashboardView({
+      ...base,
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: "2026-12-24T10:15:00.000Z", log: [],
+        zones: [zone("read.example", "2026-12-24T10:15:00.000Z"), zone("left.example", "2026-12-24T10:00:00.000Z")],
+      },
+    });
+    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier</);
     expect(() => new Function(CLIENT_JS)).not.toThrow();
   });
 

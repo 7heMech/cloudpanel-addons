@@ -183,9 +183,10 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    for all of a user's tokens, and a zone takes up to four, so a check reads at
    most 150 zones, new ones first and then those read longest ago. Up to 150,
    each is read every 15 minutes, and up to 300 every 30; the rest keep their
-   last status. A zone Cloudflare did not answer for stays ahead of the others,
-   and a refused permission counts as granted only once every zone answered
-   after the refusal. A
+   last status, and the page says how many were read earlier. Zones Cloudflare
+   did not answer for go ahead of the others but take at most half of a check,
+   so ones that keep failing never hold up the rest, and a refused permission
+   counts as granted only once every zone answered after the refusal. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
