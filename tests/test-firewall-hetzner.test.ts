@@ -920,9 +920,9 @@ describe("port 8443 follows the Panel gate", () => {
     let synced: Promise<string | null>;
     await withFileLock(server.options.gate!.paths!.lockFile!, 0, "gate lock held", async () => {
       synced = syncHetzner("repair", server.options).finally(() => { done = true; });
-      await Bun.sleep(300);
+      // It has taken Hetzner's lock by now, and gives it up only to wait for the gate's.
+      await withFileLock(server.options.paths!.lockFile!, 10, "Hetzner's lock held", async () => {});
       expect(done).toBe(false);
-      await withFileLock(server.options.paths!.lockFile!, 0, "Hetzner's lock held", async () => {});
       gate(server, false);
     });
     expect(await synced!).toBeNull();
