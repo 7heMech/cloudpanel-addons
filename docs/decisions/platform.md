@@ -429,7 +429,7 @@ Key layout patterns:
   never get it. The tab names the page, so the four pages keep their `h1` for
   screen readers only; an addon's page and Page not found show theirs. The strip
   has the same place and size on every page: `main` is 1200px wide on all of
-  them, and a page too short to scroll keeps the scrollbar's room. At 760px and
+  them, and a page too short to scroll keeps the scrollbar's room. At 940px and
   below an addon's own pages leave it out, with `display: none` so neither the
   keyboard nor a screen reader meets it: the header's links have a row of their
   own there, and its Addons link, with the badge, leads to the strip.
