@@ -475,14 +475,15 @@ function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (zone.status === "error") {
     return `${badgeHtml("Error", "bad")}<span class="hint fw-edge-clamp" title="${esc(zone.error ?? "")}">${esc(zone.error ?? "Read failed")}</span>`;
   }
+  const stale = zone.error ? `<span class="hint fw-edge-clamp" title="${esc(zone.error)}">${esc(`Last check failed: ${zone.error}`)}</span>` : "";
   if (zone.status === "conflict") {
     const first = zone.conflicts[0] ?? "Conflicting Cloudflare rules";
-    return `${badgeHtml("Conflict", "bad")}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>`;
+    return `${badgeHtml("Conflict", "bad")}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>${stale}`;
   }
   if (zone.status === "needs_review") {
     const guarded = zone.changes.find((change) => change.destructive || change.conflict);
     const reason = guarded?.reason ?? `${plural(zone.changes.length, "change")} require confirmation`;
-    return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>`;
+    return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>${stale}`;
   }
   if (zone.status === "pending") {
     const hint = approved

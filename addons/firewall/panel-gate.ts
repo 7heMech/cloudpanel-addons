@@ -58,6 +58,7 @@ interface GatePaths {
   operationLockDir: string;
   certDir: string;
   cloudflareDir: string;
+  cloudflareLockFile: string;
   panelDb: string;
   customDomain: string;
   customDomainVhost: string;
@@ -83,6 +84,7 @@ export const DEFAULT_GATE_PATHS: GatePaths = {
   operationLockDir: LOCK_DIR,
   certDir: "/etc/clp-addons/panel-gate",
   cloudflareDir: CLOUDFLARE_STATE_DIR,
+  cloudflareLockFile: `${LOCK_DIR}/cloudflare.lock`,
   panelDb: PANEL_DB,
   customDomain: PANEL_CUSTOM_DOMAIN_FILE,
   customDomainVhost: PANEL_CUSTOM_DOMAIN_VHOST,

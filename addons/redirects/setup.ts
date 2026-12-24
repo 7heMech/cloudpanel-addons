@@ -33,7 +33,7 @@ export function permissionActions(state: RedirectsSetupState): ActionNeeded[] {
   const autoRedirects = state.policy.redirects.filter((redirect) => redirect.mode !== "local");
   return state.connections.flatMap((connection) => {
     const report = state.reports.find((entry) => entry.id === connection.id);
-    if (!report?.active || !state.tokens.has(connection.id)) return [];
+    if (!(report?.active || report?.token?.readable) || !state.tokens.has(connection.id)) return [];
     const zoneNames = report.zoneNames ?? [];
     const relevant = autoRedirects.some((redirect) =>
       zoneNames.some((zone) => redirect.source === zone || redirect.source.endsWith(`.${zone}`)))
