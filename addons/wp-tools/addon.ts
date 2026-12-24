@@ -29,6 +29,7 @@ export const WP_TOOLS_ADDON = defineAddon({
   description: "One-click WordPress sign-in, plugins on new sites, automatic CLP Varnish Cache and MainWP Child installs, and WP-Cron run from the server.",
   docs: "docs/wordpress-tools.md",
   changed: [
+    { in: "2.2.0", note: "MainWP automation checks a connected site in full every 6 hours instead of every 15 minutes, unless its Dashboard record or MainWP Child files changed. A Child deactivated with WP-CLI can take that long to be put back; Check now does it at once." },
     { in: "2.2.0", note: "Plugins in the WordPress.org search and on the New WordPress Site form show their icon, which the browser loads from WordPress.org." },
     { in: "2.2.0", note: "The New WordPress Site form starts with default plugins: the server's, set on the New sites tab of WordPress Tools, or an account's own, saved from the form by an administrator or, while allowed, a site manager." },
     { in: "2.2.0", note: "Sites get one must-use plugin, Hosting Tools (hosting-tools.php), in place of clp-addons-login.php and clp-addons-mainwp.php. MainWP passes replace the old guard; an existing site's old sign-in stays until its next sign-in, or use Remove under the sites table to clear it everywhere now." },

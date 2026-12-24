@@ -3,14 +3,15 @@
 // the Child; and withdraw only what that added.
 
 import { errorMessage } from "../../lib/errors";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 import PHP from "./mainwp.php" with { type: "text" };
 import GUARD from "./mainwp-guard.php" with { type: "text" };
-import { HOSTING_TOOLS_LOADER_PHP } from "./hosting-tools";
+import { GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LOADER_FILE } from "./hosting-tools";
 
 export const MAINWP_CHILD_PLUGIN = "mainwp-child";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -59,6 +60,8 @@ interface MainwpRecord {
   reconnect?: number;
   /** The site has the guard, which a pass removes once nothing enforces the connection. */
   guard?: boolean;
+  /** How a connected site was last found, which passes compare without starting its WordPress. */
+  found?: { key: string; files: string };
 }
 
 export interface MainwpState {
@@ -144,6 +147,8 @@ interface Pass {
 
 /** How many sites one pass asks the Dashboard about, which bounds its reply. */
 const BATCH = 64;
+/** How long a connected site goes without a look inside its WordPress while nothing outside it has changed. */
+const RECHECK_MS = 6 * 60 * 60_000;
 /** Stopping part-way leaves a connection to Retry, so a started enrollment runs to the end. */
 const ENROLL_MS = 60_000;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -210,6 +215,7 @@ function isRecord(value: unknown): value is MainwpRecord {
   if (record.phase !== undefined && !["install", "connect", "restored", "cleanup", "child"].includes(record.phase)) return false;
   if (record.reconnect !== undefined && !(Number.isSafeInteger(record.reconnect) && record.reconnect > 0)) return false;
   if (record.guard !== undefined && typeof record.guard !== "boolean") return false;
+  if (record.found !== undefined && !(HEX64.test(record.found?.key) && typeof record.found.files === "string")) return false;
   const owns = record.ownedPlugin || record.ownedConnection || record.phase !== undefined;
   return record.snapshot === undefined ? !owns : isSnapshot(record.snapshot);
 }
@@ -321,7 +327,7 @@ async function childStatus(pass: Pass, site: WpSite): Promise<ChildStatus> {
   return status;
 }
 
-async function dashboardRecords(pass: Pass, domains: string[]): Promise<Record<string, Connection | null>> {
+async function dashboardRecords(pass: Pick<Pass, "run" | "options" | "deadline" | "dashboard">, domains: string[]): Promise<Record<string, Connection | null>> {
   const reply = await bridge<{ sites?: Record<string, unknown> }>(pass, pass.dashboard!, { op: "dashboard-status", domains });
   const records: Record<string, Connection | null> = {};
   for (const domain of domains) {
@@ -425,6 +431,47 @@ function dueSites(run: MainwpRun, state: MainwpState): WpSite[] {
   });
 }
 
+/** The guard this release writes, and the inode, size and times of the files a connected site has. */
+function siteFiles(site: WpSite): string {
+  return [GUARD_HASH, ...[`wp-content/plugins/${MAINWP_CHILD_PLUGIN}/${MAINWP_CHILD_PLUGIN}.php`, GUARD_FILE, LOADER_FILE].map((file) => {
+    const info = lstatSync(join(site.root, file), { throwIfNoEntry: false });
+    return info ? `${info.ino}:${info.size}:${info.ctimeMs}` : "-";
+  })].join(" ");
+}
+
+function unchangedOutside(site: WpSite, record: MainwpRecord | undefined): boolean {
+  if (record?.status !== "connected" || record.phase || !record.guard || !record.found) return false;
+  if (!(Date.now() - Date.parse(record.checkedAt) < RECHECK_MS)) return false;
+  try { return record.found.files === siteFiles(site); } catch { return false; }
+}
+
+/**
+ * The timer's sites that need their WordPress started. A connected one does not
+ * while its files are the same and the Dashboard, asked once for all of them,
+ * still has its key.
+ */
+async function changedSites(run: MainwpRun, options: WpOptions, state: MainwpState, due: WpSite[]): Promise<{ due: WpSite[]; error: string }> {
+  const settled = due.filter((site) => unchangedOutside(site, state.sites[site.domain]));
+  const dashboard = run.sites.find((site) => site.domain === state.dashboard);
+  if (!settled.length || !dashboard) return { due, error: "" };
+  const same = new Set<string>();
+  const ask = { run, options, deadline: Date.now() + 25_000, dashboard };
+  let error = "";
+  for (let start = 0; start < settled.length; start += BATCH) {
+    const domains = settled.slice(start, start + BATCH).map((site) => site.domain);
+    try {
+      const records = await dashboardRecords(ask, domains);
+      for (const domain of domains) if (records[domain]?.key === state.sites[domain]!.found!.key) same.add(domain);
+    } catch (failure) {
+      // Nothing is known to have changed, and visiting them would only repeat this.
+      error = `${state.dashboard}: ${message(failure)}`;
+      for (const site of settled.slice(start)) same.add(site.domain);
+      break;
+    }
+  }
+  return { due: due.filter((site) => !same.has(site.domain)), error };
+}
+
 export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanup = false): Promise<MainwpResult> {
   const state = readMainwpState(run.statePath);
   prune(state, run.domains);
@@ -433,8 +480,10 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
     state.cleanup = true;
   }
   saveMainwpState(run.statePath, state);
-  const due = leastRecentlyChecked(dueSites(run, state), state.sites);
+  let due = leastRecentlyChecked(dueSites(run, state), state.sites);
   let result = emptyResult();
+  let dashboardError = "";
+  if (run.dueOnly && enforcing(state)) ({ due, error: dashboardError } = await changedSites(run, options, state, due));
   if (due.length || state.retired.length) {
     const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain]));
     const other = due.filter((site) => !needsAuthRecovery(state.sites[site.domain]));
@@ -448,6 +497,7 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
     }
     await retire(pass);
   }
+  if (dashboardError) result.failed.push(dashboardError);
   if (state.cleanup && ownedCount(state) === 0) state.cleanup = false;
   saveMainwpState(run.statePath, state);
   return result;
@@ -495,6 +545,7 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
     status: "error", seen: false, ownedPlugin: false, ownedConnection: false,
     ...pass.state.sites[site.domain], checkedAt: new Date().toISOString(), error: "",
   };
+  delete record.found;
   pass.state.sites[site.domain] = record;
   try {
     if (record.snapshot && record.phase === "cleanup") await restoreAuth(pass, site, record);
@@ -515,6 +566,11 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
     else await checkSite(pass, site, record, status);
     if (enforcing(pass.state) && record.status === "connected" && !status.guard) {
       await setGuard(pass, site, record, true);
+    }
+    const connected = pass.connections[site.domain];
+    if (enforcing(pass.state) && record.status === "connected" && connected) {
+      record.guard = true;
+      record.found = { key: connected.key, files: siteFiles(site) };
     }
   } catch (error) {
     record.status = "error";
@@ -633,6 +689,7 @@ async function connect(pass: Pass, site: WpSite, record: MainwpRecord, status: C
       record.connection = fresh;
     }
     record.status = "connected";
+    pass.connections[site.domain] = fresh;
     pass.result.connected++;
   } catch (error) {
     // A takeover that did not land leaves the site with the connection it had.
