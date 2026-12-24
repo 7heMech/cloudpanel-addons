@@ -22,6 +22,7 @@ import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
 import { listJobIds } from "../lib/job-store";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
+import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 
 function makeJobsDir(): string {
   return mkdtempSync(join(tmpdir(), "clp-manager-jobs-"));
@@ -571,8 +572,17 @@ describe("the manager index", () => {
 
   test("always links Setup, which the header does not", async () => {
     for (const enabled of [[], ["dns"]]) {
-      expect(await render(enabled, null, { available: ["stager"] })).toContain('<div class="addons-title"><h1>Addons</h1><a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
+      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
     }
+  });
+
+  test("links Access before Setup only while an addon others can be let into is on", async () => {
+    const title = (access: string) => `<div class="addons-title"><h1>Addons</h1>${access}<a class="btn" id="clp-setup-button"`;
+    for (const addon of DELEGATABLE_ADDONS) {
+      expect(await render(["firewall", addon], null)).toContain(title('<a class="btn" href="/addons/access">Access</a>'));
+      expect(await render(["firewall"], null, { available: [addon] })).toContain(title(""));
+    }
+    expect(await render([], null)).toContain(title(""));
   });
 
   test("leaves out a badge an administrator has opened", async () => {

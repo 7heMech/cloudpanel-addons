@@ -25,9 +25,11 @@ disable, update, and reconcile commands to it.
 
 The Addons page splits into Enabled and Available lists in catalog order,
 placing server and panel addons before site tools, with word-matching search.
-Beside Updates sits **Access** at `/addons/access`, where administrators manage
-role defaults, per-user overrides, effective-access inspection, and read-only
-site previews at `/addons/access/preview` for the five delegatable site addons.
+Beside the title, before Setup, sits **Access** at `/addons/access`, where
+administrators manage role defaults, per-user overrides, effective-access
+inspection, and read-only site previews at `/addons/access/preview` for the five
+delegatable site addons. The button shows only while one of the five is on, since
+grants have no effect otherwise; the page keeps its address and every grant.
 Non-administrators never get an `Addons` link in the panel header. DNS, Git,
 Maintenance, and Staging appear as site tabs inside CloudPanel's
 `/site/<domain>/...` pages; Instatic CMS opens its owned-sites list at
@@ -53,8 +55,8 @@ Read state is shared per server in `manager/news-seen.json` via the
 `mark-news-seen` verb, keyed as `<addon>@<release>` for New and
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
-obsolete ones. Opening an addon row marks its notices read; **Mark all read**
-marks every addon without enabling any. So does enabling an addon that was off,
+obsolete ones. Opening an addon row marks its notices read; **Mark all read**,
+joined to Updates, marks every addon without enabling any. So does enabling an addon that was off,
 in the panel or with `clp-addons`, for that addon alone: what changed before it
 was in use here is no news. If that fails, the enable only warns. An addon an
 update enables by itself keeps its notices unread, since they say why it is on.
@@ -517,9 +519,9 @@ list.
 
 The header has no Setup link, so it never gains or loses an item: the badge on
 its Addons link leads to the Addons page, whose Setup button, beside the title and
-so below that link, says why while
-there is a reason. That is what needs action with the amber mark, else the
-steps left with the dot, counted as the guides' own progress counts them and
+so below that link, has the same badge while there is a reason for it in Setup,
+and says why in its tooltip and accessible name: what needs action, else the
+steps left, counted as the guides' own progress counts them and
 once where several started guides list a step. Unread release notices leave the
 button plain, since the addon's row shows them. The page also names Setup when
 no addon is on.
@@ -637,7 +639,7 @@ same `ROLE_ADMIN` block, and on administrators' addon pages: amber while Action
 needed has items, else a dot while a guide this administrator started has an
 open step or an enabled addon has an unread release notice. Nothing else lights
 it, and opening the Addons page does not clear it. Its title and accessible
-name say which, and so does the text of the Addons page's Setup button. It is
+name say which, and so do those of the Addons page's Setup button. It is
 absolutely placed in the link's own side padding, so the header keeps its width
 and never wraps for it. The Admin Area's header has no Addons link, so it shows
 none.
@@ -645,7 +647,7 @@ none.
 Each guide reply carries the badge state, as do Setup's own replies, and the
 tab keeps the last one in `sessionStorage`, drawn as the header is parsed. The
 Addons page also carries the state the web server remembers, so a new tab draws
-its Setup button at full width at once, and takes the notices out of it when
+its badge and Setup button right at once, and takes the notices out of it when
 the last unread ones of an enabled addon are read there or their addon is
 switched off. The state names its administrator, and the link carries in
 `data-user` the account the page was drawn for: CloudPanel's own

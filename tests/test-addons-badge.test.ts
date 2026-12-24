@@ -48,7 +48,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const state = () => {
     const button = document.getElementById("clp-setup-button");
-    return { link: drawn(link()), label: link().getAttribute("aria-label"), button: button && button.firstChild!.text, mark: drawn(button) };
+    return { link: drawn(link()), label: link().getAttribute("aria-label"), button: button && (button.getAttribute("aria-label") ?? button.textContent), mark: drawn(button) };
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${loaderCall}\n${buttonCall};during();\n${options.script ?? ""}
@@ -103,7 +103,7 @@ describe("the header of an addon page", () => {
 describe("the badge on an addon page", () => {
   test("is there from the first paint, stays on the Addons page, and one request keeps it right", async () => {
     const tab = await open(index(), { kept: badge({ actions: 1 }), answer: reply(badge({ actions: 1 })) });
-    expect(tab.first).toEqual({ link: "action!", label: "Addons: 1 item needs action", button: "Setup · 1 needs action", mark: "action!" });
+    expect(tab.first).toEqual({ link: "action!", label: "Addons: 1 item needs action", button: "Setup: 1 needs action", mark: "action!" });
     expect(tab.state()).toEqual(tab.first);
     expect(tab.requests).toEqual(["/addons/api/setup/guide"]);
     tab.answer(reply(badge()));
@@ -111,7 +111,7 @@ describe("the badge on an addon page", () => {
 
   test("comes from the server where the tab knows nothing yet, and fades in only when it comes later", async () => {
     const known = await open(index({ badge: badge({ steps: 3 }) }), { answer: reply(badge({ steps: 3 })) });
-    expect(known.first).toEqual({ link: "dot", label: "Addons: open Setup steps", button: "Setup · 3 steps left", mark: "dot" });
+    expect(known.first).toEqual({ link: "dot", label: "Addons: open Setup steps", button: "Setup: 3 steps left", mark: "dot" });
     const later = await open(index(), { answer: reply(badge({ steps: 3 })) });
     expect(later.first).toEqual({ link: null, label: null, button: "Setup", mark: null });
     expect(later.state()).toEqual({ ...known.first, link: "dot is-entering", mark: "dot is-entering" });
@@ -132,17 +132,17 @@ describe("the badge on an addon page", () => {
 describe("the Setup button", () => {
   test("says what needs action before the steps left, one or more, and nothing for release notes", async () => {
     const button = async (over: Partial<ViewerBadge>) => { const { first } = await open(index(), { kept: badge(over) }); return [first.button, first.mark, first.link]; };
-    expect(await button({ actions: 1, steps: 3, news: true })).toEqual(["Setup · 1 needs action", "action!", "action!"]);
-    expect(await button({ actions: 2 })).toEqual(["Setup · 2 need action", "action!", "action!"]);
-    expect(await button({ steps: 3, news: true })).toEqual(["Setup · 3 steps left", "dot", "dot"]);
-    expect(await button({ steps: 1 })).toEqual(["Setup · 1 step left", "dot", "dot"]);
+    expect(await button({ actions: 1, steps: 3, news: true })).toEqual(["Setup: 1 needs action", "action!", "action!"]);
+    expect(await button({ actions: 2 })).toEqual(["Setup: 2 need action", "action!", "action!"]);
+    expect(await button({ steps: 3, news: true })).toEqual(["Setup: 3 steps left", "dot", "dot"]);
+    expect(await button({ steps: 1 })).toEqual(["Setup: 1 step left", "dot", "dot"]);
     expect(await button({ news: true })).toEqual(["Setup", null, "dot"]);
     expect(await button({})).toEqual(["Setup", null, null]);
   });
 
   test("goes back to plain once its reason is gone", async () => {
     const tab = await open(index(), { kept: badge({ steps: 1 }), answer: reply(badge()) });
-    expect(tab.first.button).toBe("Setup · 1 step left");
+    expect(tab.first.button).toBe("Setup: 1 step left");
     expect(tab.state()).toEqual({ link: null, label: null, button: "Setup", mark: null });
   });
 });
@@ -174,7 +174,7 @@ describe("the badge without a reload", () => {
       await tab.api.readAllNews!(all);
       await settle();
       expect(tab.page.body.querySelector("[data-news-all]")).toBeNull();
-      expect([tab.state().link, tab.state().button]).toEqual(steps ? ["dot", "Setup · 2 steps left"] : [null, "Setup"]);
+      expect([tab.state().link, tab.state().button]).toEqual(steps ? ["dot", "Setup: 2 steps left"] : [null, "Setup"]);
     }
   });
 
@@ -182,7 +182,7 @@ describe("the badge without a reload", () => {
     const tab = await open(index(unread), { kept: badge({ news: true, steps: 2 }), answer: reply(badge({ news: true, steps: 2 })), script: MANAGER_INDEX_JS });
     await tab.repaint(index(unread, ["git"]));
     await tab.api.managerJobFinished!({ kind: "disable", addon: "dns", state: "done" });
-    expect(tab.state()).toMatchObject({ link: "dot", label: "Addons: unread changes and open Setup steps", button: "Setup · 2 steps left", mark: "dot" });
+    expect(tab.state()).toMatchObject({ link: "dot", label: "Addons: unread changes and open Setup steps", button: "Setup: 2 steps left", mark: "dot" });
     // The one addon with unread notes is off now, and with it the reason.
     await tab.repaint(index(unread, ["security-keys"]));
     await tab.api.managerJobFinished!({ kind: "disable", addon: "git", state: "done" });
