@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -450,6 +450,59 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     env.advance(15 * 60_000);
     await reconcileCloudflareEdge(env.options);
     expect(states().every((state) => state === "synced")).toBe(true);
+  });
+
+  test("a connection that returns between review and confirm does not change what is confirmed", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true } }, env.options);
+    for (let i = 0; i < 320; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    env.cf.limit = { after: 1200, retryAfter: "300" };
+    const reply = await confirmCloudflareEdge(review!.token, env.options);
+    expect("notice" in reply && reply.notice).toContain("The other 320 zones are read over about 45 minutes.");
+    expect(env.cf.limit.after).toBeGreaterThan(1100);
+  });
+
+  test("zone reads that hang stop a check in time and keep what was read", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 100; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const start = Date.now();
+    let clock = start;
+    setSystemTime(start);
+    try {
+      const slow: EdgeOptions = {
+        ...env.options,
+        fetch: (address, init) => {
+          if (/\/zones\/[^/?]+\//.test(String(address))) setSystemTime(clock += 1000);
+          return env.cf.fetch(address, init);
+        },
+      };
+      expect((await checkCloudflareEdge(slow)).notice).toContain("of 100 zones left for the next check");
+      expect(clock - start).toBeLessThan(110_000);
+      const { zones, unread } = edgePageView(env.options);
+      expect(zones.length).toBeGreaterThan(20);
+      expect(zones.length + unread).toBe(100);
+      await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, slow)).resolves.toHaveProperty("review");
+    } finally { setSystemTime(); }
+  });
+
+  test("one zone can be reviewed and confirmed while the limit is nearly used up", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const full = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const };
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: full }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    env.cf.settings.set(`${zone.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    env.cf.quota = { left: 200, of: 1200 };
+    const reviewed = await reviewCloudflareEdgeZone(edgePageView(env.options).zones[0]!.zoneKey, env.options);
+    await confirmCloudflareEdge(reviewed.review!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+    expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("full");
   });
 
   test("a wait or a nearly used limit leaves zones as they were, says until when, and reads few at once", async () => {

@@ -145,7 +145,7 @@ interface EdgePendingReview {
   nextDefaults: EdgeDefaults;
   approve: boolean;
   zoneKey?: string;
-  /** The zones a review read, when Cloudflare's limit kept it from reading all. */
+  /** The zones a review read, so that confirming reads the same ones. */
   zoneKeys?: string[];
   expiresAt: number;
 }
@@ -550,7 +550,7 @@ function requireReadableConnections(discovery: DiscoveryResult, approving: boole
 }
 
 function refuseWaiting(backoff: Backoff): never {
-  failAction(`${waitText(backoff)}. Nothing was changed; try again after that.`);
+  failAction(`${waitText(backoff)}. Nothing was changed; try again ${askedToWait(backoff) || nearLimit(backoff) ? "after that" : "later"}.`);
 }
 
 function refuseWhileWaiting(backoff: Backoff): void {
@@ -647,14 +647,18 @@ const askedToWait = (backoff: Backoff) => Date.now() < backoff.until;
 function waitText(backoff: Backoff): string {
   return askedToWait(backoff)
     ? `Cloudflare asked this server to wait until ${waitClock(backoff.until)} UTC`
-    : `Cloudflare's API limit is nearly used up until ${waitClock(backoff.quota?.resetAt ?? Date.now())} UTC`;
+    : nearLimit(backoff) ? `Cloudflare's API limit is nearly used up until ${waitClock(backoff.quota!.resetAt)} UTC`
+      : "Cloudflare answers too slowly";
 }
 
 /** Each zone takes up to four calls at once, and Cloudflare allows 200 a second from one address. */
 const ZONES_AT_ONCE = 5;
 
+/** How long a run keeps starting reads, so that requests that hang do not outlast the page's four minutes or hold the lock. */
+const READING_MS = 90_000;
+
 /**
- * Reads zones until Cloudflare asks to wait or its limit is near. A zone it did
+ * Reads zones until Cloudflare asks to wait, its limit is near or time is up. A zone it did
  * not get to is absent from the answer, not an error, so it keeps its last status.
  */
 async function readZones(
@@ -666,8 +670,10 @@ async function readZones(
 ): Promise<EvaluatedZone[]> {
   const read = new Map<DiscoveredZone, EvaluatedZone>();
   const queue = zones.values();
+  const end = Date.now() + READING_MS;
+  // A decision about one zone may use what is left of the limit.
   await Promise.all(Array.from({ length: ZONES_AT_ONCE }, async () => {
-    while (!askedToWait(backoff) && !nearLimit(backoff)) {
+    while (!askedToWait(backoff) && (zones.length === 1 || !nearLimit(backoff)) && Date.now() < end) {
       const { value: zone, done } = queue.next();
       if (done) return;
       const entry = await evaluateZone(zone, defaults, prevDefaults, prevManagedFor(status, zone.zone.id));
@@ -1350,7 +1356,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
       kind,
       nextDefaults,
       approve: true,
-      ...(later > 0 ? { zoneKeys: evaluated.map((entry) => entry.discovered.zoneKey) } : {}),
+      zoneKeys: evaluated.map((entry) => entry.discovered.zoneKey),
       expiresAt: now() + REVIEW_TTL_MS,
     });
     return { review };

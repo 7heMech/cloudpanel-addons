@@ -172,8 +172,9 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    covering target zone, ruleset, and rule IDs plus live rule states.
    Approving needs every saved connection readable and, where they list zones,
    at least one zone read; a later change to approved defaults needs one
-   connection. A review plans for at most 900 of Cloudflare's 1,200 calls: reading its
-   zones, reading them again on confirming, and writing them. That is 75 zones
+   connection. A review plans for about 900 of Cloudflare's 1,200 calls: reading its
+   zones, reading them again on confirming, and as many again to write them.
+   Rule changes can take more; what does not fit waits as below. That is 75 zones
    at four reads each, those waiting for a decision first. It says how many are
    left, and the checks after it read those: they apply safe changes and hold
    destructive ones and conflicts. Confirming re-reads the same zones, checks config
@@ -199,6 +200,8 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
    say less than a quarter of the limit is left, which stays for DNS and other
    servers. Without those headers, the fixed counts above are the only bound.
+   They also stop after 90 seconds, so requests that hang do not outlast the
+   page's four minutes. Reviewing a single zone may use what is left of the limit.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
    nothing; the review stays open to confirm later. When a wait starts between a

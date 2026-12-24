@@ -56,7 +56,7 @@ describe("provider HTTP bounds", () => {
     // A reply without the headers changes nothing, and one with more left ends it.
     expect(nearLimit(await after({}, low))).toBe(true);
     expect(nearLimit(await after({ Ratelimit: '"default";r=300;t=40', "Ratelimit-Policy": policy }, low))).toBe(false);
-    for (const headers of <Record<string, string>[]>[{}, { Ratelimit: '"default";r=1;t=40' }, { Ratelimit: "nonsense", "Ratelimit-Policy": ";;=" }]) {
+    for (const headers of <Record<string, string>[]>[{}, { Ratelimit: '"default";r=1;t=40' }, { Ratelimit: '"default";r=;t=40', "Ratelimit-Policy": policy }, { Ratelimit: "nonsense", "Ratelimit-Policy": ";;=" }]) {
       expect((await after(headers)).quota).toBeUndefined();
     }
   });

@@ -68,7 +68,7 @@ function limitItems(header: string | null): Map<string, Record<string, number>> 
     const [name, ...params] = item.trim().split(";");
     return name ? [[name, Object.fromEntries(params.map((param) => {
       const [key, value] = param.trim().split("=");
-      return [key!, Number(value)];
+      return [key!, value ? Number(value) : NaN];
     }))] as const] : [];
   }));
 }
