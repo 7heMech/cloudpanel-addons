@@ -157,9 +157,10 @@ refused: clearing it there would delete the live site's own. What is kept is the
 real place, once, whatever links lead to it, and it goes to the real place in the
 release: those may differ, as where `current` leads to `releases/5` and
 `releases/6`. Refused is a site where two of these places are one on the other
-side, where one lies inside another's uploads, or where one is itself a link that
-would lead elsewhere from the release, such as to a folder of the site that the
-release replaces. A link out of the site, or to another of these places, is kept.
+side, where one lies inside another's uploads, or where one is itself a link,
+unless that leads straight out of the site or straight to another of these
+places: through any other folder of the site it would reach the staging copy's
+file there, and so its database.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.

@@ -6,7 +6,7 @@ import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync,
+  readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { executeSmtpAction } from "../smtp/action";
@@ -2366,17 +2366,30 @@ function placeIn(user: string, root: string, path: string): string | null {
   return found.startsWith(`${base}/`) ? found.slice(base.length + 1) : null;
 }
 
-/** Whether the link at `place` leads to the same thing once the release is live, where only `places` are still the live site's. */
+/**
+ * Whether the link at `place` leads to the same thing once the release is live:
+ * straight to another of `places`, or straight out of the site. One that goes
+ * through anything else in the site would meet the staging copy's there.
+ */
 function linkHolds(ctx: PromoteContext, place: PreservedPlace, places: PreservedPlace[]): boolean {
-  const base = realpathSync(ctx.dstRoot);
-  const link = readlinkSync(join(base, place.from));
-  const target = resolve(base, dirname(place.from), link);
-  const comes = (path: string | null) => path === null || !pathExists(join(base, path)) || places.some(({ from }) => from === path);
-  const folder = placeIn(ctx.dstUser, base, relative(base, dirname(target)));
-  if (!comes(placeIn(ctx.dstUser, base, place.from)) || !comes(folder && join(folder, basename(target)))) return false;
-  // Out of the site, but not through another of its links, which stays behind.
-  if (folder === null) return target === resolve(ctx.dstRoot, dirname(place.to), link) && ![base, ctx.dstRoot].some((root) => target.startsWith(`${root}/`));
-  return places.every(({ from, to }) => from === to);
+  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-ez", "--", path]).stdout.split("\0")[0];
+  const [base, htdocs] = [real(ctx.dstRoot), real(dirname(ctx.dstRoot))];
+  if (!base || !htdocs) return false;
+  const link = asSiteUser(ctx.dstUser, "readlink", ["-z", "--", join(base, place.from)]).stdout.split("\0")[0];
+  const parts = link?.split("/") ?? [];
+  // `..` after a name may leave a linked folder, which only the kernel resolves.
+  if (!link || parts.slice(0, Math.max(0, parts.lastIndexOf(".."))).some((part) => !["", ".", ".."].includes(part))) return false;
+  // A document root that is a link itself gives way to a real one beside it.
+  const next = join(htdocs, basename(ctx.dstRoot));
+  const [before, after] = [resolve(base, dirname(place.from), link), resolve(next, dirname(place.to), link)];
+  const found = placeIn(ctx.dstUser, base, place.from);
+  if (found === null) {
+    return before === after && ![base, next, ctx.dstRoot].some((root) => before === root || before.startsWith(`${root}/`));
+  }
+  const target = places.find(({ from }) => from === found);
+  return target !== undefined
+    && [base, ctx.dstRoot].some((root) => before === join(root, target.from))
+    && [next, ctx.dstRoot].some((root) => after === join(root, target.to));
 }
 
 /**
@@ -2501,9 +2514,14 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   let liveDb = "";
   try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
 
+  // Where they really are, as neither tar nor du finds them behind a link in the site.
+  const skipped = uploads.flatMap((path) => {
+    const folder = placeIn(ctx.srcUser, ctx.srcRoot, dirname(path));
+    return folder === null ? [] : [join(folder, basename(path))];
+  });
   setStep(ctx, "checking the disk space");
   requireDiskSpace(ctx, [
-    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, uploads.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
     { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
   ]);
 
@@ -2528,7 +2546,7 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
   if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
-  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, uploads);
+  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, skipped);
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   // A clone rewrites the configuration in its site directory or in its root
@@ -2630,7 +2648,8 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   setStep(ctx, "checking the disk space");
   // Two bundles are kept with the job, and the live site takes one of them in.
   const staged = instaticUse(paths, ctx.srcUser, ctx.source);
-  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: htdocsOf(ctx.dstUser), bytes: staged }]);
+  const imported = instaticMeta(paths, ctx.target, "storage") === "site-home" ? htdocsOf(ctx.dstUser) : paths.instaticDataDir;
+  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: imported, bytes: staged }]);
 
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);

@@ -368,6 +368,7 @@ test("uploads are moved from where they really are, and a promote whose links di
     [() => ({ live: { "wp-content/uploads": "../media" } }), "wp-content/uploads is a link that would lead elsewhere"],
     // Through a link of the site's own, which stays behind.
     [(root) => ({ live: { "media": join(root, "shared"), "wp-content/uploads": "../media/uploads" } }), "wp-content/uploads is a link that would lead elsewhere"],
+    [(root) => ({ live: { "media": join(root, "shared"), "wp-content/uploads": "../media/../uploads" } }), "wp-content/uploads is a link that would lead elsewhere"],
     // One set of uploads links to the other, and both are kept.
     [() => ({ live: { "public/wp-content/uploads": "../../wp-content/uploads" } }), UPLOADS],
     // Leads out of the site, so it still leads there after the switch.
@@ -462,6 +463,65 @@ test("a configuration file that is a link is kept while it leads out of the site
       switchOver(ctx, []);
       expect(read(".env")).toBe("live");
       expect(read("wp-config.php")).toBe("live");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a configuration link that would reach the staging site's own file is refused", () => {
+  for (const [link, prepare] of [
+    ["../alias/wp-config.php", (live: string) => symlinkSync(".", join(live, "alias"))],
+    ["../shared/wp-config.php", () => {}],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+    try {
+      withRunuser(root, () => {
+        const { ctx } = assembled(root);
+        writeFileSync(join(ctx.dstRoot, "wp-config.php"), "live");
+        prepare(ctx.dstRoot);
+        symlinkSync(link, join(ctx.dstRoot, "public/wp-config.php"));
+        const staged = join(ctx.stageRoot, "public", link, "..");
+        mkdirSync(staged, { recursive: true });
+        writeFileSync(join(staged, "wp-config.php"), "staging");
+        mkdirSync(join(ctx.stageRoot, "public"), { recursive: true });
+        expect(() => preservedPlaces(ctx, ["wp-config.php", "public/wp-config.php"], [])).toThrow();
+        expect(jobGet(ctx.dir, "error")).toContain("public/wp-config.php is a link that would lead elsewhere");
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("links hold behind a linked htdocs, but not ones into the place a linked document root leaves", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, htdocs, read } = assembled(root);
+      const uploads = join(ctx.dstRoot, "public/wp-content/uploads");
+      renameSync(htdocs, join(root, "disk2"));
+      symlinkSync(join(root, "disk2"), htdocs);
+      mkdirSync(join(root, "shared"));
+      writeFileSync(join(root, "shared", "s.jpg"), "s");
+      rmSync(uploads, { recursive: true });
+      symlinkSync("../../../../shared", uploads);
+      const { moved } = preservedPlaces(ctx, [], UPLOADS);
+      switchOver(ctx, moved);
+      expect(read("public/wp-content/uploads/s.jpg")).toBe("s");
+      rollbackPromote(ctx);
+      expect(read("public/wp-content/uploads/s.jpg")).toBe("s");
+
+      // The document root is a link to a release outside htdocs, and one uploads folder links there by its path.
+      mkdirSync(join(root, "releases"));
+      renameSync(ctx.dstRoot, join(root, "releases", "5"));
+      symlinkSync(join(root, "releases", "5"), ctx.dstRoot);
+      ctx.stageRoot = join(htdocs, ".stage");
+      mkdirSync(ctx.stageRoot);
+      rmSync(uploads);
+      symlinkSync(join(root, "releases", "5", "wp-content/uploads"), uploads);
+      expect(() => preservedPlaces(ctx, [], UPLOADS)).toThrow();
+      expect(jobGet(ctx.dir, "error")).toContain("public/wp-content/uploads is a link that would lead elsewhere");
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

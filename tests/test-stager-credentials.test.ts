@@ -160,7 +160,7 @@ esac
     const refused = failedRun((b) => {
       mkdirSync(join(b.root, "instatic", SOURCE, "uploads"));
       writeFileSync(join(b.root, "instatic", SOURCE, "uploads", "photo.jpg"), "photo");
-      writeFileSync(join(b.bin, "df"), "#!/bin/sh\nprintf 'size avail target\\n100000000000 5000001000 /\\n'\n", { mode: 0o755 });
+      writeFileSync(join(b.bin, "df"), "#!/bin/sh\nprintf 'size avail source target\\n100000000000 5000001000 /dev/sda1 /\\n'\n", { mode: 0o755 });
     });
     expect(refused.state).toBe("failed");
     expect(refused.error).toContain("not enough disk space");
