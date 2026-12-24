@@ -284,21 +284,72 @@ async function setupApi(body, fresh) {
   return (await setupFetch('/addons/api/setup' + (fresh ? '?fresh=1' : ''), body)).data;
 }
 
-async function setupRefresh(body, fresh) {
+/** Where the keyboard was: a control Setup draws anew, its step and its guide. */
+function setupPlaceOf(control) {
+  const step = control.closest('[data-setup-step]');
+  const guide = control.closest('[data-setup-guide]');
+  const mark = Array.from(control.attributes).find(function (attribute) { return attribute.name.indexOf('data-setup-') === 0; });
+  return {
+    step: step ? step.dataset.setupStep : '',
+    guide: guide ? guide.dataset.setupGuide : '',
+    control: mark ? '[' + mark.name + '="' + CSS.escape(mark.value) + '"]' : '',
+    share: Boolean(control.closest('.setup-share, .setup-share-line')),
+  };
+}
+
+/** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
+function setupNextFocus(root, place, body) {
+  const heading = root.querySelector('h1');
+  if (place.share) return root.querySelector('.setup-share-line input') || heading;
+  const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
+  if (place.guide && !guide) {
+    const row = root.querySelector('[data-setup-pick="' + CSS.escape(place.guide) + '"]');
+    return (row && row.querySelector('.btn')) || row || heading;
+  }
+  const row = guide && place.step && setupRow(guide, place.step);
+  const same = place.control && (row || guide || root).querySelector(place.control);
+  if (same && same.getClientRects().length) return same;
+  if (!guide) return heading;
+  const undone = body && (body.unskip || body.unmark);
+  const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
+  return (next && next.querySelector('.setup-step-head')) || guide.querySelector('[data-setup-stop]');
+}
+
+/** Hands the focus a repaint dropped to what stands in its place; one that went elsewhere meanwhile stays. */
+function setupKeepFocus(root, place, body) {
+  const active = CLP_ROOT.activeElement;
+  if (!place || (active && active !== document.body)) return;
+  const target = setupNextFocus(root, place, body);
+  if (!target) return;
+  if (!target.matches('a, button, input')) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
+}
+
+/** `from`: the control that asked, which being disabled may have lost the focus already. */
+async function setupRefresh(body, fresh, from) {
   const root = CLP_ROOT.getElementById('setup-page-root');
   if (!root) return;
   const ticket = ++clpSetupRefreshTicket;
   const data = await setupApi(body, fresh);
   if (ticket !== clpSetupRefreshTicket) return data;
   const before = setupSnapshotDom();
+  const active = CLP_ROOT.activeElement;
+  const focused = active && root.contains(active) ? active : from;
+  const place = focused ? setupPlaceOf(focused) : null;
   repaintView(root, data.html);
   // The badge first: for another administrator it drops the link state kept for the last one.
   setupInitPage(before);
   if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
   Object.keys(before.guides).forEach(function (name) {
-    // The mark on its row says it ended because nothing is open, not because it was stopped.
-    if (!(body && body.stop) && CLP_ROOT.querySelector('[data-setup-pick="' + CSS.escape(name) + '"] .setup-mark')) notify('You finished ' + before.guides[name].title + '.', 'ok');
+    // Its row says when a guide ended because nothing is open, not because it was stopped.
+    const ended = !(body && body.stop) && root.querySelector('[data-setup-pick="' + CSS.escape(name) + '"][data-setup-ended]');
+    if (!ended) return;
+    const title = before.guides[name].title;
+    notify(ended.dataset.setupEnded === 'skipped' ? 'You skipped every step of ' + title + '.' : 'You finished ' + title + '.', 'ok');
   });
+  if (body && body.start) setupShowStarted(body.start);
+  setupKeepFocus(root, place, body);
   return data;
 }
 
@@ -412,7 +463,7 @@ async function setupSavePanelHostName(name, source) {
     } else {
       notify((reply.data && reply.data.notice) || ('Saved ' + name + '.'), 'ok');
     }
-    await setupRefresh(null, true);
+    await setupRefresh(null, true, source);
   } catch (error) {
     notify(error.message, 'error');
     if (source) source.disabled = false;
@@ -438,7 +489,7 @@ async function setupRunInline(target) {
       try { localStorage.setItem('clp_tweaks_rev', String(Date.now())); } catch (error) {}
     }
     notify(doneMessage, 'ok');
-    await setupRefresh(null, true);
+    await setupRefresh(null, true, target);
   } catch (error) {
     target.disabled = false;
     notify(error.message, 'error');
@@ -457,7 +508,7 @@ async function setupAnswerUsageSharing(button) {
     const reply = await setupPostUsageSharing(enabled, true);
     if (reply.data && typeof reply.data.enabled === 'boolean' && reply.data.enabled !== enabled) notify('Another administrator already answered. Setup now shows their answer.', 'error');
     else notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
-    await setupRefresh(null, false);
+    await setupRefresh(null, false, button);
   } catch (error) {
     buttons.forEach(function (each) { each.disabled = false; });
     notify(error.message, 'error');
@@ -484,7 +535,7 @@ async function setupToggleUsageSharing(input) {
   try {
     await setupPostUsageSharing(input.checked);
     notify(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off; the daily update check no longer sends usage.', 'ok');
-    await setupRefresh(null, false);
+    await setupRefresh(null, false, input);
   } catch (error) {
     input.checked = !input.checked;
     notify(error.message, 'error');
@@ -513,10 +564,10 @@ async function setupEnableAddon(addon, target) {
           return;
         }
         notify('Enabled ' + (job.addon || addon) + '.', 'ok');
-        await setupRefresh(null, true);
+        await setupRefresh(null, true, target);
       });
     } else {
-      await setupRefresh(null, true);
+      await setupRefresh(null, true, target);
     }
   } catch (error) {
     target.disabled = false;
@@ -582,7 +633,7 @@ async function setupHandleClick(event) {
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
   if (refresh) {
     refresh.disabled = true;
-    setupRefresh(null, true).catch(function (error) { notify(error.message, 'error'); refresh.disabled = false; });
+    setupRefresh(null, true, refresh).catch(function (error) { notify(error.message, 'error'); refresh.disabled = false; });
     return;
   }
   const pref = event.target.closest && event.target.closest('[data-setup-skip], [data-setup-unskip], [data-setup-mark], [data-setup-unmark], [data-setup-start], [data-setup-stop]');
@@ -593,12 +644,7 @@ async function setupHandleClick(event) {
   });
   pref.disabled = true;
   try {
-    await setupRefresh(body, false);
-    if (body.start) setupShowStarted(body.start);
-    if (body.stop) {
-      const again = CLP_ROOT.querySelector('[data-setup-start="' + CSS.escape(body.stop) + '"]');
-      if (again) again.focus({ preventScroll: true });
-    }
+    await setupRefresh(body, false, pref);
   } catch (error) {
     pref.disabled = false;
     notify(error.message, 'error');
