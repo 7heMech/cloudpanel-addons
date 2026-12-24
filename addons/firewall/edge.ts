@@ -312,6 +312,30 @@ function turnedOffRuleKeys(prev: EdgeDefaults, next: EdgeDefaults): EdgeRuleKey[
   return removed;
 }
 
+/**
+ * Tracks the rules a run is about to write, before it writes any: one cut short
+ * would otherwise leave a rule nothing knows of once its default is turned off.
+ */
+function trackBeforeWriting(paths: EdgePaths, status: EdgeStatusFile, evaluated: readonly EvaluatedZone[]): void {
+  const map = trackedRulesMap(status);
+  let added = false;
+  for (const { discovered, changes, conflicts, error } of evaluated) {
+    if (error !== null || conflicts.length > 0) continue;
+    for (const change of changes) {
+      const key = change.target as EdgeRuleKey;
+      if (change.kind !== "rule" || change.action === "delete" || !VALID_RULE_KEYS.has(key)) continue;
+      const set = map.get(discovered.zone.id) ?? new Set<EdgeRuleKey>();
+      if (set.has(key)) continue;
+      map.set(discovered.zone.id, set.add(key));
+      added = true;
+    }
+  }
+  if (!added) return;
+  status.trackedManagedRules = Object.fromEntries([...map].map(([zoneId, keys]) => [zoneId, [...keys].sort()]));
+  writeEdgeStatus(paths, status);
+}
+
+/** Only a rule read from Cloudflare ends the tracking of a zone, so one that could not be read keeps it. */
 function updateTrackedManagedRules(
   status: EdgeStatusFile,
   evaluated: readonly EvaluatedZone[],
@@ -319,12 +343,11 @@ function updateTrackedManagedRules(
   knownZones: readonly string[] = [],
 ): Record<string, EdgeRuleKey[]> {
   const map = trackedRulesMap(status);
-  const evaluatedIds = new Set(evaluated.map((entry) => entry.discovered.zone.id));
   if (removedKeys.length > 0) {
     for (const zoneKey of knownZones) {
       const sep = zoneKey.indexOf(":");
       const zoneId = sep >= 0 ? zoneKey.slice(sep + 1) : "";
-      if (!zoneId || evaluatedIds.has(zoneId)) continue;
+      if (!zoneId) continue;
       const set = map.get(zoneId) ?? new Set<EdgeRuleKey>();
       for (const key of removedKeys) set.add(key);
       map.set(zoneId, set);
@@ -666,6 +689,12 @@ function waitText(backoff: Backoff): string {
 function waitBeforeConfirming({ backoff }: DiscoveryResult, evaluated: EvaluatedZone[]): string | undefined {
   const near = evaluated.length > 1 && evaluated.some((entry) => nearLimit(entry.discovered.backoff));
   return askedToWait(backoff) || near ? waitText(backoff) : undefined;
+}
+
+/** When a review prepared or kept now expires: 15 minutes after any wait. */
+function reviewExpiry(backoff: Backoff, now: number): number {
+  const end = askedToWait(backoff) ? backoff.until : backoff.quota?.resetAt ?? 0;
+  return now + Math.max(0, end - Date.now()) + REVIEW_TTL_MS;
 }
 
 /** Each zone takes up to four calls at once, and Cloudflare allows 200 a second from one address. */
@@ -1202,6 +1231,7 @@ export async function checkCloudflareEdge(
     const newLogs: EdgeLogEntry[] = [];
     let appliedZones = 0;
     const finalEvaluated: EvaluatedZone[] = [];
+    if (approved) trackBeforeWriting(paths, status, evaluated);
 
     for (const entry of evaluated) {
       const zoneKey = entry.discovered.zoneKey;
@@ -1399,7 +1429,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
       nextDefaults,
       approve: true,
       zoneKeys: evaluated.map((entry) => entry.discovered.zoneKey),
-      expiresAt: now() + REVIEW_TTL_MS,
+      expiresAt: reviewExpiry(discovery.backoff, now()),
     });
     return { review };
   });
@@ -1480,7 +1510,14 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
   const a = Buffer.from(pending.token, "utf8");
   const b = Buffer.from(token, "utf8");
   if (a.length !== b.length || !timingSafeEqual(a, b)) failAction("That review is no longer current; review again");
+  /** Keeps the review for after the wait. */
+  const refuseForNow = (wait: Backoff): never => {
+    writePending(paths, { ...pending, expiresAt: Math.max(pending.expiresAt, reviewExpiry(wait, now())) });
+    return refuseWaiting(wait);
+  };
   if (now() > pending.expiresAt) {
+    const wait = sharedBackoff(cfPathsOf(paths));
+    if (askedToWait(wait)) refuseForNow(wait);
     clearPending(paths);
     failAction("That review expired; review again to see fresh changes");
   }
@@ -1500,14 +1537,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
 
   const status = readEdgeStatus(paths);
   const discovery = await discoverZones(paths, config, options, pending.nextDefaults);
-  const { backoff } = discovery;
-  /** Leaves the review its full time after the wait. */
-  const refuseForNow = (): never => {
-    const end = askedToWait(backoff) ? backoff.until : backoff.quota?.resetAt ?? 0;
-    writePending(paths, { ...pending, expiresAt: Math.max(pending.expiresAt, now() + Math.max(0, end - Date.now()) + REVIEW_TTL_MS) });
-    return refuseWaiting(backoff);
-  };
-  if (askedToWait(backoff)) refuseForNow();
+  if (askedToWait(discovery.backoff)) refuseForNow(discovery.backoff);
   if (pending.kind !== "zone") requireReadableConnections(discovery, pending.kind === "approve");
   const scopeKeys = pending.kind === "zone" ? [pending.zoneKey] : pending.zoneKeys;
   const scopedZones = scopeKeys ? discovery.zones.filter((entry) => scopeKeys.includes(entry.zoneKey)) : discovery.zones;
@@ -1524,7 +1554,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
 
   const prevDefaults = pending.kind === "zone" ? null : config.defaults;
   const evaluated = await readZones(scopedZones, discovery.backoff, status, pending.nextDefaults, prevDefaults, true);
-  if (evaluated.length < scopedZones.length) refuseForNow();
+  if (evaluated.length < scopedZones.length) refuseForNow(discovery.backoff);
 
   const fresh = buildReview(
     pending.kind,
@@ -1534,7 +1564,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
     { zoneKey: pending.zoneKey, later, wait: waitBeforeConfirming(discovery, evaluated) },
   );
   if (fresh.digest !== pending.digest) {
-    writePending(paths, { ...pending, token: fresh.review.token, digest: fresh.digest, expiresAt: now() + REVIEW_TTL_MS });
+    writePending(paths, { ...pending, token: fresh.review.token, digest: fresh.digest, expiresAt: reviewExpiry(discovery.backoff, now()) });
     return { review: fresh.review };
   }
   if (fresh.review.blocked) {
@@ -1558,6 +1588,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
     else waitingZones++;
   };
 
+  trackBeforeWriting(paths, status, evaluated);
   for (const entry of evaluated) {
     if (entry.error || entry.conflicts.length > 0 || entry.changes.length === 0) {
       if (!entry.error && entry.conflicts.length === 0) known.add(entry.discovered.zoneKey);
@@ -1570,7 +1601,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       continue;
     }
     const result = await applyZoneChanges(entry, pending.nextDefaults, cause, nowIso);
-    if (pending.kind === "zone" && result.stopped && !result.logged.length) refuseForNow();
+    if (pending.kind === "zone" && result.stopped && !result.logged.length) refuseForNow(discovery.backoff);
     newLogs.push(...result.logged);
     if (result.error) failedZones++;
     else if (result.stopped) countWaiting(result.evaluated);
@@ -1623,7 +1654,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       status,
       afterEvaluated,
       pending.kind === "zone" ? [] : turnedOffRuleKeys(config.defaults, pending.nextDefaults),
-      // Also zones no run finished: one cut short may have written a rule there.
+      // Also zones no run finished, where one of an earlier version may have been cut short.
       [...config.knownZones, ...discovery.zones.map(({ zoneKey }) => zoneKey)],
     ),
     log: [...newLogs.reverse(), ...status.log].slice(0, MAX_LOG_ENTRIES),

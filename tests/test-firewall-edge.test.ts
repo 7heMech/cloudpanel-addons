@@ -649,6 +649,58 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(env.cf.rulesets.get(`${late.id}:http_request_firewall_custom`)!.rules).toHaveLength(1);
   });
 
+  test("a rule is tracked before it is written, so no cut-short run loses it, also through a draft or a failed read", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const skip = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: skip }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const added = env.cf.zone("new.example", env.agency);
+    const files = ["cloudflare-edge.json", "cloudflare-edge-status.json"].map((name) => join(env.dir, "firewall", name));
+    const written = () => env.cf.rulesets.get(`${added.id}:http_request_firewall_custom`)?.rules.length ?? 0;
+    // What is on disk when the rule reaches Cloudflare is all a run cut short leaves.
+    let left: string[] = [];
+    await reconcileCloudflareEdge({
+      ...env.options,
+      fetch: async (address, init) => {
+        const reply = await env.cf.fetch(address, init);
+        if (!left.length && written()) left = files.map((file) => readFileSync(file, "utf8"));
+        return reply;
+      },
+    });
+    const stepUp = { CLP_ADDONS_STEP_UP: "1" };
+    const failing: EdgeOptions = {
+      ...env.options,
+      env: stepUp,
+      fetch: (address, init) => String(address).includes(`/zones/${added.id}/`) ? Promise.resolve(new Response("{}", { status: 503 })) : env.cf.fetch(address, init),
+    };
+    const paths: (() => Promise<unknown>)[] = [
+      // Turned off in a draft, then approved.
+      async () => {
+        await saveCloudflareEdge({ pause: true }, env.options);
+        await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+        const draft = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, failing);
+        await confirmCloudflareEdge(draft.review!.token, failing);
+      },
+      // Turned off while the zone cannot be read.
+      async () => {
+        const cleared = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, failing);
+        await confirmCloudflareEdge(cleared.review!.token, failing);
+      },
+    ];
+    for (const turnOff of paths) {
+      files.forEach((file, index) => writeFileSync(file, left[index]!));
+      await turnOff();
+      env.advance(15 * 60_000);
+      await reconcileCloudflareEdge(env.options);
+      expect(edgePageView(env.options).zones.find((zone) => zone.zoneName === "new.example")).toMatchObject({
+        status: "needs_review", changes: [{ action: "delete" }],
+      });
+      expect(written()).toBe(1);
+    }
+  });
+
   test("an automatic check of one new zone leaves a nearly used limit alone and counts the zone as unread", async () => {
     const env = makeEnv();
     env.cf.zone("a.example", env.agency);
@@ -675,7 +727,12 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     env.cf.limit = null;
     const status = join(env.cfPaths.stateDir, "status.json");
     writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
-    env.advance(6 * 60_000);
+    // Its own time passes during another wait.
+    env.advance(30 * 60_000);
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: Date.now() + 60_000 }));
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.advance(14 * 60_000);
     expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
   });
 
