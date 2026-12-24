@@ -540,12 +540,12 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    wide tables above that run out of room first. */
 @media (max-width: 760px) {
   .form-grid, .addon-grid { grid-template-columns: minmax(0, 1fr); }
-  /* On a phone the header's links have a row of their own, with Addons and its
-     badge in it, so an addon's page goes from there straight to its sections. */
-  .addons-tabs.is-addon { display: none; }
 }
 @media (max-width: 940px) {
   .clp-addon-header-inner { flex-wrap: wrap; }
+  /* The header's links have a row of their own here, with Addons and its badge
+     in it, so an addon's page goes from there straight to its sections. */
+  .addons-tabs.is-addon { display: none; }
   /* Measured from zero rather than from the logo, so the tools keep their place
      on this row instead of being wrapped onto one of their own by the last
      pixel of it; the logo then takes whatever is left, and gives way rather

@@ -130,7 +130,7 @@ test("nobody but an administrator gets them, nor does a page that is part of som
   });
 });
 
-test("the tabs keep one place and width on every page, and on a phone leave an addon's page to its own", () => {
+test("the tabs keep one place and width on every page, and on a phone or tablet leave an addon's page to its own", () => {
   const css = APP_UI_CSS.replace(/\s+/g, " ");
   // A page with a menu of sections, or a short one, would otherwise move them.
   expect(css).not.toMatch(/main:has/);
@@ -139,7 +139,7 @@ test("the tabs keep one place and width on every page, and on a phone leave an a
   // Not drawn at all there, which also keeps it from the keyboard and from screen readers.
   const rule = ".addons-tabs.is-addon { display: none; }";
   expect(css.split(rule)).toHaveLength(2);
-  expect(css.slice(0, css.indexOf(rule)).match(/@media [^{]*/g)!.at(-1)!.trim()).toBe("@media (width <= 760px)");
+  expect(css.slice(0, css.indexOf(rule)).match(/@media [^{]*/g)!.at(-1)!.trim()).toBe("@media (width <= 940px)");
   expect(page()).toContain('class="clp-addon-tabs addons-tabs is-addon"');
   for (const tab of [undefined, "access", "setup", "updates"] as const) expect(page({ base: "/addons", tab })).toContain('class="clp-addon-tabs addons-tabs"');
 });
