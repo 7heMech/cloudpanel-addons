@@ -5,6 +5,7 @@ import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
@@ -147,7 +148,7 @@ function lockSnapshot(): (addon: string) => LockState {
   };
 }
 
-/** The way to Setup, saying why there is one while there is: the loader writes it as the page is parsed, from this badge or the tab's last one. */
+/** The way to Setup, with the header's badge and its reason while there is one: the loader draws it as the page is parsed, from this badge or the tab's last one. */
 function setupButtonHtml(badge: ViewerBadge | null | undefined): string {
   return `<a class="btn" id="clp-setup-button" href="${SETUP_PATH}">Setup</a><script>clpGuide.badge(${badge ? JSON.stringify(badge).replaceAll("<", "\\u003c") : ""})</script>`;
 }
@@ -187,7 +188,9 @@ export function indexPage(
       : "No addons are currently available."}</div>`;
   const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><div class="addons-title"><h1>Addons</h1>${setupButtonHtml(options.badge)}</div><div class="page-actions">${readAll}<a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  // Grants cover these addons only, so with none of them on there is nobody to let in.
+  const access = enabled.some(isDelegatableAddon) ? '<a class="btn" href="/addons/access">Access</a>' : "";
+  const content = `<div class="page-heading"><div class="addons-title"><h1>Addons</h1>${access}${setupButtonHtml(options.badge)}</div><div class="page-actions addons-news">${readAll}<a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
