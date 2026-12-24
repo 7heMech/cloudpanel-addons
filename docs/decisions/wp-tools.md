@@ -223,7 +223,8 @@ change time of each one's Child and guard files. It visits a site when either
 differs, after an update brought another guard, and at least every 6 hours for
 what only the site's own database holds. No file watcher does this: the guard
 already keeps administrators from disconnecting, and a removal in the Dashboard
-leaves no file to watch. An unusable Dashboard is reported once and leaves the
+leaves no file to watch. Asking takes at most about half the pass, and the
+next one goes on with the sites not asked about. An unusable Dashboard is reported once and leaves the
 connected sites' status alone. Every other site is visited on every pass.
 
 On a visit, automation enforces membership:

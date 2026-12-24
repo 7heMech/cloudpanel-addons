@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -227,6 +227,63 @@ test("a Dashboard that cannot be used is reported once and leaves connected site
   expect(readMainwpState(run.statePath).sites["new.test"]!.status).toBe("connected");
 });
 
+test("a slow Dashboard is asked about every site in turn, and an interrupted site's setting is restored before it", async () => {
+  await configured(); await syncMainwp(run, options);
+  const state = readMainwpState(run.statePath);
+  for (let i = 0; i < 200; i++) {
+    const domain = `s${i}.test`;
+    run.domains.add(domain);
+    run.sites.push({ ...run.sites[1]!, domain });
+    connections[domain] = { id: 1000 + i, key };
+    state.sites[domain] = structuredClone(state.sites["new.test"]!);
+  }
+  state.sites["manual.test"]!.phase = "connect";
+  saveMainwpState(run.statePath, state);
+  const asked = new Set<string>();
+  // Each answer takes 10 of the pass's 25 seconds.
+  const slow = { runWpCommand: async (command: WpCommand) => {
+    const input = command.stdin ? JSON.parse(command.stdin) : {};
+    if (input.op === "dashboard-status") {
+      for (const domain of input.domains) asked.add(domain);
+      setSystemTime(Date.now() + 10_000);
+    }
+    return options.runWpCommand(command);
+  } };
+  try {
+    commands = [];
+    await syncMainwp({ ...run, dueOnly: true }, slow);
+    expect(ops().slice(0, 2)).toEqual(["restore-auth", "dashboard-status"]);
+    expect(asked.size).toBeLessThan(200);
+    await syncMainwp({ ...run, dueOnly: true }, slow);
+    expect(run.sites.filter((site) => site.domain.startsWith("s") && !asked.has(site.domain))).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a Dashboard whose WordPress is gone, or that fails beside an unsettled site, is asked at most once and leaves connected sites", async () => {
+  await configured(); await syncMainwp(run, options);
+  const connected = () => Object.values(readMainwpState(run.statePath).sites).filter((record) => record.status === "connected").length;
+  const before = connected();
+  commands = [];
+  const gone = { ...run, sites: run.sites.filter((site) => site.domain !== "dashboard.test"), dueOnly: true };
+  expect(await syncMainwp(gone, options)).toMatchObject({ checked: 0, failed: [expect.stringContaining("dashboard.test is not a WordPress site")] });
+  expect(commands).toEqual([]);
+
+  const state = readMainwpState(run.statePath);
+  state.sites["manual.test"]!.status = "not-connected";
+  saveMainwpState(run.statePath, state);
+  let asked = 0;
+  const failed = await syncMainwp({ ...run, dueOnly: true }, { runWpCommand: async (command: WpCommand) => {
+    if (JSON.parse(command.stdin ?? "{}").op !== "dashboard-status") return options.runWpCommand(command);
+    asked++;
+    return 'CLP-ADDONS-MAINWP:{"error":"dashboard-unavailable"}';
+  } });
+  expect(asked).toBe(1);
+  expect(failed.failed).toEqual([expect.stringContaining("manual.test: MainWP is not active")]);
+  expect(connected()).toBe(before - 1);
+});
+
 test("a Child connected to another Dashboard is taken over, without recording that connection for cleanup", async () => {
   await configured();
   children["manual.test"]!.active = true; children["manual.test"]!.key = "b".repeat(64);
@@ -345,7 +402,7 @@ test("an outdated guard is repaired even while the Dashboard fails, and written 
     return options.runWpCommand(command);
   } };
   const failed = await syncMainwp({ ...run, dueOnly: true }, unavailable);
-  expect(failed.failed).toHaveLength(3);
+  expect(failed.failed).toHaveLength(2);
   expect(children["new.test"]!.mu).toEqual({ guard: expect.any(String), loader: HOSTING_TOOLS_LOADER_PHP });
   expect(children["connected.test"]!.mu).toEqual({ guard: expect.any(String), loader: HOSTING_TOOLS_LOADER_PHP });
   const writes = commands.filter((c) => c.stdin?.includes('"op":"guard"'));

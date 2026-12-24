@@ -3,6 +3,7 @@
 // the Child; and withdraw only what that added.
 
 import { errorMessage } from "../../lib/errors";
+import { compareAscii } from "../../lib/compare";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -61,7 +62,7 @@ interface MainwpRecord {
   /** The site has the guard, which a pass removes once nothing enforces the connection. */
   guard?: boolean;
   /** How a connected site was last found, which passes compare without starting its WordPress. */
-  found?: { key: string; files: string };
+  found?: { key: string; files: string; asked: string };
 }
 
 export interface MainwpState {
@@ -215,7 +216,7 @@ function isRecord(value: unknown): value is MainwpRecord {
   if (record.phase !== undefined && !["install", "connect", "restored", "cleanup", "child"].includes(record.phase)) return false;
   if (record.reconnect !== undefined && !(Number.isSafeInteger(record.reconnect) && record.reconnect > 0)) return false;
   if (record.guard !== undefined && typeof record.guard !== "boolean") return false;
-  if (record.found !== undefined && !(HEX64.test(record.found?.key) && typeof record.found.files === "string")) return false;
+  if (record.found !== undefined && !(isStringMap(record.found) && HEX64.test(record.found.key) && typeof record.found.files === "string" && typeof record.found.asked === "string")) return false;
   const owns = record.ownedPlugin || record.ownedConnection || record.phase !== undefined;
   return record.snapshot === undefined ? !owns : isSnapshot(record.snapshot);
 }
@@ -390,25 +391,30 @@ function forget(record: MainwpRecord): void {
   record.ownedConnection = false;
 }
 
-async function startPass(run: MainwpRun, options: WpOptions, state: MainwpState, selected: WpSite[]): Promise<Pass> {
+function newPass(run: MainwpRun, options: WpOptions, state: MainwpState): Pass {
   // Keep periodic passes short; Check now has time to refresh the whole fleet.
   const deadline = run.deadline ?? Date.now() + (run.dueOnly ? 25_000 : 90_000);
-  const pass: Pass = { run, options, deadline, state, result: emptyResult(), connections: {}, dashboardError: "", recoveryFailed: new Set() };
-  await recoverAuthentication(pass, selected);
-  if (state.remote) return pass;
+  return { run, options, deadline, state, result: emptyResult(), connections: {}, dashboardError: "", recoveryFailed: new Set() };
+}
+
+/** Reads the Dashboard's records of the sites this pass has not asked about, unless it failed already. */
+async function askDashboard(pass: Pass, domains: string[]): Promise<void> {
+  const { run, state } = pass;
+  if (state.remote || pass.dashboardError) return;
   if (!state.dashboard) {
     // A deleted Dashboard leaves nothing there to remove, so cleanup carries on.
     if (!state.cleanup) pass.dashboardError = "choose a MainWP Dashboard first";
-    return pass;
+    return;
   }
-  pass.dashboard = run.sites.find((site) => site.domain === state.dashboard);
+  pass.dashboard ??= run.sites.find((site) => site.domain === state.dashboard);
+  const unasked = domains.filter((domain) => !(domain in pass.connections));
+  if (!unasked.length && Object.keys(pass.connections).length) return;
   try {
     if (!pass.dashboard) throw new Error(`the MainWP Dashboard ${state.dashboard} is not a WordPress site the addon can use`);
-    pass.connections = await dashboardRecords(pass, selected.map((site) => site.domain));
+    Object.assign(pass.connections, await dashboardRecords(pass, unasked));
   } catch (error) {
     pass.dashboardError = message(error);
   }
-  return pass;
 }
 
 /** Whether an operator asked for these sites, which lets a pass connect them. */
@@ -441,35 +447,33 @@ function siteFiles(site: WpSite): string {
 
 function unchangedOutside(site: WpSite, record: MainwpRecord | undefined): boolean {
   if (record?.status !== "connected" || record.phase || !record.guard || !record.found) return false;
-  if (!(Date.now() - Date.parse(record.checkedAt) < RECHECK_MS)) return false;
+  const age = Date.now() - Date.parse(record.checkedAt);
+  if (!(age >= 0 && age < RECHECK_MS)) return false;
   try { return record.found.files === siteFiles(site); } catch { return false; }
 }
 
 /**
  * The timer's sites that need their WordPress started. A connected one does not
- * while its files are the same and the Dashboard, asked once for all of them,
- * still has its key.
+ * while its files are the same and the Dashboard, asked once per batch, still
+ * has its key. Those not asked about in half the pass go first in the next one.
  */
-async function changedSites(run: MainwpRun, options: WpOptions, state: MainwpState, due: WpSite[]): Promise<{ due: WpSite[]; error: string }> {
-  const settled = due.filter((site) => unchangedOutside(site, state.sites[site.domain]));
-  const dashboard = run.sites.find((site) => site.domain === state.dashboard);
-  if (!settled.length || !dashboard) return { due, error: "" };
-  const same = new Set<string>();
-  const ask = { run, options, deadline: Date.now() + 25_000, dashboard };
-  let error = "";
-  for (let start = 0; start < settled.length; start += BATCH) {
-    const domains = settled.slice(start, start + BATCH).map((site) => site.domain);
-    try {
-      const records = await dashboardRecords(ask, domains);
-      for (const domain of domains) if (records[domain]?.key === state.sites[domain]!.found!.key) same.add(domain);
-    } catch (failure) {
-      // Nothing is known to have changed, and visiting them would only repeat this.
-      error = `${state.dashboard}: ${message(failure)}`;
-      for (const site of settled.slice(start)) same.add(site.domain);
-      break;
+async function changedSites(pass: Pass, due: WpSite[]): Promise<WpSite[]> {
+  const found = (site: WpSite) => pass.state.sites[site.domain]!.found!;
+  const settled = due.filter((site) => unchangedOutside(site, pass.state.sites[site.domain]))
+    .sort((a, b) => compareAscii(found(a).asked, found(b).asked));
+  const same = new Set(settled.map((site) => site.domain));
+  const until = Date.now() + (pass.deadline - Date.now()) / 2;
+  for (let start = 0; start < settled.length && Date.now() < until; start += BATCH) {
+    const batch = settled.slice(start, start + BATCH);
+    await askDashboard(pass, batch.map((site) => site.domain));
+    // Nothing is known to have changed then, and visiting them would only repeat this.
+    if (pass.dashboardError) break;
+    for (const site of batch) {
+      if (pass.connections[site.domain]?.key === found(site).key) found(site).asked = new Date().toISOString();
+      else same.delete(site.domain);
     }
   }
-  return { due: due.filter((site) => !same.has(site.domain)), error };
+  return due.filter((site) => !same.has(site.domain));
 }
 
 export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanup = false): Promise<MainwpResult> {
@@ -481,15 +485,15 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
   }
   saveMainwpState(run.statePath, state);
   let due = leastRecentlyChecked(dueSites(run, state), state.sites);
-  let result = emptyResult();
-  let dashboardError = "";
-  if (run.dueOnly && enforcing(state)) ({ due, error: dashboardError } = await changedSites(run, options, state, due));
+  const pass = newPass(run, options, state);
+  const result = pass.result;
+  const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain])).slice(0, BATCH);
+  await recoverAuthentication(pass, interrupted);
+  const timer = run.dueOnly && enforcing(state);
+  if (timer) due = await changedSites(pass, due);
   if (due.length || state.retired.length) {
-    const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain]));
-    const other = due.filter((site) => !needsAuthRecovery(state.sites[site.domain]));
-    const selected = [...interrupted, ...other].slice(0, BATCH);
-    const pass = await startPass(run, options, state, selected);
-    result = pass.result;
+    const selected = [...interrupted, ...due.filter((site) => !interrupted.includes(site))].slice(0, BATCH);
+    await askDashboard(pass, selected.map((site) => site.domain));
     result.pending = due.length - selected.length;
     for (const [index, site] of selected.entries()) {
       options.onProgress?.({ completed: index, total: selected.length, site: site.domain });
@@ -497,7 +501,9 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
     }
     await retire(pass);
   }
-  if (dashboardError) result.failed.push(dashboardError);
+  if (timer && pass.dashboardError && !result.failed.some((line) => line.endsWith(pass.dashboardError))) {
+    result.failed.push(`${state.dashboard}: ${pass.dashboardError}`);
+  }
   if (state.cleanup && ownedCount(state) === 0) state.cleanup = false;
   saveMainwpState(run.statePath, state);
   return result;
@@ -570,7 +576,8 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
     const connected = pass.connections[site.domain];
     if (enforcing(pass.state) && record.status === "connected" && connected) {
       record.guard = true;
-      record.found = { key: connected.key, files: siteFiles(site) };
+      // Without it, the next pass visits the site again.
+      try { record.found = { key: connected.key, files: siteFiles(site), asked: record.checkedAt }; } catch { /* a plugin folder that cannot be read */ }
     }
   } catch (error) {
     record.status = "error";
@@ -863,7 +870,10 @@ export async function configureMainwp(
     state.remote = false;
     state.dashboard = dashboard!;
     // Those connections were to the previous Dashboard; the next check finds this one's.
-    for (const record of Object.values(state.sites)) if (record.status === "connected") record.status = "not-connected";
+    for (const record of Object.values(state.sites)) {
+      delete record.found;
+      if (record.status === "connected") record.status = "not-connected";
+    }
   }
   if (enabled && !state.remote && !run.sites.some((site) => site.domain === state.dashboard)) throw new Error("choose a MainWP Dashboard first");
   state.enabled = enabled;
