@@ -61,7 +61,7 @@ function guidesPage(view: SetupView): Page {
     const known = view.guides?.includes(guide.id) ? "You already started this one." : hasOpenStep(guideItems(view, guide)) ? "" : "Nothing is left to do here.";
     const id = `clp-guide-pick-${guide.id}`;
     return `<label class="guide-pick"><input type="checkbox" data-guide-pick="${esc(guide.id)}" aria-labelledby="${id}" aria-describedby="${id}-about">
-      <span class="guide-row-text"><strong id="${id}">${esc(guide.title)}</strong><small id="${id}-about">${esc(guide.description)}${known ? ` <em>${known}</em>` : ""}</small></span></label>`;
+      <strong id="${id}">${esc(guide.title)}</strong><small id="${id}-about">${esc(guide.description)}${known ? ` <em>${known}</em>` : ""}</small></label>`;
   }).join("");
   return {
     id: "guides",

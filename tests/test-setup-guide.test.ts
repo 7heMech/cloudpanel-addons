@@ -387,6 +387,104 @@ describe("what the pop-up shows", () => {
   });
 });
 
+describe("the tiles the guides are picked from", () => {
+  // As written: an import is minified, which rewrites colours and selectors.
+  const [APP_UI_CSS, SETUP_GUIDE_CSS] = ["app-ui.css", "setup-guide.css"].map((name) => readFileSync(join(import.meta.dir, "../lib/assets", name), "utf8")) as [string, string];
+  /** What the rule with exactly this selector sets, the last one if there are more. */
+  const rule = (selector: string, css = SETUP_GUIDE_CSS) => {
+    const plain = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((match) => match[1]!.trim() === selector).map((match) => match[2]!);
+    if (!bodies.length) throw new Error(`no rule for ${selector}`);
+    return Object.fromEntries(bodies.join(";").split(/;(?![^(]*\))/).map((line) => line.trim()).filter(Boolean).map((line) => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]));
+  };
+  type Rgb = [number, number, number];
+  const themes = {
+    light: { ...rule(":root", APP_UI_CSS), ...rule(".guide-picks") },
+    dark: { ...rule("html.dark", APP_UI_CSS), ...rule("html.dark .guide-picks") },
+  };
+  /** A colour of the stylesheet as it looks on `under`. */
+  const paint = (value: string, theme: keyof typeof themes, under: Rgb = [0, 0, 0]): Rgb => {
+    const name = /^var\((--[\w-]+)\)$/.exec(value)?.[1];
+    if (name) return paint(themes[theme][name] ?? themes.light[name]!, theme, under);
+    const mixed = /^rgb\((\d+) (\d+) (\d+) \/ (\d+)%\)$/.exec(value);
+    if (mixed) return under.map((channel, at) => channel + (Number(mixed[at + 1]) - channel) * Number(mixed[4]) / 100) as Rgb;
+    const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(value)?.[1];
+    if (!hex) throw new Error(`cannot read ${value}`);
+    return (hex.length === 3 ? [...hex].map((digit) => digit + digit) : hex.match(/../g)!).map((pair) => parseInt(pair, 16)) as Rgb;
+  };
+  const luminance = (color: Rgb) => color.map((channel) => channel / 255).map((channel) => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+    .reduce((total, channel, at) => total + channel * [0.2126, 0.7152, 0.0722][at]!, 0);
+  const contrast = (one: Rgb, other: Rgb) => {
+    const [dark, light] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+    return (light! + 0.05) / (dark! + 0.05);
+  };
+  const tile = rule(".guide-pick");
+  const picked = rule(".guide-pick:has(input:checked)");
+  const thick = rule(".guide-pick:has(input:checked)::before");
+  const hovered = rule(".guide-pick:hover");
+  const focused = rule(".guide-pick:has(input:focus-visible)");
+
+  test("a tile is one label around its checkbox and texts, with no strip beside it that does nothing", () => {
+    const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.2.0");
+    const tiles = [...html.matchAll(/<label class="guide-pick">([\s\S]*?)<\/label>/g)].map((match) => [...match[1]!.matchAll(/<(\w+)/g)].map((tag) => tag[1]).filter((tag) => tag !== "em").join(" "));
+    expect(tiles).toEqual(SETUP_GUIDES.map(() => "input strong small"));
+    // Every other label of ours has a margin under it, which no click reaches.
+    expect(rule("label", APP_UI_CSS).margin).toBe("0 0 7px");
+    expect(tile.margin).toBe("0");
+  });
+
+  test("the checkbox is out of sight, but still there for the keyboard and screen readers over the whole tile", () => {
+    const box = rule(".guide-pick input");
+    expect(box).toEqual({ position: "absolute", inset: "0", width: "100%", height: "100%", margin: "0", opacity: "0", cursor: "pointer" });
+    // What it is stretched over.
+    expect(tile.position).toBe("relative");
+  });
+
+  test("a picked tile says so without colour, by a border three times as thick that moves nothing", () => {
+    expect(tile.border).toStartWith("1px solid ");
+    expect(thick.border).toStartWith("3px solid ");
+    // Drawn over the tile's own border, out of the flow and out of the pointer's way.
+    expect([thick.content, thick.position, thick.inset, thick["pointer-events"]]).toEqual(['""', "absolute", "-1px", "none"]);
+    // Forced colours drop the tint and keep borders.
+    expect(SETUP_GUIDE_CSS).toMatch(/@media \(forced-colors: active\) \{\s*\.guide-pick:has\(input:checked\)::before \{ border-color: Highlight; \}/);
+  });
+
+  test("picked, under the pointer and focused look different, and none of them moves anything", () => {
+    for (const state of [picked, hovered]) expect(Object.keys(state).sort()).toEqual(["background", "border-color"]);
+    expect(picked["border-color"]).not.toBe(hovered["border-color"]);
+    expect(picked.background).not.toBe(hovered.background);
+    expect(Object.keys(focused).sort()).toEqual(["outline", "outline-offset"]);
+    // Clear of the border, which is what a picked tile changes.
+    expect(parseFloat(focused["outline-offset"]!)).toBeGreaterThan(0);
+    // A touch screen has no pointer to leave the tile again.
+    expect(SETUP_GUIDE_CSS).toMatch(/@media \(hover: hover\) \{\s*\.guide-pick:hover \{/);
+    expect(SETUP_GUIDE_CSS.split("prefers-reduced-motion: reduce")[1]).toInclude(".guide-pick { transition: none; }");
+  });
+
+  test("its text and edges can be read in both themes, whatever its state", () => {
+    for (const theme of ["light", "dark"] as const) {
+      const panel = paint("var(--panel)", theme);
+      for (const tint of [panel, paint(picked.background!, theme, panel), paint(hovered.background!, theme, panel)]) {
+        expect(contrast(paint(rule(".guide-pick small").color!, theme), tint)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(paint(rule(".guide-pick em").color!, theme), tint)).toBeGreaterThanOrEqual(4.5);
+      }
+      const last = (border: string) => border.split(" ").at(-1)!;
+      for (const [edge, inside] of [[last(tile.border!), "var(--panel)"], [last(thick.border!), picked.background!], [picked["border-color"]!, picked.background!], [hovered["border-color"]!, hovered.background!], [last(focused.outline!), "var(--panel)"]] as const) {
+        expect(contrast(paint(edge, theme), panel)).toBeGreaterThanOrEqual(3);
+        expect(contrast(paint(edge, theme), paint(inside, theme, panel))).toBeGreaterThanOrEqual(3);
+      }
+    }
+  });
+
+  test("what does not fit fades out at the bottom, and the fade takes no click", () => {
+    const fade = rule(".guide-body::after");
+    expect([fade.position, fade.bottom, fade["pointer-events"]]).toEqual(["sticky", "0", "none"]);
+    // It is the page's own bottom margin, so at the end of the page it covers nothing.
+    expect(fade.height).toBe("var(--guide-end)");
+    expect([...SETUP_GUIDE_CSS.matchAll(/\.guide-body \{[^}]*?[; ]padding: ([^;]+);/g)].map((match) => match[1])).toEqual(["25px 30px 0", "20px 20px 0"]);
+  });
+});
+
 describe("a link out of Setup", () => {
   test("carries its step to pages it opens, but not to Setup or other sites", () => {
     expect(returnHref("/addons/firewall/#hetzner-card", "hetzner-firewall")).toBe("/addons/firewall/?clp-setup=hetzner-firewall#hetzner-card");

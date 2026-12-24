@@ -599,10 +599,21 @@ administrator who has opened only CloudPanel's pages lacks.
 
 - **After a fresh install** the pop-up has two steps, while root has no answer
   about usage sharing. The first asks that, with Don't share and Share usage as
-  equal buttons. The second, **What do you want to do?**, lists the six guides
-  with a checkbox each and none picked. Start, enabled once one is picked,
-  starts those for this administrator and opens Setup; No guide, just let me
-  look around starts none. Neither step has a close button or closes with Esc.
+  equal buttons. The second, **What do you want to do?**, shows the six guides
+  as tiles, two to a row where they fit. None is picked in advance: without a
+  close button, that one would start for whoever only wants to get past the
+  question. A tile is the label of a checkbox that lies unseen over all of it,
+  so it can be clicked up to its edges, and the keyboard and screen readers use
+  the browser's own control. The highlight alone shows a picked tile: a blue
+  border three times as thick as the grey one at rest, which shows without
+  colour and with forced colours too, and a blue tint. A tile under the pointer
+  has a darker border (lighter in the dark theme) and a grey tint, and one with
+  the keyboard focus a ring outside its border. None of them changes its size or
+  moves its text. Start, enabled once one is picked, starts those for this
+  administrator and opens Setup; No guide, just let me look around starts none.
+  Neither step has a close button or closes with Esc. A step too long for the
+  screen scrolls between its header and its buttons, and fades out at the bottom
+  while there is more.
   It opens only on addon pages, never on CloudPanel's own, where someone may
   need to fix a site quickly. Once usage sharing is answered, there, in Setup
   or with `clp-addons share-usage`, no administrator is asked again.
