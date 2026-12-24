@@ -74,6 +74,11 @@ describe("provider HTTP bounds", () => {
     await expect(api.request("/")).rejects.toMatchObject({ status: 429 });
     expect(backoff.until).toBeLessThanOrEqual(Date.now() + 86_400_000);
     expect(waitClock(backoff.until)).toMatch(/^\d\d:\d\d$/);
+    // No wait at all means the usual one, as a date in the past does.
+    const none: Backoff = { until: 0 };
+    const again = new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("", { status: 429, headers: { "Retry-After": "0" } }), none);
+    await expect(again.request("/")).rejects.toMatchObject({ status: 429 });
+    expect(none.until).toBeGreaterThan(Date.now() + 60_000);
   });
 
   test("a wait is shown as the minute it is over", () => {

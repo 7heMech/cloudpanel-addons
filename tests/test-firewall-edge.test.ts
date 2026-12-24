@@ -627,8 +627,13 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
     expect(review!.text).toMatch(/Cloudflare's API limit is nearly used up until \d\d:\d\d UTC, so confirm after that\.$/);
     await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    // So does the review that replaces it when Cloudflare changed meanwhile.
+    env.cf.settings.set(`${env.cf.zones[0]!.id}:ssl`, "strict");
+    env.cf.quota = { left: 325, of: 1200 };
+    const { review: updated } = await confirmCloudflareEdge(review!.token, env.options);
+    expect(updated!.text).toContain("so confirm after that.");
     env.cf.quota = { left: 1100, of: 1200 };
-    expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
+    expect((await confirmCloudflareEdge(updated!.token, env.options)).notice).toContain("approved");
   });
 
   test("a wait or a nearly used limit leaves zones as they were, says until when, and reads few at once", async () => {

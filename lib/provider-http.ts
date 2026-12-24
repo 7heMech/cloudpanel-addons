@@ -62,7 +62,7 @@ const MAX_WAIT_S = 86_400;
 
 function retryTime(header: string | null, now: number): number {
   const last = now + MAX_WAIT_S * 1000;
-  if (header && /^\d+$/.test(header)) return Math.min(now + Number(header) * 1000, last);
+  if (header && /^\d+$/.test(header) && Number(header) > 0) return Math.min(now + Number(header) * 1000, last);
   const date = header ? Date.parse(header) : NaN;
   return Number.isFinite(date) && date > now ? Math.min(date, last) : now + DEFAULT_BACKOFF_MS;
 }
