@@ -109,6 +109,8 @@ export interface EdgeZoneStatus {
   zoneChoices?: { connectionId: string; zoneId: string; label: string }[];
   /** When Cloudflare last answered for it. */
   checkedAt?: string;
+  /** When Cloudflare was last asked for it, if it did not answer then. */
+  triedAt?: string;
 }
 
 export interface EdgeLogEntry {
@@ -648,7 +650,7 @@ function zoneStatusOf(evaluated: EvaluatedZone, approved: boolean, at: string): 
     error,
     status: finalStatus,
     managedRules,
-    ...(evaluated.unasked || evaluated.unwritten ? {} : { checkedAt: at }),
+    [evaluated.unasked || evaluated.unwritten ? "triedAt" : "checkedAt"]: at,
   };
 }
 
@@ -661,8 +663,21 @@ function statusesOf(last: EdgeZoneStatus[], evaluated: EvaluatedZone[], approved
   const byKey = new Map(last.map((zone) => [zone.zoneKey, zone]));
   return evaluated.map((entry) => {
     const before = entry.unasked && byKey.get(entry.discovered.zoneKey);
-    return before ? unaskedStatusOf(before, entry.error!) : zoneStatusOf(entry, approved, at);
+    return before ? { ...unaskedStatusOf(before, entry.error!), triedAt: at } : zoneStatusOf(entry, approved, at);
   });
+}
+
+/**
+ * The zones a check reads: new ones, then those Cloudflare did not answer for,
+ * which take at most half so that they never keep the others waiting, then
+ * the ones asked for longest ago.
+ */
+function dueZones(zones: DiscoveredZone[], last: Map<string, EdgeZoneStatus>): DiscoveredZone[] {
+  const age = ({ zoneKey }: DiscoveredZone) => last.get(zoneKey)?.triedAt ?? last.get(zoneKey)?.checkedAt ?? "";
+  const byAge = [...zones].sort((a, b) => compareAscii(age(a), age(b)));
+  const fresh = byAge.filter(({ zoneKey }) => !last.has(zoneKey));
+  const unanswered = byAge.filter(({ zoneKey }) => last.get(zoneKey)?.triedAt).slice(0, MAX_ZONES_PER_CHECK / 2);
+  return [...new Set([...fresh, ...unanswered, ...byAge])].slice(0, MAX_ZONES_PER_CHECK);
 }
 
 /** The last status of the zones whose connections could not be asked, but for the names this check settled. */
@@ -996,8 +1011,7 @@ export const MAX_ZONES_PER_CHECK = 150;
 /**
  * Checks the reachable Cloudflare zones against Firewall's edge defaults, or
  * with `newOnly` those no check has seen, leaving the others as they are. Past
- * `MAX_ZONES_PER_CHECK` it takes new zones, then the ones read longest ago, and
- * keeps the others' status.
+ * `MAX_ZONES_PER_CHECK` it takes the `dueZones` and keeps the others' status.
  * When approved, automatically applies safe (non-destructive, non-conflicting)
  * changes to new and drifted zones with no per-site review holds. Destructive
  * changes and conflicts are always held as `needs_review` or `conflict`. A new
@@ -1027,9 +1041,7 @@ export async function checkCloudflareEdge(
     const discovery = await discoverZones(paths, config, options, config.defaults);
     const known = new Set(config.knownZones);
     const last = new Map(status.zones.map((zone) => [zone.zoneKey, zone]));
-    const age = ({ zoneKey }: DiscoveredZone) => last.has(zoneKey) ? last.get(zoneKey)!.checkedAt ?? " " : "";
-    const due = discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey))
-      .sort((a, b) => compareAscii(age(a), age(b))).slice(0, MAX_ZONES_PER_CHECK);
+    const due = dueZones(discovery.zones.filter(({ zoneKey }) => !newOnly || !last.has(zoneKey)), last);
     const read = new Set(due.map(({ zoneKey }) => zoneKey));
     const left = discovery.zones.filter(({ zoneKey }) => !read.has(zoneKey)).flatMap(({ zoneKey }) => last.get(zoneKey) ?? []);
     const evaluated = await Promise.all(due.map((discovered) =>

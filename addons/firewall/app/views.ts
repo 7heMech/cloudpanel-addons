@@ -612,7 +612,8 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       </form>
     </div>`;
 
-  const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}` : "Not checked yet";
+  const earlier = edge.zones.filter((zone) => zone.checkedAt && edge.checkedAt && zone.checkedAt < edge.checkedAt).length;
+  const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}${earlier ? `, ${earlier} of them earlier` : ""}` : "Not checked yet";
   const zoneRows = edge.zones.map((zone) => `
     <tr data-zone-key="${esc(zone.zoneKey)}">
       <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>
