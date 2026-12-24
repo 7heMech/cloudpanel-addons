@@ -14,7 +14,7 @@ function managerJobCard(source, key, standalone) {
   card.className = 'card';
   card.setAttribute('data-manager-job-card', key);
   // Where the server puts a job no card claims: under the heading, above the cards.
-  const heading = CLP_ROOT.querySelector('.page-lead') || CLP_ROOT.querySelector('#clp-content h1');
+  const heading = CLP_ROOT.querySelector('.page-lead, .page-heading') || CLP_ROOT.querySelector('#clp-content h1');
   if (heading && heading.parentNode) heading.parentNode.insertBefore(card, heading.nextSibling);
   else {
     const parent = CLP_ROOT.querySelector('main') || CLP_ROOT.body || CLP_ROOT;

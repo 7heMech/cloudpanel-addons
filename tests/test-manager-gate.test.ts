@@ -31,6 +31,8 @@ function probe(
   // What the root gateway answers, by `addon:verb`; anything else fails.
   gateway: Record<string, unknown> = {},
   version?: string,
+  /** The addons that are on, by their config file; what this machine has when left out. */
+  enabled?: string[],
 ): Array<Record<string, unknown>> {
   const script = `
 import { mock } from "bun:test";
@@ -60,6 +62,11 @@ mock.module("./lib/gateway-client.ts", () => ({
     return ${JSON.stringify(gateway)}[addon + ":" + verb] ?? { ok: false, error: "no gateway in this test" };
   },
 }));
+const enabled = ${JSON.stringify(enabled ?? null)};
+if (enabled) {
+  const realCatalog = await import("./addons/catalog.ts");
+  mock.module("./addons/catalog.ts", () => ({ ...realCatalog, addonEnabled: (spec) => enabled.some((name) => realCatalog.ADDONS[name] === spec) }));
+}
 // Nothing here reaches the network: a WordPress.org search answers no plugins.
 globalThis.fetch = async () => { reached.push("fetch"); return Response.json({ plugins: [] }); };
 mock.module("./lib/mount.ts", () => ({
@@ -83,8 +90,9 @@ for (const { path, method, headers, body: requestBody } of ${JSON.stringify(requ
   const text = await res.text();
   try { body = JSON.parse(text); } catch (e) { /* the page is HTML */ }
   const addons = /<a [^>]*class="[^"]*clp-addon-nav[ "][^>]*>/.exec(text)?.[0] ?? null;
+  const tabs = [.../<nav class="clp-addon-tabs[^]*?<\\/nav>/.exec(text)?.[0].matchAll(/<a ([^>]*)>([^<]*)/g) ?? []].filter((tab) => !/ hidden/.test(tab[1])).map((tab) => tab[2]).join(" ");
   const kept = /clpGuide\\.badge\\((.*?)\\)<\\/script>/.exec(text)?.[1] ?? null;
-  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, addons, kept, html: text.startsWith("<!doctype html>"), reached: [...reached] });
+  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, addons, tabs, kept, html: text.startsWith("<!doctype html>"), reached: [...reached] });
 }
 console.log(JSON.stringify(out));
 `;
@@ -866,6 +874,18 @@ test("every administrator page names its account on the Addons link, and no one 
   expect(scoped!.status).not.toBe(403);
   expect(scoped!.html).toBe(true);
   expect(scoped!.addons).toBeNull();
+  expect(scoped!.tabs).toBe("");
+});
+
+test("every administrator page has the Access tab while an addon others can be let into is on, and nothing asks root for it", () => {
+  for (const [enabled, tabs] of [[["firewall", "git"], "Addons Access Setup Updates"], [["firewall"], "Addons Setup Updates"]] as const) {
+    // An addon's page goes through the mounts, one of our own does not.
+    for (const [path, mounted] of [["/addons/instatic/new", true], ["/addons/update", false]] as const) {
+      const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path }], mounted, {}, undefined, [...enabled]);
+      expect(page!.tabs, path).toBe(tabs);
+      expect(page!.reached, path).not.toContain("gateway manager access-get");
+    }
+  }
 });
 
 test("the Addons page opens with the badge a page before it asked root for, and asks nothing itself", () => {

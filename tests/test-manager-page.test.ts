@@ -156,15 +156,18 @@ describe("acting on a card", () => {
     expect(page.named("watchJob")[0]!.args[1]).toBe(shown!.args[1]);
   });
 
-  test("a job whose card is not on the page gets one above the cards", () => {
-    for (const [html, first] of [[page, "H1 heading"], [setup, "Setup's line"], [updates, "H1 of Updates"]] as const) {
+  test("a job whose card is not on the page gets one above the cards", async () => {
+    const missing = await notFoundPage().text();
+    for (const [html, first] of [[page, "H1 heading"], [setup, "Setup's line"], [updates, "H1 of Updates"], [missing, "Page not found"]] as const) {
       const { page: tab, document } = newPage();
       tab.body.innerHTML = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
       const card = cardFunctions({ CLP_ROOT: document, document }).managerJobCard(null, "somewhere-else", true) as unknown as El;
       expect(card.getAttribute("data-manager-job-card")).toBe("somewhere-else");
       const siblings = card.parentNode!.children.filter((child) => child.tag !== "#text");
       const before = siblings[siblings.indexOf(card) - 1]!;
-      expect(before.matches(".page-lead, h1"), first).toBe(true);
+      expect(before.matches(".page-lead, .page-heading, h1"), first).toBe(true);
+      // Never inside the row a heading shares with its buttons.
+      expect(card.closest(".page-heading, .page-lead"), first).toBeNull();
       expect(card.closest("#clp-content"), first).not.toBeNull();
       expect(siblings.length, first).toBeGreaterThan(siblings.indexOf(card) + 1);
     }
