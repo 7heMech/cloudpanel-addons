@@ -228,15 +228,52 @@ release or root it names is still there, but not for one behind a linked
 
 ## Mail
 
-While SMTP Relay is enabled, a clone is assigned to its seeded
-`dont-send` profile through SMTP's own `assign` verb, so mail a copy of a shop
-sends through PHP's `mail()` does not reach the shop's customers; an SMTP or
-API mail plugin in the copy still sends. Once assigned, SMTP Relay's routing is
-on for the whole server, as for any routed site. That happens as soon as its site exists, before
-any of the live site's code is copied in. `assign` records the site as decided, so SMTP's
-new-site pass does not move it into the default profile. A failed assignment is
-a job note, not a failed clone. A promote leaves the live site's assignment
-alone.
+A copy runs the live site's code against the live site's customers, so its mail
+is held as soon as its site exists, before any of that code is copied in. What
+holds it depends on SMTP Relay, and `addons/stager/mail.ts` picks.
+
+With SMTP Relay off, Postfix refuses the copy's login: its
+`authorized_submit_users` becomes `!<site user>, <the operator's own value>`.
+`postdrop` reads that for every submission and knows the caller's Unix login, so
+it covers PHP's `mail()` in web requests, cron and the command line, `sendmail`
+run by any program, and Instatic's mail bridge, and it takes effect without a
+reload. `mail()` then returns false, which an application may show as a failed
+send. A `sendmail_path` was not used: a PHP version's conf.d is shared by all
+its sites, a pool setting does not reach the command line, and a pool setting
+would also go around SMTP Relay.
+
+With SMTP Relay on, the copy is assigned to its seeded `dont-send` profile
+through SMTP's own `assign` verb, which records the site as decided, so SMTP's
+new-site pass does not move it into the default profile. Routing is then on for
+the whole server, as for any routed site.
+
+Neither covers mail an application sends itself, over SMTP (to this server's
+port 25 too while SMTP Relay is off) or through a provider's API. The clone form
+and the job say so. A hold that fails is a job note saying that the copy may
+send, not a failed clone. Without SMTP Relay it also counts as failed when the
+copy's PHP has a `sendmail_path`, in a `php.ini`, conf.d or its pool, that runs
+something other than sendmail; one set later is not noticed.
+
+`mail-holds.json` in Stager's state names each held copy by site id and site
+user, and which ones Postfix refuses; `lib/mail-hold.ts` keeps it and the
+Postfix setting in step under SMTP Relay's lock, since both change `main.cf`.
+Enabling SMTP Relay puts the refused copies in `dont-send` and then lifts the
+refusal, unless a copy is one it cannot route; disabling it has Postfix refuse
+the copies still in `dont-send` before it withdraws anything. A copy an
+administrator moved to another profile, or to none, is left to send.
+
+Repair forgets a copy whose site is gone and puts back a refusal somebody took
+out. The record and the setting name only the copy's own login, so a promote
+carries nothing to the live site. Disabling Stager keeps the refusals, and so
+does removing `clp-addons`: lifting them would let the copies write to real
+customers. Both print which copies are still refused.
+
+Stager's page has a Mail tab once there is a copy, with each copy's state and a
+button to hold it or let it send, or a link to SMTP Relay while that decides.
+Its verbs, `mail` and `set-mail`, are for administrators only, because letting a
+copy send reaches people outside the site. A copy no hold was ever recorded for,
+such as one an earlier release made with SMTP Relay off, is not changed; the tab
+shows it as able to send for as long as its clone record exists.
 
 ## Jobs and cleanup
 

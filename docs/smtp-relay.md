@@ -66,6 +66,8 @@ one of its extra sending domains, or the profile's From.
 - Apps with their own SMTP settings keep connecting to their provider directly.
 - The DNS addon can fill its Mailcow settings from a profile here, so a Mailcow
   relay mailbox is typed once, in SMTP Relay.
+- Staging copies Stager made while the addon was off are put in **Discard** when
+  you enable it. Disabling it keeps the mail of copies still in Discard held.
 - New sites are picked up seconds after CloudPanel creates them. Disabling the
   addon restores Postfix's previous settings and removes its PHP setting; the
   profiles are kept, and enabling it again applies them.
