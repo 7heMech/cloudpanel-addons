@@ -717,6 +717,19 @@ describe("several connections", () => {
     expect(env.cf.writes().every((call) => env.cf.calls.find((entry) => entry === call)!.token === TOKEN)).toBe(true);
   });
 
+  test("a site whose zone DNS would create makes zone creation's permissions required, with no account chosen", async () => {
+    const env = setup();
+    env.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" })];
+    env.sites.push(site(3, "example.net"));
+    const connected = await env.connect();
+    const missing = (state: typeof connected) => state.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
+    expect(missing(connected)).toEqual([]);
+    await env.act("assign", { domains: ["example.net"], profileId: "web" });
+    const state = await env.act("list");
+    expect(state.createIn).toBeNull();
+    expect(missing(state)).toEqual(["Zone: Edit", "Account Settings: Read"]);
+  });
+
   test("a zone only a failing connection reaches is not created again in another account", async () => {
     const env = setup();
     env.cf.zone("example.net", env.church);

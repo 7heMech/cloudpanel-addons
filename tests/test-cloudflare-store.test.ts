@@ -236,6 +236,15 @@ test("the dialog's picks are the page's scope and the other enabled addons', and
   // Only through its domain takes nothing from Cloudflare.
   writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: true, level: "domain", connectionId: "cf-a" }), { mode: 0o600 });
   expect(picks("dns", ["dns"]).connections).toEqual({ "cf-b": ["panelTunnel"] });
+
+  // What Cloudflare Access left behind is still deleted through its connection, at Open and at Only through its domain.
+  for (const gate of [{ on: false, leftover: true }, { on: true, level: "domain", leftover: true }]) {
+    writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ ...gate, connectionId: "cf-a" }), { mode: 0o600 });
+    expect(picks("dns", ["dns"]).connections).toEqual({ "cf-a": ["panelGate"], "cf-b": ["panelTunnel"] });
+    expect(firewallPermissionScopes({ firewallDir: dir, rootUid: uid })("cf-a")).toMatchObject({ requirePanelGate: true });
+  }
+  writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: false, connectionId: "cf-a" }), { mode: 0o600 });
+  expect(picks("dns", ["dns"]).connections).toEqual({ "cf-b": ["panelTunnel"] });
 });
 
 test("the Connect Cloudflare dialog opens with the picked scopes ticked and asks for their permissions only", () => {

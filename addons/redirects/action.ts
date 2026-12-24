@@ -35,6 +35,7 @@ import {
   cloudflareId, connectionId, emptyPolicy, hostname, parsePolicy, parseRedirect, parseRedirects,
   type Policy, type Redirect, type RedirectStatus,
 } from "./model";
+import { redirectsUse } from "./setup";
 import { redirectHosts, standInHosts, type FoundRedirect } from "./rules";
 import {
   clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
@@ -335,8 +336,11 @@ class Action {
     const status = this.files.status();
     const standIns = this.standIns().current;
     const edge = readFirewallEdgeNeeds({ rootUid: this.paths.rootUid });
-    // Until a redirect goes through Cloudflare, a token without its permissions is no fault.
-    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: policy.redirects.some((redirect) => redirect.mode !== "local") }, this.cfPaths);
+    // A token Redirects does not work through is no fault without its permissions.
+    const { reports } = readCloudflareStatus(this.cfPaths);
+    const cf = cloudflareConnectionViews(edge, (id) => ({
+      includeDns: false, requireRedirects: redirectsUse(policy, reports.find((report) => report.id === id)),
+    }), this.cfPaths);
     const detected = this.addresses();
     const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {

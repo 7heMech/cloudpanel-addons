@@ -402,7 +402,8 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
     const raw = readState<{ defaults?: unknown; approved?: unknown; approvedDigest?: unknown } | null>(join(firewallDir, "cloudflare-edge.json"), rootUid, () => null);
     if (raw && typeof raw === "object" && raw.approved === true) {
       const saved = parseEdgeDefaults(raw.defaults ?? DEFAULT_EDGE_DEFAULTS);
-      if (raw.approvedDigest === edgeDefaultsDigest(saved)) defaults = saved;
+      // As Firewall reads it: an approval saved without a digest covers the defaults saved with it.
+      if (!raw.approvedDigest || raw.approvedDigest === edgeDefaultsDigest(saved)) defaults = saved;
     }
   } catch { /* nothing is known to be in use */ }
   if (!defaults) return EMPTY_EDGE_DEFAULTS;
@@ -420,15 +421,16 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
   return cleanup.length ? { ...defaults, cleanup } : defaults;
 }
 
-/** The connection Cloudflare Access is on through, and the one the panel's tunnel was set up with. */
+/** The connection Cloudflare Access is on through or left something behind on that repair still deletes, and the one the panel's tunnel was set up with. */
 function firewallPanelUse(options: { firewallDir?: string; rootUid?: number }): Partial<Record<"panelGate" | "panelTunnel", string>> {
   const read = <T>(name: string): T | null => {
     try { return readState<T | null>(join(options.firewallDir ?? addonStateDir("firewall"), name), options.rootUid ?? ROOT_UID, () => null); } catch { return null; }
   };
-  const gate = read<{ on?: unknown; level?: unknown; connectionId?: unknown }>("panel-gate.json");
+  const gate = read<{ on?: unknown; level?: unknown; leftover?: unknown; connectionId?: unknown }>("panel-gate.json");
   const tunnel = read<{ connectionId?: unknown }>("panel-tunnel.json");
+  const usesAccess = gate?.leftover === true || (gate?.on === true && gate.level !== "domain");
   return {
-    ...(gate?.on === true && gate.level !== "domain" && typeof gate.connectionId === "string" ? { panelGate: gate.connectionId } : {}),
+    ...(usesAccess && typeof gate?.connectionId === "string" ? { panelGate: gate.connectionId } : {}),
     ...(typeof tunnel?.connectionId === "string" ? { panelTunnel: tunnel.connectionId } : {}),
   };
 }

@@ -2004,6 +2004,14 @@ describe("UI layout and setup actions", () => {
       reports: [{ id: "cf-1", active: true, zoneNames: ["a.example"], error: null, token: missingToken }],
     })).toEqual([]);
 
+    // Nor with none at all, whatever was refused on a token made for something else.
+    expect(permissionActions({
+      policy: parsePolicy({ version: 1, automatic: true, redirects: [] }),
+      connections: [{ id: "cf-1", label: "Agency" }],
+      tokens: new Set(["cf-1"]),
+      reports: [{ id: "cf-1", active: true, zoneNames: ["a.example"], error: null, token: missingToken, refused: ["DNS: Edit", "Single Redirect: Edit"] }],
+    })).toEqual([]);
+
     const autoPolicy = parsePolicy({
       version: 1, automatic: true,
       redirects: [{ source: "a.example", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto" }],
@@ -2017,5 +2025,25 @@ describe("UI layout and setup actions", () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]!.reason).toContain("Single Redirect: Edit");
     expect(actions[0]!.reason).toContain("DNS: Edit");
+  });
+
+  test("requires its permissions only of a connection a redirect goes through", async () => {
+    const env = setup();
+    const other = env.cf.account("Shop");
+    env.cf.zone("a.example", env.account);
+    env.cf.zone("shop.example", other);
+    const dnsOnly = policy(["DNS Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" });
+    env.cf.token(TOKEN, { owner: "user", accounts: [env.account], id: hexId(), policies: [dnsOnly] });
+    env.cf.token(TOKEN_TWO, { owner: "user", accounts: [other], id: hexId(), policies: [dnsOnly] });
+    await env.act("save-connection", { token: TOKEN, label: "Agency" });
+    await env.act("save-connection", { token: TOKEN_TWO, label: "Shop" });
+    const lacking = async () => (await env.act("list")).connections
+      .filter((connection) => connection.access!.rows.some((row) => row.held === "no" && !row.optional)).map((connection) => connection.label);
+
+    expect(await lacking()).toEqual([]);
+    await env.act("save-redirect", { ...found("shop.example", "https://example.com"), mode: "local" });
+    expect(await lacking()).toEqual([]);
+    await env.act("save-redirect", found("www.a.example", "https://example.com"));
+    expect(await lacking()).toEqual(["Agency"]);
   });
 });
