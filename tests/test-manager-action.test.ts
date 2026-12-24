@@ -541,7 +541,7 @@ describe("the manager index", () => {
 
   test("shows new and changed notices declared since the box's previous release", async () => {
     for (const version of ["2.0.0-rc.1", "2.0.0-rc.4", "2.0.0"]) {
-      const html = await render(["dns"], null, { available: ["stager"], version, since: "1.5.2" });
+      const html = await render(["dns", "stager"], null, { version, since: "1.5.2" });
       expect(html.match(/>New</g)).toHaveLength(1);
       expect(html.match(/>Changed</g)).toHaveLength(1);
       expect(html).toContain('data-news="dns@2.0.0"');
@@ -557,6 +557,21 @@ describe("the manager index", () => {
       expect(updated).not.toContain('data-news="');
       expect(updated).not.toContain('<ul class="addon-changed">');
       expect(updated).not.toContain("readAllNews(this)");
+    }
+  });
+
+  test("an addon that is off shows that it is new, and nothing about what changed", async () => {
+    const options = { version: "2.0.0", since: "1.5.2" };
+    const changed = await render([], null, { available: ["stager"], ...options });
+    for (const gone of [">Changed<", '<ul class="addon-changed">', 'data-news="', "readAllNews(this)", STAGER_NOTE]) expect(changed).not.toContain(gone);
+    const added = await render([], null, { available: ["dns"], ...options });
+    expect(added).toContain(">New<");
+    expect(added).not.toContain('<ul class="addon-changed">');
+  });
+
+  test("always links Setup, the header's link being there only at times", async () => {
+    for (const enabled of [[], ["dns"]]) {
+      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" href="/addons/setup">Setup</a>');
     }
   });
 
@@ -630,7 +645,7 @@ describe("the manager index", () => {
   // offer rather than as a dead end.
   test("offers the addons back when none is enabled", async () => {
     const html = await render([], null, { available: ["instatic", "stager"] });
-    expect(html).toContain("No addons are enabled. Enable one below to add it to CloudPanel.");
+    expect(html).toContain("No addons are enabled. Enable one below, or pick a guide in");
     expect(html).toContain("enableAddon('instatic', this)");
     expect(html).toContain("enableAddon('stager', this)");
   });

@@ -161,7 +161,9 @@ export function indexPage(
   const live = liveManagerJob(options.job ?? null);
   let unread = false;
   const rows = (names: string[], on: boolean) => names.map((name) => {
-    const notice = addonNews(name, version, since, seen);
+    const found = addonNews(name, version, since, seen);
+    // What changed in an addon that is off concerns nobody; that it exists may.
+    const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
     if (notice) unread = true;
     return addonRow(name, on, live, notice, locks, dockerInstalled);
   }).join("");
@@ -175,12 +177,12 @@ export function indexPage(
     : "";
   const enabledHtml = enabled.length
     ? list("Enabled", enabled, true)
-    : `<div class="card empty">${esc(available.length
-      ? "No addons are enabled. Enable one below to add it to CloudPanel."
-      : "No addons are currently available.")}</div>`;
+    : `<div class="card empty">${available.length
+      ? `No addons are enabled. Enable one below, or pick a guide in <a href="${SETUP_PATH}">Setup</a>.`
+      : "No addons are currently available."}</div>`;
   const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" href="${SETUP_PATH}">Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +

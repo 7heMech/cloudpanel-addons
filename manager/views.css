@@ -3,6 +3,7 @@
 .addon-list { padding: 0; }
 .addon-list > h2 { margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 16px; }
 .addon-list > h2 .hint { margin-left: 4px; font-weight: 400; }
+.card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
 .addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
   padding: 16px 24px; border-top: 1px solid var(--row-border); }
 .addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
