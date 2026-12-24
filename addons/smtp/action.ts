@@ -44,6 +44,7 @@ const POSTFIX_KEYS = [
   "smtp_sasl_auth_enable", "smtp_sender_dependent_authentication", "smtp_sasl_password_maps",
   "smtp_sasl_tls_security_options", "smtp_tls_policy_maps", "sender_dependent_default_transport_maps",
   "sender_canonical_maps", "local_login_sender_maps", "smtpd_relay_restrictions",
+  "smtpd_sender_restrictions",
 ] as const;
 type PostfixKey = (typeof POSTFIX_KEYS)[number];
 const PHP_INI_NAME = "99-clp-addons-smtp.ini";
@@ -490,10 +491,12 @@ function managedFiles(paths: SmtpPaths) {
   return {
     transports: file("transports"), credentials: file("sasl"), tls: file("tls-policy"),
     canonical: file("canonical"), senders: file("local-senders"), fallback: file("login-fallback"),
+    smtpSenders: file("smtp-senders"), smtpLogins: file("smtp-logins"),
   };
 }
+const SMTP_SENDER_REFUSAL = "REJECT this server sends for that address only from its own site";
 type ManagedMap = keyof ReturnType<typeof managedFiles>;
-const HASH_MAPS: ManagedMap[] = ["canonical", "senders"];
+const HASH_MAPS: ManagedMap[] = ["canonical", "senders", "smtpLogins"];
 
 function postfixMaps(routes: Route[], origin: string): Record<ManagedMap, string> {
   const claimed = new Map<string, SmtpProfile>();
@@ -517,6 +520,9 @@ function postfixMaps(routes: Route[], origin: string): Record<ManagedMap, string
     senders: lines([...TRUSTED_LOGINS.map((login) => `${login} *`),
       ...routes.map((route) => `${route.site.user} ${[route.site.user, ...route.envelopes].join(" ")}`)]),
     fallback: lines(["/^(.+)$/ $1"]),
+    smtpSenders: lines(ordered.map(([pattern]) => `${senderPattern(pattern)} ${SMTP_SENDER_REFUSAL}`)),
+    // Not a regexp: Postfix looks `login+extension` up as `login` in a hash table only, as it does for `canonical`.
+    smtpLogins: lines(routes.filter((route) => route.profile).map((route) => `${route.site.user}@${origin} ${SMTP_SENDER_REFUSAL}`)),
   };
 }
 
@@ -618,6 +624,7 @@ function applyPostfix(paths: SmtpPaths, routes: Route[], run: Run): number {
     sender_canonical_maps: chained(`hash:${files.canonical}`, original.sender_canonical_maps),
     local_login_sender_maps: localSenders,
     smtpd_relay_restrictions: closedRelay(original.smtpd_relay_restrictions),
+    smtpd_sender_restrictions: chained(`check_sender_access regexp:${files.smtpSenders}, check_sender_access hash:${files.smtpLogins}`, original.smtpd_sender_restrictions),
   };
   const changedMaps = (Object.keys(files) as ManagedMap[])
     .filter((name) => before.get(files[name])!.content?.toString("utf8") !== maps[name]);
