@@ -196,6 +196,7 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
         "clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path", "clp-addons-firewall.path", "clp-addons-firewall.service",
       ],
       smtp: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
+      stager: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       dns: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       "wp-tools": ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-certificates.path", "clp-addons-certificates.service"],
     };
@@ -233,7 +234,7 @@ function toggle(
 }
 
 test("enabling an addon restarts nothing that was already running", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // The manager unit's text changes with the addon set, so systemd is told.
   expect(run.systemd).toEqual(["daemon-reload"]);
@@ -263,7 +264,7 @@ test("enabling on a box that was never installed runs the full bootstrap", () =>
 });
 
 test("re-enabling an addon that is already on changes and reloads nothing", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }, { verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // One daemon-reload for the first toggle, none for the second: the second
   // wrote the same manager unit text it found.
@@ -404,9 +405,9 @@ test("a spoiled unit file is rewritten even though its text still matches", () =
   // has to keep doing it: nothing in clp-addons.service says User=, so systemd
   // runs what it names as root.
   const run = toggle([
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
     { verb: "chmod", addon: "clp-addons.service", mode: 0o666 },
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
   ]);
   expect(run.error).toBeUndefined();
   // Two reloads: the first toggle wrote the unit, the third put its mode back.
