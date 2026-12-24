@@ -846,6 +846,26 @@ describe("zones and new sites", () => {
     expect(statSync(policyFile).ino).toBe(inode);
   });
 
+  test("setting up a new site lists the Cloudflare zones once, and again only while its DNS is not ready", async () => {
+    const env = setup();
+    env.cf.zone("pending.org", env.agency, "pending");
+    await env.connect();
+    await env.act("set-default", { profileId: "web" });
+    await env.automatic();
+    const listed = async (domain: string) => {
+      const calls = env.cf.calls.length;
+      const reply = await env.act<ProvisionReply>("provision", undefined, [`--domain=${domain}`]);
+      return { ready: reply.ready, lists: env.cf.calls.slice(calls).filter((call) => call.path === "/zones").length };
+    };
+    env.sites.push(site(7, "fresh.example.com", { createdAt: START }));
+    expect(await listed("fresh.example.com")).toEqual({ ready: true, lists: 1 });
+    expect(env.records()).toContain("A fresh.example.com 203.0.113.10 proxied");
+    env.sites.push(site(8, "pending.org", { createdAt: START }));
+    expect(await listed("pending.org")).toEqual({ ready: false, lists: 2 });
+    // A site known before is checked anew.
+    expect(await listed("fresh.example.com")).toEqual({ ready: true, lists: 1 });
+  });
+
   test("a new site points its own names here at once; the rest of its profile waits for an administrator", async () => {
     const env = setup();
     env.cf.zone("client.org", env.agency);

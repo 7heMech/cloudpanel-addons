@@ -356,7 +356,9 @@ readiness, a generic reason for non-admins to hide sibling domains and provider
 errors, pending or newly created zone nameservers, `zoneCreated`, and cert
 names from HTTP profile addresses or unobstructed wildcards only. Non-admin
 calls hit providers only for sites created within 15 minutes and reuse cached
-checks for older sites to protect `dns.lock` and rate limits. Newly created
+checks for older sites to protect `dns.lock` and rate limits. The pass that
+gives a new site its roles also answers for it, unless its DNS is not ready
+yet, which is tried once more. Newly created
 zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
 for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
 even on PowerDNS Native zones that immediately report `status: "active"`. With
