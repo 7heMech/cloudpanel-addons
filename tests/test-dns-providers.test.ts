@@ -315,11 +315,13 @@ describe("a token's own permissions", () => {
     expect(access.coverage.zoneSettings).toBeUndefined();
     expect(access.coverage.waf).toEqual({ held: "yes" });
     expect(access.coverage.configRules).toEqual({ held: "no" });
-    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeDns: true, includeEdge: true }).missing)
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeEdge: true, requireZoneCreation: true }).missing)
       .toEqual(["Zone: Edit", "Account Settings: Read", "Config Rules: Edit"]);
     // For DNS alone, Config Rules: Edit is optional (belongs to Firewall's Cloudflare edge), and Single Redirect to Redirects.
-    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeDns: true, includeEdge: false }).missing)
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { requireZoneCreation: true }).missing)
       .toEqual(["Zone: Edit", "Account Settings: Read"]);
+    // Both are optional until DNS creates zones.
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS).missing).toEqual([]);
   });
 
   test("missing and partial permissions are named, a deny wins, and reach is described", () => {

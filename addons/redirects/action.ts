@@ -16,8 +16,8 @@ import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
   readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
-  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, withRedactedActionLock,
-  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview,
+  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, tokenScopePicks, withRedactedActionLock,
+  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
 } from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { issuedForAll } from "../../lib/panel-custom-domain";
@@ -135,6 +135,7 @@ export interface RedirectsState {
   checkedAt: string | null;
   waitUntil: number;
   tokens: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   serverIps: string[];
   log: LogLine[];
 }
@@ -334,7 +335,8 @@ class Action {
     const status = this.files.status();
     const standIns = this.standIns().current;
     const edge = readFirewallEdgeNeeds({ rootUid: this.paths.rootUid });
-    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: true }, this.cfPaths);
+    // Until a redirect goes through Cloudflare, a token without its permissions is no fault.
+    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: policy.redirects.some((redirect) => redirect.mode !== "local") }, this.cfPaths);
     const detected = this.addresses();
     const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {
@@ -349,6 +351,7 @@ class Action {
       checkedAt: status.checkedAt,
       waitUntil: cf.backoffUntil,
       tokens: tokenTemplates(),
+      tokenScopes: tokenScopePicks("redirects", { rootUid: this.paths.rootUid }),
       serverIps,
       log: this.files.log().slice(0, PAGE_LOG),
     };

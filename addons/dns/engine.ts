@@ -10,6 +10,7 @@ import { errorMessage } from "../../lib/errors";
 import { getDomain } from "tldts";
 import type { Addresses } from "./addresses";
 import type { TokenAccess } from "../../lib/cloudflare/access";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import {
   INACTIVE_ZONES, indexActiveZones, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
@@ -113,12 +114,19 @@ export interface SitePlan {
   certificateNames: string[];
   /** A new site whose other changes wait for an administrator's review. */
   held?: true;
+  /** The connection DNS would create this entry's zone through, while no connection reaches one. */
+  newZoneIn?: string;
   /** The panel hostname. */
   panel?: true;
   /** The zone wildcard that covers this entry's own address records, when explicit ones are omitted. */
   wildcard?: string;
   /** Why a matching wildcard in the zone cannot cover this entry (RFC 4592). */
   wildcardBlocked?: string;
+}
+
+/** Whether DNS has a zone to create through a connection, or is set to put new ones there; until then its token needs no permission for it. */
+export function createsZones(policy: Pick<Policy, "createIn">, plans: Record<string, Pick<SitePlan, "newZoneIn">>, connectionId: string): boolean {
+  return policy.createIn?.connectionId === connectionId || Object.values(plans).some((plan) => plan.newZoneIn === connectionId);
 }
 
 export interface ManagedRecords {
@@ -754,13 +762,14 @@ export class DnsRun {
 
     if (resolved.kind === "missing") {
       const { createIn } = resolved;
+      if (createIn) plan.newZoneIn = createIn.connectionId;
       const account = createIn && this.connections.find((c) => c.id === createIn.connectionId)?.accounts.find((a) => a.id === createIn.accountId);
       const createProvider = createIn ? this.providers.get(createIn.connectionId) : undefined;
       if (!createIn) {
         const onlyCloudflare = this.connections.every((connection) => (connection.provider ?? "cloudflare") === "cloudflare");
         plan.problems.push(resolved.accounts
           ? `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}; choose the account for new zones under Settings`
-          : `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}, and no connection reaches an account to create it in`);
+          : `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}, and no connection reaches an account to create it in${onlyCloudflare ? `; that takes a token with ${PERMISSIONS.zone.label} and ${PERMISSIONS.accounts.label}` : ""}`);
       } else if (!account || !createProvider || !createProvider.capabilities.createZone) {
         plan.problems.push("The account for new zones is not reachable; choose another under Settings");
       } else {

@@ -561,9 +561,14 @@ describe("what each token holds", () => {
   test("lists missing DNS permissions and keeps edge and Panel gate permissions optional", async () => {
     const env = setup();
     env.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
-    const reply = await env.connect();
-    const missing = reply.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
-    expect(missing).toEqual(["Zone: Edit", "Account Settings: Read"]);
+    const connected = await env.connect();
+    const missing = (state: typeof connected) => state.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
+    // DNS creates no zone yet, so a token that cannot is no fault.
+    expect(missing(connected)).toEqual([]);
+    expect(dashboardContent(connected)).not.toContain("Missing:");
+    await env.act("zone-account", { createIn: { connectionId: connected.connections[0]!.id, accountId: env.agency } });
+    const reply = await env.act("list");
+    expect(missing(reply)).toEqual(["Zone: Edit", "Account Settings: Read"]);
     const html = dashboardContent(reply);
     expect(html).toContain("Missing: Zone: Edit, Account Settings: Read");
     expect(reply.connections[0]!.access!.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ optional: true, held: "no" });

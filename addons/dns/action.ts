@@ -29,7 +29,7 @@ import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "..
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
-  DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  createsZones, DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
@@ -51,7 +51,7 @@ import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
+  tokenScopePicks, withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
 } from "../../lib/cloudflare/store";
 import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
@@ -206,6 +206,7 @@ export interface DnsState {
   checkedAt: string | null;
   waitUntil: number;
   tokens: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   firewallEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
@@ -820,7 +821,7 @@ class Action {
           return {
             ...base,
             hasToken: Boolean(secrets.cloudflare[connection.id]),
-            access: stored?.active ? accessView(stored, edgeNeeds, { includeDns: true, includeEdge: false, requirePanelGate: false }) : null,
+            access: stored?.active ? accessView(stored, edgeNeeds, { requireZoneCreation: createsZones(policy, status.plans, connection.id) }) : null,
           };
         }),
         ...(policy.powerdns ?? []).map((connection): DnsConnectionView => {
@@ -845,6 +846,7 @@ class Action {
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
       tokens: tokenTemplates(),
+      tokenScopes: tokenScopePicks("dns", { rootUid: this.paths.rootUid }),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),

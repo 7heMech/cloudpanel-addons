@@ -230,6 +230,7 @@ function redirEditConnection(id) {
     id: id,
     connection: connection,
     templates: redirState.tokens,
+    picks: redirState.tokenScopes,
     serverIps: redirState.serverIps,
   });
   if (!filled) return;

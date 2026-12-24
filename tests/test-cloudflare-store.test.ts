@@ -2,16 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readAccess } from "../lib/cloudflare/access";
-import { cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
+import { connectionPermissions, readAccess } from "../lib/cloudflare/access";
+import { CLOUDFLARE_SCOPE_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
 import {
-  checkCloudflareConnections, cloudflareConnectionViews, cloudflareTokenHolds, hasSharedCloudflareStore,
+  checkCloudflareConnections, cloudflareConnectionViews, cloudflareTokenHolds, firewallPermissionScopes, hasSharedCloudflareStore,
   legacyDnsCloudflarePending, listCloudflareSecrets, MAX_CLOUDFLARE_CONNECTIONS, migrateCloudflareFromDns,
   readCloudflareStore, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
-  saveCloudflareConnection, type CloudflareStorePaths,
+  saveCloudflareConnection, tokenScopePicks, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
-import { DEFAULT_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
-import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates } from "../lib/cloudflare/tokens";
+import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest } from "../lib/cloudflare/edge";
+import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates, type TokenScope } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
@@ -216,11 +216,75 @@ test("a token asks for everything its scopes can use, and all scopes together fo
   expect(all.permissions).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label));
 });
 
-test("the Connect Cloudflare dialog starts with every scope checked", () => {
+test("the dialog's picks are the page's scope and the other enabled addons', and Access or the tunnel only for the connection that has it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-scope-picks-"));
+  dirs.push(dir);
+  const picks = (page: TokenScope, enabled: string[]) => tokenScopePicks(page, { firewallDir: dir, rootUid: uid, enabled: (addon) => enabled.includes(addon) });
+  expect(picks("dns", ["dns"]).page).toEqual(["dns"]);
+  expect(picks("redirects", ["redirects"]).page).toEqual(["redirects"]);
+  expect(picks("edge", ["firewall"])).toEqual({ page: ["edge"], connections: {} });
+  expect(picks("dns", ["dns", "redirects", "firewall"]).page).toEqual(["dns", "redirects", "edge"]);
+
+  writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: true, connectionId: "cf-a" }), { mode: 0o600 });
+  writeFileSync(join(dir, "panel-tunnel.json"), JSON.stringify({ hostname: "panel.example.com", connectionId: "cf-b" }), { mode: 0o600 });
+  expect(picks("dns", ["dns", "firewall"])).toEqual({ page: ["dns", "edge"], connections: { "cf-a": ["panelGate"], "cf-b": ["panelTunnel"] } });
+  const scopes = firewallPermissionScopes({ firewallDir: dir, rootUid: uid });
+  expect(scopes("cf-a")).toMatchObject({ requirePanelGate: true, requirePanelTunnel: false });
+  expect(scopes("cf-b")).toMatchObject({ requirePanelGate: false, requirePanelTunnel: true });
+  expect(scopes("cf-c")).toMatchObject({ requirePanelGate: false, requirePanelTunnel: false });
+
+  // Only through its domain takes nothing from Cloudflare.
+  writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: true, level: "domain", connectionId: "cf-a" }), { mode: 0o600 });
+  expect(picks("dns", ["dns"]).connections).toEqual({ "cf-b": ["panelTunnel"] });
+});
+
+test("the Connect Cloudflare dialog opens with the picked scopes ticked and asks for their permissions only", () => {
   const templates = tokenTemplates();
   const html = cloudflareConnectDialogHtml({ prefix: "x", onSubmit: "s(event)", copyFn: "c", templates, clipboardIcon: "" });
-  expect(html.match(/<input type="checkbox"[^>]* checked /g)).toHaveLength(TOKEN_SCOPES.length);
-  expect(html).toContain(`Check these permissions: <span id="x-token-permissions">${templates["dns+redirects+edge+panelGate+panelTunnel"].permissions.join(", ")}</span>`);
+  expect(html).not.toMatch(/<input type="checkbox"[^>]* checked /);
+
+  const node = () => ({ hidden: false, textContent: "", href: "" });
+  const boxes = [...html.matchAll(/id="(x-scope-\w+)" data-cf-scope="(\w+)"/g)].map(([, id, scope]) => ({ id: id!, checked: false, dataset: { cfScope: scope! } }));
+  expect(boxes.map((box) => box.dataset.cfScope)).toEqual([...TOKEN_SCOPES]);
+  const fields: Record<string, object> = { id: {}, label: {}, token: {} };
+  const form = { reset() { for (const box of boxes) box.checked = false; }, elements: { namedItem: (name: string) => fields[name] }, querySelector: node };
+  const nodes: Record<string, object> = {
+    "x-connection-dialog": { dataset: { cfTemplates: JSON.stringify(templates) }, querySelector: () => null, querySelectorAll: () => boxes },
+    "x-connection-form": form, "x-token-permissions": node(), "x-token-link": node(), "x-connection-heading": node(),
+    ...Object.fromEntries(boxes.map((box) => [box.id, box])),
+  };
+  const fill = new Function("CLP_ROOT", `${CLOUDFLARE_SCOPE_JS}\nreturn cfFillConnectionDialog;`)({ getElementById: (id: string) => nodes[id] ?? null }) as (prefix: string, opts: object) => unknown;
+  const ticked = () => boxes.filter((box) => box.checked).map((box) => box.dataset.cfScope);
+  const asked = () => (nodes["x-token-permissions"] as { textContent: string }).textContent;
+  const picks = { page: ["dns"], connections: { "cf-a": ["panelGate"] } };
+
+  fill("x", { id: "", picks });
+  expect(ticked()).toEqual(["dns"]);
+  expect(asked()).toBe(templates.dns.permissions.join(", "));
+  expect(asked()).not.toMatch(/Access|Tunnel/);
+  // Replacing the token Cloudflare Access is on through keeps asking for it.
+  fill("x", { id: "cf-a", connection: { label: "Agency" }, picks });
+  expect(ticked()).toEqual(["dns", "panelGate"]);
+  // The control that sets the tunnel up asks for that.
+  fill("x", { id: "", picks, scopes: ["panelTunnel"] });
+  expect(ticked()).toEqual(["panelTunnel"]);
+  expect(asked()).toContain("Cloudflare Tunnel: Edit");
+});
+
+test("a token is missing only what a feature in use needs", () => {
+  const token = readAccess({ owner: "user", accountId: null }, [
+    { allow: true, permissions: ["Zone Settings Write", "Config Settings Write"], resources: [{ account: "*", zone: "*" }] },
+    { allow: true, permissions: ["API Tokens Read"], resources: [{ account: "", zone: "", user: true }] },
+  ], { zones: [], accounts: [] });
+  const missing = (options: Parameters<typeof connectionPermissions>[2], edge = DEFAULT_EDGE_DEFAULTS) => connectionPermissions({ token }, edge, options).missing;
+  const firewall = { includeDns: false, includeEdge: true };
+  expect(missing(firewall)).toEqual([]);
+  expect(missing({ ...firewall, requirePanelGate: true })).toEqual([
+    "SSL and Certificates: Edit", "Access: Apps and Policies: Edit", "Access: Organizations, Identity Providers, and Groups: Edit",
+  ]);
+  expect(missing({ ...firewall, requirePanelTunnel: true })).toEqual(["DNS: Edit", "Cloudflare Tunnel: Edit"]);
+  expect(missing({})).toEqual(["DNS: Edit"]);
+  expect(missing({ requireZoneCreation: true })).toEqual(["DNS: Edit", "Zone: Edit", "Account Settings: Read"]);
 });
 
 test("reachOf ignores deny grants on unrelated permissions when computing fallback reach", () => {
@@ -433,34 +497,30 @@ test("removing the last shared Cloudflare connection keeps shared store authorit
   expect(JSON.parse(readFileSync(join(dnsDir, "status.json"), "utf8")).connections).toEqual([]);
 });
 
-test("readFirewallEdgeNeeds includes default edge permissions when cloudflare-edge.json is absent and honors saved defaults", () => {
+test("readFirewallEdgeNeeds needs nothing until edge defaults are approved, then what they use", () => {
   const dir = mkdtempSync(join(tmpdir(), "clp-fw-edge-defaults-"));
   dirs.push(dir);
   const required = () => listedPermissions(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }), { includeDns: false, includeEdge: true })
     .filter((row) => !row.optional).map((row) => row.permission.label);
-  expect(required()).toEqual(expect.arrayContaining(["Zone Settings: Edit", "Config Rules: Edit"]));
-  expect(required()).not.toContain("Zone WAF: Edit");
+  expect(required()).toEqual(["API Tokens: Read"]);
 
-  writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({
-    version: 1,
-    defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: ["198.51.100.1"] },
-    approved: true,
-    approvedAt: new Date().toISOString(),
-    approvedDigest: "abc",
-    knownZones: [],
-    zoneChoices: {},
-    migrationNote: null,
+  const defaults = { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: ["198.51.100.1"] };
+  const save = (approvedDigest: string) => writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({
+    version: 1, defaults, approved: true, approvedAt: new Date().toISOString(), approvedDigest, knownZones: [], zoneChoices: {}, migrationNote: null,
   }), { mode: 0o600 });
-  expect(required()).toContain("Zone WAF: Edit");
+  save("abc");
+  expect(required()).toEqual(["API Tokens: Read"]);
+  save(edgeDefaultsDigest(defaults));
+  expect(required()).toEqual(["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit", "API Tokens: Read"]);
 });
 
 test("readFirewallEdgeNeeds keeps Zone WAF: Edit while a zone still holds the managed skip rule an emptied list removes", () => {
   const dir = mkdtempSync(join(tmpdir(), "clp-fw-edge-cleanup-"));
   dirs.push(dir);
+  const defaults = { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] };
   writeFileSync(join(dir, "cloudflare-edge.json"), JSON.stringify({
-    version: 1,
-    defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] },
-    approved: true, approvedAt: new Date().toISOString(), approvedDigest: "abc", knownZones: [], zoneChoices: {}, migrationNote: null,
+    version: 1, defaults,
+    approved: true, approvedAt: new Date().toISOString(), approvedDigest: edgeDefaultsDigest(defaults), knownZones: [], zoneChoices: {}, migrationNote: null,
   }), { mode: 0o600 });
   expect(listedPermissions(readFirewallEdgeNeeds({ firewallDir: dir, rootUid: uid }), { includeDns: false, includeEdge: true }).find((row) => row.name === "waf")?.optional).toBe(true);
 

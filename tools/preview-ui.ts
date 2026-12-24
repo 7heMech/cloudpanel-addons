@@ -52,6 +52,7 @@ import { dashboardView as redirectsDashboardView, layout as redirectsLayout } fr
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
+import { tokenScopePicks } from "../lib/cloudflare/store";
 import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
@@ -323,7 +324,7 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(),
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
   };
 }
@@ -486,7 +487,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), serverIps: PREVIEW_SERVER_IPS, log,
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("redirects", { enabled: () => false }), serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -1068,16 +1069,17 @@ function firewallPreviewState(url: URL) {
           id: "cf-1", label: "Agency", active: true, status: "active",
           accounts: [{ id: "a".repeat(32), name: "Example Agency" }, { id: "b".repeat(32), name: "Clients" }],
           zones: 4, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: ["on", "drift"].includes(url.searchParams.get("gate") ?? "") }),
         },
         {
           id: "cf-2", label: "Church", active: true, status: "active",
           accounts: [{ id: "c".repeat(32), name: "Church account" }],
           zones: 1, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true }),
         },
       ],
       templates: cloudflareTokenTemplates(),
+      tokenScopes: tokenScopePicks("edge", { enabled: () => false }),
       serverIps: ["203.0.113.10", "2001:db8::10"],
     },
   };

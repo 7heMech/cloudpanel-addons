@@ -250,11 +250,15 @@ DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
 Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
 URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, Panel access, and the tunnel to the panel. Every scope
-starts checked on every page, and a scope asks for all it can use whatever the
-settings use today, so enabling a feature later does not mean editing the token.
-The cost is a wider token for operators who use one addon; they can uncheck
-scopes, and the dialog asks to limit the token to the server's addresses.
+Cloudflare edge defaults, Panel access, and the tunnel to the panel. It opens
+with the page's own scope and those of the other enabled addons ticked
+(`tokenScopePicks` in `lib/cloudflare/store.ts`), so an operator who uses one
+addon grants what that one uses. Panel access and the tunnel reach the whole
+Cloudflare account, so they start ticked only from the control that sets them
+up, or when replacing the token of the connection they already use. A scope asks
+for all it can use whatever the settings use today, and the dialog asks to limit
+the token to the server's addresses. Using more later means editing the token,
+so what lacks a permission names it.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
@@ -293,10 +297,11 @@ locally in `lib/cloudflare/access.ts` with zero page-load API calls:
   wildcard grants with no deny count as held. Reach summarizes DNS Write allows
   minus overlapping denies.
 - Required versus optional rows depend on the viewing addon via
-  `listedPermissions` scope flags: DNS requires DNS: Edit, Zone: Edit, Account
-  Settings: Read, and self-read, listing Redirects, edge defaults, and Panel
-  gate permissions as optional, shown as "Not added" or unknown and never
-  missing.
+  `listedPermissions` scope flags, which require only what a feature in use
+  needs: DNS its DNS: Edit and self-read, and Zone: Edit and Account Settings:
+  Read on the connection it has a zone to create through or is set to put new
+  zones in (`createsZones` in `addons/dns/engine.ts`). The rest is optional,
+  shown as "Not added" or unknown and never missing.
 - `connectionPermissions(stored, edge, options)` feeds Setup's Action needed;
   `cloudflareTokenHolds(connectionId, permission, zone)` lets other addons
   check permissions offline, returning `null` when unknown. **Edit in

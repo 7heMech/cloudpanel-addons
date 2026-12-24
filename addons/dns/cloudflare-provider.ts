@@ -4,6 +4,7 @@
  * rules through `.edge`.
  */
 import { CloudflareApi } from "../../lib/cloudflare/api";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { discoverCloudflareApi } from "../../lib/cloudflare/store";
 import type { ApiFetch } from "../../lib/provider-http";
 import type {
@@ -52,7 +53,7 @@ export class CloudflareDnsProvider implements DnsProvider {
   }
 
   listRecords(zone: DnsZone): Promise<DnsRecord[]> {
-    return this.api.records(zone.id);
+    return this.api.records(zone.id, PERMISSIONS.dns.label);
   }
 
   async applyRecords(

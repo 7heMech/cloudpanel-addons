@@ -274,10 +274,15 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-function fwEditCloudflare(id) {
+// `scope`, from a control that sets up Cloudflare Access or the tunnel, asks for that in place of the edge defaults.
+function fwEditCloudflare(id, scope) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
+  const picks = data.tokenScopes;
+  const filled = cfFillConnectionDialog('fw-cf', {
+    id: id, connection: connection, serverIps: data.serverIps, picks: picks,
+    scopes: scope && picks ? picks.page.filter(function (each) { return each !== 'edge'; }).concat(scope) : undefined,
+  });
   if (filled) filled.dialog.showModal();
 }
 

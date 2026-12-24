@@ -502,6 +502,7 @@ function dnsEditConnection(id, preferredProvider) {
     connection: connection,
     fillLabel: provider === 'cloudflare',
     templates: dnsState.tokens,
+    picks: dnsState.tokenScopes,
     serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
   });
   if (!filled) return;

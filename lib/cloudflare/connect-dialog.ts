@@ -6,9 +6,7 @@ import { esc } from "../app-http";
 import { plural } from "../app-ui";
 import type { AccessView } from "./access";
 import type { CloudflareConnectionView } from "./store";
-import { TOKEN_SCOPES, type TokenTemplateKey, type TokenTemplates } from "./tokens";
-
-const ALL_SCOPES = TOKEN_SCOPES.join("+") as TokenTemplateKey;
+import type { TokenTemplates } from "./tokens";
 
 export interface CloudflareDialogOptions {
   /** Prefix for DOM element IDs (e.g. "dns", "redir-cf" or "fw-cf"). */
@@ -98,23 +96,22 @@ export function cloudflareConnectionAttention(
   return warn ? "warn" : undefined;
 }
 
-/** The two-step Cloudflare token creation & paste `<ol>` shared by standalone and multi-provider dialogs. */
+/** The two-step Cloudflare token creation & paste `<ol>` shared by standalone and multi-provider dialogs. `cfFillConnectionDialog` ticks the scopes. */
 export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions, "onSubmit"> & { ipsHidden?: boolean }): string {
   const p = esc(options.prefix);
-  const initial = options.templates?.[ALL_SCOPES];
   return `<ol class="dns-steps">
       <li id="${p}-token-step"><strong>Create a token in Cloudflare</strong>
         <div class="cf-scope-picks" role="group" aria-label="Token scopes">
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-dns" data-cf-scope="dns" checked onchange="cfSyncScope('${p}', this)"><span>DNS records and zones</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-redirects" data-cf-scope="redirects" checked onchange="cfSyncScope('${p}', this)"><span>Redirect domains (Single Redirect rules)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-edge" data-cf-scope="edge" checked onchange="cfSyncScope('${p}', this)"><span>Cloudflare edge defaults (SSL/TLS, HTTPS, rules)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" checked onchange="cfSyncScope('${p}', this)"><span>Panel access (Cloudflare Access and origin pulls)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-tunnel" data-cf-scope="panelTunnel" checked onchange="cfSyncScope('${p}', this)"><span>Cloudflare Tunnel to the panel</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-dns" data-cf-scope="dns" onchange="cfSyncScope('${p}', this)"><span>DNS records and zones</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-redirects" data-cf-scope="redirects" onchange="cfSyncScope('${p}', this)"><span>Redirect domains (Single Redirect rules)</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-edge" data-cf-scope="edge" onchange="cfSyncScope('${p}', this)"><span>Cloudflare edge defaults (SSL/TLS, HTTPS, rules)</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" onchange="cfSyncScope('${p}', this)"><span>Panel access (Cloudflare Access and origin pulls)</span></label>
+          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-tunnel" data-cf-scope="panelTunnel" onchange="cfSyncScope('${p}', this)"><span>Cloudflare Tunnel to the panel</span></label>
         </div>
-        <p class="hint">Check these permissions: <span id="${p}-token-permissions">${initial ? esc(initial.permissions.join(", ")) : ""}</span>. Choose the accounts and zones there; All zones also covers zones you add later.</p>
+        <p class="hint">Check these permissions: <span id="${p}-token-permissions"></span>. Choose the accounts and zones there; All zones also covers zones you add later.</p>
         <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="hint">Under Client IP Address Filtering, allow only this server:</p>
           <div class="dns-copy"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
-        <a class="btn" id="${p}-token-link"${initial ? ` href="${esc(initial.url)}"` : ""} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Create token in Cloudflare ↗</a></li>
+        <a class="btn" id="${p}-token-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Create token in Cloudflare ↗</a></li>
       <li><strong>Paste it here</strong>
         <div class="form-grid dns-token-grid">
           <div class="form-field"><label for="${p}-connection-token">API token</label>
@@ -127,8 +124,9 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
 }
 
 /**
- * Shared Connect Cloudflare `<dialog>`. Every scope starts checked, so one
- * token serves DNS, Redirects and Firewall; the operator can uncheck any.
+ * Shared Connect Cloudflare `<dialog>`. It opens with the scopes the page and
+ * the other enabled addons use ticked (`TokenScopePicks`); the operator can
+ * tick more, so that one token serves them all.
  */
 export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): string {
   const p = esc(options.prefix);
@@ -166,6 +164,7 @@ function cfSyncScope(prefix, changed) {
   if (perms) perms.textContent = (chosen.permissions || []).join(', ');
   if (link) link.href = chosen.url || '';
 }
+// picks is the page's TokenScopePicks; scopes stands in for its page list where a control needs others.
 function cfFillConnectionDialog(prefix, opts) {
   var dialog = CLP_ROOT.getElementById(prefix + '-connection-dialog');
   var form = CLP_ROOT.getElementById(prefix + '-connection-form');
@@ -178,6 +177,9 @@ function cfFillConnectionDialog(prefix, opts) {
   token.required = !connection;
   token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
   if (opts.templates) dialog.dataset.cfTemplates = JSON.stringify(opts.templates);
+  var picks = opts.picks || { page: [], connections: {} };
+  var ticked = (opts.scopes || picks.page).concat((opts.id && picks.connections[opts.id]) || []);
+  dialog.querySelectorAll('[data-cf-scope]').forEach(function (box) { box.checked = ticked.indexOf(box.dataset.cfScope) !== -1; });
   cfSyncScope(prefix);
   var ips = opts.serverIps || [];
   var ipNode = CLP_ROOT.getElementById(prefix + '-token-ips');

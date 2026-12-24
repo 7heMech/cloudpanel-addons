@@ -7,6 +7,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADDONS } from "../addons/catalog";
+import { readAccess } from "../lib/cloudflare/access";
+import type { Policy } from "../addons/dns/model";
 import { automaticCheck, connectionCheck, mailcowActions, panelHostCheck, permissionActions } from "../addons/dns/setup";
 import { defaultServerCheck, defaultServerProblems } from "../addons/system-tweaks/default-server";
 import { mailcowSeededProfile, seededPolicy } from "../addons/dns/presets";
@@ -524,6 +526,22 @@ describe("Action needed", () => {
     expect(action).toMatchObject({ title: "Cloudflare token needs a permission", href: "/addons/dns/#dns-connection" });
     expect(action!.reason).toStartWith("Agency's token lacks API Tokens: Read");
     expect(permissionActions({ ...state(["API Tokens: Read"]), reports: [{ id: "cf-1", active: false, error: "x", token: unreadable, refused: ["API Tokens: Read"] }] })).toEqual([]);
+  });
+
+  test("DNS asks for zone creation's permissions only once it has a zone to create there, or is set to", () => {
+    const base = { ...seededPolicy(), connections: [{ id: "cf-1", label: "Agency" }, { id: "cf-2", label: "Shop" }] };
+    const token = readAccess({ owner: "user", accountId: null }, [
+      { allow: true, permissions: ["DNS Write"], resources: [{ account: "*", zone: "*" }] },
+    ], { zones: [], accounts: [] });
+    const actions = (policy: Policy, plans = {}) => permissionActions({
+      policy, tokens: new Set(["cf-1", "cf-2"]), plans,
+      reports: [{ id: "cf-1", active: true, error: null, token }, { id: "cf-2", active: true, error: null, token }],
+    }).map((action) => action.reason);
+    expect(actions(base)).toEqual([]);
+    expect(actions(base, { "example.com": {} })).toEqual([]);
+    const lacks = ["Agency's token lacks Zone: Edit, Account Settings: Read, which DNS needs; add them to the token in Cloudflare"];
+    expect(actions(base, { "example.com": { newZoneIn: "cf-1" } })).toEqual(lacks);
+    expect(actions({ ...base, createIn: { connectionId: "cf-1", accountId: "a".repeat(32) } })).toEqual(lacks);
   });
 
   test("DNS Mailcow raises Action needed when unlinked with domains still assigned to Mailcow", () => {
