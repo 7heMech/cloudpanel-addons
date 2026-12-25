@@ -28,3 +28,4 @@
   .terminal-site-table td.action-cell { flex: 0 0 auto; width: auto; }
 }
 #root-allow-dialog { max-width: 480px; }
+#root-allow-dialog .copy-block { margin-top: 10px; }

@@ -271,7 +271,9 @@ test("the page's button opens a root shell only for an allowed administrator, an
   const other = dashboardView([], { granted: false, problem: null }, "bob");
   expect(other).toContain('<pre>clp-addons terminal root allow bob</pre>');
   expect(other).toContain("copyText(this.previousElementSibling, 'Command')");
-  expect(other).toContain("Turn on 2FA for your account first");
+  // 2FA comes before the command, which refuses an account without it.
+  expect(other.indexOf("Turn on 2FA for your account first")).toBeGreaterThan(-1);
+  expect(other.indexOf("Turn on 2FA for your account first")).toBeLessThan(other.indexOf("<pre>clp-addons terminal root allow bob"));
   expect(other).not.toContain("clpOpenTerminal(");
   const popup = popupPage(null);
   expect(popup).toContain('data-domain=""');
