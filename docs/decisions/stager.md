@@ -265,6 +265,13 @@ it. `lib/mail-hold.ts` keeps it and the Postfix setting in step under SMTP
 Relay's lock, since both change `main.cf`. While SMTP Relay is on, repair adds the
 finished clones that are missing, such as those an earlier release made.
 
+A clone is always put on record as refused first, and given to `dont-send` after
+that if SMTP Relay is on. Its config file is there before enabling takes the
+copies over and until after disabling hands them back, so it does not tell which
+of them is done, while a recorded refusal is found by both. A copy that SMTP
+Relay fails to take over stays refused, and the job note names whichever holds
+it.
+
 Enabling SMTP Relay puts the refused copies in `dont-send` and then lifts the
 refusal, unless a copy is one it cannot route. Disabling it has Postfix refuse
 the recorded copies that are in `dont-send`, whatever was chosen for them

@@ -102,16 +102,17 @@ const ownLogin = (sites: Sites, { domain, user }: PanelSite): boolean => SITE_US
 const locked = <T>(paths: CopyMailPaths, body: () => T): Promise<T> =>
   withFileLock(paths.lockFile, 30, "mail settings are busy", async () => body());
 
-function recordCopy(paths: CopyMailPaths, domain: string, refused: boolean): void {
+/** Puts the copy on record and has Postfix refuse its login. */
+function refuseCopy(paths: CopyMailPaths, domain: string): void {
   const sites = panelSites(paths);
   const site = sites.get(domain) ?? failAction(`no CloudPanel site for ${domain}`);
   if (!ownLogin(sites, site)) failAction(`its site user '${site.user}' is not one that belongs to this copy alone`);
-  const program = refused && site.php ? otherMailProgram(paths.phpRoot, site) : null;
+  const program = site.php ? otherMailProgram(paths.phpRoot, site) : null;
   if (program) failAction(`PHP ${site.php}'s sendmail_path sends mail with ${program} instead of Postfix`);
   const store = storeOf(paths);
   writeCopyHolds(store, [
     ...readCopyHolds(store).filter((other) => other.domain !== domain && other.user !== site.user),
-    { id: site.id, domain, user: site.user, refused },
+    { id: site.id, domain, user: site.user, refused: true },
   ]);
 }
 
@@ -124,20 +125,34 @@ export async function holdCloneMail(
 ): Promise<void> {
   const paths = pathsFor(options);
   const warn = (line: string) => diagnostic(`[stager] WARN: ${line}\n`);
+  const refuse = () => locked(paths, () => refuseCopy(paths, domain));
   try {
-    const relay = relayOn(paths);
-    // `assign` marks the site as decided, so SMTP's new-site pass leaves it there.
-    if (relay) await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
+    // First, whatever SMTP Relay is doing: its config file is there before it takes
+    // copies over and until after it hands them back, so it does not say which of the
+    // two is done. Only a copy on record as refused is found by both.
+    let failure: string | null = null;
     try {
-      // Asked again: SMTP Relay may have been disabled while `assign` waited for its lock.
-      await locked(paths, () => recordCopy(paths, domain, !relayOn(paths)));
+      await refuse();
     } catch (error) {
-      if (!relay) throw error;
-      warn(`${domain} is not on record yet, so its mail is held only while SMTP Relay is on: ${errorMessage(error)}`);
+      if (!relayOn(paths)) throw error;
+      failure = errorMessage(error);
     }
-    notes.push(relay
-      ? `SMTP Relay discards ${domain}'s mail (Don't send profile); an administrator can move it to another profile there to let it send. ${NOT_HELD}`
-      : `This server refuses ${domain}'s mail from PHP's mail() and sendmail; an administrator can let it send under Mail in Stager. ${NOT_HELD}`);
+    if (relayOn(paths)) {
+      try {
+        // Lifts the refusal, and marks the site as decided, so SMTP's new-site pass leaves it there.
+        await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
+      } catch (error) {
+        if (failure) throw error;
+        warn(`SMTP Relay did not take ${domain} over, so Postfix goes on refusing its mail: ${errorMessage(error)}`);
+      }
+      // Handed back before that, it was given to an addon that is off by now.
+      if (!relayOn(paths)) await refuse();
+      else if (failure) warn(`${domain} is not on record yet, so its mail is held only while SMTP Relay is on: ${failure}`);
+    }
+    const refused = readCopyHolds(storeOf(paths)).some((copy) => copy.domain === domain && copy.refused);
+    notes.push(refused
+      ? `This server refuses ${domain}'s mail from PHP's mail() and sendmail; an administrator can let it send under Mail in Stager. ${NOT_HELD}`
+      : `SMTP Relay discards ${domain}'s mail (Don't send profile); an administrator can move it to another profile there to let it send. ${NOT_HELD}`);
     diagnostic(`[stager] ${domain}'s mail is held\n`);
   } catch (error) {
     const reason = errorMessage(error);
@@ -166,7 +181,7 @@ export async function setCopyMail(options: Partial<CopyMailPaths>, clones: Finis
     if (!copy) failAction(`${domain} is not a staging copy Stager knows of`);
     if (copy.by === "smtp") failAction(`SMTP Relay decides where ${domain}'s mail goes; change it there`);
     const store = storeOf(paths);
-    if (held) recordCopy(paths, domain, true);
+    if (held) refuseCopy(paths, domain);
     else writeCopyHolds(store, readCopyHolds(store).map((other) => other.domain === domain ? { ...other, refused: false } : other));
   });
 }

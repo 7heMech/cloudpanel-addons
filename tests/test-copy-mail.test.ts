@@ -2,6 +2,7 @@
 // refused by Postfix while SMTP Relay is off, discarded by SMTP Relay while it
 // is on, and handed from one to the other without a moment in between.
 import { afterEach, describe, expect, test } from "bun:test";
+import { withFileLock } from "../lib/file-lock";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -261,9 +262,17 @@ describe("a hold that fails", () => {
     expect(b.settings.get(SETTING)).toBe(HELD);
   });
 
-  test("in SMTP Relay is a note too", async () => {
+  test("in SMTP Relay leaves Postfix refusing the copy, and is a note where that failed too", async () => {
     const b = box();
     writeFileSync(b.paths.smtpConfigFile, "");
+    const kept: string[] = [];
+    await holdCloneMail(b.paths, COPY, kept, async () => { throw new Error("no such profile: dont-send"); });
+    expect(kept).toEqual([expect.stringContaining(`This server refuses ${COPY}'s mail`)]);
+    expect(b.settings.get(SETTING)).toBe(HELD);
+    expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held: true, by: "stager" }]);
+
+    b.deleteCopy();
+    b.panel(`INSERT INTO site (id, domain_name, user) VALUES (3, '${COPY}', 'live')`);
     const notes: string[] = [];
     await holdCloneMail(b.paths, COPY, notes, async () => { throw new Error("no such profile: dont-send"); });
     expect(notes.join("\n")).toContain("may send mail to real customers, because its mail could not be held: no such profile: dont-send");
@@ -411,6 +420,47 @@ describe("with SMTP Relay", () => {
     await b.enableSmtp();
     await holdCloneMail(b.paths, COPY, [], async () => { await b.disableSmtp(); });
     expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("enabled while a clone waits for the mail lock, it takes the copy into Don't send", async () => {
+    const b = box();
+    let clone: Promise<string>;
+    // Enabling saves the config file first and takes the copies over later.
+    await withFileLock(b.paths.lockFile, 5, "busy", async () => {
+      clone = b.clone();
+      await Bun.sleep(20);
+      writeFileSync(b.paths.smtpConfigFile, "");
+    });
+    await clone!;
+    await b.smtp("reconcile");
+    expect(await b.profileOf(COPY)).toBe("dont-send");
+    expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held: true, by: "smtp" }]);
+  });
+
+  test("enabled just before a clone's copy is refused, it takes over a copy its own pass was too early for", async () => {
+    const b = box();
+    b.onSet = () => { b.onSet = () => {}; writeFileSync(b.paths.smtpConfigFile, ""); };
+    await b.clone();
+    expect(await b.profileOf(COPY)).toBe("dont-send");
+  });
+
+  test("disabled around a clone's assignment, Postfix refuses the copy, whichever came first", async () => {
+    for (const first of ["assign", "deactivate"]) {
+      const b = box();
+      await b.enableSmtp();
+      const notes: string[] = [];
+      // Disabling hands the copies back first and removes the config file last.
+      await holdCloneMail(b.paths, COPY, notes, async (input) => {
+        if (first === "deactivate") await b.smtp("deactivate");
+        await b.smtp("assign", JSON.parse(input));
+        if (first === "assign") await b.smtp("deactivate");
+        else rmSync(b.paths.smtpConfigFile);
+      });
+      rmSync(b.paths.smtpConfigFile, { force: true });
+      expect(b.settings.get(SETTING), first).toBe(HELD);
+      expect(copyMail(b.paths, []), first).toEqual([{ domain: COPY, held: true, by: "stager" }]);
+      expect(notes, first).toEqual([expect.stringContaining(`This server refuses ${COPY}'s mail`)]);
+    }
   });
 
   test("a failed takeover leaves Postfix refusing the copy", async () => {
