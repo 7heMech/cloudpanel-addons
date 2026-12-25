@@ -51,6 +51,8 @@ export interface FpmUploadProgress {
   enabled: boolean;
   /** Who decided it: this project's drop-in, another config file, or PHP's own default. */
   setBy: "clp-addons" | "config" | "default";
+  /** This project's drop-in is there, though a later file decides. */
+  overridden?: true;
   /** The file that decided it; empty for PHP's default. */
   source: string;
   /** Whether the effective value stays off without this project's drop-in (via operator config or PHP's default). */
@@ -189,6 +191,7 @@ function inspect(
     version,
     enabled,
     setBy: all.value === undefined ? "default" : all.source === ours ? "clp-addons" : "config",
+    ...(all.source !== ours && existsSync(ours) && { overridden: true as const }),
     source: all.source,
     offWithoutGuard,
     ...(offWithoutGuardBy ? { offWithoutGuardBy } : {}),
@@ -284,16 +287,19 @@ function uploadProgressSource(row: FpmUploadProgress): string {
   return `${row.setBy === "default" ? "PHP's default" : `Set in ${file}`}.${pools}`;
 }
 
-function uploadProgressDetails(fpms: FpmUploadProgress[]): string {
+function uploadProgressDetails({ guard, fpms }: UploadGuardState): string {
   if (!fpms.length) return `<p class="st-status hint">No PHP-FPM is installed.</p>`;
   const on = fpms.filter((row) => row.enabled).length;
   const pools = fpms.reduce((total, row) => total + row.poolsOn.length, 0);
   const count = `${fpms.length} PHP-FPM${fpms.length === 1 ? "" : "s"}`;
   const summary = on === 0 ? `Upload progress is off on ${fpms.length === 1 ? "the one PHP-FPM" : `all ${count}`}` : `Upload progress is on in ${on} of ${count}`;
   const poolText = pools ? `, ${on ? "and" : "but"} ${pools === 1 ? "1 pool turns" : `${pools} pools turn`} it on` : "";
+  const guarded = fpms.filter((row) => row.setBy === "clp-addons" || row.overridden).length;
+  const drift = guard ? (guarded < fpms.length ? ". clp-addons' setting is missing from some; run clp-addons repair as root" : "")
+    : guarded ? ". clp-addons' setting is still in place" : "";
   return `
           <details class="st-fold">
-            <summary>${on || pools ? `${badge("Check", "warn")} ` : ""}${summary}${poolText}</summary>
+            <summary>${on || pools || drift ? `${badge("Check", "warn")} ` : ""}${summary}${poolText}${drift}</summary>
             <div class="table-scroll"><table class="st-table"><thead><tr><th>PHP-FPM</th><th class="st-state">Upload progress</th></tr></thead>
               <tbody>${fpms.map((row) => stateRow(row.label, uploadProgressSource(row),
                 row.enabled ? badge("On", "bad") : row.poolsOn.length ? badge("Partly", "warn") : badge("Off", "ok"))).join("")}</tbody></table></div>
@@ -321,6 +327,6 @@ export const UPLOAD_GUARD_TWEAK = tweak<{ uploadProgressGuard: boolean }, Option
     title: "PHP upload-progress mitigation",
     description: "Turns off PHP session upload progress in every PHP-FPM, mitigating CVE-2026-109619 and CVE-2026-115560. Switching this off leaves your own PHP settings as they are.",
     checked: uploadProgress.guard,
-    extra: uploadProgressDetails(uploadProgress.fpms),
+    extra: uploadProgressDetails(uploadProgress),
   }, locked),
 });

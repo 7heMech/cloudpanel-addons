@@ -108,10 +108,10 @@ export const installFileManagerGuard = guard.install;
 export const queueFileManagerGuard = guard.queue;
 export const removeFileManagerGuard = guard.remove;
 
-interface FileManagerGuardState { enabled: boolean; active: boolean }
+interface FileManagerGuardState { enabled: boolean; active: boolean; leftover?: true }
 
 function fileManagerGuardLine(state: FileManagerGuardState): string {
-  return mismatchLine(state.enabled, state.active);
+  return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 type Options = { fileManagerGuard?: FileManagerGuardOptions };
@@ -120,7 +120,7 @@ type Options = { fileManagerGuard?: FileManagerGuardOptions };
 export const FILE_MANAGER_GUARD_TWEAK = tweak<{ confineFileManager: boolean }, Options, { fileManagerGuard: FileManagerGuardState }>()({
   defaults: { confineFileManager: true },
   state: async ({ options, settings }) => ({
-    fileManagerGuard: { enabled: settings.confineFileManager, active: (await fileManagerGuardStatus(options.fileManagerGuard)).active },
+    fileManagerGuard: { enabled: settings.confineFileManager, ...await fileManagerGuardStatus(options.fileManagerGuard) },
   }),
   switch: {
     verb: "set-file-manager-guard",

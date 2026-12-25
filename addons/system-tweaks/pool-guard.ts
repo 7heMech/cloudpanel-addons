@@ -152,8 +152,10 @@ export function poolGuard<P extends PoolGuardPaths>(spec: PoolGuardSpec<P>) {
     script,
 
     /** Both files are in place as this release writes them, and the running pool refuses as they say. */
-    async status(options: PoolGuardOptions<P> = {}): Promise<{ active: boolean }> {
-      return { active: await enforced(contextOf(options)) };
+    async status(options: PoolGuardOptions<P> = {}): Promise<{ active: boolean; leftover?: true }> {
+      const ctx = contextOf(options);
+      if (await enforced(ctx)) return { active: true };
+      return { active: false, ...((present(ctx.paths.pool) || present(ctx.paths.script)) && { leftover: true as const }) };
     },
 
     /**

@@ -30,10 +30,10 @@ export function statusLine(html: string): string {
 }
 
 /** The status of a protection the switch says all about: empty unless the server disagrees with it. */
-export function mismatchLine(enabled: boolean, active: boolean): string {
-  if (enabled === active) return "";
-  return enabled ? `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`
-    : `${badge("Still on", "warn")} <span>The server still has this in place.</span>`;
+export function mismatchLine(enabled: boolean, active: boolean, leftover = false): string {
+  if (enabled) return active ? "" : `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
+  if (active) return `${badge("Still on", "warn")} <span>The server still has this in place.</span>`;
+  return leftover ? `${badge("Not removed", "warn")} <span>Part of this is still on the server.</span>` : "";
 }
 
 export function listing(items: string[]): string {

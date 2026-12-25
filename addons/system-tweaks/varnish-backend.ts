@@ -922,6 +922,12 @@ export function varnishBackendSummary(
   return { active, homeLogs, ownLogrotate };
 }
 
+/** Whether anything the sync writes outside the vhosts is there; switching off removes it all. */
+export function varnishBackendsPresent(options: VarnishBackendOptions = {}): boolean {
+  const { paths } = contextOf(options);
+  return [paths.dropIn, paths.includeDir, paths.logDir].some(present);
+}
+
 /** In force when the sync runs before nginx loads, and no site's vhost is left for CloudPanel to fill from a user-owned path. */
 export function varnishBackendsActive(options: VarnishBackendOptions = {}): boolean {
   return varnishBackendSummary(options, false).active;

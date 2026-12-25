@@ -16,7 +16,13 @@ A row has a status line only when it adds something to its switch: a problem, a
 protection that is on but not in place or off but still there, or a fact the
 switch cannot show, such as the certificate's fingerprint, where MySQL listens
 or the next update run. A switch with no status line under it is in effect as
-it stands.
+it stands, so every status reads the server and not only the setting. A
+protection that is not fully in place is **Not applied** when its switch is on,
+and **Still on** or **Not removed** when it is off, however little of it is
+left: an edited file, a drop-in without its rules, a jail still running. The
+drift table in `tests/test-system-tweaks.test.ts` puts each tweak through on and
+off against applied, not applied, partly applied and unreadable, and a new
+switch must be added to it.
 
 Disabling withdraws protections under the settings lock and removes
 `system-tweaks.conf` only after releasing it. Before releasing the lock,

@@ -26,7 +26,7 @@ import { sha256 } from "../../lib/baseline";
 import { readFileSync, rmSync } from "node:fs";
 import { errorMessage } from "../../lib/errors";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { regularText, trustedText } from "../../lib/trusted-file";
+import { present, regularText, trustedText } from "../../lib/trusted-file";
 import WRAPPER_SCRIPT from "./clpctl-wrapper.sh" with { type: "text" };
 import { CLPCTL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
@@ -73,6 +73,8 @@ export interface ClpctlGuardStatus {
   wrapper: WrapperKind;
   /** Why it is not active or not applicable, for the page and repair. */
   reason?: string;
+  /** Our wrapper is not there, but the original it saved still is. */
+  leftover?: true;
 }
 
 interface Context {
@@ -132,6 +134,7 @@ export function clpctlGuardStatus(enabled: boolean, options: ClpctlGuardOptions 
   const applicable = wrapper === "ours" || wrapper === "known-original";
   const status: ClpctlGuardStatus = { enabled, active, applicable, wrapper };
   if (!active) status.reason = pausedReason(ctx, wrapper);
+  if (wrapper !== "ours" && present(ctx.paths.backup)) status.leftover = true;
   return status;
 }
 
@@ -217,13 +220,13 @@ type ClpctlGuardState = ClpctlGuardStatus | { error: string };
 function clpctlGuardLine(state: ClpctlGuardState): string {
   if ("error" in state) return `${badge("Unknown", "warn")} <span>${esc(state.error)}</span>`;
   if (state.active) return mismatchLine(state.enabled, true);
-  if (state.enabled && state.wrapper === "ours") {
-    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's original wrapper, then run ${commandHtml("clp-addons repair")} as root.</span>`;
+  if (state.wrapper === "ours") {
+    return `${badge("Action needed", "bad")} <span>clpctl may not run: ${esc(state.reason ?? "the saved original is missing")}. Restore CloudPanel's original wrapper${state.enabled ? `, then run ${commandHtml("clp-addons repair")} as root` : ""}.</span>`;
   }
   if (state.enabled) {
     return `${badge("Paused", "warn")} <span>${esc(state.reason ?? "the wrapper was left in place")}. CloudPanel's own wrapper is untouched.</span>`;
   }
-  return "";
+  return mismatchLine(false, false, state.leftover) || (state.applicable ? "" : `${esc(state.reason ?? "")}.`);
 }
 
 type Options = { clpctlGuard?: ClpctlGuardOptions };

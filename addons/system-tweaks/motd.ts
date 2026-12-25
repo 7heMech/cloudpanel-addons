@@ -8,6 +8,7 @@
 import { addonStateDir, UPDATE_MOTD_DIR } from "../../lib/paths";
 import { chmodSync, existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { writeFileAtomic } from "../../lib/atomic-write";
+import { present } from "../../lib/trusted-file";
 import { applyThenSave, tweak } from "./tweak";
 import { mismatchLine, statusLine, switchRow } from "./app/rows";
 
@@ -66,6 +67,8 @@ export interface MotdStatus {
   script: boolean;
   /** CloudPanel's banner runs at login. */
   banner: boolean;
+  /** Something else, such as an edited copy, is where the script goes. */
+  leftover?: true;
 }
 
 function pathsOf(options: MotdOptions): typeof DEFAULT_MOTD_PATHS {
@@ -86,7 +89,8 @@ function scriptInPlace(path: string): boolean {
 
 export function motdStatus(options: MotdOptions = {}): MotdStatus {
   const paths = pathsOf(options);
-  return { script: scriptInPlace(paths.script), banner: executable(paths.banner) };
+  const script = scriptInPlace(paths.script);
+  return { script, banner: executable(paths.banner), ...(!script && present(paths.script) && { leftover: true as const }) };
 }
 
 /**
@@ -135,6 +139,7 @@ type MotdState = MotdStatus & { enabled: boolean };
 
 function motdLine(state: MotdState): string {
   if (state.enabled) return mismatchLine(true, state.script && !state.banner);
+  if (state.script || state.leftover) return mismatchLine(false, state.script, state.leftover);
   if (state.banner) return "";
   return "SSH logins show no message: CloudPanel's banner is turned off. <code>chmod 775 /etc/update-motd.d/10-cloudpanel</code> turns it back on.";
 }

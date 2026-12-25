@@ -10,6 +10,7 @@ import { errorMessage } from "../../lib/errors";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { writeFileAtomic } from "../../lib/atomic-write";
+import { present } from "../../lib/trusted-file";
 import { COMMAND_MS, TELEMETRY_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
@@ -40,6 +41,8 @@ export interface TelemetryStatus {
   /** systemd has loaded the drop-in and this kernel enforces it, so the agent can reach only this server. */
   blocked: boolean;
   problem: string;
+  /** Not in force, but some of it is still on the server. */
+  leftover?: true;
 }
 
 /**
@@ -101,7 +104,9 @@ export function telemetryStatus(options: TelemetryOptions = {}): TelemetryStatus
   const ctx = context(options);
   try {
     const { agent, loaded } = show(ctx);
-    if (!agent || !loaded || !dropInInPlace(ctx.paths.dropIn)) return { agent, blocked: false, problem: "" };
+    if (!agent || !loaded || !dropInInPlace(ctx.paths.dropIn)) {
+      return { agent, blocked: false, problem: "", ...((loaded || present(ctx.paths.dropIn)) && { leftover: true as const }) };
+    }
     const problem = enforcementProblem(ctx);
     return { agent, blocked: problem === "", problem };
   } catch (error) {
@@ -142,7 +147,7 @@ type TelemetryState = TelemetryStatus & { enabled: boolean };
 function telemetryLine(state: TelemetryState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
   if (!state.agent) return "CloudPanel's clp-agent is not installed here.";
-  return mismatchLine(state.enabled, state.blocked);
+  return mismatchLine(state.enabled, state.blocked, state.leftover);
 }
 
 /** Deny CloudPanel's clp-agent every address but loopback. */

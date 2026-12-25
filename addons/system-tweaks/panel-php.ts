@@ -98,6 +98,8 @@ export interface PanelPhpStatus {
   choices: PanelPhpChoice[];
   /** A drop-in someone else wrote that already sets the binary. */
   overriddenBy?: string;
+  /** The drop-in is not what the choice asks for. */
+  stale?: true;
   failure?: PanelPhpFailure;
 }
 
@@ -380,6 +382,12 @@ async function switchUnit(ctx: Context, desired: string | null, target: string, 
   }
 }
 
+function staleDropIn(ctx: Context, php: string, unit: BaseUnit): boolean {
+  if (!php || !newerPhp(php, unit.stock)) return present(ctx.paths.dropInFile);
+  // One no longer installed is named by the version the panel runs instead.
+  return existsSync(join(ctx.paths.fpmBinDir, `php-fpm${php}`)) && trustedText(ctx.paths.dropInFile, ctx.paths.rootUid) !== dropInFor(ctx, php, unit);
+}
+
 export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
   const ctx = contextOf(options);
   const choice = readChoice(ctx.paths);
@@ -398,6 +406,7 @@ export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
   const override = unit ? foreignOverride(ctx, unit) : undefined;
   if (override) status.overriddenBy = override;
   if (choice.failure) status.failure = choice.failure;
+  if (unit && !override && staleDropIn(ctx, choice.php, unit)) status.stale = true;
   return status;
 }
 
@@ -579,6 +588,8 @@ export function panelPhpLine(status: PanelPhpStatus): string {
   const selected = status.wanted || status.stock;
   if (status.overriddenBy) lines.push(`${status.overriddenBy} sets this already. Remove it to choose here.`);
   if (status.running && status.running !== selected) lines.push(`Running on PHP ${status.running}.`);
+  if (!status.running) lines.push("The PHP the panel runs on could not be read.");
+  if (status.stale && !status.failure) lines.push("The file that sets this choice does not match it. Run clp-addons repair as root.");
   const chosen = status.choices.find((choice) => choice.version === selected);
   if (chosen?.available && !onEolPhp(status)) lines.push(`PHP ${chosen.version} has an update waiting; run apt upgrade.`);
   if (status.failure && status.failure.php === status.wanted) {

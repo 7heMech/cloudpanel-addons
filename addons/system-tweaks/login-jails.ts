@@ -13,6 +13,7 @@ import { cloudflareRanges, nginxFileChange, trustedVhost, withNginxTransaction }
 import { CLOUDFLARE_IPS_PATH, ROOT_UID, nginxLayout } from "../../lib/paths";
 import { afterPanelAccessLines } from "../../lib/panel-custom-domain";
 import { writeOrRemove } from "../../lib/atomic-write";
+import { present, regularText } from "../../lib/trusted-file";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
@@ -97,6 +98,12 @@ export interface LoginJailsStatus {
   bans: Ban[];
   sshd: SshLogin | null;
   problem: string;
+  /** Why the running jails could not be read. */
+  jailsUnknown?: string;
+  /** The files are not what the settings ask for. */
+  stale?: true;
+  /** Whose files are still there though its switch is off. */
+  leftover?: { panel?: true; ssh?: true };
 }
 
 interface Context {
@@ -396,14 +403,18 @@ export function jailFiles(settings: LoginJailSettings, input: {
   };
 }
 
-/** Returns whether any file changed. */
-function writeJailFiles(ctx: Context, settings: LoginJailSettings): boolean {
-  const wanted = jailFiles(settings, {
+function wantedFiles(ctx: Context, settings: LoginJailSettings): ReturnType<typeof jailFiles> {
+  return jailFiles(settings, {
     panelUid: ctx.paths.panelUid ?? panelUserUid(),
     domainUid: domainUid(ctx),
     proxies: panelProxies(ctx),
     sshPorts: settings.ssh ? sshPorts(ctx) : [],
   });
+}
+
+/** Returns whether any file changed. */
+function writeJailFiles(ctx: Context, settings: LoginJailSettings): boolean {
+  const wanted = wantedFiles(ctx, settings);
   const paths = files(ctx.paths);
   const previous = new Map<string, string | null>();
   const put = (path: string, content: string | null) => writeOrRemove(path, content, { mode: 0o644 });
@@ -442,8 +453,7 @@ function unitState(ctx: Context): { enabled: boolean; active: boolean; masked: b
   return { enabled: enabled === "enabled", active: active === "active", masked: enabled.startsWith("masked") };
 }
 
-function runningJails(ctx: Context): string[] {
-  const result = ctx.run("fail2ban-client", ["status"]);
+function runningJails(ctx: Context, result = ctx.run("fail2ban-client", ["status"])): string[] {
   const line = /Jail list:\s*(.*)$/m.exec(result.ok ? result.stdout : "");
   return line ? line[1]!.split(",").map((name) => name.trim()).filter(Boolean) : [];
 }
@@ -546,15 +556,32 @@ export function loginJailsStatus(options: LoginJailOptions = {}, { details = tru
     return { missing, service: "inactive", running: [], panelLog, customDomain, bans: [], sshd, problem: problems.join("; ") };
   }
   const state = unitState(ctx);
-  const running = state.active ? runningJails(ctx).filter((name) => (LOGIN_JAILS as readonly string[]).includes(name)) : [];
+  const listed = state.active ? ctx.run("fail2ban-client", ["status"]) : null;
+  const jailsUnknown = listed && !listed.ok ? `fail2ban did not say which jails it runs: ${output(listed)}` : "";
+  const running = listed ? runningJails(ctx, listed).filter((name) => (LOGIN_JAILS as readonly string[]).includes(name)) : [];
   const bans = (details ? running : []).flatMap((jail) => {
     const result = ctx.run("fail2ban-client", ["get", jail, "banip", "--with-time"]);
     return result.ok ? parseBans(jail, result.stdout) : [];
   });
   return {
     missing, service: state.masked ? "masked" : state.active ? "active" : "inactive", running, panelLog, customDomain, bans, sshd,
-    problem: problems.join("; "),
+    problem: problems.join("; "), ...(jailsUnknown && { jailsUnknown }),
   };
+}
+
+/** How the files on the server differ from the settings: `stale` for a jail that is on, `leftover` for one that is off. */
+function fileDrift(settings: LoginJailSettings, status: LoginJailsStatus, options: LoginJailOptions = {}): Pick<LoginJailsStatus, "stale" | "leftover"> {
+  const ctx = contextOf(options);
+  const paths = files(ctx.paths);
+  const jails = regularText(paths.jails) ?? "";
+  const logged = [ctx.paths.panelConf, ctx.paths.domainVhost].some((path) => path && regularText(path)?.includes("clp-addons:login-log"));
+  const none = !settings.panel && !settings.ssh;
+  const panel = !settings.panel && (logged || jails.includes("[clp-addons-") || (none && [paths.defaults, paths.filter].some(present)));
+  const ssh = !settings.ssh && /^\[sshd\]\nenabled = true$/m.test(jails);
+  const applies = !none && !status.missing.length && status.service !== "masked";
+  const wanted = applies ? wantedFiles(ctx, settings) : null;
+  const stale = wanted !== null && (["defaults", "jails", "filter"] as const).some((key) => regularText(paths[key]) !== wanted[key]);
+  return { ...(stale && { stale }), ...((panel || ssh) && { leftover: { ...(panel && { panel }), ...(ssh && { ssh }) } }) };
 }
 
 export function unban(body: Record<string, unknown>, options: LoginJailOptions = {}): void {
@@ -584,7 +611,10 @@ function settle(ctx: TweakContext<Settings, Options>, wanted: Settings, options 
 }
 
 function loginJailsOrError(settings: LoginJailSettings, options?: LoginJailOptions): (LoginJailsStatus & LoginJailSettings) | { error: string } {
-  try { return { ...loginJailsStatus(options), ...settings }; }
+  try {
+    const status = loginJailsStatus(options);
+    return { ...status, ...fileDrift(settings, status, options), ...settings };
+  }
   catch (error) { return { error: errorMessage(error) }; }
 }
 

@@ -89,6 +89,8 @@ export interface PhpMyAdminStatus {
   active: boolean;
   /** Why the vhost could not be read or changed. */
   problem: string;
+  /** Not in force, but some of it is still on the server. */
+  leftover?: true;
 }
 
 function target(options: PhpMyAdminOptions) {
@@ -115,7 +117,8 @@ export function phpMyAdminStatus(options: PhpMyAdminOptions = {}): PhpMyAdminSta
     const { content } = trustedVhost(vhost, uid, groupWritable);
     const wanted = withPhpMyAdminRules(content);
     if (wanted === null) return { active: false, problem: NO_ANCHOR };
-    return { active: wanted === content, problem: "" };
+    const active = wanted === content;
+    return { active, problem: "", ...(!active && content.includes("# clp-addons:phpmyadmin:") && { leftover: true as const }) };
   } catch (error) {
     return { active: false, problem: errorMessage(error) };
   }
@@ -147,7 +150,7 @@ type PhpMyAdminState = PhpMyAdminStatus & { enabled: boolean };
 
 function phpMyAdminLine(state: PhpMyAdminState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  return mismatchLine(state.enabled, state.active);
+  return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 /** Keep basic auth outside phpMyAdmin and hide its example, setup and version files. */

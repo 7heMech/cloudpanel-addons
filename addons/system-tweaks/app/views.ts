@@ -17,10 +17,11 @@ export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), 
 
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;
-  const status = !state.enabled ? esc(state.problem)
-    : state.active ? ""
-    : state.problem ? `${badge("Paused", "warn")} <span>${esc(state.problem)}</span>`
-    : mismatchLine(true, false);
+  const problem = esc(state.problem.charAt(0).toUpperCase() + state.problem.slice(1));
+  const status = state.enabled
+    ? (problem ? `${badge("Paused", "warn")} <span>${problem}</span>` : mismatchLine(true, state.active))
+    : state.active || state.leftover ? `${badge("Still on", "warn")} <span>The backup command still makes backup.tar.zst. ${RUN_REPAIR}</span>`
+    : state.supported ? problem : `${badge("Unavailable", "warn")} <span>${problem}</span>`;
   const select = (key: "level" | "threads", count: number, label: string) => `
     <label for="backup-${key}">${label}</label>
     <select id="backup-${key}" aria-label="${label}" data-current="${state[key]}" onchange="setBackupCompression(this)"${available ? "" : " disabled"}>
@@ -49,6 +50,13 @@ const REBOOT_OVERDUE_DAYS = 7;
 function updatesLine(status: UpdatesStatus): string {
   if (!status.installed) {
     return `${badge("Not installed", "bad")} <span>This needs unattended-upgrades, the distro's package for it.</span>`;
+  }
+  if (status.configUnknown) return `${badge("Unknown", "warn")} <span>apt's configuration could not be read: ${esc(status.configUnknown)}</span>`;
+  if (status.stale) return `${badge("Not applied", "warn")} <span>Automatic updates are switched on, but their files are missing or changed. ${RUN_REPAIR}</span>`;
+  if (status.leftover) {
+    return status.managed
+      ? `${badge("Not removed", "warn")} <span>This is off in System Tweaks' settings, but its file is still there. Switch it off to remove it.</span>`
+      : mismatchLine(false, false, true);
   }
   if (status.enabled) {
     const next = status.timer.next ? `Next run ${esc(status.timer.next)}.` : "";
@@ -248,17 +256,24 @@ type LoginJailsReady = Exclude<LoginJails, { error: string }>;
 const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} failed logins within an hour`;
 
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
-  if (!on) return "";
+  if (jails.jailsUnknown) return `${badge("Unknown", "warn")} <span>${esc(jails.jailsUnknown)}</span>`;
+  if (jail === PANEL_JAIL && jails.problem) return `${badge("Unknown", "warn")} <span>${esc(jails.problem)}</span>`;
+  if (!on && jail === PANEL_JAIL) return mismatchLine(false, jails.running.some((name) => name === PANEL_JAIL || name === DOMAIN_JAIL), jails.leftover?.panel);
+  if (!on) {
+    const running = jails.running.includes(jail);
+    if (jails.leftover?.ssh) return mismatchLine(false, running, true);
+    // Its operator may run this jail without System Tweaks.
+    return running ? "fail2ban runs an sshd jail, so it blocks SSH login guessing even with this off." : "";
+  }
   if (jails.missing.length) return `${badge("Not running", "warn")} <span>Install fail2ban below.</span>`;
   if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban.service is masked. Run ${commandHtml("systemctl unmask fail2ban")}, then ${commandHtml("clp-addons repair")}, as root.</span>`;
   if (jail === PANEL_JAIL && jails.panelLog === null) {
     return `${badge("Not running", "warn")} <span>This CloudPanel has no separate panel nginx to log failed logins from.</span>`;
   }
-  if (jail === PANEL_JAIL && jails.problem) return `${badge("Not running", "warn")} <span>${esc(jails.problem)}</span>`;
   if (!jails.running.includes(jail) || (jail === PANEL_JAIL && !jails.panelLog)) {
     return `${badge("Not running", "warn")} <span>${RUN_REPAIR}</span>`;
   }
-  return "";
+  return mismatchLine(true, !jails.stale);
 }
 
 /** The setting never changes sshd. */

@@ -7,7 +7,7 @@ import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
 import { FPM_DIR, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths } from "./pool-guard";
 import GUARD_SCRIPT from "./vhost-guard.php" with { type: "text" };
 import {
-  installVarnishBackends, removeVarnishBackends, varnishBackendSummary, type VarnishBackendOptions,
+  installVarnishBackends, removeVarnishBackends, varnishBackendsPresent, varnishBackendSummary, type VarnishBackendOptions,
 } from "./varnish-backend";
 import { storedVhostValues, type StoredVhostValue, type VhostValuesOptions } from "./vhost-values";
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
@@ -61,6 +61,7 @@ export const removeVhostGuard = guard.remove;
 interface VhostGuardState {
   enabled: boolean;
   active: boolean;
+  leftover?: true;
   stored: StoredVhostValue[] | { error: string };
   homeLogs: string[];
   ownLogrotate: string[];
@@ -78,7 +79,7 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 }
 
 function vhostGuardLine(state: VhostGuardState): string {
-  return mismatchLine(state.enabled, state.active);
+  return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 const SHOWN = 10;
@@ -132,10 +133,12 @@ export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options
   state: async ({ options, settings }) => {
     const guardStatus = await vhostGuardStatus(options.vhostGuard);
     const varnish = varnishBackendSummary(options.varnishBackend, settings.blockVhostInjection);
+    const active = guardStatus.active && varnish.active;
     return {
       vhostGuard: {
         enabled: settings.blockVhostInjection,
-        active: guardStatus.active && varnish.active,
+        active,
+        ...(!active && (guardStatus.active || guardStatus.leftover || varnishBackendsPresent(options.varnishBackend)) && { leftover: true as const }),
         stored: storedOrError(options.vhostValues),
         homeLogs: varnish.homeLogs,
         ownLogrotate: varnish.ownLogrotate,

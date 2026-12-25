@@ -52,6 +52,10 @@ export interface RealIpStatus {
   trustsAnyAddress: boolean;
   /** A file could not be read as a trusted one; says why. */
   problem: string;
+  /** No address is trusted blindly, yet a file is not as switching this on leaves it. */
+  stale?: true;
+  /** A file still holds what switching this on wrote. */
+  leftover?: true;
 }
 
 interface Instance {
@@ -95,15 +99,19 @@ export function realIpStatus(options: RealIpOptions = {}): RealIpStatus {
   const { sites, panel } = instances(options);
   const problems: string[] = [];
   let trustsAnyAddress = false;
+  let stale = false;
+  let leftover = false;
   for (const instance of panel ? [sites, panel] : [sites]) {
     try {
       const { content } = trustedVhost(instance.conf, instance.uid, instance.groupWritable);
       if (ANY_TEST.test(content)) trustsAnyAddress = true;
+      if (withoutAnyAddress(content, instance.proxies) !== content) stale = true;
+      if (content.includes(REAL_IP_MARKER) || content.includes(PROXIES_START)) leftover = true;
     } catch (error) {
       problems.push(errorMessage(error));
     }
   }
-  return { trustsAnyAddress, problem: problems.join("; ") };
+  return { trustsAnyAddress, problem: problems.join("; "), ...(stale && !trustsAnyAddress && { stale }), ...(leftover && { leftover }) };
 }
 
 function applyTo(instance: Instance, wanted: (content: string) => string, options: RealIpOptions, reload: boolean): boolean {
@@ -153,8 +161,9 @@ type RealIpState = RealIpStatus & { blockForged: boolean };
 
 function realIpLine(state: RealIpState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (!state.blockForged && !state.trustsAnyAddress) return "Nginx here trusts forwarded visitor IPs only from local and private proxies even with this off.";
-  return mismatchLine(state.blockForged, !state.trustsAnyAddress);
+  if (state.blockForged) return mismatchLine(true, !state.trustsAnyAddress && !state.stale);
+  if (state.leftover) return mismatchLine(false, !state.trustsAnyAddress, true);
+  return state.trustsAnyAddress ? "" : "Nginx does not trust every address to set the visitor IP, even with this off.";
 }
 
 /** Stop nginx.conf trusting X-Real-IP from every address. */

@@ -13,14 +13,14 @@ import { join } from "node:path";
 import { failAction } from "../../lib/action";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { daemonReload } from "../../lib/systemd";
-import { isTrustedFile } from "../../lib/trusted-file";
+import { isTrustedFile, present } from "../../lib/trusted-file";
 import { inputVerdict, otherInputHooks, parseFilterTable } from "./input-rules";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { waitHealthy } from "./wait-healthy";
 import { COMMAND_MS, DATABASE_GATEWAY_TIMEOUT_MS, DATABASE_SERVICE_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
 import { badge, listing, lockableRow, settingRow, statusLine } from "./app/rows";
-import { commandHtml, taskNotice } from "../../lib/notices";
+import { commandHtml, RUN_REPAIR, taskNotice } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 import {
   DATABASE_SOCKET_FILE, DATABASE_SOCKET_UNIT, parseSocketBindings, putSocketFile, readSocketFile, renderSocketFile,
@@ -101,6 +101,8 @@ export interface DatabaseStatus {
   defaultPassword: DefaultPassword[] | { error: string };
   /** Whether this addon's option file is in place. */
   fileInPlace: boolean;
+  /** It is not, but some of what this addon writes is. */
+  leftover?: true;
   /** MariaDB's activation socket; changes need both this unit and MySQL restarted. */
   socketUnit?: string;
 }
@@ -379,11 +381,13 @@ export function databaseStatus(options: DatabaseOptions = {}): DatabaseStatus {
   const shown = listeners(ctx, socket?.active ? socket.bindings.ports : []);
   const file = optionFile(ctx);
   const fileInPlace = socketKnown && file !== null && current(file) === DATABASE_FILE && (!socket || socketFile === renderSocketFile(socket.bindings.loopback));
+  const leftover = !fileInPlace && ((file !== null && (current(file)?.startsWith(DATABASE_MARKER) ?? false)) || present(ctx.paths.socketFile));
+  const files = { fileInPlace, ...(leftover && { leftover: true as const }) };
   const socketInfo = socket ? { socketUnit: socket.unit } : {};
   if ("error" in shown) {
     return {
       running: false, listenersUnknown: shown.error, exposed: [], firewall: { state: "unknown", openTo: [], reason: shown.error },
-      remoteClients: [], defaultPassword: [], fileInPlace, ...socketInfo,
+      remoteClients: [], defaultPassword: [], ...files, ...socketInfo,
     };
   }
   const all = shown;
@@ -396,7 +400,7 @@ export function databaseStatus(options: DatabaseOptions = {}): DatabaseStatus {
     firewall: firewallFor(ctx, exposed),
     remoteClients: established.ok ? parseRemoteClients(established.stdout, ports) : [],
     defaultPassword: all.length ? defaultPasswords(ctx, all, exposed) : [],
-    fileInPlace, ...socketInfo,
+    ...files, ...socketInfo,
   };
 }
 
@@ -640,23 +644,31 @@ function databaseOrError(loopback: boolean, options?: DatabaseOptions): Database
 
 function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
   if (state.listenersUnknown) return `${badge("Unknown", "warn")} <span>Where MySQL listens could not be read: ${esc(state.listenersUnknown)}.</span>`;
-  if (!state.running) return "MySQL is not listening on TCP here.";
-  if (!state.exposed.length) return state.loopback ? "" : "MySQL already accepts connections only from this server.";
+  const files = state.loopback
+    ? (state.fileInPlace ? "" : ` The saved restriction is missing, changed or could not be checked. ${RUN_REPAIR}`)
+    : state.fileInPlace ? ` The setting this wrote is still there and applies each time MySQL starts. ${RUN_REPAIR}`
+      : state.leftover ? ` Part of what this wrote is still there. ${RUN_REPAIR}` : "";
+  const unsettled = files ? `${badge(state.loopback ? "Not applied" : "Not removed", "warn")} ` : "";
+  if (!state.running) return `${unsettled}<span>MySQL is not listening on TCP here.${files}</span>`;
+  if (!state.exposed.length) {
+    if (files) return `${unsettled}<span>MySQL accepts connections only from this server now.${files}</span>`;
+    return state.loopback ? "" : "MySQL already accepts connections only from this server.";
+  }
   const where = `Listens on ${listing(state.exposed)}.`;
   if (state.loopback && state.fileInPlace) {
     if (state.socketUnit) return `${badge("Not applied", "warn")} <span>${where} The saved restriction applies when MySQL and ${esc(state.socketUnit)} are stopped and started together.</span>`;
     return `${badge("Not applied", "warn")} <span>${where} It moves to 127.0.0.1 at MySQL's next restart: ${commandHtml("systemctl restart mysql")}.</span>`;
   }
   if (state.firewall.state === "off") {
-    return `${badge("Open", "bad")} <span>${where} The firewall rules loaded now let anyone reach it, unless a firewall outside this server blocks it.</span>`;
+    return `${badge("Open", "bad")} <span>${where} The firewall rules loaded now let anyone reach it, unless a firewall outside this server blocks it.${files}</span>`;
   }
   if (state.firewall.state === "unknown") {
-    return `${badge("Unknown", "warn")} <span>${where} Whether the loaded firewall rules block it is unclear: ${esc(state.firewall.reason ?? "they could not be read")}.</span>`;
+    return `${badge("Unknown", "warn")} <span>${where} Whether the loaded firewall rules block it is unclear: ${esc(state.firewall.reason ?? "they could not be read")}.${files}</span>`;
   }
   if (state.firewall.openTo.length) {
-    return `${badge("Open", "warn")} <span>${where} The loaded firewall rules allow ${listing(state.firewall.openTo)}.</span>`;
+    return `${badge("Open", "warn")} <span>${where} The loaded firewall rules allow ${listing(state.firewall.openTo)}.${files}</span>`;
   }
-  return `${badge("Firewalled", "warn")} <span>${where} The loaded firewall rules drop it, so the firewall is all that keeps it private.</span>`;
+  return `${badge("Firewalled", "warn")} <span>${where} The loaded firewall rules drop it, so the firewall is all that keeps it private.${files}</span>`;
 }
 
 function defaultPasswordNote(state: DatabaseStatus): string {
