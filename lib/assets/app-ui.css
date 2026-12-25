@@ -137,6 +137,8 @@ html.dark #theme-switch .moon { display: none; }
     position: sticky; right: 0; padding: 0 16px; border-left: 1px solid var(--border);
     background: var(--header-bg); font-size: 15px; font-weight: 400; }
 }
+/* No room for its name beside the Addons menu and the badge. */
+@media (max-width: 400px) { .clp-root-shell-word { display: none; } }
 .clp-addon-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
 main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; flex: 1; min-width: 0; }
 /* The strip scrolls when the tabs outgrow it, but never shows a bar: overflow-x

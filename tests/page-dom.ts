@@ -109,6 +109,8 @@ export class El {
     });
   }
   is(simple: string): boolean {
+    const not = /:not\(([^)]*)\)/.exec(simple);
+    if (not) return !this.is(not[1]!) && this.is(simple.replace(not[0], ""));
     const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
     if (tag && tag !== this.tag) return false;
     const id = /#([\w-]+)/.exec(simple.replace(/\[[^\]]*\]/g, ""))?.[1];

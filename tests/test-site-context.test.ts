@@ -145,13 +145,14 @@ function header() {
   const timers = new Map<number, () => void>();
   let next = 0;
   const source = APP_UI_JS.slice(APP_UI_JS.indexOf("function headerMenu"), APP_UI_JS.indexOf("function csrf"));
-  new Function("CLP_ROOT", "document", "setTimeout", "clearTimeout", source)(document, document,
+  const busySource = APP_UI_JS.slice(APP_UI_JS.indexOf("let clpBusyFocus"), APP_UI_JS.indexOf("const clpActiveSections"));
+  const busy: (on: boolean) => void = new Function("CLP_ROOT", "document", "setTimeout", "clearTimeout", `${source}${busySource}return busy;`)(document, document,
     (fn: () => void) => { timers.set(++next, fn); return next; }, (id: number) => timers.delete(id));
   const get = (id: string) => document.getElementById(id)!;
   const fire = (el: El, type: string, event = {}) => { for (const listener of el.listeners[type] ?? []) listener({ target: el, pointerType: "mouse", ...event }); };
   const area = get("clp-addons-button").parentNode!;
   return {
-    tab, get, area,
+    tab, get, area, busy,
     open: (name = "addons") => { expect(get(`clp-${name}-button`).getAttribute("aria-expanded")).toBe(String(!get(`clp-${name}-menu`).hidden)); return !get(`clp-${name}-menu`).hidden; },
     wait: () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) fn(); },
     click: (id: string) => fire(get(id), "click"),
@@ -161,20 +162,61 @@ function header() {
 }
 
 describe("the header's Addons menu", () => {
-  test("opens and closes on a click, and closes on a press or the focus elsewhere", () => {
+  test("opens and closes on a click, and closes on a press elsewhere or the focus leaving it", () => {
     const at = header();
     expect(at.open()).toBe(false);
     at.click("clp-addons-button");
     expect(at.open()).toBe(true);
     at.click("clp-addons-button");
     expect(at.open()).toBe(false);
-    for (const type of ["pointerdown", "focusin"]) {
-      at.click("clp-addons-button");
-      at.on(type, at.get("clp-setup-tab"));
-      expect(at.open(), type).toBe(true);
-      at.on(type, at.get("elsewhere"));
-      expect(at.open(), type).toBe(false);
-    }
+    at.click("clp-addons-button");
+    at.on("pointerdown", at.get("clp-setup-tab"));
+    expect(at.open()).toBe(true);
+    at.on("pointerdown", at.get("elsewhere"));
+    expect(at.open()).toBe(false);
+    at.click("clp-addons-button");
+    at.on("focusout", at.get("clp-addons-button"), { relatedTarget: at.get("clp-setup-tab") });
+    // The window loses it, and a repaint hands the page's own focus back.
+    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: null });
+    at.on("focusin", at.get("elsewhere"));
+    at.on("focusout", at.get("elsewhere"), { relatedTarget: at.tab.body });
+    expect(at.open()).toBe(true);
+    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: at.get("elsewhere") });
+    expect(at.open()).toBe(false);
+  });
+
+  test("works while a job has the page's buttons switched off, as the account's does", () => {
+    const at = header();
+    at.busy(true);
+    expect(["clp-addons-button", "clp-account-button", "theme-switch"].map((id) => at.get(id).disabled)).toEqual([false, false, true]);
+  });
+
+  test("a mouse neither opens it over the account's menu nor closes it on the focus inside", () => {
+    const at = header();
+    at.on("pointerover", at.get("elsewhere"));
+    at.click("clp-account-button");
+    at.hover("pointerenter");
+    at.wait();
+    expect([at.open("account"), at.open()]).toEqual([true, false]);
+    at.click("clp-account-button");
+    at.hover("pointerenter");
+    at.wait();
+    at.get("clp-setup-tab").focus();
+    at.hover("pointerleave");
+    at.wait();
+    expect(at.open()).toBe(true);
+    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: at.get("elsewhere") });
+    expect(at.open()).toBe(false);
+  });
+
+  test("closing it by hand forgets a mouse that was about to open it", () => {
+    const at = header();
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter");
+    at.click("clp-addons-button");
+    at.on("keydown", at.get("clp-addons-button"), { key: "Escape" });
+    at.wait();
+    expect(at.open()).toBe(false);
   });
 
   test("is placed at its button each time it opens, so a row that scrolled or wrapped is followed", () => {
@@ -239,7 +281,7 @@ describe("the header's Addons menu", () => {
     const at = header();
     at.click("clp-account-button");
     expect([at.open("account"), at.open(), at.tab.active.textContent]).toEqual([true, false, "Settings"]);
-    at.on("focusin", at.get("elsewhere"));
+    at.on("focusout", at.tab.active, { relatedTarget: at.get("elsewhere") });
     expect(at.open("account")).toBe(false);
   });
 });
