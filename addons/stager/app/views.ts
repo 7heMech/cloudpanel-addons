@@ -209,7 +209,7 @@ export function siteStagingView(
     <div class="card split-card">
       <div>
         <h2>Promote to ${esc(cloneOf.source)}</h2>
-        <p class="hint">${blocked ? esc(blocked) : `Moves ${esc(domain)}'s files onto ${esc(cloneOf.source)}.${last}`}</p>
+        <p class="hint">${blocked ? esc(blocked) : `Replaces ${esc(cloneOf.source)}'s ${cloneOf.result?.siteType === "reverse-proxy" ? "pages and media" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them," : "files"} with ${esc(domain)}'s.${last}`}</p>
       </div>
       ${promoteButton}
     </div>`;
@@ -231,6 +231,12 @@ export function siteStagingView(
         }</div></div>`;
 
   return heading + promote + clones;
+}
+
+/** `unlisted`: a PHP site cloned without a CloudPanel database may keep one in its files, or outside CloudPanel. */
+function databaseOf(result: JobView["result"]): "panel" | "unlisted" | "none" {
+  if (result && "database" in result && result.database) return "panel";
+  return result?.siteType === "php" ? "unlisted" : "none";
 }
 
 function typeLabel(t: string): string {
@@ -391,31 +397,41 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
             <input id="promote-dst-mfa" autocomplete="off" inputmode="numeric" placeholder="123456">
           </div>
         </div>
-        <div class="hint">Both are used once, by the local promote job, and removed as soon as each sign-in
-          has succeeded. Neither is stored.</div>
+        <div class="hint">The passwords and authentication codes are used once, to sign in, then deleted.</div>
       </div>`
     : "";
 
-  const whatMoves = isInstatic
-    ? `<li>${esc(staging)}'s pages and media replace ${esc(live)}'s, through Instatic's own site bundle.
-        ${esc(live)}'s current content is exported first and kept with this job.</li>
-       <li>${esc(live)} keeps its own users, secret key and integration secrets. Publish it once afterwards.</li>`
-    : `<li>${esc(staging)}'s document root replaces ${esc(live)}'s, in one move once the whole copy is ready.</li>
-       <li>${esc(live)} keeps its own <span class="mono">wp-config.php</span>, <span class="mono">.env</span>
-         and <span class="mono">wp-content/uploads</span>. The staging copy's are discarded before anything is
-         switched over, so the live site is never pointed at the staging database.</li>
-       <li>The live database is dumped first and the replaced document root is kept for 14 days.</li>`;
+  const database = databaseOf(result);
+  const own = `<span class="mono">wp-config.php</span>, <span class="mono">.env</span> and`;
+  const effects: [string, string][] = isInstatic
+    ? [
+        ["Replaced", `All of ${esc(live)}'s pages and media. <strong>Anything written there since this clone was taken is overwritten.</strong>`],
+        ["Not changed", `${esc(live)}'s users, plugins, secret key and integration secrets.`],
+        ["Not copied", `${esc(staging)}'s plugins and integration secrets. Install any plugin you added there on ${esc(live)} too.`],
+        ["Kept 14 days", `An Instatic export of ${esc(live)}'s current content, made first.`],
+        ["Afterwards", `Publish ${esc(live)} once in its own admin.`],
+      ]
+    : [
+        ["Replaced", `${esc(live)}'s files${database === "unlisted" ? ", <strong>and any SQLite database in them</strong>" : ""}, in one move once the whole copy is ready.`],
+        ["Not changed", `${database === "panel" ? `${esc(live)}'s database, with every order, form submission, comment and account added since this clone was taken. Also its` : `${esc(live)}'s`}
+          own ${own} <span class="mono">wp-content/uploads</span>${database === "unlisted" ? ", and any database outside its files" : ""}.`],
+        ["Not copied", `${database === "panel" ? `<strong>Content edited on ${esc(staging)} that lives in its database.</strong> Also its` : `${esc(staging)}'s`}
+          own ${own} uploads${database === "panel" ? ", so the live site never uses the staging database" : ""}.`],
+        ["Kept 14 days", `The replaced files${database === "panel" ? " and a dump of the live database, made first" : ""}.${
+          database === "unlisted" ? " A database is dumped only if CloudPanel lists it for the site." : ""}`],
+      ];
+  const warning = isInstatic
+    ? `${live}'s pages and media are replaced as soon as the import runs. Anything written there since the clone was taken is overwritten.`
+    : `${live} serves ${staging}'s files as soon as the copy is ready.${
+      database === "panel" ? " Its database is not changed." : database === "unlisted" ? " Any SQLite database in its files is replaced too." : ""}`;
 
   return `
     <div class="form-page">
     <div class="page-heading"><h1>Promote to live</h1></div>
     <div class="card">
       <div class="card-header"><h2>${esc(staging)} → ${esc(live)}</h2></div>
-      <ul class="notes">${whatMoves}</ul>
-      <p class="hint danger-note">The live database is not overwritten. Everything created on ${esc(live)} since
-        this clone was taken (orders, form submissions, comments, accounts) stays exactly as it is, and any
-        content edited on ${esc(staging)} that lives in the database does not move.</p>
-      <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}">
+      <dl class="kv promote-effects">${effects.map(([label, text]) => `<dt>${label}</dt><dd>${text}</dd>`).join("")}</dl>
+      <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}" data-warning="${esc(warning)}">
       ${credentialFields}
       <div class="form-actions">
         <a class="btn btn-lg" href="${esc(backHref(admin, live))}">Back</a>

@@ -19,7 +19,7 @@ import {
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
 import { clearFromRelease, copyPreserved, dropPromoteLeftovers, preservedPlaces, runTarCopy, type PreservedPlace, stagingUploads } from "../addons/stager/action";
-import { stagerService, type JobView } from "../addons/stager/app/service";
+import { stagerService, type JobResult, type JobView } from "../addons/stager/app/service";
 import { jobsView, promoteView, siteStagingView } from "../addons/stager/app/views";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { jobGet, pruneJobs } from "../lib/job-store";
@@ -1207,9 +1207,17 @@ describe("the promote route", () => {
 });
 
 describe("the promote pages", () => {
-  it("says the live database is not overwritten once, and has the live hostname typed", () => {
-    const html = promoteView(mockClone());
-    expect(html.split("live database is not overwritten").length).toBe(2);
+  const withDatabase = mockClone({ result: {
+    ...mockClone().result as JobResult, database: { source: "live", name: "stg", user: "stg", password: "" },
+  } });
+
+  it("says the live database is not changed once, and has the live hostname typed", () => {
+    const html = promoteView(withDatabase);
+    expect(html).toContain("Its database is not changed.");
+    expect(html).not.toContain("SQLite");
+    expect(html.split("live.example.test's database, with every order").length).toBe(2);
+    expect(html).toContain("Content edited on stg.example.test that lives in its database.");
+    expect(html).toContain("a dump of the live database");
     expect(html).toContain('data-live="live.example.test"');
     expect(html).toContain("wp-content/uploads");
     // No credential fields for a site with no second application to sign in to.
@@ -1226,7 +1234,30 @@ describe("the promote pages", () => {
     }));
     expect(html).toContain("promote-src-password");
     expect(html).toContain("promote-dst-password");
-    expect(html).toContain("Publish it once afterwards");
+    expect(html).toContain("Publish live.example.test once in its own admin");
+    expect(html).toContain("Anything written there since this clone was taken is overwritten.");
+    expect(html).toContain("Anything written there since the clone was taken is overwritten.");
+    expect(html).not.toContain("live.example.test's database");
+    expect(html).toContain("Install any plugin you added there on live.example.test too.");
+    expect(html).toContain("passwords and authentication codes are used once");
+  });
+
+  it("promises no dump, and no untouched database, for a PHP site without one in CloudPanel", () => {
+    const html = promoteView(mockClone());
+    expect(html).toContain("any SQLite database in them");
+    expect(html).toContain("Any SQLite database in its files is replaced too.");
+    expect(html).toContain("dumped only if CloudPanel lists it");
+    expect(html).not.toContain("a dump of the live database");
+    expect(html).not.toContain("live.example.test's database");
+    expect(html).not.toContain("Its database is not changed.");
+    expect(siteStagingView("stg.example.test", [mockClone()], true)).toContain("any SQLite database in them");
+    expect(siteStagingView("stg.example.test", [withDatabase], true)).not.toContain("SQLite");
+  });
+
+  it("names no database for a static site", () => {
+    const html = promoteView(mockClone({ result: { ...mockClone().result as JobResult, siteType: "static", phpVersion: "" } }));
+    expect(html).toContain("live.example.test's files");
+    expect(html).not.toContain("database");
   });
 
   it("offers Promote only on finished clones whose two sites are still there", () => {
