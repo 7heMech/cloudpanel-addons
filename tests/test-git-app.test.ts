@@ -179,7 +179,9 @@ describe("Git pages", () => {
     const expired = fleetView([{ ...site, commit }]);
     expect(expired).toContain("None in the last 14 days");
     expect(expired).not.toContain("Not deployed");
-    expect(fleetView([{ ...site, configured: false, config: null }])).toContain("Its settings cannot be read");
+    const unreadable = fleetView([{ ...site, configured: false, config: null }]);
+    expect(unreadable).toContain("Its settings cannot be read");
+    expect(unreadable).toContain('data-sort-branch=""');
     expect(fleetView([{ ...site, siteType: "", configured: false, config: null }])).toContain("No longer in CloudPanel");
   });
 });

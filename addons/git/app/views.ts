@@ -344,7 +344,7 @@ export function fleetView(sites: GitSiteStatus[]): string {
     const type = site.siteType ? siteTypeLabel(site.siteType) : "";
     const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", type ? filterWord("type", type) : ""].filter(Boolean).join(" ");
     return `
-      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""} tabindex="0" aria-selected="false"
+      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}" data-sort-branch="${esc(site.config?.branch ?? "")}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""} tabindex="0" aria-selected="false"
         onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
         <td class="site-select">
           <input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${available(site) ? "" : " disabled"}>

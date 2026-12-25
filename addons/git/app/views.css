@@ -65,7 +65,8 @@
   .git-fleet .git-fleet-table td.commit-cell { order: 2; }
   .git-fleet .git-fleet-table td.action-cell { order: 3; }
   .git-fleet .git-fleet-table td:is(.git-branch, .git-no-checkout) { display: none; }
-  .git-fleet .git-fleet-table td[data-label]::before { position: absolute; width: 1px; height: 1px; margin: 0;
+  .git-fleet .git-fleet-table td.type-cell::before { content: "Type"; }
+  .git-fleet .git-fleet-table td:is([data-label], .type-cell)::before { position: absolute; width: 1px; height: 1px; margin: 0;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .git-card-branch { display: inline; }
   .git-fleet td .hint, .git-problem { margin-top: 0; }
