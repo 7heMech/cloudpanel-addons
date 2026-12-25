@@ -467,11 +467,20 @@ test("the admin list groups keys by user and marks what needs review", () => {
   ];
   const page = dashboardView({ users, settings: { roles: ["ROLE_ADMIN"], syncedPasskeys: false } }, now);
   expect(page.match(/class="sk-group"/g)).toHaveLength(3);
-  expect(page).toContain("<strong>admin</strong> <span class=\"hint\">Administrator · 2 keys</span></th>");
-  expect(page).toContain("<strong>gone</strong> <span class=\"hint\">1 key</span> <span class=\"sk-refused\">No longer signs in</span>");
-  expect(page).toContain("<strong>jane</strong> <span class=\"hint\">Site manager · 1 key</span> <span class=\"sk-refused\">Role is off</span>");
+  expect(page).toContain("<strong>admin</strong> <span class=\"hint\">Administrator</span></th>");
+  expect(page).toContain("<strong>gone</strong> <span class=\"sk-refused\">No longer signs in</span>");
+  expect(page).toContain("<strong>jane</strong> <span class=\"hint\">Site manager</span> <span class=\"sk-refused\">Role is off</span>");
   expect(page).not.toContain("nobody");
   expect(page).toContain("4 keys for 3 users");
+  // One shared address is named once; keys from several name their own.
+  expect(page.match(/data-host="panel\.example\.com:8443"/g)).toHaveLength(1);
+  expect(page).toContain('These keys work only on <span class="mono">panel.example.com:8443</span>, not on the address you have open.');
+  const moved = users.map((entry) => entry.user === "jane"
+    ? { ...entry, keys: entry.keys.map((entryKey) => ({ ...entryKey, origin: "https://panel.example.com" })) } : entry);
+  const mixed = dashboardView({ users: moved, settings: { roles: ["ROLE_ADMIN"], syncedPasskeys: false } }, now);
+  expect(mixed).not.toContain("sk-elsewhere");
+  expect(mixed.match(/data-host="panel\.example\.com:8443"/g)).toHaveLength(3);
+  expect(mixed).toContain('hidden>Works only on <span class="mono">panel.example.com</span>');
   expect(page).toContain("Synced passkey, not accepted");
   expect(page).toContain("1 synced passkey is on file and refused while this is off.");
   // A tile per role, counting what it holds or refuses; a deactivated account counts for none.

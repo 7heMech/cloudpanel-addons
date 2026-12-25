@@ -25,8 +25,9 @@ role is off and counts the synced passkeys it refuses, since both leave keys on
 file that silently do nothing. Search and a filter for keys unused in 90 days,
 synced passkeys, and keys that cannot sign in hide rows in the browser; every
 key is already on the page. A key works only at the address it was added on, so
-that address shows only when it differs from the one the panel is open on. Only
-synced passkeys are labelled; a key without a label stays on its device.
+that address shows only when it differs from the one the panel is open on: once
+above the table when every key shares it, otherwise on each key it is true of.
+Only synced passkeys are labelled; a key without a label stays on its device.
 
 A user's own card leaves out the key type, except to mark a synced passkey the
 panel no longer accepts, the one case where the type changes what a key can do.

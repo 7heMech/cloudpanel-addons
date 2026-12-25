@@ -1567,11 +1567,13 @@ ${tabs}
  * adds to. The stand-ins load the panel's real stylesheets, which this preview
  * borrows from the public demo, so the injected blocks sit among the panel's
  * own rules. Open them on http://localhost:4100 rather than 127.0.0.1: browsers
- * refuse WebAuthn on an IP address, and the blocks say so.
+ * refuse WebAuthn on an IP address, and the blocks say so. ?here has the keys
+ * added on the address the page is open on, ?moved only jane's.
  */
 function securityKeysPreviewUsers(url: URL): UserKeysView[] {
   if (url.searchParams.has("empty")) return [];
-  const origin = "https://panel.example.com:8443";
+  const origin = url.searchParams.has("here") ? url.origin : "https://panel.example.com:8443";
+  const janes = url.searchParams.has("moved") ? url.origin : origin;
   return [
     { user: "admin", active: true, role: "ROLE_ADMIN", keys: [
       { id: "a1", name: "YubiKey 5C", origin, synced: false, createdAt: "2026-09-02T08:14:00.000Z", lastUsedAt: "2026-10-22T07:51:00.000Z" },
@@ -1579,7 +1581,7 @@ function securityKeysPreviewUsers(url: URL): UserKeysView[] {
       { id: "a3", name: "The thing is, kids will never know how notorious this man was. H", origin, synced: false, createdAt: "2026-10-24T09:00:00.000Z", lastUsedAt: "2026-10-24T10:00:00.000Z" },
     ] },
     { user: "jane", active: true, role: "ROLE_SITE_MANAGER", keys: [
-      { id: "j1", name: "MacBook Touch ID", origin, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
+      { id: "j1", name: "MacBook Touch ID", origin: janes, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
     ] },
     { user: "former-contractor", active: false, role: null, keys: [
       { id: "f1", name: "Security key", origin, synced: false, createdAt: "2026-06-12T09:00:00.000Z", lastUsedAt: "2026-07-01T10:12:00.000Z" },

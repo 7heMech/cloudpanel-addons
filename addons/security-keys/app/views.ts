@@ -91,20 +91,20 @@ function blocked(entry: UserKeysView, settings: Settings): string {
   return "";
 }
 
-function userGroup(entry: UserKeysView, settings: Settings, now: number): string {
-  const count = `${entry.keys.length} key${entry.keys.length === 1 ? "" : "s"}`;
-  const about = entry.active ? `${ROLE_NAMES[entry.role ?? ""] ?? "Panel user"} · ${count}` : count;
+/** `hosts` is false when one line above the table names the address every key shares. */
+function userGroup(entry: UserKeysView, settings: Settings, hosts: boolean, now: number): string {
+  const role = entry.active ? ` <span class="hint">${ROLE_NAMES[entry.role ?? ""] ?? "Panel user"}</span>` : "";
   const why = blocked(entry, settings);
   return `
           <tbody class="sk-group">
-            <tr class="sk-group-head"><th colspan="4" scope="rowgroup"><strong>${esc(entry.user)}</strong> <span class="hint">${about}</span>${why ? ` <span class="sk-refused">${why}</span>` : ""}</th></tr>${entry.keys.map((key) => {
+            <tr class="sk-group-head"><th colspan="4" scope="rowgroup"><strong>${esc(entry.user)}</strong>${role}${why ? ` <span class="sk-refused">${why}</span>` : ""}</th></tr>${entry.keys.map((key) => {
     const refused = key.synced && !settings.syncedPasskeys;
-    const host = new URL(key.origin).host;
+    const host = esc(new URL(key.origin).host);
     return `
             <tr class="sk-key${stale(key, now) ? " is-stale" : ""}" data-find="${esc(`${entry.user} ${key.name}`.toLowerCase())}"${key.synced ? " data-synced" : ""}${why || refused ? " data-blocked" : ""}>
               <td class="sk-name"><span>${esc(key.name)}</span>${refused
                 ? '<span class="sk-refused">Synced passkey, not accepted</span>'
-                : key.synced ? '<span class="hint">Synced passkey</span>' : ""}<span class="hint sk-host" data-host="${esc(host)}" hidden>Added on <span class="mono">${esc(host)}</span></span></td>
+                : key.synced ? '<span class="hint">Synced passkey</span>' : ""}${hosts ? `<span class="hint sk-host" data-host="${host}" hidden>Works only on <span class="mono">${host}</span></span>` : ""}</td>
               <td class="sk-added">${added(key.createdAt)}</td>
               <td class="sk-used">${lastUsed(key.lastUsedAt, now)}</td>
               <td class="action-cell"><button class="btn btn-danger" type="button" data-user="${esc(entry.user)}" data-id="${esc(key.id)}" data-name="${esc(key.name)}" onclick="revokeKey(this)">Remove</button></td>
@@ -116,6 +116,7 @@ function userGroup(entry: UserKeysView, settings: Settings, now: number): string
 export function dashboardView({ users, settings }: { users: UserKeysView[]; settings: Settings }, now = Date.now()): string {
   const owners = users.filter((entry) => entry.keys.length > 0);
   const count = owners.reduce((total, entry) => total + entry.keys.length, 0);
+  const hosts = [...new Set(owners.flatMap((entry) => entry.keys.map((key) => esc(new URL(key.origin).host))))];
   const summary = `${count} key${count === 1 ? "" : "s"} for ${owners.length} user${owners.length === 1 ? "" : "s"}`;
 
   return `
@@ -133,9 +134,10 @@ export function dashboardView({ users, settings }: { users: UserKeysView[]; sett
           <option value="blocked">Keys that cannot sign in</option>
         </select>
         <span class="hint" id="sk-summary" data-all="${esc(summary)}">${esc(summary)}</span>
-      </div>
+      </div>${hosts.length === 1 ? `
+      <p class="hint sk-host sk-elsewhere" data-host="${hosts[0]}" hidden>${count === 1 ? "This key works" : "These keys work"} only on <span class="mono">${hosts[0]}</span>, not on the address you have open.</p>` : ""}
       <table class="sk-table">
-        <thead><tr><th scope="col">Key</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col" class="action-cell"></th></tr></thead>${owners.map((entry) => userGroup(entry, settings, now)).join("")}
+        <thead><tr><th scope="col">Key</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col" class="action-cell"></th></tr></thead>${owners.map((entry) => userGroup(entry, settings, hosts.length > 1, now)).join("")}
       </table>
       <div class="empty" id="sk-none" hidden>No key matches.</div>
     </div>`}

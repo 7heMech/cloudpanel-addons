@@ -36,6 +36,7 @@ html.dark .sk-tile:has(input:checked) { background: rgb(38 125 221 / 10%); }
 .sk-toolbar input { flex: 1 1 220px; max-width: 320px; }
 .sk-toolbar select { width: auto; }
 .sk-toolbar .hint { margin-left: auto; }
+p.sk-elsewhere { padding: 0 32px 18px; margin: 0; }
 .sk-table td { padding: 10px 32px; }
 .sk-group-head th { padding: 26px 32px 4px; border-top: 0; background: none; color: var(--text);
   font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; white-space: normal; }
@@ -46,8 +47,9 @@ html.dark .sk-tile:has(input:checked) { background: rgb(38 125 221 / 10%); }
 .sk-group-head .sk-refused { margin-left: 6px; }
 .sk-key td { border-top: 0; }
 .sk-table td.sk-name { padding-left: 46px; }
-.sk-name > span { display: block; overflow-wrap: anywhere; }
-.sk-name > span[hidden] { display: none; }
+.sk-name > span { overflow-wrap: anywhere; }
+.sk-name > span + span { margin-left: 10px; }
+.sk-name > .sk-host:not([hidden]) { display: block; margin-left: 0; }
 .sk-name > span:first-child { font-weight: 500; }
 .sk-name .hint, .sk-name .sk-refused { font-size: 13px; }
 .sk-table time { white-space: nowrap; }
@@ -70,6 +72,7 @@ html.dark .sk-tile:has(input:checked) { background: rgb(38 125 221 / 10%); }
   .sk-toolbar input { max-width: none; }
   .sk-toolbar select { flex: 1 1 100%; }
   .sk-toolbar .hint { flex-basis: 100%; margin: -4px 0 0; }
+  p.sk-elsewhere { padding: 8px 16px 0; }
   .sk-table thead { display: none; }
   .sk-table, .sk-table tbody, .sk-table tr { display: block; }
   .sk-group-head th { display: block; padding: 16px 16px 4px; }
@@ -78,8 +81,11 @@ html.dark .sk-tile:has(input:checked) { background: rgb(38 125 221 / 10%); }
   .sk-table td { display: block; padding: 0; border: 0; }
   .sk-table td.sk-name { display: contents; }
   .sk-name > span, .sk-table td.sk-used { grid-column: 1; }
-  .sk-name > span + span, .sk-table td.sk-used { margin-top: 2px; }
+  .sk-name > span + span, .sk-table td.sk-used { margin: 2px 0 0; }
   .sk-table td.sk-added { display: none; }
   .sk-table td.sk-used { font-size: 13px; }
+  /* The heading that said what the time is goes with thead. */
+  .sk-used time { text-transform: lowercase; }
+  .sk-used time::before { content: "Last used "; display: inline-block; white-space: pre; text-transform: none; }
   .sk-table td.action-cell { grid-column: 2; grid-row: 1 / span 4; align-self: center; }
 }
