@@ -102,9 +102,9 @@ function userGroup(entry: UserKeysView, settings: Settings, hosts: boolean, now:
     const host = esc(new URL(key.origin).host);
     return `
             <tr class="sk-key${stale(key, now) ? " is-stale" : ""}" data-find="${esc(`${entry.user} ${key.name}`.toLowerCase())}"${key.synced ? " data-synced" : ""}${why || refused ? " data-blocked" : ""}>
-              <td class="sk-name"><span>${esc(key.name)}</span>${refused
-                ? '<span class="sk-refused">Synced passkey, not accepted</span>'
-                : key.synced ? '<span class="hint">Synced passkey</span>' : ""}${hosts ? `<span class="hint sk-host" data-host="${host}" hidden>Works only on <span class="mono">${host}</span></span>` : ""}</td>
+              <td class="sk-name"><div><span>${esc(key.name)}</span>${refused
+                ? ' <span class="sk-refused">Synced passkey, not accepted</span>'
+                : key.synced ? ' <span class="hint">Synced passkey</span>' : ""}${hosts ? ` <span class="hint sk-host" data-host="${host}" hidden>Added on <span class="mono">${host}</span>, does not work here</span>` : ""}</div></td>
               <td class="sk-added">${added(key.createdAt)}</td>
               <td class="sk-used">${lastUsed(key.lastUsedAt, now)}</td>
               <td class="action-cell"><button class="btn btn-danger" type="button" data-user="${esc(entry.user)}" data-id="${esc(key.id)}" data-name="${esc(key.name)}" onclick="revokeKey(this)">Remove</button></td>
@@ -135,7 +135,7 @@ export function dashboardView({ users, settings }: { users: UserKeysView[]; sett
         </select>
         <span class="hint" id="sk-summary" data-all="${esc(summary)}">${esc(summary)}</span>
       </div>${hosts.length === 1 ? `
-      <p class="hint sk-host sk-elsewhere" data-host="${hosts[0]}" hidden>${count === 1 ? "This key works" : "These keys work"} only on <span class="mono">${hosts[0]}</span>, not on the address you have open.</p>` : ""}
+      <p class="hint sk-host" id="sk-elsewhere" data-host="${hosts[0]}" hidden>${count === 1 ? "This key was" : "These keys were"} added on <span class="mono">${hosts[0]}</span> and ${count === 1 ? "does" : "do"} not work on the address you have open.</p>` : ""}
       <table class="sk-table">
         <thead><tr><th scope="col">Key</th><th scope="col">Added</th><th scope="col">Last used</th><th scope="col" class="action-cell"></th></tr></thead>${owners.map((entry) => userGroup(entry, settings, hosts.length > 1, now)).join("")}
       </table>

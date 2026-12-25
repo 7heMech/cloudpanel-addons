@@ -87,10 +87,11 @@ so no make of key is preferred or refused.
 Each key is stored with the origin it was registered on. Sign-in requires the
 same origin in the client data and the SHA-256 of its hostname as the RP ID
 hash, so a key added on `panel.example.com:8443` does not work on another
-address of the same panel. Browsers refuse WebAuthn on an IP address and on a
-certificate error, and the action refuses to store an IP origin, so the panel
-needs a hostname with a valid certificate; both injected blocks say so instead
-of offering a button that cannot work. Setup declares `panel-hostname` as a
+address of the same panel, another port of the same name included. Browsers
+refuse WebAuthn on an IP address and on a certificate error, and the action
+refuses to store an IP origin, so the panel needs a hostname with a valid
+certificate; both injected blocks say so instead of offering a button that
+cannot work. Setup declares `panel-hostname` as a
 prerequisite for `passkeys`, warns when the browser is on port 8443 or an IP
 address while a custom domain exists, and unlocks enrollment automatically when
 the browser is already on a valid HTTPS hostname such as a Cloudflare Tunnel.
