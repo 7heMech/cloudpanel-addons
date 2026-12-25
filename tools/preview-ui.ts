@@ -1979,6 +1979,7 @@ function terminalPreview(req: Request, url: URL): Response | null {
 
 // The WordPress Tools API, acting on the sites the page was last drawn with.
 // ?mainwp=states turns automation on, ?mainwp=cleanup shows a pending cleanup,
+// ?mainwp=connected has nothing left to connect,
 // ?mainwp=none has no Dashboard chosen yet, ?mainwp=remote a Dashboard on another server.
 function mainwpPreview(url: URL): MainwpView {
   const checkedAt = "2026-10-16T09:00:00Z";
@@ -1988,6 +1989,16 @@ function mainwpPreview(url: URL): MainwpView {
   });
   if (url.searchParams.get("mainwp") === "none") {
     return { enabled: false, dashboard: "", remote: false, cleanup: false, owned: 0, connections: 0, sites: {} };
+  }
+  if (url.searchParams.get("mainwp") === "connected") {
+    const connected = ["shop.example.com", "blog.example.com", "staging.newsletter.example-church-of-the-hills.com", "new.example.com", "waiting.example.com", "removed.example.com", "retry.example.com"];
+    return {
+      enabled: true, dashboard: "mainwp.example.com", remote: false, cleanup: false, owned: connected.length, connections: connected.length,
+      sites: Object.fromEntries([
+        ...connected.map((name) => [name, entry("connected", true)]),
+        ["www.example.com", entry("connected")], ["network.example.com", entry("unsupported")],
+      ]),
+    };
   }
   if (url.searchParams.get("mainwp") === "remote") {
     return {
