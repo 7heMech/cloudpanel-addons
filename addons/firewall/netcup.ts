@@ -22,7 +22,7 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
   changePending, formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  RULES_DESCRIPTION, rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
+  rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -35,9 +35,14 @@ import { panelGateOn } from "./panel-gate-state";
 
 /** Marks a policy as the addon's; a policy with one of its names but not this is never changed. */
 const OWNER_MARK = "Managed by clp-addons";
-/** When the writer's Cloudflare list was last refreshed, so a server with an older list leaves a newer one alone. */
-const LIST_AT = /; Cloudflare's list of (\d{1,12})$/;
-const RULES_POLICY_DESCRIPTION = `${OWNER_MARK}; CloudPanel's Firewall rules of this server`;
+/**
+ * When the writer's Cloudflare list was last refreshed, so a server with an older list leaves a newer one alone. Also
+ * read as 2.2.0's release candidates wrote it: netcup now refuses an apostrophe in a description as unsafe HTML, so
+ * nothing sent to it may have one, nor any other character special in HTML.
+ */
+const LIST_AT = /(?:, Cloudflare list|; Cloudflare's list) of (\d{1,12})$/;
+const RULES_POLICY_DESCRIPTION = `${OWNER_MARK}, the rules on the Firewall page in CloudPanel`;
+const RULES_DESCRIPTION = "Firewall page in CloudPanel, kept current by clp-addons";
 
 const WORDS: ProviderWords = {
   provider: "netcup",
@@ -205,7 +210,7 @@ export function netcupSignature(rules: NetcupRule[] | undefined): string {
 }
 
 function descriptionFor(access: Access, refreshedAt: number): string {
-  return access === "open" ? `${OWNER_MARK}; open to anyone` : `${OWNER_MARK}; Cloudflare's list of ${refreshedAt}`;
+  return access === "open" ? `${OWNER_MARK}, open to anyone` : `${OWNER_MARK}, Cloudflare list of ${refreshedAt}`;
 }
 
 /** A policy by what it lets reach this server, in netcup's order. A rule for another destination lets no client in. */
@@ -712,8 +717,7 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
 
 // --- Signing in -------------------------------------------------------------
 
-/** `enterCode` when the link lacks the code, so netcup asks for it. */
-export interface NetcupSignIn { userCode: string; verificationUri: string; enterCode: boolean; interval: number; expiresIn: number }
+export interface NetcupSignIn { userCode: string; verificationUri: string; interval: number; expiresIn: number }
 
 /** Starts netcup's device sign-in: the page shows the link, and polls until the operator has granted access. */
 export async function connectNetcup(options: NetcupOptions = {}): Promise<NetcupSignIn> {
@@ -734,7 +738,7 @@ export async function connectNetcup(options: NetcupOptions = {}): Promise<Netcup
   writeState(paths.deviceFile, {
     deviceCode: device.device_code, userCode: device.user_code, verificationUri: link, interval, expiresAt: nowOf(options) + expiresIn * 1000,
   } satisfies DeviceState, paths.rootUid);
-  return { userCode: device.user_code, verificationUri: link, enterCode: link !== device.verification_uri_complete, interval, expiresIn };
+  return { userCode: device.user_code, verificationUri: link, interval, expiresIn };
 }
 
 /** Asks netcup whether the operator granted access; once they have, keeps the refresh token and finds this server. */
