@@ -659,6 +659,7 @@ test("the page puts the sites first and the default for new sites in the Categor
   expect(html).toContain("None (CloudPanel&#x27;s limits)");
   expect(html).toContain('<input type="checkbox" value="drifted" data-group="Status" onchange="pickFleetFilter()"> Drifted</label>');
   expect(html).toMatch(/data-domain="a\.example\.com" data-show="drifted php-[^"]* category-[^"]*"/);
+  expect(html.match(/Not Lite's limits/g)).toHaveLength(1);
   expect(html).toContain('id="assign-selected" type="button" disabled data-needs-selection');
   expect(html).toContain('id="bulk-category" data-keep');
 });

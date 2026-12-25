@@ -59,7 +59,9 @@ sites in its header). The site table carries
 selection and a bulk assignment, because moving forty sites is the ordinary
 operation; from six sites it has a search and filters for drifted, PHP
 version and category, and its headings sort. Each site shows
-its PHP version under its name. A site row selects as a whole with a
+its PHP version under its name, and under Now running whether that is no longer
+its category's limits. A category's description wraps rather than being cut, as
+it says when to pick it. A site row selects as a whole with a
 highlighted state and keyboard support. Desktop retains the conventional
 checkbox; at 940px or narrower, where rows become cards, it is omitted and the
 width goes to the site card. Category pickers remain independent controls and
