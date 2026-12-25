@@ -159,7 +159,7 @@ html.dark .access-unavailable { background: transparent; }
 
 .access-boundaries {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: 24px 32px;
   margin-top: 0;
 }
@@ -170,17 +170,18 @@ html.dark .access-unavailable { background: transparent; }
   border-left: 1px solid var(--row-border);
 }
 .access-admin-list {
-  columns: 2;
-  column-gap: 24px;
+  columns: 3 160px;
+  column-gap: 16px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .access-admin-list li {
   break-inside: avoid;
-  padding: 3px 0;
-  font-size: 14px;
+  padding: 2px 0;
+  font-size: 13px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .access-locations {
   margin: 12px 0 0;
