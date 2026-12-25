@@ -125,8 +125,9 @@ html.dark .clp-tweaks-table .clp-tweaks-warn, html.dark .clp-tweaks-table a.clp-
 /* A certificate that is fine is the panel's own cell text, as on its domain
    links, so the boxes left are the sites to look at. */
 .clp-tweaks-table a.clp-tweaks-ok { padding: 0; border: 0; color: inherit; font-size: 14px; }
-.clp-tweaks-table a.clp-tweaks-ok:hover { background: none; color: #0078d4; }
-.clp-tweaks-table .clp-tweaks-none, .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
+.clp-tweaks-table a.clp-tweaks-ok:hover { background: none; color: #0078d4; text-decoration: underline; }
+.clp-tweaks-table .clp-tweaks-none, .clp-tweaks-table a.clp-tweaks-none:hover { color: #5f6b75; }
+html.dark .clp-tweaks-table .clp-tweaks-none, html.dark .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
 .clp-tweaks-table .clp-tweaks-size { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .clp-tweaks-table .clp-tweaks-muted { color: #9bacb6; }
 .clp-tweaks-mobile-type, .clp-tweaks-details, .clp-tweaks-badge-compact { display: none; }
