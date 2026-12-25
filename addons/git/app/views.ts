@@ -76,7 +76,7 @@ function repositoryName(remote: string): string {
 }
 
 function relativeTime(iso: string): string {
-  return iso ? `<time datetime="${esc(iso)}" title="${esc(whenText(iso))}">${esc(sinceText(iso))}</time>` : "at an unknown time";
+  return iso ? `<time datetime="${esc(iso)}" title="${esc(whenText(iso))}">${esc(sinceText(iso))}</time>` : "—";
 }
 
 export interface GitSiteViewOptions {
@@ -98,14 +98,16 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
     <div class="card git-status" id="git-job-card">
       <div class="git-commit">
         <div>
-          <h2>${site.commit ? esc(site.commit.subject) : "Not deployed yet"}</h2>
+          <h2>${site.commit ? esc(site.commit.subject) : running(site) ? "First deployment in progress" : "Not deployed yet"}</h2>
           <p class="hint">${site.commit
-            ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span> by ${esc(site.commit.author || "an unknown author")}, committed ${relativeTime(site.commit.committedAt)}`
-            : !canWrite
-              ? "The repository is connected, but its files have not been fetched."
-              : config && usesDeployKey(config.remote)
-                ? `${site.publicKey ? "Add the deploy key below" : "Generate the deploy key below, add it"} to your repository, then select Deploy now.`
-                : "Select Deploy now to fetch the repository's files."}</p>
+            ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span> by ${esc(site.commit.author || "an unknown author")}, committed ${site.commit.committedAt ? relativeTime(site.commit.committedAt) : "at an unknown time"}`
+            : running(site)
+              ? "Its commit shows here when it ends."
+              : !canWrite
+                ? "The repository is connected, but its files have not been fetched."
+                : config && usesDeployKey(config.remote)
+                  ? `${site.publicKey ? "Add the deploy key below" : "Generate the deploy key below, add it"} to your repository, then select Deploy now.`
+                  : "Select Deploy now to fetch the repository's files."}</p>
         </div>
         ${deployed ? "" : deployButton}
       </div>

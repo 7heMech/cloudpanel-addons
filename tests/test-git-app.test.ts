@@ -121,6 +121,14 @@ describe("Git pages", () => {
     expect(siteView(site, "")).toContain("Add the deploy key below to your repository, then select Deploy now.");
     expect(siteView({ ...site, publicKey: "" }, "")).toContain("Generate the deploy key below, add it to your repository, then select Deploy now.");
     expect(siteView(site, "")).toContain('id="git-deploy"');
+    for (const state of ["queued", "running"]) {
+      const first = siteView({ ...site, lastJob: { ...job, state } }, "");
+      expect(first).toContain("First deployment in progress");
+      expect(first).not.toContain("Not deployed yet");
+      expect(first).not.toContain("then select Deploy now");
+    }
+    expect(siteView({ ...site, lastJob: job }, "")).toContain("Not deployed yet");
+    expect(siteView({ ...site, lastJob: { ...job, createdAt: "" } }, "")).not.toContain("at an unknown time");
     const expired = siteView({ ...site, commit: { hash: "a", shortHash: "a", author: "Ada", committedAt: "", subject: "x" } }, "");
     expect(expired).toContain("No deployment in the last 14 days");
     expect(expired).not.toContain("Not deployed yet");
