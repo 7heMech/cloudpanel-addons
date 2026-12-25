@@ -47,7 +47,7 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
       ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
       : `<button class="btn" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
   const actions = enabled && href
-    ? `<a class="btn btn-primary" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
+    ? `<a class="btn" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
       ${toggle}`
     : toggle;
   // Opening the addon from this row reads its notice for every administrator.

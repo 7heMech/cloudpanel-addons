@@ -457,7 +457,8 @@ Key layout patterns:
   them, and a page too short to scroll keeps the scrollbar's room. At 940px and
   below an addon's own pages leave it out, with `display: none` so neither the
   keyboard nor a screen reader meets it: the header's links have a row of their
-  own there, and its Addons link, with the badge, leads to the strip.
+  own there, and its Addons link, with the badge, leads to the strip. On the
+  Addons page an enabled addon's whole row opens it, under the row's buttons.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
