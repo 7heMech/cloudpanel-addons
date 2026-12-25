@@ -117,7 +117,7 @@ export function mailCard(copies: CopyMailView[]): string {
           <td data-label="Mail">${held ? badgeHtml("Held", "ok") : badgeHtml("Can send", "warn")}</td>
           <td class="action-cell">${by === "smtp"
             ? `<a class="btn" href="${mountPath("smtp")}/">Change in SMTP Relay</a>`
-            : `<button class="btn" type="button" data-domain="${esc(domain)}" data-hold="${held ? "no" : "yes"}" onclick="setCopyMail(this)">${held ? "Let it send" : "Hold mail"}</button>`}</td>
+            : `<button class="btn" type="button" id="stager-mail-${esc(domain)}" data-domain="${esc(domain)}" data-hold="${held ? "no" : "yes"}" onclick="setCopyMail(this)">${held ? "Let it send" : "Hold mail"}</button>`}</td>
         </tr>`).join("");
   return `
     <div class="card card-table">
