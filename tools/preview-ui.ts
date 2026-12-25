@@ -2399,6 +2399,7 @@ function accessPreviewData(url: URL): AccessAdminView {
   };
 }
 
+/** ?unconfigured, ?pending, ?ssl-retry, ?ask, ?problem; ?access=read for a read-only viewer. */
 function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   if (url.searchParams.has("unconfigured")) {
     return {
@@ -2425,13 +2426,15 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   }
   const pending = url.searchParams.has("pending");
   const retry = url.searchParams.has("ssl-retry");
+  const ask = url.searchParams.has("ask");
+  const problems = url.searchParams.has("problem") ? [`${domain} is delegated to other nameservers; manage its records there`] : [];
   return {
     domain,
     siteType: "php",
     httpRole: "Web",
     mailRole: "Google Workspace",
     managed: true,
-    automatic: true,
+    automatic: !ask,
     connected: true,
     zone: {
       name: "example.com",
@@ -2439,28 +2442,29 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       nameServers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
       provider: "Cloudflare",
     },
-    status: pending
-      ? { label: "Pending nameservers", tone: "warn", hint: "Set the zone nameservers at your registrar before SSL can be issued." }
-      : { label: "In sync", tone: "ok", hint: "Records match the assigned HTTP and Mail roles." },
-    ready: !pending,
+    status: problems.length ? { label: "Needs attention", tone: "bad", hint: problems[0]! }
+      : pending ? { label: "Zone pending", tone: "warn", hint: "Set these nameservers at the registrar." }
+        : ask ? { label: "1 change pending", tone: "warn", hint: "DNS is set to Ask first." }
+          : { label: "In sync", tone: "ok", hint: "example.com" },
+    ready: !pending && !problems.length,
     readyReason: pending ? "Zone example.com is pending; set its nameservers at the registrar" : "DNS is in place",
     wildcard: null,
     wildcardBlocked: null,
     records: [
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
-      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, status: "ok" },
+      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
       { id: "t2", name: `_verify.${domain}`, content: "stripe-verification=example-preview-5678", ttl: 300 },
     ],
     ssl: pending
-      ? { installed: false, state: "Self-signed (waiting for DNS)", canRetry: false, certificateNames: [domain] }
+      ? { installed: false, state: "Waiting for DNS: Zone example.com is pending; set its nameservers at the registrar", canRetry: false, certificateNames: [domain] }
       : retry
-        ? { installed: false, state: "Self-signed", canRetry: true, certificateNames: [domain] }
-        : { installed: true, state: "Let's Encrypt active", canRetry: false, certificateNames: [domain] },
-    problems: [],
+        ? { installed: false, state: "Using self-signed placeholder certificate", canRetry: true, certificateNames: [domain] }
+        : { installed: true, state: "Let's Encrypt or custom certificate installed", canRetry: false, certificateNames: [domain] },
+    problems,
     checkedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
     liveRead: true,
   };
