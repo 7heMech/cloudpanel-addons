@@ -91,7 +91,7 @@ async function managerJobFinished(job) {
   const setup = CLP_ROOT.getElementById('setup-page-root');
   // Setup draws itself anew, as its buttons are bound to a part of the page a repaint replaces.
   const shown = await (setup
-    ? setupRefresh(null, true).then(function () { return true; }, function (error) { notify(error.message, 'error'); return false; })
+    ? setupRefresh(null, true).then(function () { CLP_ROOT.querySelectorAll('[data-manager-job-card]').forEach(function (card) { card.remove(); }); return true; }, function (error) { notify(error.message, 'error'); return false; })
     : repaintPage());
   findAddons();
   showBadge();

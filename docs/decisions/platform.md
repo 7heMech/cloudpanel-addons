@@ -549,7 +549,8 @@ visitor IPs, because a forged address gets around the refusal.
 - **A step whose addon is off** has Enable in Addons, a link to the addon's
   highlighted row on the Addons page. Enabling turns on the whole addon, not
   only that step, so it is asked in one place, with what it changes. The bar
-  there leads back to the step.
+  there leads back to the step, and Setup shows a job that is still running
+  above the guides.
 - **A guide ends** when no step in it is open, which includes locked steps
   behind a skipped one, or on Stop guide. The web server sees the first and
   asks root, with the `--finished` flag of `setup-pref`, to check it again and

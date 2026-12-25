@@ -3192,7 +3192,7 @@ const server = Bun.serve({
         } : null,
       }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER, job: previewManagerJob }), url);
     // ?disabled on an addon's page goes where it does while it is off; any other unknown address is not found.
     const addonName = path.split("/")[2] ?? "";
     if (url.searchParams.has("disabled") && Object.hasOwn(ADDONS, addonName)) return new Response(null, { status: 303, headers: { Location: `/addons/#addon-${addonName}` } });

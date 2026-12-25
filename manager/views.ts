@@ -263,7 +263,8 @@ export function setupPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { version?: string; user?: string } = {},
 ): Response {
-  const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
+  // Above what Setup redraws, so it stays until the job ends.
+  const content = `${managerJobBlock(options.job ?? null, null)}<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
     tab: "setup",
