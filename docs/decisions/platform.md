@@ -436,14 +436,20 @@ terminal fits on one row; the update notice takes a row of its own below
 1440px, or 1600px with the root terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
-switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
-`ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` confirmation supporting
+switches, `settingRowHtml`, `badgeHtml` with five consistent state tones, one
+`<dialog>` confirmation supporting
 optional typed-word confirmation and backdrop close, and one top-layer popover
 notice holder. The notice holder stacks up to three deduplicated messages,
 dodges the pointer's corner, pauses on hover, keeps errors until dismissed, and
 mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
+
+Only a badge that asks for a look has a box: `warn` and `bad`, and `info` for
+work in progress and for what is new or recommended. `ok` is plain text and
+`plain`, for a version, a role or Off, is muted text, so in a table of dozens of
+sites the problems are the only thing that stands out. Both kinds are equally
+tall and use the same markup.
 
 Key layout patterns:
 

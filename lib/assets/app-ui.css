@@ -11,7 +11,7 @@
   --header-bg: #fff; --header-link: #aaa; --header-icon: #aaa; --tab-link: #666;
   --input-bg: #fff; --input-border: #ced4da; --readonly-bg: #e9ecef;
   --button-bg: #fff; --button-text: #777; --button-border: #d3d3d3; --button-hover: #e4e5e6;
-  --ok: #23774b; --warn: #936319; --bad: #bc3636;
+  --ok: #23774b; --info: #0078d4; --warn: #936319; --bad: #bc3636;
   --shadow: 0 2px 4px rgb(157 161 164 / 19%);
   --header-shadow: 0 2px 2px rgb(237 237 237 / 50%);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -24,7 +24,7 @@ html.dark {
   --link: #fff; --header-bg: #25282f; --header-link: #fff; --header-icon: #aaa; --tab-link: #9b9b9b;
   --input-bg: #20242c; --input-border: #a8b3cf33; --readonly-bg: #0e1217;
   --button-bg: #21262d; --button-text: #c9d1d9; --button-border: #a8b3cf33; --button-hover: #1c1f26;
-  --ok: #81c9a0; --warn: #e5bc76; --bad: #ef9999;
+  --ok: #81c9a0; --info: #7ab8f0; --warn: #e5bc76; --bad: #ef9999;
   --shadow: none; --header-shadow: none;
 }
 * { box-sizing: border-box; }
@@ -205,16 +205,22 @@ td a:hover { color: var(--accent); }
 .site-cell a { font-weight: 600; }
 .mono { font-family: var(--mono); font-size: 14px; }
 /* Every addon names a state through one of five tones, so the same colour means
-   the same thing on every page; a chip without one is a neutral tag. */
+   the same thing on every page. A box marks what needs a look or is still going
+   on; a normal state is plain text and a neutral tag muted text, both as tall as
+   the box so a row keeps its height when its state changes. */
 .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;
   line-height: 1.4; white-space: nowrap; color: var(--muted);
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   background: color-mix(in srgb, currentColor 10%, transparent); }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
-.tone-info, .state-running { color: var(--accent); }
+.tone-info, .state-running { color: var(--info); }
 .tone-warn, .state-uncovered { color: var(--warn); }
 .tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance, .state-deleted { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
+.badge:is(.tone-ok, .state-done, .state-live, .state-queued),
+.badge:not([class*="tone-"], [class*="state-"], .behind) { padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
+  font-size: 14px; font-weight: 400; line-height: 1.2; }
+.badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* Every row has a Delete; it turns red only when the pointer or focus is on it. */

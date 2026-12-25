@@ -1,7 +1,7 @@
 // Server-rendered HTML for /addons/access (delegated access policy,
 // effective-access inspector, and admin-only read-only site-tab preview).
 import { esc } from "../lib/app-http";
-import { sectionShellHtml, type SectionTab } from "../lib/app-ui";
+import { badgeHtml, sectionShellHtml, type SectionTab } from "../lib/app-ui";
 import {
   ACCESS_LEVELS, accessLevelLabel, isDelegatedRole,
   roleLabel, roleMayDelegateAddon, type AccessLevel, type EffectiveAccess,
@@ -19,8 +19,7 @@ export function addonTitles(addons: readonly DelegatableAddon[], word: "and" | "
 }
 
 function levelBadge(level: AccessLevel): string {
-  const tone = level === "write" ? "tone-ok" : level === "read" ? "tone-info" : "";
-  return `<span class="badge ${tone}">${esc(accessLevelLabel(level))}</span>`;
+  return badgeHtml(accessLevelLabel(level), level === "off" ? "plain" : "ok");
 }
 
 function sourceLabel(eff: EffectiveAccess, role: string): string {
@@ -79,7 +78,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       <td class="wide-cell access-addon-cell">
         <div class="access-addon-head">
           <strong>${esc(meta.title)}</strong>
-          ${enabled ? '<span class="badge tone-ok">Enabled</span>' : '<span class="badge">Disabled</span>'}
+          ${enabled ? "" : '<span class="badge">Disabled</span>'}
         </div>
         <p class="access-addon-summary">${esc(meta.summary)}</p>
         <details class="access-actions-detail" id="access-actions-${addon}" ontoggle="syncAccessDetailsToggle()">
@@ -87,11 +86,11 @@ function roleDefaultsPanel(view: AccessAdminView): string {
           <div class="access-actions-panel">
             <div class="access-actions-grid">
               <div class="access-level-block">
-                <span class="badge tone-info">Read</span>
+                <strong class="access-level-name">Read</strong>
                 ${actionListHtml(meta.readActions)}
               </div>
               <div class="access-level-block">
-                <span class="badge tone-ok">Site Write</span>
+                <strong class="access-level-name">Site Write</strong>
                 ${actionListHtml(meta.writeActions)}
               </div>
             </div>
