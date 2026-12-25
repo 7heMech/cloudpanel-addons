@@ -154,6 +154,7 @@ describe("Git pages", () => {
     expect(row("key.example.com")).toContain(">Deploy key missing</span>");
     expect(row("push.example.com")).toContain(">Last push not deployed</span>");
     expect(row("branch.example.com")).not.toContain("tone-warn");
+    expect(row("branch.example.com")).toContain('<span class="badge">Not deployed</span>');
 
     const named = "Needs attention: www.example.com (the last deployment failed), key.example.com (its deploy key is missing), push.example.com (the last push was not deployed).";
     const healthy = ["a", "b", "c", "d", "e", "f"].map((name) => ({ ...site, domain: `${name}.example.com` }));

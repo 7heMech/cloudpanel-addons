@@ -319,7 +319,7 @@ function deploymentCell(site: GitSiteStatus): string {
   const problem = site.keyMissing ? "Deploy key missing" : job?.state !== "failed" && deliveryRefused(site) ? "Last push not deployed" : "";
   return `${job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span><div class="hint">${relativeTime(job.startedAt || job.createdAt)}</div>`
     : site.commit ? `<span class="hint">None in the last ${JOB_RETENTION_DAYS} days</span>`
-    : '<span class="badge state-queued">Not deployed</span>'}${problem ? `<div class="git-problem"><span class="badge tone-warn">${problem}</span></div>` : ""}`;
+    : '<span class="badge">Not deployed</span>'}${problem ? `<div class="git-problem"><span class="badge tone-warn">${problem}</span></div>` : ""}`;
 }
 
 /** Why a site needs the operator, or "" when it does not. */
