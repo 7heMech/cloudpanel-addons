@@ -24,7 +24,8 @@
   .terminal-site-table tr[hidden] { display: none; }
   .terminal-site-table tr:has(td[colspan]) { grid-column: 1 / -1; }
   .terminal-site-table td { border-top: 0; min-width: 0; }
-  .terminal-site-table td.site-cell { flex: 1 1 auto; padding-right: 0; }
+  /* Whole, wrapped if it must be: the end of a long name can be all that tells two sites apart. */
+  .terminal-site-table td.site-cell { flex: 1 1 auto; max-width: none; padding-right: 0; white-space: normal; text-wrap: balance; }
   .terminal-site-table td.action-cell { flex: 0 0 auto; width: auto; }
 }
 #root-allow-dialog { max-width: 480px; }
