@@ -110,12 +110,11 @@ function resetFont() {
 
 fontReset.disabled = term.options.fontSize === DEFAULT_FONT_SIZE;
 
-// An empty label hides the badge, for while a dialog already says what is happening.
-// Connected is for screen readers alone: shown, it took a phone's room for the domain and "as root".
-function setStatus(label, kind) {
-  statusBadge.hidden = !label;
+// Only a status with a tone is drawn. Connected is for screen readers alone: shown, it took a phone's
+// room for the domain and "as root". Never display: none, or the next status might not be read out.
+function setStatus(label, tone) {
   statusBadge.textContent = label;
-  statusBadge.className = 'badge' + (kind ? ' ' + kind : '');
+  statusBadge.className = tone ? 'badge ' + tone : 'visually-hidden';
 }
 
 function decodeOutput(text) {
@@ -203,7 +202,7 @@ function attach(reattaching) {
     userLabel.textContent = 'as ' + info.user;
     userLabel.hidden = false;
     joined = true;
-    setStatus('Connected', 'visually-hidden');
+    setStatus('Connected');
     sendSize();
   });
   events.addEventListener('reset', function (event) {
