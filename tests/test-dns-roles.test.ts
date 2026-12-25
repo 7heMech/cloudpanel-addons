@@ -418,7 +418,7 @@ describe("Redirects' domains in DNS", () => {
     expect(state.sites.find((s) => s.domain === "mail.example.com")!.redirectedBy).toBeUndefined();
     expect(env.records("old.example.org")).toContain("MX old.example.org smtp.google.com");
     const html = dashboardContent(state);
-    expect(html).toContain('href="/addons/redirects/" title="old.example.org redirects to https://example.com">Redirected in Redirects</a>');
+    expect(html).toContain('href="/addons/redirects/" title="old.example.org redirects to https://example.com">Redirected</a>');
   });
 
   test("a local stand-in is a site with the default HTTP role; one served at the edge is left out, keeping its roles", async () => {

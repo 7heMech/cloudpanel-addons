@@ -93,23 +93,21 @@ function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: bo
 }
 
 /** What one site's DNS amounts to, in a word and a line. */
-export function siteStatus(site: SiteView, automatic: boolean, singleConnection = false): { label: string; tone: string; hint: string } {
+export function siteStatus(site: SiteView, automatic: boolean): { label: string; tone: string; hint: string } {
   const plan = site.plan;
-  if (!site.httpProfileId && !site.mailProfileId) return { label: "—", tone: "muted", hint: "" };
+  if (!site.httpProfileId && !site.mailProfileId) return { label: "Not managed", tone: "muted", hint: "" };
   if (site.mailcowMissing && (!plan || !plan.problems.length)) {
     return { label: "Mailcow unlinked", tone: "warn", hint: "Reconnect Mailcow or change its Mail role" };
   }
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
-  const suffix = plan.zone && !singleConnection ? ` · ${plan.zone.connection}` : "";
-  const zone = plan.zone ? `${plan.zone.name}${suffix}` : "";
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   const waiting = plan.changes.filter((change) => change.waits).length;
   if (waiting) return { label: "Waits for review", tone: "warn", hint: `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
   if (!plan.zone && pending) return { label: "Zone to create", tone: "warn", hint: "" };
-  if (pending) return { label: automatic ? `${plural(pending, "change")} to make` : plural(pending, "difference"), tone: "warn", hint: zone };
-  return { label: "In sync", tone: "ok", hint: plan.wildcard && plan.zone ? `${plan.wildcard}${suffix}` : zone };
+  if (pending) return { label: automatic ? `${plural(pending, "change")} to make` : plural(pending, "difference"), tone: "warn", hint: "" };
+  return { label: "In sync", tone: "ok", hint: "" };
 }
 
 /** A line under a status, cut to two lines in the table; Details and the tooltip have it whole. */
@@ -121,16 +119,15 @@ function typeLabel(site: SiteView): string {
   return TYPE_LABELS[site.type] ?? site.type;
 }
 
-/** The status cell both tables share: a chip, then its line and the certificate's, each cut to two lines. */
-function statusCell(site: SiteView, automatic: boolean, singleConnection = false, status = siteStatus(site, automatic, singleConnection)): string {
-  return `${status.label === "—" ? '<span class="tone-muted">—</span>' : `<span class="badge tone-${status.tone}">${esc(status.label)}</span>`}${hintLine(status.hint)}${
-    site.ssl ? hintLine(site.ssl.startsWith("Waiting for DNS") ? "Certificate requested; waits for DNS" : `Certificate: ${site.ssl}`) : ""}`;
+/** The status cell both tables share: a chip, then a line only when there is something to do about it; Details names the zone. */
+function statusCell(site: SiteView, automatic: boolean, status = siteStatus(site, automatic)): string {
+  return `${status.tone === "muted" ? `<span class="tone-muted">${esc(status.label)}</span>` : `<span class="badge tone-${status.tone}">${esc(status.label)}</span>`}${hintLine(status.hint)}${
+    site.ssl ? hintLine(site.ssl.startsWith("Waiting for DNS") ? "Certificate waits for DNS" : `Certificate: ${site.ssl}`) : ""}`;
 }
 
 function siteRow(
   site: SiteView,
   state: DnsState,
-  single: boolean,
   status: ReturnType<typeof siteStatus>,
   httpNames: ReadonlyMap<string, string>,
   mailNames: ReadonlyMap<string, string>,
@@ -152,7 +149,7 @@ function siteRow(
   const sorts = ` data-sort-attention="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}" data-sort-http="${esc(httpName)}" data-sort-mail="${esc(mailName)}" data-sort-type="${runTypeEsc}"`;
   const mailWarn = site.mailcowMissing ? '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>' : "";
   const redirected = site.redirectedBy
-    ? `<a class="badge tone-warn dns-redirected" href="${mountPath("redirects")}/" title="${esc(`${site.redirectedBy.source} redirects to ${site.redirectedBy.target}`)}">Redirected in Redirects</a>`
+    ? `<a class="badge tone-warn dns-redirected" href="${mountPath("redirects")}/" title="${esc(`${site.redirectedBy.source} redirects to ${site.redirectedBy.target}`)}">Redirected</a>`
     : "";
   // A DNS-only domain is removed from its Details, so it always has them.
   const details = managed || site.type === "domain";
@@ -162,7 +159,7 @@ function siteRow(
     <td class="type-cell">${runTypeEsc}</td>
     <td data-label="HTTP" class="dns-role-cell dns-http-cell"><select class="dns-role-select${site.httpProfileId ? "" : " dns-role-default"}" aria-label="HTTP role for ${domainEsc}" onchange="dnsAssignHttp(this)">${httpOptions(site.httpProfileId)}</select></td>
     <td data-label="Mail" class="dns-role-cell dns-mail-cell"><select class="dns-role-select${site.mailProfileId ? "" : " dns-role-default"}" aria-label="Mail role for ${domainEsc}" onchange="dnsAssignMail(this)">${mailOptions(site.mailProfileId)}</select>${mailWarn}</td>
-    <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, single, status)}</td>
+    <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, status)}</td>
     <td class="action-cell">${details ? `<button class="btn" type="button" onclick="dnsShowSite('${domainEsc}')">Details</button>` : ""}</td>
   </tr>`;
 }
@@ -354,7 +351,6 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
   const dkim = mailcow.dkimSource
     ? `Shares the DKIM key of ${mailcow.dkimSource}`
     : `Generates a ${mailcow.dkimBits}-bit key with selector ${mailcow.dkimSelector}`;
-  const single = state.connections.length <= 1;
   const hasMailcowProfile = state.profiles.some((profile) => profile.role === "mail" && profile.mailcow);
   const rows = mailcowDomains.map((site) => {
     const mailProfile = state.profiles.find((candidate) => candidate.role === "mail" && candidate.id === site.mailProfileId);
@@ -363,7 +359,7 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
       <td class="site-cell"><strong>${domain}</strong></td>
       <td data-label="HTTP" class="dns-mailcow-http">${site.httpProfileId ? esc(state.profiles.find((candidate) => candidate.id === site.httpProfileId)?.name ?? "") : `<span class="tone-muted">${HTTP_NONE}</span>`}</td>
       <td data-label="Mail">${mailProfile ? esc(mailProfile.name) : `<span class="tone-muted">${MAIL_NONE}</span>`}</td>
-      <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, single)}</td>
+      <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic)}</td>
       <td class="action-cell"><button class="btn" type="button" onclick="dnsShowSite('${domain}')">Details</button></td>
     </tr>`;
   }).join("");
@@ -434,7 +430,7 @@ function panelHostCard(state: DnsState): string {
     const hasProblems = Boolean(host.problem || planProblems.length);
     const status = host.problem
       ? { label: "Needs attention", tone: "bad", hint: host.problem }
-      : siteStatus({ domain: host.name, type: "panel", httpRole: "site", httpProfileId: "panel-hostname", mailProfileId: null, plan: host.plan, ssl: null }, state.automatic, state.connections.length <= 1);
+      : siteStatus({ domain: host.name, type: "panel", httpRole: "site", httpProfileId: "panel-hostname", mailProfileId: null, plan: host.plan, ssl: null }, state.automatic);
     const pending = host.plan?.changes.filter((change) => change.action !== "note") ?? [];
     const settings = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
     const custom = host.customDomain;
@@ -532,7 +528,6 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
     return `${heading}${waiting}${setupCard(state)}`;
   }
 
-  const single = state.connections.length <= 1;
   const httpNames = new Map(httpProfiles.map((profile) => [profile.id, profile.name]));
   const mailNames = new Map(mailProfiles.map((profile) => [profile.id, profile.name]));
   const httpOptions = cachedProfileOptions(httpProfiles, HTTP_NONE);
@@ -543,11 +538,11 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const httpRows = httpProfiles.map((profile) => httpProfileRow(profile)).join("");
   const mailRows = mailProfiles.map((profile) => mailProfileRow(profile, state.mailcow.linked)).join("");
   const sites = plain.map((site) => {
-    const status = siteStatus(site, state.automatic, single);
+    const status = siteStatus(site, state.automatic);
     statuses.set(site.domain, status);
     if (status.tone === "bad") sitesHasBad = true;
     else if (status.tone === "warn") sitesHasWarn = true;
-    return siteRow(site, state, single, status, httpNames, mailNames, httpOptions, mailOptions);
+    return siteRow(site, state, status, httpNames, mailNames, httpOptions, mailOptions);
   }).join("");
   const checked = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
   const orphans = state.orphans.length ? `<div class="card card-table"><div class="card-header"><div><h2>Records of deleted sites</h2>

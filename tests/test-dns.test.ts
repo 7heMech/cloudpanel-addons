@@ -1722,14 +1722,12 @@ describe("wildcard DNS", () => {
       "AAAA *.example.com 2001:db8::10 proxied", "AAAA example.com 2001:db8::10 proxied",
     ]);
     expect(applied.sites.find((entry) => entry.domain === "shop.example.com")!.plan!.wildcard).toBe("*.example.com");
-    const singleHtml = dashboardContent(applied);
-    expect(singleHtml).toContain("*.example.com");
-    expect(singleHtml).not.toContain("*.example.com · Agency");
-    const multiHtml = dashboardContent({
+    // A site in sync shows nothing but that, whatever connects or covers it.
+    const html = dashboardContent({
       ...applied,
       connections: [...applied.connections, { ...applied.connections[0]!, id: "cf-2", label: "Second" }],
     });
-    expect(multiHtml).toContain("*.example.com · Agency");
+    expect(html.match(/<td data-label="DNS" class="dns-status"><span class="badge tone-ok">In sync<\/span><\/td>/g)).toHaveLength(2);
 
     // A new subdomain joining the default profile makes zero record writes and is ready immediately.
     await env.act("set-default", { profileId: "web" });
