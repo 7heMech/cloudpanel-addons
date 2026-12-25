@@ -150,7 +150,7 @@ export function popupPage(domain: string | null): string {
 </div>
 <div class="term-keys" aria-label="Extra keys">${keys}</div>`;
   const assets = Object.keys(XTERM_ASSETS).map((path) => `${BASE}/assets/${path}`);
-  return renderToolWindow(`${domain ?? "root"} — Terminal`, content, {
+  return renderToolWindow(domain === null ? "Root terminal" : `${domain} terminal`, content, {
     base: BASE,
     css: domain === null ? POPUP_STYLE + SECOND_FACTOR_STYLE : POPUP_STYLE,
     script: domain === null ? `${SECOND_FACTOR_JS}\n${POPUP_JS}` : POPUP_JS,

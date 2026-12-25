@@ -276,6 +276,8 @@ test("the page's button opens a root shell only for an allowed administrator, an
   const popup = popupPage(null);
   expect(popup).toContain('data-domain=""');
   expect(popup).toContain('<span class="term-user is-root" id="term-user">as root</span>');
+  expect(popup).toContain("<title>Root terminal</title>");
+  expect(popupPage("www.example.com")).toContain("<title>www.example.com terminal</title>");
   expect(popup).toContain('<form class="card factor-form" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
   expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
   expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');

@@ -111,6 +111,7 @@ function resetFont() {
 fontReset.disabled = term.options.fontSize === DEFAULT_FONT_SIZE;
 
 // An empty label hides the badge, for while a dialog already says what is happening.
+// Connected is for screen readers alone: shown, it took a phone's room for the domain and "as root".
 function setStatus(label, kind) {
   statusBadge.hidden = !label;
   statusBadge.textContent = label;
@@ -147,7 +148,7 @@ function showEnded(text, title, again) {
   pendingSize = null;
   unconfirmed = null;
   sessionStorage.removeItem(STORE_KEY);
-  setStatus('Ended', '');
+  setStatus('');
   document.getElementById('term-ended-title').textContent = title || 'Session ended';
   document.getElementById('term-ended-text').textContent = text;
   const newButton = document.getElementById('term-new');
@@ -202,7 +203,7 @@ function attach(reattaching) {
     userLabel.textContent = 'as ' + info.user;
     userLabel.hidden = false;
     joined = true;
-    setStatus('Connected', 'tone-ok');
+    setStatus('Connected', 'visually-hidden');
     sendSize();
   });
   events.addEventListener('reset', function (event) {

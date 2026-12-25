@@ -15,6 +15,11 @@ sites a search appears, focused on a desktop, and Enter opens the only match.
 A worker refusal (see below) shows as "Couldn't open a terminal" with Try
 again, not as a session that ended.
 
+The window's bar has a badge only while Connecting or Reconnecting. Connected is
+the normal state, told to screen readers alone, and the card over an ended,
+moved or refused session says so itself. On a phone this leaves the room to the
+domain and to "as root", which is never cut.
+
 The text-size buttons stay together on every screen, with a gap before reset
 beside the theme switch to reduce accidental resets.
 
