@@ -77,9 +77,9 @@ export function jobsView(
             ${j.kind === "promote" ? '<div class="hint">promoted to live</div>' : ""}
           </td>
           <td class="wide-cell" data-label="From">${esc(j.source)}</td>
-          <td class="type-cell">${esc(j.result ? typeLabel(j.result.siteType) : "—")}</td>
+          <td class="type-cell">${j.result ? esc(typeLabel(j.result.siteType)) : ""}</td>
           <td class="state-cell" data-label="State">
-            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">Deleted</span>' : ""}
+            ${missing ? badgeHtml("Deleted", "bad") : stateBadge(j)}
             ${active && j.step ? `<div class="hint">${esc(j.step)}</div>` : ""}
           </td>
           <td class="step started-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
@@ -166,11 +166,11 @@ export function siteStagingView(
     return `
         <tr>
           <td class="site-cell wide-cell">${jobLink}</td>
-          <td data-label="State">
-            ${stateBadge(j)}${missing ? ' <span class="badge state-deleted">Deleted</span>' : ""}
+          <td class="state-cell" data-label="State">
+            ${missing ? badgeHtml("Deleted", "bad") : stateBadge(j)}
             ${j.state === "queued" || j.state === "running" ? `<div class="hint">${esc(j.step)}</div>` : ""}
           </td>
-          <td class="step wide-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
+          <td class="step started-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
           <td class="action-cell">${promoteCell}</td>
         </tr>`;
   };
@@ -217,7 +217,7 @@ export function siteStagingView(
 
   const clones = clonesFrom.length > 0
     ? `<div class="card card-table">
-      <div class="table-scroll"><table class="fleet-table">
+      <div class="table-scroll"><table class="fleet-table stager-jobs">
         <thead><tr><th scope="col">Staging site</th><th scope="col">State</th><th scope="col">Started</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
         <tbody>${clonesFrom.map(row).join("")}</tbody>
       </table></div>
