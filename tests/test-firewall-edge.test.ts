@@ -1862,6 +1862,15 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       },
     });
     expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks</);
+    const sorted = dashboardView({
+      ...base,
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, log: [],
+        zones: (["synced", "pending", "error", "needs_review", "conflict"] as const).map((status, index) => ({ ...zone(`${index}.example`, ""), status })),
+      },
+    });
+    expect([...sorted.matchAll(/data-zone-key="cf-1:(\d)/g)].map((match) => match[1])).toEqual(["3", "4", "2", "1", "0"]);
     expect(partlyRead).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Checks resume after that/);
     expect(midSetup).not.toContain("asked this server to wait");
     expect(() => new Function(CLIENT_JS)).not.toThrow();
