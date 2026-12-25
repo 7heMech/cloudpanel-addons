@@ -20,7 +20,8 @@ h3.redir-section { margin: 24px 0 12px; }
 .redir-connect-empty .hint { margin: 0; flex: 1 1 320px; }
 
 @media (min-width: 941px) and (max-width: 1040px) {
-  .redir-table :is(th, td) { padding-right: 8px; padding-left: 8px; }
+  .redir-table :is(th, td):not(:first-child) { padding-left: 8px; }
+  .redir-table :is(th, td):not(:last-child) { padding-right: 8px; }
 }
 @media (max-width: 940px) {
   .redir-table .redir-card-target { display: inline; font-weight: 400; overflow-wrap: anywhere; }

@@ -69,7 +69,7 @@ function redirectRow(redirect: RedirectView, state: RedirectsState): string {
   const kept = [redirect.keepPath && "path", redirect.keepQuery && "query"].filter(Boolean);
   const domain = esc(redirect.source);
   const target = esc(redirect.target.replace(/^https?:\/\//, ""));
-  return `<tr data-domain="${domain}" data-redirect="${domain}" data-find="${domain} ${target}" data-sort-status="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}">
+  return `<tr data-domain="${domain}" data-redirect="${domain}" data-find="${domain} ${target}" data-sort-target="${target}" data-sort-status="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}">
     <td class="site-cell"><strong>${domain}</strong><span class="redir-card-target"><span aria-hidden="true">→</span><span class="visually-hidden">redirects to</span> ${target}</span></td>
     <td data-label="Redirects to" class="redir-target-cell"><span class="redir-target" title="${esc(redirect.target)}">${target}</span>
       <span class="hint">${redirect.status}${kept.length ? ` · keeps ${kept.join(" and ")}` : ""}</span></td>
