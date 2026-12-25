@@ -90,11 +90,10 @@ export function dashboardView(
   ${canWrite ? '<td class="site-select"></td>' : ""}
   <td class="site-cell wide-cell"><a href="${BASE}/jobs/${esc(job.id)}">${esc(job.domain)}</a></td>
   <td data-label="Version"><span class="badge">${esc(job.tag)}</span></td>
-  <td data-label="State">
-    <span class="badge ${jobStateClass(job.state)}">${esc(jobStateLabel(job.state))}</span>
-    ${job.state === "failed" ? "" : `<div class="hint">${esc(job.step)}</div>`}
-  </td>
-  <td class="action-cell"><a href="${BASE}/jobs/${esc(job.id)}">View</a></td>
+  <td data-label="State">${job.state === "failed"
+    ? `<span class="badge state-failed">Creation failed</span><div class="hint"><a href="${BASE}/jobs/${esc(job.id)}">Log</a></div>`
+    : `<span class="badge state-running">${RUNNING_LABELS.create}</span><div class="hint">${esc(job.step)} · <a href="${BASE}/jobs/${esc(job.id)}">Log</a></div>`}</td>
+  <td class="action-cell"></td>
 </tr>`).join("\n");
 
   const rows = instances
@@ -155,10 +154,7 @@ export function dashboardView(
       return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
   ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || running ? " disabled" : ""}></td>` : ""}
   <td class="site-cell">${esc(i.domain)}</td>
-  <td data-label="Version">
-    <span class="badge">${esc(i.tag)}</span>
-    ${behind ? `<span class="badge behind" title="${esc(latest)} is available">${esc(latest)} available</span>` : ""}
-  </td>
+  <td data-label="Version"><div class="version-badges"><span class="badge">${esc(i.tag)}</span>${behind ? `<span class="badge tone-warn">${esc(latest)} available</span>` : ""}</div></td>
   <td data-label="State">${state}</td>
   <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>${canWrite ? "Manage" : "View"}</summary><div class="actions">
     ${actions}

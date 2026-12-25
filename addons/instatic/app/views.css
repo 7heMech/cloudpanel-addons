@@ -1,7 +1,8 @@
 @import "../../../lib/assets/job.css";
 @import "../../../lib/assets/fleet-row-selection.css";
 
-.behind { color: var(--warn); border-color: var(--warn); margin-left: 0.35rem; }
+.version-badges { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.instatic-table .hint.tone-bad { color: var(--bad); }
 .btn-update { border-color: var(--warn); color: var(--warn); }
 .instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
 .instatic-row-actions .btn-update { padding: 5px 12px; }

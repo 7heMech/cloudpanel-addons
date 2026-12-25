@@ -245,6 +245,10 @@ describe("version awareness", () => {
     ]);
     const html = dashboardView([instance("0.0.18")], live("0.0.18"), [job("new.example.com", "running")]);
     expect(html.indexOf("new.example.com")).toBeLessThan(html.indexOf("demo.example.com"));
+    // Only the site that is up says Running.
+    expect(html).toInclude(">Creating<");
+    expect(html.match(/>Running</g)?.length).toBe(1);
+    expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
   });
 });
 
