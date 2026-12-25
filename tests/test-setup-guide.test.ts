@@ -674,7 +674,7 @@ describe("the pop-up's own script", () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
   /** The pop-up the server sends for `shown`, open in a tab whose server answers with `answer`. */
-  function open(shown: SetupView, answer: (body: Record<string, unknown>) => unknown = () => ({ ok: true, data: {} })) {
+  function open(shown: SetupView, answer: (body: Record<string, unknown>, signal: AbortSignal) => unknown = () => ({ ok: true, data: {} }), over: Record<string, unknown> = {}) {
     const { page, document } = newPage();
     const root = Object.defineProperty(new El("div", page), "activeElement", { get: () => page.active });
     root.parentNode = page.body;
@@ -687,12 +687,13 @@ describe("the pop-up's own script", () => {
       document: Object.assign(document, { cookie: "clp_addons_csrf=tok" }),
       location: { origin: "https://panel.example", pathname: "/addons/", hash: "", href: "https://panel.example/addons/", assign: (href: string) => { visited.push(href); } },
       CustomEvent: function (this: Record<string, unknown>, _type: string, init: { detail: unknown }) { this.detail = init.detail; },
-      fetch: async (url: string, init: { body: string }) => {
+      fetch: async (url: string, init: { body: string; signal: AbortSignal }) => {
         const body = JSON.parse(init.body) as Record<string, unknown>;
         posts.push({ url, body });
-        const reply = await answer(body) as { ok: boolean };
+        const reply = await answer(body, init.signal) as { ok: boolean };
         return { ok: reply.ok, status: reply.ok ? 200 : 502, json: async () => reply };
       },
+      ...over,
     };
     new Function(...Object.keys(globals), SETUP_GUIDE_SCRIPT)(...Object.values(globals));
     const dialog = root.querySelector("dialog")!;
@@ -828,8 +829,32 @@ describe("the pop-up's own script", () => {
     expect(stuck.events.map((event) => event.changed)).toEqual([false]);
   });
 
-  test("a request that never ends is given up, so it cannot hold the pop-up open", () => {
-    expect(SETUP_GUIDE_SCRIPT).toInclude("signal: AbortSignal.timeout(20000)");
+  test("a request that never ends is given up, so it cannot hold the pop-up open, in a browser without AbortSignal.timeout too", async () => {
+    const waits: [() => void, number][] = [];
+    const ui = open(first(), (_body, signal) => new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason)); }),
+      { AbortSignal: undefined, setTimeout: (run: () => void, after: number) => { waits.push([run, after]); } });
+    await ui.click('[data-guide-share="true"]');
+    await ui.click("[data-guide-finish]");
+    expect(waits.map(([, after]) => after)).toEqual([20000]);
+    waits[0]![0]();
+    await settle();
+    expect(ui.find(".guide-error").textContent).toBe("The server did not answer in time. You can try again, or close this for now.");
+    await ui.click("[data-guide-dismiss]");
+    expect(ui.dialog.open).toBe(false);
+  });
+
+  test("cannot be closed for now while another try may still be saved", async () => {
+    let answer: () => unknown = () => ({ ok: false });
+    let reply!: (value: unknown) => void;
+    const ui = open(first(), () => answer());
+    await ui.click('[data-guide-share="true"]');
+    await ui.click("[data-guide-finish]");
+    answer = () => new Promise((resolve) => { reply = resolve; });
+    await ui.click("[data-guide-finish]");
+    expect(ui.find("[data-guide-dismiss]").disabled).toBe(true);
+    reply({ ok: false });
+    await settle();
+    expect(ui.find("[data-guide-dismiss]").disabled).toBe(false);
   });
 
   test("while one answer is on its way another click or Esc sends nothing", async () => {

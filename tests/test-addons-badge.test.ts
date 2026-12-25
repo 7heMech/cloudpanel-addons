@@ -117,6 +117,11 @@ describe("the badge on an addon page", () => {
     expect(later.state()).toEqual({ ...known.first, link: "dot is-entering", mark: "dot is-entering" });
   });
 
+  test("cannot end the script the page carries it in", async () => {
+    const html = await index({ badge: badge({ user: "</script><b>" }), user: "</script><b>" }).text();
+    expect(html).toContain('clpGuide.badge({"actions":0,"steps":0,"news":false,"user":"\\u003c/script>\\u003cb>"})');
+  });
+
   test("another administrator's is never drawn, on the link or the tab", async () => {
     const theirs = badge({ actions: 2, steps: 1, user: "second" });
     const none = { link: null, label: null, setup: "Setup", mark: null };

@@ -667,14 +667,15 @@ step's answer, so a reload or a closed tab in between has answered neither and
 both are asked again. Root checks the guide names and the administrator, saves
 the guides and what the summary listed, and usage sharing last: that is what
 ends the two steps, and an answer another administrator gave first stays, which
-the pop-up then says.
+the pop-up then says. If only that last save fails, the picked guides stay
+started, and a later answer adds to them; Stop guide in Setup ends one.
 
 The answer names the release and administrator the pop-up was shown for; one
 from before an update or another account's sign-in is refused with a reload
 hint. The pop-up closes, and a link in it goes on, only once root has kept the
 answer. When it was not kept, or no reply comes within 20 seconds, it says so
 and offers Close for now, which saves nothing, so the next page it opens on
-asks again. Modified clicks open a new tab as usual. Focus moves to each step's
+asks again. That button is off while another try is on its way. Modified clicks open a new tab as usual. Focus moves to each step's
 heading, which "Step 1 of 2" describes, and Tab stays inside.
 
 Opening Setup answers nothing, so whatever is due stays due. A release with
