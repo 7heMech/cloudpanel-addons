@@ -50,7 +50,7 @@ export function readCopyHolds({ file, rootUid }: MailHoldStore): CopyHold[] {
   return copies as CopyHold[];
 }
 
-/** Saves the record and has Postfix refuse exactly its `refused` copies, whatever drifted. A failure leaves both as they were. */
+/** Saves the record and has Postfix refuse exactly its `refused` copies, whatever drifted. A failure never leaves a copy sending that is on record as refused. */
 export function writeCopyHolds(store: MailHoldStore, next: CopyHold[]): void {
   const before = readCopyHolds(store);
   const save = (copies: CopyHold[]) =>
@@ -74,8 +74,9 @@ export function writeCopyHolds(store: MailHoldStore, next: CopyHold[]): void {
   try {
     save(next);
   } catch (error) {
-    // Else a copy just let go could send while its record says it cannot.
-    if (old.length || users.length) refuseSubmissions(old, [...old, ...users], store.run ?? runCommand);
+    // The record on disk still has every copy refused before or now, so Postfix must refuse them all.
+    const recorded = [...new Set([...old, ...users])].sort();
+    if (recorded.length) refuseSubmissions(recorded, recorded, store.run ?? runCommand);
     throw error;
   }
 }
