@@ -128,7 +128,9 @@ deployment failed, its SSH remote has no deploy key, or the last delivery the
 token let in deployed nothing for a reason other than another branch. Once the
 list has its search, a line above the table names those sites too, as they may
 be off screen. A checkout whose job record has expired reads None in the last
-14 days, not Not deployed. The fleet reply carries no webhook tokens and no keys; it reads a key
+14 days, not Not deployed. A phone's card is one line each for the site with its
+type in the corner, its repository and branch, the deployment and the checkout;
+the names of the columns stay for screen readers. The fleet reply carries no webhook tokens and no keys; it reads a key
 only for an SSH remote, to say whether one exists. Rows are selected by click
 or checkbox for Deploy selected, which skips active jobs and unavailable sites,
 so a site's name is plain text and its Manage button opens the site's page;

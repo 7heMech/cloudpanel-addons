@@ -35,10 +35,10 @@
 .key-block .actions { margin-top: 12px; }
 .hook-curl { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .git-fleet .toolbar { flex-wrap: wrap; }
-.git-fleet th, .git-fleet td { padding: 18px 20px; }
-.git-fleet .site-cell { min-width: 190px; }
+.git-card-branch { display: none; }
+.git-fleet .site-cell { min-width: 170px; }
 .git-fleet .commit-cell { max-width: 260px; overflow-wrap: anywhere; }
-.git-fleet .git-branch { max-width: 170px; overflow-wrap: anywhere; }
+.git-fleet .git-branch { max-width: 170px; overflow-wrap: break-word; }
 .git-fleet .hint { font-size: 13px; }
 .git-problem { margin-top: 8px; }
 .git-fleet .commit-cell .mono { font-size: 13px; }
@@ -46,18 +46,37 @@
 .git-empty { padding: 52px 24px; text-align: center; }
 .git-empty h2 { margin: 0 0 10px; }
 .git-empty p { margin: 0 0 22px; color: var(--muted); }
+@media (min-width: 941px) {
+  .git-fleet th, .git-fleet td { padding: 18px 16px; }
+  .git-fleet .type-cell { color: var(--muted); font-size: 14px; }
+  .git-fleet .fleet-table td.site-cell { max-width: 240px; }
+}
+@media (min-width: 941px) and (max-width: 1199px) {
+  .git-fleet th, .git-fleet td { padding: 18px 8px; }
+  .git-fleet .fleet-table td.site-cell { min-width: 0; max-width: 200px; }
+  .git-fleet .git-branch { overflow-wrap: anywhere; }
+}
+/* A card has a line each for the site, its repository and branch, the deployment and the checkout. */
 @media (max-width: 940px) {
+  .git-fleet .git-fleet-table tr { gap: 6px 12px; }
+  .git-fleet .git-fleet-table td:is(.deployment-cell, .commit-cell) { display: flex; flex: 1 1 100%; max-width: none;
+    align-items: baseline; gap: 4px 8px; }
+  .git-fleet .git-fleet-table td.deployment-cell { flex-wrap: wrap; order: 1; }
+  .git-fleet .git-fleet-table td.commit-cell { order: 2; }
+  .git-fleet .git-fleet-table td.action-cell { order: 3; }
+  .git-fleet .git-fleet-table td:is(.git-branch, .git-no-checkout) { display: none; }
+  .git-fleet .git-fleet-table td[data-label]::before { position: absolute; width: 1px; height: 1px; margin: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .git-card-branch { display: inline; }
+  .git-fleet td .hint, .git-problem { margin-top: 0; }
+  .git-fleet td.site-cell .hint { margin-top: 2px; }
+  .git-fleet .commit-cell .mono { flex-shrink: 0; }
+  .git-fleet .commit-cell .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .git-fleet td.action-cell { margin-top: 6px; }
+  .git-fleet td.action-cell .btn { flex: 1 1 0; }
 }
 @media (max-width: 760px) {
   .git-repo-form .form-grid { grid-template-columns: minmax(0, 1fr); }
   .git-commit { flex-direction: column; gap: 10px; }
   .git-deployment .btn { flex: 1 1 100%; }
-  .git-fleet td { padding: 0; }
-  .git-fleet td.site-cell, .git-fleet td.git-branch { min-width: 0; max-width: none; }
-  .git-fleet td.site-cell { flex-basis: 100%; }
-  .git-fleet td.git-branch { order: 1; }
-  .git-fleet td[data-label="Last deployment"] { order: 2; }
-  .git-fleet td.commit-cell { max-width: none; order: 3; }
-  .git-fleet td.action-cell { order: 4; }
-  .git-fleet td.action-cell .btn { flex: 1 1 0; }
 }

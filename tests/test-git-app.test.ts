@@ -166,6 +166,14 @@ describe("Git pages", () => {
     expect(html).toContain('onclick="toggleSiteSelection(event, this)"');
   });
 
+  test("a fleet row carries its branch for the phone's card, and marks a checkout that says no more than Not deployed", () => {
+    const html = fleetView([site]);
+    expect(html).toContain('<td class="type-cell">PHP</td>');
+    expect(html).toContain('example/site<span class="git-card-branch">, <span class="visually-hidden">branch </span>main</span>');
+    expect(html).toContain('class="commit-cell git-no-checkout"');
+    expect(fleetView([{ ...site, commit: { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" } }])).not.toContain("git-no-checkout");
+  });
+
   test("a site whose job record has expired is not called undeployed, and one without readable settings says why", () => {
     const commit = { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" };
     const expired = fleetView([{ ...site, commit }]);

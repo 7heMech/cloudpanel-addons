@@ -341,7 +341,8 @@ export function fleetView(sites: GitSiteStatus[]): string {
 
   const row = (site: GitSiteStatus): string => {
     const domain = esc(site.domain);
-    const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", site.siteType ? filterWord("type", siteTypeLabel(site.siteType)) : ""].filter(Boolean).join(" ");
+    const type = site.siteType ? siteTypeLabel(site.siteType) : "";
+    const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", type ? filterWord("type", type) : ""].filter(Boolean).join(" ");
     return `
       <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""} tabindex="0" aria-selected="false"
         onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
@@ -349,13 +350,14 @@ export function fleetView(sites: GitSiteStatus[]): string {
           <input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${available(site) ? "" : " disabled"}>
         </td>
         <td class="site-cell">${domain}
-          ${site.config ? `<div class="hint" title="${esc(site.config.remote)}">${esc(repositoryName(site.config.remote))}</div>` : ""}
+          ${site.config ? `<div class="hint" title="${esc(site.config.remote)}">${esc(repositoryName(site.config.remote))}<span class="git-card-branch">, <span class="visually-hidden">branch </span>${esc(site.config.branch)}</span></div>` : ""}
         </td>
+        <td class="type-cell">${esc(type)}</td>
         <td data-label="Branch" class="git-branch">${site.config ? `<span class="mono">${esc(site.config.branch)}</span>` : '<span class="hint">Unknown</span>'}</td>
-        <td data-label="Current checkout" class="commit-cell wide-cell">${site.commit
+        <td data-label="Current checkout" class="commit-cell${site.commit ? "" : " git-no-checkout"}">${site.commit
           ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span><div class="hint">${esc(site.commit.subject)}</div>`
           : '<span class="hint">No checkout yet</span>'}</td>
-        <td data-label="Last deployment">${deploymentCell(site)}</td>
+        <td data-label="Last deployment" class="deployment-cell">${deploymentCell(site)}</td>
         <td class="action-cell"><div class="actions">
           <button class="btn" type="button" onclick="deployGitSite('${esc(site.domain)}')"${available(site) ? "" : " disabled"}>${running(site) ? "Deploying…" : "Deploy"}</button>
           <a class="btn" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">Manage</a>
@@ -394,7 +396,7 @@ export function fleetView(sites: GitSiteStatus[]): string {
       <div class="table-scroll"><table class="fleet-table git-fleet-table">
         <thead><tr>
           <th scope="col" class="site-select"><input type="checkbox" id="select-all" aria-label="Select all sites" onchange="selectAllSites(this.checked)"></th>
-          <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="branch">Branch</th>
+          <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="branch">Branch</th>
           <th scope="col" data-sort="checkout">Current checkout</th><th scope="col" data-sort="attention">Last deployment</th><th scope="col" aria-label="Actions"></th>
         </tr></thead>
         <tbody>${sites.map(row).join("")}</tbody>
