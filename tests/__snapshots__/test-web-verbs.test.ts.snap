@@ -168,8 +168,10 @@ stager:clone                       delegated-write
 stager:describe                    delegated-read
 stager:job                         delegated-read
 stager:jobs                        delegated-read
+stager:mail                        admin
 stager:promote                     delegated-write
 stager:prune                       admin
+stager:set-mail                    admin
 stager:sites                       delegated-read
 stager:watch-job                   delegated-read stream
 system-tweaks:install-fail2ban     admin

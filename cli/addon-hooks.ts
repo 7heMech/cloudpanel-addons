@@ -1,10 +1,21 @@
 import { errorMessage } from "../lib/errors";
 import { type AddonHook, type AddonSpec } from "../lib/addon-definition";
 import { log } from "../lib/log";
+import { syncCopyMail } from "../addons/stager/mail";
 
 /** None of it may fail the rest of repair: this is self-healing, not a precondition for anything. */
 export async function runAddonRepairs(installed: AddonSpec[], options?: Record<string, unknown>): Promise<void> {
   await runHooks(installed.flatMap((spec) => spec.repair ? [spec.repair] : []), options);
+}
+
+/**
+ * Stager keeps Postfix refusing its copies' logins while it is disabled, when
+ * none of its own hooks run. A deleted copy's login is let go here then, before
+ * a new site can get it.
+ */
+export async function tendDisabledStager(installed: AddonSpec[], sync: () => Promise<void> = () => syncCopyMail({})): Promise<void> {
+  if (installed.some((spec) => spec.name === "stager")) return;
+  await runHooks([{ label: "staging copies' mail", run: async () => { await sync(); return null; } }]);
 }
 
 const NEW_SITE_HEAD_START_MS = 15_000;

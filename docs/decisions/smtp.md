@@ -150,7 +150,12 @@ Repair runs the full reconcile, which also undoes drift, every 15 minutes.
 
 Stager assigns each staging clone to `dont-send` through `assign` as soon as
 its site exists, which marks the site known, so the new-site pass leaves it
-there.
+there. While this addon is off, Postfix refuses the clones' logins instead (see
+[Stager](stager.md#mail)). Every verb therefore first counts the clones Postfix
+refuses as in `dont-send`, and a saved policy lifts the refusal of those it
+routes or an administrator moved. Disabling hands the clones in
+`dont-send` back to that refusal, and takes them out of the saved profile, before
+it withdraws the policy.
 
 ## Limits
 
