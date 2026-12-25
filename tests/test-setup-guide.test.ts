@@ -676,6 +676,27 @@ describe("the badge on CloudPanel's Addons link", () => {
   });
 });
 
+test("CloudPanel's pinned footer is hidden from the first paint while the bar back to Setup is there, and returns without it", async () => {
+  const head: Record<string, unknown>[] = [];
+  const document = {
+    body: { style: {} as Record<string, string> }, head: { appendChild: (child: Record<string, unknown>) => head.push(child) },
+    querySelector: () => null, getElementById: (id: string) => head.find((child) => child.id === id) ?? null,
+    createElement: () => { const made: Record<string, unknown> = { remove: () => { head.splice(head.indexOf(made), 1); } }; return made; },
+  };
+  const run = (saved: string | null, reply: unknown = { ok: true }) => new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
+    { addEventListener() {} }, document, { getItem: (key: string) => key === "clp-setup-return" ? saved : null, setItem() {}, removeItem() {} },
+    { href: "https://panel.example/security", pathname: "/security" }, {}, { prototype: { attachShadow() {} } }, async () => ({ ok: true, json: async () => reply }),
+  ) as { start(): Promise<unknown> };
+  run(null);
+  expect(head).toEqual([]);
+  // No bar comes back, as when the step has gone.
+  const guide = run(JSON.stringify({ id: "passkeys", path: "/security" }));
+  expect(head).toMatchObject([{ id: "clp-setup-bar-style", textContent: ".footer.fixed-bottom { display: none; }" }]);
+  await guide.start();
+  expect(head).toEqual([]);
+  expect(SETUP_GUIDE_SCRIPT).toInclude("getElementById('clp-setup-bar-style')");
+});
+
 describe("the pop-up's own script", () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 

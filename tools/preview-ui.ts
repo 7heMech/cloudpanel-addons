@@ -1732,9 +1732,16 @@ function panelSecurityStub(dark: boolean): string {
 </div></div></main>`, dark);
 }
 
+/** CloudPanel's own footer, which Bootstrap pins over the bottom of every page. */
+const PANEL_FOOTER = `<style>.footer.fixed-bottom { position: fixed; right: 0; bottom: 0; left: 0; z-index: 1030; }</style>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li> <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`;
+
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
+  return html.replace("</body>", `${PANEL_FOOTER}<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
@@ -1745,7 +1752,7 @@ function withPanelGuide(html: string): string {
  */
 function withPanelHeader(html: string): string {
   const target = headerTarget();
-  return html.replace(/<body[^>]*>/, (body) => `${body}
+  return html.replace("</body>", `${PANEL_FOOTER}\n</body>`).replace(/<body[^>]*>/, (body) => `${body}
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
