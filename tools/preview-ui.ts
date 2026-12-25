@@ -2650,8 +2650,8 @@ const setupPreviewSteps = [
   ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
-    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
-    reason: "Until then it cannot confirm switching a protection off or raising delegated access. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust admin. If you did not, remove it in Account → Security.",
+    id: "step-up", addon: null, title: "New 2FA on your account",
+    reason: "If you added it, there is nothing to do. It can confirm switching a protection off or raising delegated access from 2026-12-20 03:15 UTC; your older 2FA can until then. If you did not add it, remove it in Account → Security.",
     href: "/security", label: "Open Account → Security",
   },
   {
