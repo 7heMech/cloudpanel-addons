@@ -747,7 +747,7 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(fresh).toContain('<option value="">Choose a site</option><option value="@remote">On another server</option>');
   // A site without Varnish says so.
   expect(fresh).toContain('<td data-label="CLP Varnish Cache"><span class="hint" title="Varnish Cache is off');
-  expect(fresh).toContain("Sign-in helper on 1 site · ");
+  expect(fresh).toContain('onclick="removeHelpers()">Remove from 1 site<');
   expect(page([site("a.test")], emptyMainwpState())).not.toContain("Sign-in helper");
 
   const chosen = emptyMainwpState(); chosen.dashboard = "dashboard.test";

@@ -164,12 +164,6 @@ function batchToolbar(data: WpDashboard, count: number): string {
         </div>`;
 }
 
-function helperLine(sites: WpSiteView[]): string {
-  const installed = sites.filter((site) => site.helper).length;
-  if (installed === 0) return "";
-  return `<p class="wp-helper hint">Sign-in helper on ${installed} site${installed === 1 ? "" : "s"} · <button class="wp-link" type="button" onclick="removeHelpers()">Remove</button></p>`;
-}
-
 function sitesCard(data: WpDashboard): string {
   const sites = data.sites;
   if (sites.length === 0) {
@@ -214,7 +208,7 @@ function sitesCard(data: WpDashboard): string {
         </table>
       </div>
       ${FLEET_FOOTER_HTML}
-    </div>${helperLine(sites)}`;
+    </div>`;
 }
 
 const NEW_SITE_STATUS: Record<NewSitePluginStatus, [label: string, tone: string]> = {
@@ -276,7 +270,7 @@ function defaultsCard(data: WpDashboard): string {
   return `
     <div class="card" id="wp-default-plugins">
       <div class="card-header"><h2>Default plugins</h2></div>
-      <p class="hint wp-defaults-note">The <a href="/site/new/wordpress">New WordPress Site</a> form starts with these for every account that has not saved its own default there. Plugins can still be added or removed for each site.</p>${
+      <p class="hint wp-defaults-note">The <a href="/site/new/wordpress">New WordPress Site</a> form starts with these, unless an account has saved its own default. Each site can still change them.</p>${
   data.pluginDefaultsError ? `
       <div class="alert wp-defaults-alert" role="alert">${esc(data.pluginDefaultsError)}. Adding a plugin below replaces the file, and with it each account's own default.</div>` : ""}
       <div class="wp-defaults-bar">
@@ -381,10 +375,9 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
       "A Child removed in WordPress is left alone.",
     ]
     : [
-      "Checked every 15 minutes: each WordPress site gets MainWP Child installed, activated and connected to this Dashboard once it answers over HTTPS.",
-      "A site connected to another Dashboard is moved to this one.",
-      "A connected site is checked in full every 6 hours, and usually within 15 minutes when it is removed in the Dashboard.",
-      "Site administrators cannot see, deactivate or disconnect it.",
+      "Every 15 minutes, installs MainWP Child on each WordPress site and connects it to this Dashboard, once the site answers over HTTPS.",
+      "A site connected to another Dashboard is moved to this one. A site removed in the Dashboard is connected again, usually within 15 minutes; other changes are noticed within 6 hours.",
+      "Site administrators cannot see, deactivate or disconnect MainWP Child.",
     ];
   return `
       <div class="wp-section">
@@ -468,11 +461,11 @@ function wpCronSection(data: WpDashboard): string {
   const count = (status: string) => records.filter(([, record]) => record.status === status).length;
   const summary = state.enabled
     ? [
-      count("server") ? `Cron job on ${plural(count("server"), "site")}` : "",
-      count("own-job") ? `${plural(count("own-job"), "site")} with their own` : "",
-      count("multisite") ? `${plural(count("multisite"), "multisite network")} left alone` : "",
-    ].filter(Boolean).join(" · ")
-    : records.length ? `Removing from ${plural(records.length, "site")}` : "";
+      count("server") ? `Runs on ${plural(count("server"), "site")}.` : "",
+      count("own-job") ? `${plural(count("own-job"), "site has its own job", "sites have their own job")}.` : "",
+      count("multisite") ? `${plural(count("multisite"), "multisite network")} skipped.` : "",
+    ].filter(Boolean).join(" ")
+    : records.length ? `Removing from ${plural(records.length, "site")}.` : "";
   const failed = records.filter(([, record]) => record.status === "error");
   return `
       <div class="wp-section">
@@ -480,10 +473,8 @@ function wpCronSection(data: WpDashboard): string {
           <div>
             <h3>${title}</h3>
             ${hints([
-    "Adds a cron job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits.",
-    "Cached and password-protected sites seldom get visits.",
-    "Checked every 15 minutes; a multisite network is left alone.",
-    "Off removes what it added.",
+    "Adds a job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits, which cached and password-protected sites seldom get.",
+    "Checked every 15 minutes. Multisite networks are left alone. Turning this off removes what it added.",
   ])}${
   summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
   failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}
@@ -500,6 +491,22 @@ function automationCard(data: WpDashboard): string {
       ${varnishSection(data.varnish.enabled, data.varnishError, data.jobs.varnish)}
       ${mainwpSection(data.sites, data.mainwp, data.mainwpError, data.jobs.mainwp)}
       ${wpCronSection(data)}
+    </div>`;
+}
+
+/** Drawn while a site has the helper, which its first sign-in adds. */
+function helperCard(sites: WpSiteView[]): string {
+  const installed = sites.filter((site) => site.helper).length;
+  if (installed === 0) return "";
+  return `
+    <div class="card">
+      <div class="split-card">
+        <div>
+          <h2>Sign-in helper</h2>
+          <p class="hint">Signing in adds it to the site, in the Hosting Tools plugin. If you remove it, the next sign-in adds it again.</p>
+        </div>
+        <button class="btn" type="button" onclick="removeHelpers()">Remove from ${plural(installed, "site")}</button>
+      </div>
     </div>`;
 }
 
@@ -543,7 +550,7 @@ export function dashboardBody(data: WpDashboard): string {
   const tabs: SectionTab[] = [
     { id: "sites", label: "Sites", count: data.sites.length, attention: sitesAttention(data), content: sitesCard(data) },
     { id: "new-sites", label: "New sites", count: newSites.length || undefined, attention: newSitesAttention(data), content: `${defaultsCard(data)}${newSitesCard(data)}` },
-    { id: "settings", label: "Settings", attention: settingsAttention(data), content: `${automationCard(data)}${panelPagesCard(data)}` },
+    { id: "settings", label: "Settings", attention: settingsAttention(data), content: `${automationCard(data)}${panelPagesCard(data)}${helperCard(data.sites)}` },
   ];
   return sectionShellHtml("wp-tools", "WordPress Tools sections", tabs, "sites");
 }
@@ -553,7 +560,7 @@ export function dashboardView(data: WpDashboard): string {
     <div class="page-heading">
       <div>
         <h1>WordPress Tools</h1>
-        <p>Sign in to any WordPress on this server as its first administrator, choose plugins for new sites, install CLP Varnish Cache and MainWP Child, and run WP-Cron from the server.</p>
+        <p>Sign in to any WordPress site on this server as its first administrator, and automate plugins and WP-Cron.</p>
       </div>
     </div>
     <div id="wp-dashboard">${dashboardBody(data)}</div>`;

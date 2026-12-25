@@ -316,7 +316,7 @@ test("a site that fails is retried with WP-CLI and shown on the page", async () 
     domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null }, wpCron: state(), wpCronError: "",
   });
   expect(html).toContain('id="wp-cron" type="checkbox" aria-label="Run WP-Cron from the server" checked');
-  expect(html).toContain("Cron job on 1 site");
+  expect(html).toContain("Runs on 1 site.");
   expect(html).toContain("blog.example.com: WP-CLI failed: Error: Error establishing a database connection.");
 
   commands = [];
