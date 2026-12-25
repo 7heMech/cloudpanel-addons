@@ -243,7 +243,7 @@ function connectDialog(serverName: string | null, replacing: boolean): string {
 
 /**
  * netcup's device sign-in: the page fills in the link, then waits for netcup.
- * The link carries the code, so netcup asks for it only when it gave no such link.
+ * The link carries the code, but netcup may ask for it all the same.
  */
 const NETCUP_DIALOG = `
   <dialog id="nc-connect-dialog" aria-labelledby="nc-connect-heading" onclose="stopNetcupConnect()"><form method="dialog">
@@ -251,10 +251,10 @@ const NETCUP_DIALOG = `
     <ol class="hz-steps">
       <li><strong>Sign in to netcup</strong>
         <p class="hint">Use the customer number of the account that holds this server.</p>
-        <a class="btn" id="nc-connect-link" href="${NETCUP_HOST}/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open netcup ↗</a></li>
+        <a class="btn" id="nc-connect-link" href="${NETCUP_HOST}/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open netcup ↗</a>
+        <p class="hint">If netcup asks for a code, enter <strong class="nc-code" id="nc-connect-code"></strong>.</p></li>
       <li><strong>Grant access</strong>
-        <p class="hint">netcup then asks you to grant access. This dialog closes once you have.</p>
-        <p class="hint" id="nc-connect-code-line" hidden>If netcup asks for a code, enter <strong class="nc-code" id="nc-connect-code"></strong>.</p></li>
+        <p class="hint">netcup then asks you to grant access. This dialog closes once you have.</p></li>
     </ol>
     <p class="hint nc-connect-status" id="nc-connect-status" role="status">Waiting for netcup…</p>
     <div class="alert hz-connect-error" id="nc-connect-error" role="alert" hidden></div>
