@@ -346,8 +346,13 @@ Cloudflare's origin CA, which is called `CF Origin` because a browser reaching
 the origin directly rejects it exactly as it rejects the self-signed
 placeholder. A certificate that cannot be parsed keeps the panel's own name.
 
-Every SSL badge, `None` included, links to the site's SSL/TLS tab at
+Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
+
+A valid certificate is plain text like the cells beside it, 14px in the table so
+the column is no wider than the boxes. Only what may need a look has a box:
+amber for a certificate that has expired or has under 14 days left, grey for a
+self-signed one or none.
 
 Every value the script writes goes in as text or as an element it built. None of
 it is markup, because all of it came out of somebody's database.
@@ -455,10 +460,10 @@ A type too long for that spare space ends in an ellipsis and exposes its full
 value in the title. Resizing, changing column choices, and replacing the native
 type with the application name rerun only this placement choice.
 
-Application and SSL badges use the same exact 17px line-height and 23px outer height.
+Application and boxed SSL badges use the same exact 17px line-height and 23px outer height.
 On SSL badges the mobile edge is an inset stroke rather than a fractional
 rounded border, keeping all four sides the same visual weight without changing
-the badge's footprint. The normal SSL badge remains one text label, including
+the badge's footprint. A timed SSL value remains one text label, including
 the middle-dot separator between issuer and expiry. A certificate that runs for
 years rather than months counts down in years, because a four-digit day count
 reads as noise. A card's badge is half the
