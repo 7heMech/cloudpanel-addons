@@ -145,6 +145,11 @@ function scalePreview(frame) {
   previewScale = width > wrap.clientWidth ? wrap.clientWidth / width : 1;
   frame.style.width = previewScale === 1 ? '' : width + 'px';
   frame.style.transform = previewScale === 1 ? '' : 'scale(' + previewScale + ')';
+  fitPreviewWrap(frame);
+}
+
+function fitPreviewWrap(frame) {
+  frame.parentElement.style.height = previewScale === 1 ? '' : Math.ceil(frame.offsetHeight * previewScale) + 2 + 'px';
 }
 
 let previewObserver = null;
@@ -165,9 +170,8 @@ function fitPreview() {
   // both of those a height of their own, which inside a frame is the frame's
   // height, so measuring either would only ever grow it.
   const measure = () => {
-    const height = Math.max(160, Math.ceil(content.getBoundingClientRect().height));
-    frame.style.height = height + 'px';
-    frame.parentElement.style.height = previewScale === 1 ? '' : Math.ceil(height * previewScale) + 2 + 'px';
+    frame.style.height = Math.max(160, Math.ceil(content.getBoundingClientRect().height)) + 'px';
+    fitPreviewWrap(frame);
   };
   measure();
   if (window.ResizeObserver && previewObservedDoc !== inner) {
