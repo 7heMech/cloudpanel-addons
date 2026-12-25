@@ -460,7 +460,7 @@ Key layout patterns:
   CloudPanel's own Addons link was clicked. `headerMenu` in `app-ui.client.js`
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
-  that row is its mark alone, which leaves the badge room.
+  that row is its mark alone, which leaves the badge room from 345px up.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a

@@ -109,8 +109,7 @@ export class El {
     });
   }
   is(simple: string): boolean {
-    const not = /:not\(([^)]*)\)/.exec(simple);
-    if (not) return !this.is(not[1]!) && this.is(simple.replace(not[0], ""));
+    if (simple === ":focus-visible") return this.page.active === this && !this.page.byMouse;
     const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
     if (tag && tag !== this.tag) return false;
     const id = /#([\w-]+)/.exec(simple.replace(/\[[^\]]*\]/g, ""))?.[1];
@@ -134,7 +133,8 @@ export class El {
   addEventListener(type: string, listener: (event: unknown) => unknown) { (this.listeners[type] ??= []).push(listener); }
 }
 
-export interface Page { body: El; active: El; scrolled: El[] }
+/** `byMouse`: a press gave `active` the focus, so it shows none. */
+export interface Page { body: El; active: El; scrolled: El[]; byMouse?: boolean }
 
 /** An empty page and the `document` a script sees. */
 export function newPage() {

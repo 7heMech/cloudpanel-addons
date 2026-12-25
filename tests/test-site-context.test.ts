@@ -144,7 +144,7 @@ function header() {
   tab.body.innerHTML = html.slice(html.indexOf("<header"), html.indexOf("</header>") + 9) + '<main id="main"><a id="elsewhere" href="/x">x</a></main>';
   const timers = new Map<number, () => void>();
   let next = 0;
-  const source = APP_UI_JS.slice(APP_UI_JS.indexOf("function headerMenu"), APP_UI_JS.indexOf("function csrf"));
+  const source = APP_UI_JS.slice(APP_UI_JS.indexOf("let clpOpenMenu"), APP_UI_JS.indexOf("function csrf"));
   const busySource = APP_UI_JS.slice(APP_UI_JS.indexOf("let clpBusyFocus"), APP_UI_JS.indexOf("const clpActiveSections"));
   const busy: (on: boolean) => void = new Function("CLP_ROOT", "document", "setTimeout", "clearTimeout", `${source}${busySource}return busy;`)(document, document,
     (fn: () => void) => { timers.set(++next, fn); return next; }, (id: number) => timers.delete(id));
@@ -162,7 +162,7 @@ function header() {
 }
 
 describe("the header's Addons menu", () => {
-  test("opens and closes on a click, and closes on a press elsewhere or the focus leaving it", () => {
+  test("opens and closes on a click, and closes on a press elsewhere or Tab leaving it", () => {
     const at = header();
     expect(at.open()).toBe(false);
     at.click("clp-addons-button");
@@ -174,14 +174,14 @@ describe("the header's Addons menu", () => {
     expect(at.open()).toBe(true);
     at.on("pointerdown", at.get("elsewhere"));
     expect(at.open()).toBe(false);
+    // Tab goes on into it; a repaint hands the page its own focus back; Tab leaves it.
+    const tabTo = (id: string) => { at.get(id).focus(); at.on("keyup", at.get(id), { key: "Tab" }); };
     at.click("clp-addons-button");
-    at.on("focusout", at.get("clp-addons-button"), { relatedTarget: at.get("clp-setup-tab") });
-    // The window loses it, and a repaint hands the page's own focus back.
-    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: null });
+    tabTo("clp-setup-tab");
+    at.get("elsewhere").focus();
     at.on("focusin", at.get("elsewhere"));
-    at.on("focusout", at.get("elsewhere"), { relatedTarget: at.tab.body });
     expect(at.open()).toBe(true);
-    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: at.get("elsewhere") });
+    tabTo("elsewhere");
     expect(at.open()).toBe(false);
   });
 
@@ -191,7 +191,7 @@ describe("the header's Addons menu", () => {
     expect(["clp-addons-button", "clp-account-button", "theme-switch"].map((id) => at.get(id).disabled)).toEqual([false, false, true]);
   });
 
-  test("a mouse neither opens it over the account's menu nor closes it on the focus inside", () => {
+  test("a mouse neither opens it over the account's menu nor closes it on the keyboard's focus inside", () => {
     const at = header();
     at.on("pointerover", at.get("elsewhere"));
     at.click("clp-account-button");
@@ -205,8 +205,39 @@ describe("the header's Addons menu", () => {
     at.hover("pointerleave");
     at.wait();
     expect(at.open()).toBe(true);
-    at.on("focusout", at.get("clp-setup-tab"), { relatedTarget: at.get("elsewhere") });
+  });
+
+  test("a mouse closes it on a link a press gave the focus, as opening it in a new tab does", () => {
+    const at = header();
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter");
+    at.wait();
+    at.get("clp-setup-tab").focus();
+    at.tab.byMouse = true;
+    at.hover("pointerleave");
+    at.wait();
     expect(at.open()).toBe(false);
+  });
+
+  test("one click or key closes it after the mouse left it to the keyboard", () => {
+    const at = header();
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter");
+    at.wait();
+    at.get("clp-setup-tab").focus();
+    at.hover("pointerleave");
+    at.wait();
+    at.click("clp-addons-button");
+    expect(at.open()).toBe(false);
+  });
+
+  test("opening either menu closes the other", () => {
+    const at = header();
+    at.click("clp-addons-button");
+    at.click("clp-account-button");
+    expect([at.open(), at.open("account")]).toEqual([false, true]);
+    at.click("clp-addons-button");
+    expect([at.open(), at.open("account")]).toEqual([true, false]);
   });
 
   test("closing it by hand forgets a mouse that was about to open it", () => {
@@ -271,8 +302,12 @@ describe("the header's Addons menu", () => {
     at.get("clp-setup-tab").focus();
     at.on("keydown", at.get("clp-setup-tab"), { key: "Escape" });
     expect([at.open(), at.tab.active.id]).toEqual([false, "clp-addons-button"]);
+    // Opened by the mouse, with the focus still in the page.
     at.get("elsewhere").focus();
-    at.click("clp-addons-button");
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter");
+    at.wait();
+    expect(at.open()).toBe(true);
     at.on("keydown", at.get("elsewhere"), { key: "Escape" });
     expect([at.open(), at.tab.active.id]).toEqual([false, "elsewhere"]);
   });
@@ -281,7 +316,8 @@ describe("the header's Addons menu", () => {
     const at = header();
     at.click("clp-account-button");
     expect([at.open("account"), at.open(), at.tab.active.textContent]).toEqual([true, false, "Settings"]);
-    at.on("focusout", at.tab.active, { relatedTarget: at.get("elsewhere") });
+    at.get("elsewhere").focus();
+    at.on("keyup", at.get("elsewhere"), { key: "Tab" });
     expect(at.open("account")).toBe(false);
   });
 });
