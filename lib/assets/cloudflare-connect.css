@@ -79,7 +79,7 @@
 .dns-changes li, .redir-changes li { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--row-border); }
 .dns-changes li:first-child, .redir-changes li:first-child { border-top: 0; }
 .dns-changes li > div, .redir-changes li > div { min-width: 0; }
-.dns-changes .badge, .redir-changes .badge { flex: 0 0 58px; }
+.dns-changes .badge, .redir-changes .badge { flex: 0 0 58px; text-align: center; margin-top: 2px; }
 .dns-changes strong, .redir-changes strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .dns-change-detail, .redir-change-detail { display: block; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
 .badge.dns-create, .badge.redir-create { color: var(--ok); }

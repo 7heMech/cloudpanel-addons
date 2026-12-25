@@ -71,7 +71,6 @@ html.dark .access-actions-detail > summary:hover { color: var(--text); }
   gap: 14px 20px;
 }
 .access-level-block { min-width: 0; }
-.access-level-name { font-size: 13.5px; font-weight: 600; }
 .access-level-list {
   margin: 8px 0 0;
   padding-left: 18px;

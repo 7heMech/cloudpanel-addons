@@ -53,8 +53,8 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
   // Opening the addon from this row reads its notice for every administrator.
   return `<article class="addon-row" id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
   <div class="addon-about">
-    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge tone-info addon-news">New</span>'
-      : notice?.kind === "changed" ? ' <span class="badge tone-info addon-news">Changed</span>' : ""}</h3>
+    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
+      : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>
     ${spec.description ? `<p>${esc(spec.description)}</p>` : ""}${notice?.notes.length
       ? `<ul class="addon-changed">${notice.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
   </div>
@@ -233,7 +233,7 @@ export function updatePage(
   ${managerJobOutcome(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
-    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "tone-info") : info ? "state-done" : "state-unknown"}">${status}</span></div>
+    <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
     <dl class="update-versions">
       <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>

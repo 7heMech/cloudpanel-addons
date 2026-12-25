@@ -205,9 +205,7 @@ td a:hover { color: var(--accent); }
 .site-cell a { font-weight: 600; }
 .mono { font-family: var(--mono); font-size: 14px; }
 /* Every addon names a state through one of five tones, so the same colour means
-   the same thing on every page. A box marks what needs a look or is still going
-   on; a normal state is plain text and a neutral tag muted text, both as tall as
-   the box so a row keeps its height when its state changes. */
+   the same thing on every page; a chip without one is a neutral tag. */
 .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;
   line-height: 1.4; white-space: nowrap; color: var(--muted);
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
@@ -217,10 +215,14 @@ td a:hover { color: var(--accent); }
 .tone-warn, .state-uncovered { color: var(--warn); }
 .tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance, .state-deleted { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
-.badge:is(.tone-ok, .state-done, .state-live, .state-queued),
-.badge:not([class*="tone-"], [class*="state-"], .behind) { padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
+/* A site table's column repeats its normal state on every row, so there it is
+   plain text, as tall as the box, and the boxes left are the rows to look at. */
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .tone-muted, .state-done, .state-live, [class="badge"], [class="badge "]) {
+  padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
   font-size: 14px; font-weight: 400; line-height: 1.2; }
-.badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* Every row has a Delete; it turns red only when the pointer or focus is on it. */

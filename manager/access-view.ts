@@ -1,7 +1,7 @@
 // Server-rendered HTML for /addons/access (delegated access policy,
 // effective-access inspector, and admin-only read-only site-tab preview).
 import { esc } from "../lib/app-http";
-import { badgeHtml, sectionShellHtml, type SectionTab } from "../lib/app-ui";
+import { sectionShellHtml, type SectionTab } from "../lib/app-ui";
 import {
   ACCESS_LEVELS, accessLevelLabel, isDelegatedRole,
   roleLabel, roleMayDelegateAddon, type AccessLevel, type EffectiveAccess,
@@ -19,7 +19,8 @@ export function addonTitles(addons: readonly DelegatableAddon[], word: "and" | "
 }
 
 function levelBadge(level: AccessLevel): string {
-  return badgeHtml(accessLevelLabel(level), level === "off" ? "plain" : "ok");
+  const tone = level === "write" ? "tone-ok" : level === "read" ? "tone-info" : "";
+  return `<span class="badge ${tone}">${esc(accessLevelLabel(level))}</span>`;
 }
 
 function sourceLabel(eff: EffectiveAccess, role: string): string {
@@ -86,11 +87,11 @@ function roleDefaultsPanel(view: AccessAdminView): string {
           <div class="access-actions-panel">
             <div class="access-actions-grid">
               <div class="access-level-block">
-                <strong class="access-level-name">Read</strong>
+                <span class="badge tone-info">Read</span>
                 ${actionListHtml(meta.readActions)}
               </div>
               <div class="access-level-block">
-                <strong class="access-level-name">Site Write</strong>
+                <span class="badge tone-ok">Site Write</span>
                 ${actionListHtml(meta.writeActions)}
               </div>
             </div>
