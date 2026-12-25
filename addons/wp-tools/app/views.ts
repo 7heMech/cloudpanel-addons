@@ -325,8 +325,8 @@ function varnishSection(automatic: boolean, error: string, job: WpJobView | null
   ])}
           </div>
           <div class="wp-controls">
-            <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job?.task === "varnish-check" ? "Checking…" : "Check now"}</button>
             <label class="switch"><input id="varnish-automatic" type="checkbox" aria-label="${title}" ${automatic ? "checked" : ""}${busy} onchange="setAutomatic(this)"><span></span></label>
+            <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job?.task === "varnish-check" ? "Checking…" : "Check now"}</button>
           </div>
         </div>${jobLine(job)}
       </div>`;
