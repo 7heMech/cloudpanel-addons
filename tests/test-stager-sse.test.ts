@@ -288,6 +288,22 @@ describe("Stager SSE job monitoring", () => {
     expect(elements["#job-state"]).toMatchObject({ textContent: "Done", className: "badge state-done" });
   });
 
+  it("updateJobUI goes on whatever classes the badge has", () => {
+    const { updateJobUI } = new Function(`${JOB_WATCH_JS}\nreturn { updateJobUI };`)();
+    const paint = (className: string, state: string) => {
+      // As in a browser, a name with a space throws.
+      const dataset = new Proxy({} as Record<string, string>, {
+        set: (target, name, value) => { if (/\s/.test(String(name))) throw new Error(`invalid name ${String(name)}`); return Reflect.set(target, name, value); },
+      });
+      const badge = { className, textContent: "Deploying", dataset };
+      const finished = updateJobUI({ state, step: "" }, "", { querySelector: (selector: string) => (selector === "#job-state" ? badge : null) });
+      return [badge.textContent, finished];
+    };
+    expect(paint("badge state-running git-badge", "running")).toEqual(["Deploying", false]);
+    expect(paint("badge state-running git-badge", "done")).toEqual(["Done", true]);
+    expect(paint("badge", "running")).toEqual(["Running", false]);
+  });
+
   it("updateJobUI auto-expands details when output arrives and respects user closure", () => {
     const fn = new Function(`${JOB_WATCH_JS}\nreturn { updateJobUI };`)();
     const { updateJobUI } = fn;
