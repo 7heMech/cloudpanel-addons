@@ -143,7 +143,7 @@ export function dashboardView(
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
       const noMail = i.mail === false && !missing;
-      const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated" : "recreated"}</div>` : "";
+      const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
         ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
         : missing

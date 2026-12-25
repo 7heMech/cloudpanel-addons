@@ -210,7 +210,7 @@ describe("version awareness", () => {
 
   test("a site off the mail network says on its row what gives it mail", () => {
     const site = { ...instance("0.0.17"), mail: false };
-    expect(dashboardView([site], live("0.0.18"))).toInclude("Can't send mail until updated");
+    expect(dashboardView([site], live("0.0.18"))).toInclude("Can't send mail until updated or recreated");
     expect(dashboardView([site], live("0.0.17"))).toInclude("Can't send mail until recreated");
     expect(dashboardView([{ ...site, mail: true }], live("0.0.18"))).not.toInclude("Can't send mail");
     expect(dashboardView([{ ...site, panelSite: false }], live("0.0.18"))).not.toInclude("Can't send mail");
