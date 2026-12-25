@@ -134,6 +134,11 @@ Cloudflare controls. Once configured, the page uses `.section-shell` with
 Redirects, Settings, and Activity sections, and cuts tables longer than ten rows
 on phones behind a Show all button (`tbody[data-phone-cut="redir-list"]`).
 
+A row shows only what differs or needs something. Under the target it names a
+status other than 301, or a path or query string that is dropped; under the
+status, what to do about it. Details has the rest: the status code, what is kept,
+the zone and its connection.
+
 In Automatic mode, any change that alters what Redirects writes (turning on
 Automatic, saving or taking over redirects, choosing a zone, or releasing a held
 transition) builds a live plan, stores a root-only pending review with a random
@@ -179,11 +184,6 @@ Cloudflare rule. A placeholder is a proxied `AAAA 100::` record at a host the re
 answers for, in the zone that holds its rule. With no rule found, no record is
 deleted. On confirmation, Redirects deletes the placeholders, then the rule,
 then any stand-in site. Every other DNS record is left as it is.
-
-A row shows only what differs or needs something. Under the target it names a
-status other than 301, or a path or query string that is dropped; under the
-status, what to do about it. Details has the rest: the status code, what is kept,
-the zone and its connection.
 
 ### Deleted zones
 
