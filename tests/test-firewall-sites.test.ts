@@ -102,6 +102,7 @@ const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, a
 const cloudflare = {
   connections: [],
   templates: tokenTemplates(),
+  tokenScopes: { page: [], connections: {} },
   serverIps: [],
 };
 

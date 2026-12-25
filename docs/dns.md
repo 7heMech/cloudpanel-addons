@@ -13,11 +13,11 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
-   - **Cloudflare.** The token asks for everything DNS, Redirects and Firewall
-     can use, so you never have to come back and edit it; uncheck what you do
-     not want it to reach. Redirects and Cloudflare Tunnel edit DNS too, so
-     either one keeps that permission. **Create token in Cloudflare** opens Cloudflare's
-     token form with those permissions selected. Check the permissions listed
+   - **Cloudflare.** The boxes ticked are what DNS uses, and what Redirects and
+     Firewall use where they are enabled. Tick another to have one token serve
+     it too. Cloudflare Access and Cloudflare Tunnel reach the whole account,
+     so tick those only to set them up under Firewall. **Create token in
+     Cloudflare** opens Cloudflare's token form with those permissions selected. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
      icon, create the token, and paste it back. DNS, Redirects and Firewall
@@ -72,9 +72,10 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.
 
-Under **Settings**, each Cloudflare connection says which required DNS
-permissions its token is missing; **Permissions** lists required and optional
-permissions with what uses each. To add a permission an older or narrower token
+Under **Settings**, each Cloudflare connection says which permissions DNS uses
+its token is missing; **Permissions** lists required and optional permissions
+with what uses each. **Zone: Edit** and **Account Settings: Read** are required
+only once DNS has a zone to create there. To add a permission an older or narrower token
 lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
 **API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
 token, cannot inspect its own permissions; until you add it, the row lists only

@@ -227,7 +227,7 @@ mock.module("../cli/release", () => ({
 }));
 
 const { daemonReload } = await import("../lib/systemd");
-mock.module("../lib/systemd", () => ({ unitActive: () => managerUnitState, daemonReload }));
+mock.module("../lib/systemd", () => ({ unitActive: () => managerUnitState, serviceInstalled: () => true, daemonReload }));
 const __catalog = await import("../addons/catalog");
 const __enabled = () => hasInstalledAddon;
 // Every addon counts as enabled here, so the Nginx block one keeps in CloudPanel's files is left alone.
@@ -285,7 +285,7 @@ mock.module("../lib/log", () => ({
   ...__realLog,
   Fatal: TestFatal,
   fatal: (message: string): never => { throw new Error(message); },
-  log: { step: () => {}, ok: (msg: string) => { calls.push(`log.ok:${msg}`); }, warn: (msg: string) => { calls.push(`log.warn:${msg}`); }, err: () => {}, plain: () => {} },
+  log: { step: (msg: string) => { calls.push(`log.step:${msg}`); }, ok: (msg: string) => { calls.push(`log.ok:${msg}`); }, warn: (msg: string) => { calls.push(`log.warn:${msg}`); }, err: () => {}, plain: () => {} },
   requireRoot: () => {},
 }));
 const __realCommand = await import("../lib/command");
@@ -343,6 +343,19 @@ test("bootstrap local artifacts are checked without invoking the remote verifier
   expect(calls).not.toContain("verifyAttestation");
   expect(calls).toContain(`writeAtomic:${CLI_BIN}`);
   expect(calls).toContain("startUnits");
+});
+
+test("install.sh says what its first addon changes before anything is installed, and not when it is already on", async () => {
+  const said = __catalog.ADDONS.maintenance!.enabling!.map((line) => `log.step:${line}`);
+  hasInstalledAddon = false;
+  await cmdInstall(["maintenance", "--local=/tmp/bootstrap"]);
+  expect(calls.filter((call) => said.includes(call))).toEqual(said);
+  expect(calls.indexOf(said.at(-1)!)).toBeLessThan(calls.indexOf("loadLocal"));
+
+  resetState();
+  hasInstalledAddon = true;
+  await cmdInstall(["maintenance", "--local=/tmp/bootstrap"]);
+  expect(calls.filter((call) => said.includes(call))).toEqual([]);
 });
 
 test("an addon named to install.sh has its earlier release notes read, unless it was on already", async () => {

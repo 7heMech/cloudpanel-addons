@@ -6,6 +6,7 @@ import { addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
 import { readState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { isMailcowLinked, parsePolicy, parseSecrets, type Policy } from "./model";
+import { createsZones, type SitePlan } from "./engine";
 import { seededPolicy } from "./presets";
 
 const PAGE = "/addons/dns/";
@@ -15,6 +16,8 @@ interface DnsSetupState {
   tokens: Set<string>;
   /** Each connection's last check, with what its token holds. */
   reports: ({ id: string; active: boolean; error: string | null } & StoredAccess)[];
+  /** The last check's plans, which show whether DNS has a zone to create. */
+  plans?: Record<string, Pick<SitePlan, "newZoneIn">>;
   /** Whether a Mailcow API key is saved alongside Mailcow's URL. */
   mailcowHasKey?: boolean;
 }
@@ -26,7 +29,7 @@ function dnsState(stateDir = addonStateDir("dns"), rootUid = 0, cloudflareDir = 
   const hasSharedCf = hasSharedCloudflareStore(cfPaths);
   const cf = hasSharedCf ? readCloudflareStore(cfPaths) : null;
   const secrets = parseSecrets(readState(`${stateDir}/secrets.json`, rootUid, () => ({})));
-  const status = readState<{ connections?: DnsSetupState["reports"] }>(`${stateDir}/status.json`, rootUid, () => ({}));
+  const status = readState<{ connections?: DnsSetupState["reports"]; plans?: DnsSetupState["plans"] }>(`${stateDir}/status.json`, rootUid, () => ({}));
   const statusReports = Array.isArray(status.connections) ? status.connections : [];
   const cfConnections = cf ? cf.connections : policy.connections;
   const cfTokens = cf ? cf.tokens : secrets.cloudflare;
@@ -41,6 +44,7 @@ function dnsState(stateDir = addonStateDir("dns"), rootUid = 0, cloudflareDir = 
     policy: { ...policy, connections: cfConnections },
     tokens,
     reports: [...cfReports, ...pdnsReports],
+    plans: status.plans && typeof status.plans === "object" ? status.plans : {},
     mailcowHasKey: Boolean(secrets.mailcowKey),
   };
 }
@@ -93,12 +97,12 @@ export function automaticCheck(state: DnsSetupState): SetupCheck {
     : { state: "todo", reason: "New sites get no default role" };
 }
 
-/** One item per Cloudflare connection whose token lacks a permission DNS requires; optional ones never count. */
+/** One item per Cloudflare connection whose token lacks a permission DNS uses; optional ones never count. */
 export function permissionActions(state: DnsSetupState): ActionNeeded[] {
   return state.policy.connections.flatMap((connection) => {
     const report = state.reports.find((entry) => entry.id === connection.id);
     if (!(report?.active || report?.token?.readable) || !state.tokens.has(connection.id)) return [];
-    const { missing } = connectionPermissions(report, undefined, { includeDns: true, includeEdge: false, requirePanelGate: false });
+    const { missing } = connectionPermissions(report, undefined, { requireZoneCreation: createsZones(state.policy, state.plans ?? {}, connection.id) });
     if (!missing.length) return [];
     return [{
       title: missing.length > 1 ? "Cloudflare token needs permissions" : "Cloudflare token needs a permission",

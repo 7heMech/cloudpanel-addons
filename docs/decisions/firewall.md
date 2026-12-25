@@ -232,11 +232,14 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
 ### Token permissions and upgrade migration
 
 `Zone Settings: Edit`, `Config Rules: Edit`, and `Zone WAF: Edit` in
-`lib/cloudflare/tokens.ts` are required on Firewall when active or while
-`trackedManagedRules` awaits cleanup as `pendingRuleCleanup`, and optional on
-DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
-to DNS, Redirects, and Manager. New tokens ask for all three whatever the
-defaults use; see [DNS](dns.md) for the shared Connect Cloudflare dialog.
+`lib/cloudflare/tokens.ts` are required on Firewall once the defaults are
+approved, where active or while `trackedManagedRules` awaits cleanup as
+`pendingRuleCleanup`, and optional before that and on DNS.
+`readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs to DNS,
+Redirects, and Manager. `firewallPermissionScopes` there requires Cloudflare
+Access's and the tunnel's permissions only on the connection each was set up
+with. A token with the edge scope asks for all three whatever the defaults use;
+see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then

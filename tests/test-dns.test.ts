@@ -561,9 +561,14 @@ describe("what each token holds", () => {
   test("lists missing DNS permissions and keeps edge and Panel gate permissions optional", async () => {
     const env = setup();
     env.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
-    const reply = await env.connect();
-    const missing = reply.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
-    expect(missing).toEqual(["Zone: Edit", "Account Settings: Read"]);
+    const connected = await env.connect();
+    const missing = (state: typeof connected) => state.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
+    // DNS creates no zone yet, so a token that cannot is no fault.
+    expect(missing(connected)).toEqual([]);
+    expect(dashboardContent(connected)).not.toContain("Missing:");
+    await env.act("zone-account", { createIn: { connectionId: connected.connections[0]!.id, accountId: env.agency } });
+    const reply = await env.act("list");
+    expect(missing(reply)).toEqual(["Zone: Edit", "Account Settings: Read"]);
     const html = dashboardContent(reply);
     expect(html).toContain("Missing: Zone: Edit, Account Settings: Read");
     expect(reply.connections[0]!.access!.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ optional: true, held: "no" });
@@ -710,6 +715,19 @@ describe("several connections", () => {
     await env.automatic();
     expect(env.cf.writes().length).toBeGreaterThan(0);
     expect(env.cf.writes().every((call) => env.cf.calls.find((entry) => entry === call)!.token === TOKEN)).toBe(true);
+  });
+
+  test("a site whose zone DNS would create makes zone creation's permissions required, with no account chosen", async () => {
+    const env = setup();
+    env.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" })];
+    env.sites.push(site(3, "example.net"));
+    const connected = await env.connect();
+    const missing = (state: typeof connected) => state.connections[0]!.access!.rows.filter((row) => row.held === "no" && !row.optional).map((row) => row.label);
+    expect(missing(connected)).toEqual([]);
+    await env.act("assign", { domains: ["example.net"], profileId: "web" });
+    const state = await env.act("list");
+    expect(state.createIn).toBeNull();
+    expect(missing(state)).toEqual(["Zone: Edit", "Account Settings: Read"]);
   });
 
   test("a zone only a failing connection reaches is not created again in another account", async () => {

@@ -4,7 +4,7 @@
 // Everything here is about the seam that makes those safe to offer from a web
 // page: which verbs the root gateway will run at all, and the job record that
 // carries the outcome across the manager restart each of them ends with.
-import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +20,9 @@ import { panelUpdateParts } from "../lib/panel-nav";
 import type { CliUpdateInfo } from "../lib/update-check";
 import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
-import { listJobIds } from "../lib/job-store";
+import { diagnostic, listJobIds } from "../lib/job-store";
+import { log } from "../lib/log";
+import { stdio } from "../lib/stdio";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
 
 function makeJobsDir(): string {
@@ -114,6 +116,50 @@ describe("the manager's job record", () => {
       expect(read?.job.error).toBe("");
       expect(read?.job.finishedAt).not.toBe("");
     } finally {
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps what an enable or a disable warned about, for the page to show, also when it fails", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = [spyOn(console, "warn").mockImplementation(() => {}), spyOn(console, "error").mockImplementation(() => {}), spyOn(stdio, "err").mockImplementation(() => {})];
+    try {
+      log.warn("said by something else before the job");
+      const work = async () => {
+        log.warn("Port 8443 may still be closed");
+        await Promise.resolve();
+        log.err("two\nlines");
+        diagnostic("[instatic] WARN: example.com is not supervised yet\n");
+        diagnostic("[instatic] a step, not a warning\n");
+      };
+      const kept = ["Port 8443 may still be closed", "two\nlines", "example.com is not supervised yet"];
+      for (const kind of ["enable", "disable"] as const) {
+        for (const fails of [false, true]) {
+          const id = `20260908T12000${fails ? 1 : 0}Z-${kind === "enable" ? "aaaaaa" : "bbbbbb"}`;
+          writeJob(jobsDir, id, { kind, addon: "dns", state: "queued" });
+          expect(await runManagerJob(id, { ...NOOP_OPS, [kind]: async () => { await work(); if (fails) throw new Error("no"); } }, jobsDir)).toBe(fails ? 1 : 0);
+          expect(readManagerJob(id, jobsDir)?.job).toMatchObject({ state: fails ? "failed" : "done", warnings: kept });
+        }
+      }
+    } finally {
+      for (const spy of printed) spy.mockRestore();
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the warnings that fit when there are too many to save", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const id = "20260908T120000Z-abcabc";
+      writeJob(jobsDir, id, { kind: "disable", addon: "dns", state: "queued" });
+      const many = Array.from({ length: 60 }, (_, i) => `${i} ${"é".repeat(500)}`);
+      await runManagerJob(id, { ...NOOP_OPS, disable: () => { log.warn("x".repeat(40_000)); for (const line of many) log.warn(line); } }, jobsDir);
+      const warnings = readManagerJob(id, jobsDir)!.job.warnings!;
+      expect(warnings.length).toBeGreaterThan(20);
+      expect(warnings).toEqual(many.slice(0, warnings.length));
+    } finally {
+      printed.mockRestore();
       rmSync(jobsDir, { recursive: true, force: true });
     }
   });
@@ -641,6 +687,22 @@ describe("the manager index", () => {
     expect(html).toContain("Updating clp-addons failed.");
     expect(html).toContain("checksum mismatch");
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
+  });
+
+  test("shows what a finished disable warned about until it is dismissed", async () => {
+    const job = {
+      id: "20260908T120000Z-aaaaaa", kind: "disable", addon: "firewall", state: "done",
+      step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
+    };
+    const html = await render(["instatic"], null, { job: { ...job, warnings: ["The tunnel for <panel> keeps running."] } });
+    expect(html).toContain("Disabled Firewall, but check this:");
+    expect(html).toContain("<li>The tunnel for &lt;panel&gt; keeps running.</li>");
+    expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
+    expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
+
+    // Under a failure's reason too.
+    const failed = await render(["instatic"], null, { job: { ...job, state: "failed", error: "Nginx refused it", warnings: ["Port 8443 may still be closed"] } });
+    expect(failed).toMatch(/Disabling firewall failed\.<\/strong> Nginx refused it\s*<ul><li>Port 8443 may still be closed<\/li><\/ul>/);
   });
 
   // Serving nothing is a legitimate state now, so the page has to read as an

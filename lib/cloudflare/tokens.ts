@@ -56,8 +56,8 @@ const PANEL_TUNNEL = "Firewall's Cloudflare Tunnel to the panel";
 const REDIRECTS = "Redirects";
 
 /**
- * In the order the page lists them. Zone: Edit is asked for before a profile
- * creates zones so it works later with the token already pasted.
+ * In the order the page lists them. The dialog's DNS scope asks for Zone: Edit
+ * before DNS creates zones, so it works later with the token already pasted.
  */
 export const PERMISSIONS = {
   dns: {
@@ -153,17 +153,22 @@ export interface PermissionScopeOptions {
   requireRedirects?: boolean;
   /** Require Panel gate permissions instead of marking them optional (default false). */
   requirePanelGate?: boolean;
+  /** Require what changing or removing the panel's tunnel takes, DNS: Edit included, instead of marking it optional (default false). */
+  requirePanelTunnel?: boolean;
+  /** Require what creating a zone takes, while DNS does or would create one there, instead of marking it optional (default false). */
+  requireZoneCreation?: boolean;
 }
+
+/** The permissions a caller has in use: the same for every connection, or by connection id. */
+export type PermissionScopes = PermissionScopeOptions | ((connectionId: string) => PermissionScopeOptions);
 
 /**
  * Permissions for a connection, required first then optional, in the page's
- * order. On the DNS page (`includeDns: true, includeEdge: false,
- * requirePanelGate: false`) DNS permissions are required and Firewall's edge
- * and Panel gate permissions are optional. On the Firewall page
- * (`includeDns: false, includeEdge: true, requirePanelGate: true`) active edge
- * permissions and Panel gate permissions are required while DNS is optional.
- * On the Redirects page (`includeDns: false, requireRedirects: true`) DNS: Edit
- * and Single Redirect: Edit are required.
+ * order. A caller requires only what a feature in use needs, so a token that
+ * was never asked for the rest shows no fault: DNS its records, and zone
+ * creation once it creates zones; Redirects its two once a redirect goes
+ * through Cloudflare; Firewall its edge defaults once approved, and Cloudflare
+ * Access and the tunnel on the connection they were set up with.
  */
 export function listedPermissions(
   edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
@@ -172,6 +177,7 @@ export function listedPermissions(
   const includeDns = options.includeDns !== false;
   const includeEdge = options.includeEdge === true;
   const requirePanelGate = options.requirePanelGate === true;
+  const requirePanelTunnel = options.requirePanelTunnel === true;
   const requireRedirects = options.requireRedirects === true;
   const required: ListedPermission[] = [];
   const optional: ListedPermission[] = [];
@@ -190,7 +196,7 @@ export function listedPermissions(
       continue;
     }
     if (permission.consumer === "panelTunnel") {
-      optional.push({ name, permission, usedFor: PANEL_TUNNEL, optional: true });
+      (requirePanelTunnel ? required : optional).push({ name, permission, usedFor: PANEL_TUNNEL, optional: !requirePanelTunnel });
       continue;
     }
     if (permission.consumer === "redirects") {
@@ -212,13 +218,16 @@ export function listedPermissions(
     // DNS consumer
     const usedFor = permission.usedFor(edge);
     if (includeDns) {
-      if (usedFor) required.push({ name, permission, usedFor, optional: false });
+      if ((name === "zone" || name === "accounts") && !options.requireZoneCreation) optional.push({ name, permission, usedFor: usedFor!, optional: true });
+      else if (usedFor) required.push({ name, permission, usedFor, optional: false });
       else {
         const enables = permission.enables?.(edge);
         if (enables) optional.push({ name, permission, usedFor: enables, optional: true });
       }
     } else if (name === "dns" && requireRedirects) {
       required.push({ name, permission, usedFor: "Placeholder records for redirects", optional: false });
+    } else if (name === "dns" && requirePanelTunnel) {
+      required.push({ name, permission, usedFor: "Pointing the panel's domain at its tunnel", optional: false });
     } else if (name === "dns") {
       // Panel gate reads DNS records to verify the custom domain is proxied; DNS Read or Write satisfies it,
       // and DNS: Edit also unlocks DNS management later.

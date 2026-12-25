@@ -95,7 +95,7 @@ function accessNote(view: PanelGateView): string {
   if (view.pending) return `<div class="pa-note"><p class="pa-pending" role="status">Checking what it needs in Cloudflare…</p></div>`;
   if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
   return paNeeds(view.problems, [
-    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
+    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('', 'panelGate')">Connect Cloudflare</button>` : "",
     view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "",
   ].join(""));
 }
@@ -145,7 +145,7 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
     const text = view.proxied
       ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
       : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
-    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('')"));
+    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', 'panelTunnel')"));
     const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
       view.problems.length ? paNeeds(view.problems, edit) : "");
@@ -736,7 +736,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     ${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}
     ${visitorIpCard(state.visitorIp, lock)}`;
 
-  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label }) => ({ id, label })), serverIps: state.cloudflare.serverIps }));
+  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label }) => ({ id, label })), serverIps: state.cloudflare.serverIps, tokenScopes: state.cloudflare.tokenScopes }));
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "fw-cf",
     onSubmit: "fwSaveCloudflare(event)",

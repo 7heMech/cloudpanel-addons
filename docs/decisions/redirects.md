@@ -278,11 +278,13 @@ In `lib/cloudflare/tokens.ts`, `Single Redirect: Edit` (`dynamic_redirect`)
 belongs to `consumer: "redirects"`. Redirects' token template requires `DNS:
 Edit` (for placeholder records), `Single Redirect: Edit`, `Zone: Read`, and
 `API Tokens: Read`. The shared Connect Cloudflare dialog
-(`lib/cloudflare/connect-dialog.ts`) starts with every scope checked. When
-Redirects is enabled with active Cloudflare connections and auto-mode redirects
-under those zones (or refused redirect permissions),
-`addons/redirects/setup.ts` reports missing `DNS: Edit` or `Single Redirect:
-Edit` permissions under Setup's Action needed band.
+(`lib/cloudflare/connect-dialog.ts`) opens with Redirects' scope and those of
+the other enabled addons ticked. `redirectsUse` in `addons/redirects/setup.ts`
+says which connections Redirects works through: those with a redirect that goes
+through Cloudflare in one of their zones, or already refused `Single Redirect:
+Edit` while there is such a redirect. The page requires both permissions of
+those connections only, and lists them as optional for the rest; Setup's Action
+needed band reports what an active one of them lacks.
 
 ## Migration from DNS
 

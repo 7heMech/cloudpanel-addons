@@ -1447,7 +1447,7 @@ describe("off Hetzner Cloud", () => {
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
       cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
-      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [] },
+      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     });
     expect(html).not.toContain('id="hetzner-card"');
     expect(html).not.toContain("Hetzner Cloud Firewall");
@@ -1475,7 +1475,7 @@ describe("the dashboard tabs", () => {
     hetzner,
     netcup: { state: "absent" },
     cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
-    cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [] },
+    cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
   });
   const tabs = (html: string) => [...html.matchAll(/data-section-tab="([^"]+)">([^<]+)/g)].map((match) => `${match[1]}:${match[2]}`);
   const panel = (html: string, id: string) => html.match(new RegExp(`data-section-panel="${id}"[^>]*>([\\s\\S]*?)</section>`))![1]!;

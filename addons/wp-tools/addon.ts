@@ -28,6 +28,11 @@ export const WP_TOOLS_ADDON = defineAddon({
   title: "WordPress Tools",
   description: "One-click WordPress sign-in, plugins on new sites, automatic CLP Varnish Cache and MainWP Child installs, and WP-Cron run from the server.",
   docs: "docs/wordpress-tools.md",
+  disabling: [
+    "WP-Cron jobs and DISABLE_WP_CRON stay, so scheduled tasks keep running. To remove them, turn Run WP-Cron from the server off first.",
+    "MainWP connections stay. To remove them, use Turn off and clean up… first.",
+    "Plugins it installed stay on their sites.",
+  ],
   changed: [
     { in: "2.2.0", note: "MainWP automation checks a connected site in full every 6 hours instead of every 15 minutes, unless its Dashboard record changed or its MainWP Child was updated or deleted. A Child deactivated with WP-CLI can take that long to be put back; Check now does it at once." },
     { in: "2.2.0", note: "Plugins in the WordPress.org search and on the New WordPress Site form show their icon, which the browser loads from WordPress.org." },

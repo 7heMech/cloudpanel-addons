@@ -65,7 +65,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
 }
 
 const index = (over: Parameters<typeof indexPage>[2] = {}, enabled = ["dns", "git"]) =>
-  indexPage(enabled, null, { available: ["stager"], version: "2.2.0", since: "2.2.0", user: "ops", locks: () => "unlocked", dockerInstalled: () => true, setupOff: () => false, ...over });
+  indexPage(enabled, null, { available: ["stager"], version: "2.2.0", since: "2.2.0", user: "ops", locks: () => "unlocked", unitInstalled: () => true, setupOff: () => false, ...over });
 const reply = (state: ViewerBadge) => ({ ok: true, badge: state });
 
 describe("the header of an addon page", () => {

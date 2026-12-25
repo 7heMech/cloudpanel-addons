@@ -3,7 +3,9 @@
 // every other addon does -- through the shared dialog the shell ships, not the
 // browser's confirm() in a box this project does not style.
 import { beforeAll, describe, expect, test } from "bun:test";
-import { releaseChanges } from "../addons/catalog";
+import { ADDONS, releaseChanges } from "../addons/catalog";
+import { disableLines } from "../lib/addon-changes";
+import type { LockState } from "../lib/root-locks";
 import { accessErrorPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "../manager/views";
 import { El, newPage } from "./page-dom";
 
@@ -97,31 +99,47 @@ describe("acting on a card", () => {
     return { ...fns, calls, named: (name: string) => calls.filter((item) => item.name === name) };
   };
 
+  // The lines the server put on the row's Disable button.
+  const disableButton = { get dataset() {
+    return { disable: /data-disable="([^"]*)" onclick="disableAddon\('instatic'/.exec(page)![1]!.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&amp;", "&") };
+  } };
+
   test("disabling asks through the shared dialog what it does and does not do", async () => {
     const page = cardFunctions();
-    await page.disableAddon("instatic", "Instatic CMS", null);
+    await page.disableAddon("instatic", "Instatic CMS", disableButton);
     const [dialog] = page.named("confirmAction");
     const options = dialog!.args[0] as { title: string; details: string[]; confirmLabel: string; danger: boolean };
     expect(options.title).toBe("Disable Instatic CMS?");
     expect(options.confirmLabel).toBe("Disable");
     expect(options.danger).toBe(true);
-    expect(options.details.join(" ")).toContain("its data is kept");
+    expect(options.details).toEqual(disableLines(ADDONS.instatic!));
+    expect(options.details.join(" ")).toContain("Docker stays installed");
     expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/instatic/disable"]);
   });
 
-  test("enabling asks first only when it would install Docker", async () => {
-    const render = (installed: boolean) => indexPage([], null, { available: ["instatic", "stager"], dockerInstalled: () => installed }).text();
-    expect((await render(false)).match(/data-installs-docker="[^"]*"/g)).toEqual(['data-installs-docker="Instatic CMS"']);
-    expect(await render(true)).not.toInclude("data-installs-docker=");
+  /** What the server put on a row's Enable button, read back as the browser would. */
+  const enableData = (html: string, name: string): string | undefined => {
+    const button = new RegExp(`<button[^>]*onclick="enableAddon\\('${name}', this\\)"`).exec(html)![0];
+    return /data-enable="([^"]*)"/.exec(button)?.[1]?.replaceAll("&quot;", '"').replaceAll("&#x27;", "'").replaceAll("&amp;", "&");
+  };
+  const available = ["instatic", "smtp", "maintenance", "system-tweaks", "stager"];
+  const rows = (installed: boolean, locks: () => LockState = () => "unlocked") =>
+    indexPage([], null, { available, unitInstalled: () => installed, locks: (addon) => addon === "system-tweaks" ? locks() : "unlocked" }).text();
 
-    const button = { dataset: { installsDocker: "Instatic CMS" } };
+  test("enabling asks first only where it changes something at once", async () => {
+    const html = await rows(true);
+    expect(available.filter((name) => enableData(html, name) !== undefined)).toEqual(["instatic", "maintenance", "system-tweaks"]);
+
     const page = cardFunctions();
-    await page.enableAddon("instatic", button);
-    expect((page.named("confirmAction")[0]!.args[0] as { title: string }).title).toBe("Install Docker for Instatic CMS?");
-    expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/instatic/enable"]);
+    await page.enableAddon("maintenance", { dataset: { enable: enableData(html, "maintenance") } });
+    expect(page.named("confirmAction").map((item) => item.args[0])).toEqual([{
+      title: "Enable Maintenance Mode?", text: "This happens as soon as you enable it:",
+      details: ADDONS.maintenance!.enabling, confirmLabel: "Enable",
+    }]);
+    expect(page.named("call").map((item) => item.args[0])).toEqual(["/api/addons/maintenance/enable"]);
 
     const declined = cardFunctions({ confirmAction: async () => false });
-    await declined.enableAddon("instatic", button);
+    await declined.enableAddon("maintenance", { dataset: { enable: enableData(html, "maintenance") } });
     expect(declined.calls).toEqual([]);
 
     const plain = cardFunctions();
@@ -130,9 +148,30 @@ describe("acting on a card", () => {
     expect(plain.named("call")).toHaveLength(1);
   });
 
+  test("the same dialog says what gets installed and that root has locked the addon", async () => {
+    const html = await rows(false, () => "locked");
+    const docker = JSON.parse(enableData(html, "instatic")!);
+    expect(docker.installs).toBe("Docker");
+    expect(docker.lines.join(" ")).toContain("get.docker.com");
+    expect(JSON.parse(enableData(html, "smtp")!).installs).toBe("Postfix");
+    const locked = JSON.parse(enableData(html, "system-tweaks")!);
+    expect(locked.lines.at(-1)).toContain("clp-addons unlock system-tweaks");
+    expect(locked.lines).toHaveLength(ADDONS["system-tweaks"]!.enabling!.length + 1);
+
+    // A damaged lock file locks it too, but root locked nothing.
+    const damaged = JSON.parse(enableData(await rows(true, () => "damaged"), "system-tweaks")!).lines.at(-1);
+    expect(damaged).toStartWith("Root's lock file cannot be read or trusted, so System Tweaks counts as locked:");
+    expect(damaged).not.toContain("clp-addons unlock");
+
+    const page = cardFunctions();
+    await page.enableAddon("instatic", { dataset: { enable: enableData(html, "instatic") } });
+    expect(page.named("confirmAction")).toHaveLength(1);
+    expect((page.named("confirmAction")[0]!.args[0] as { confirmLabel: string }).confirmLabel).toBe("Install Docker and enable");
+  });
+
   test("a declined dialog starts nothing", async () => {
     const page = cardFunctions({ confirmAction: async () => false });
-    await page.disableAddon("instatic", "Instatic CMS", null);
+    await page.disableAddon("instatic", "Instatic CMS", disableButton);
     expect(page.calls).toEqual([]);
   });
 
@@ -187,6 +226,11 @@ test("only a successful manager update reloads its replaced script", async () =>
     expect(navigations).toBe(reloads);
     expect(repaints).toBe(reloads ? 0 : 1);
     if (!reloads) expect(notices[0]).toContain(state === "failed" ? "download failed" : "git");
+    if (reloads || state === "failed") continue;
+    // The message sends the eye to the page's notice when there is something to check.
+    expect(notices[0]).not.toContain("top of the page");
+    await run({ kind, state, addon: "git", warnings: ["The tunnel keeps running."] });
+    expect(notices[1]).toContain("See what to check at the top of the page");
   }
 });
 

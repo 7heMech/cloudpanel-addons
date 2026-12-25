@@ -1,7 +1,10 @@
 import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { detectAddresses } from "../../lib/addresses";
-import { cloudflareConnectionViews, readFirewallEdgeNeeds, type CloudflareConnectionView, type CloudflareStoreOptions } from "../../lib/cloudflare/store";
+import {
+  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, tokenScopePicks,
+  type CloudflareConnectionView, type CloudflareStoreOptions, type TokenScopePicks,
+} from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
@@ -70,6 +73,7 @@ interface FirewallActionOptions {
 export interface FirewallCloudflareView {
   connections: CloudflareConnectionView[];
   templates: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   serverIps: string[];
 }
 
@@ -337,13 +341,10 @@ async function tryOrAsync<T>(read: () => Promise<T>, fallback: (message: string)
 }
 
 function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: EdgeOptions): FirewallCloudflareView {
-  const edgeNeeds = readFirewallEdgeNeeds({
-    firewallDir: edgeOptions?.paths?.stateDir,
-    rootUid: edgeOptions?.paths?.rootUid ?? options?.paths?.rootUid,
-  });
+  const files = { firewallDir: edgeOptions?.paths?.stateDir, rootUid: edgeOptions?.paths?.rootUid ?? options?.paths?.rootUid };
   let connections: CloudflareConnectionView[] = [];
   try {
-    connections = cloudflareConnectionViews(edgeNeeds, { includeDns: false, includeEdge: true, requirePanelGate: true }, options?.paths).connections;
+    connections = cloudflareConnectionViews(readFirewallEdgeNeeds(files), firewallPermissionScopes(files), options?.paths).connections;
   } catch { /* unreadable store renders empty */ }
   let serverIps: string[] = [];
   try {
@@ -353,6 +354,7 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   return {
     connections,
     templates: tokenTemplates(),
+    tokenScopes: tokenScopePicks("edge", files),
     serverIps,
   };
 }

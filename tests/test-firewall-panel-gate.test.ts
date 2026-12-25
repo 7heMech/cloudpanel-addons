@@ -1942,6 +1942,21 @@ describe("the page's script", () => {
     return { client, said };
   }
 
+  test("Connect Cloudflare asks for what the button sets up in place of the edge defaults", () => {
+    const asked: { id: string; scopes?: string[] }[] = [];
+    const tokenScopes = { page: ["dns", "edge"], connections: {} };
+    const edit = new Function("CLP_ROOT", "cfFillConnectionDialog", "document",
+      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\n${source}\nreturn fwEditCloudflare;`)(
+      { getElementById: (id: string) => id !== "fw-cf-connection-dialog" ? null : ({ dataset: { fwCf: JSON.stringify({ connections: [], serverIps: [], tokenScopes }) } }), querySelector: () => null },
+      (_prefix: string, options: { id: string; scopes?: string[] }) => { asked.push(options); return null; },
+      { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
+    ) as (id: string, scope?: string) => void;
+    edit("");
+    edit("", "panelGate");
+    edit("", "panelTunnel");
+    expect(asked.map((options) => options.scopes)).toEqual([undefined, ["dns", "panelGate"], ["dns", "panelTunnel"]]);
+  });
+
   test("a failed read says so on its own status, opens Other choices when it sits there, and leaves Only through its domain's notice", async () => {
     const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };
     const more = { open: false };

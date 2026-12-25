@@ -22,7 +22,7 @@
 import { errorMessage } from "../lib/errors";
 import { ActionFailure, readJsonRequest } from "../lib/action";
 import {
-  checkCloudflareConnections, cloudflareConnectionViews, readFirewallEdgeNeeds, removeCloudflareConnection,
+  checkCloudflareConnections, cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, removeCloudflareConnection,
   saveCloudflareConnection, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
@@ -49,7 +49,7 @@ import {
 } from "../lib/job-store";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
-import { type OnProgress, Fatal, log, requireRoot } from "../lib/log";
+import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
 import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView, type StartedGuides } from "./setup";
 import { finishedGuides, guideItems, hasOpenStep, manualStepIds, setupGuide } from "./setup-guides";
@@ -100,6 +100,8 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
+  /** What an enable or disable could not do, or left for the administrator to do. */
+  warnings?: string[];
 }
 
 function newsRecord(options: CreateJobOptions): { since: string; seen: string[] } {
@@ -288,6 +290,31 @@ export function latestManagerJob(jobsDir = MANAGER_JOBS_DIR): string | null {
   return listJobIds(jobsDir)[0] ?? null;
 }
 
+/** More than a page should list; the job's output has them all. */
+const MAX_WARNINGS_BYTES = 32 * 1024;
+
+/** Saves the warnings that fit whole, so the record always parses. */
+function saveWarnings(dir: string, warnings: string[]): void {
+  const kept: string[] = [];
+  let bytes = 2;
+  for (const warning of new Set(warnings)) {
+    const size = Buffer.byteLength(JSON.stringify(warning)) + 1;
+    if (bytes + size > MAX_WARNINGS_BYTES) continue;
+    bytes += size;
+    kept.push(warning);
+  }
+  if (kept.length) jobSet(dir, "warnings", JSON.stringify(kept));
+}
+
+function jobWarnings(dir: string): string[] {
+  try {
+    const stored: unknown = JSON.parse(jobGet(dir, "warnings", MAX_WARNINGS_BYTES) || "[]");
+    return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: ManagerJobView; log: string } | null {
   const dir = jobDir(jobsDir, id);
   if (!existsSync(dir)) return null;
@@ -298,6 +325,7 @@ export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: M
       addon: jobGet(dir, "addon"),
       ...jobCommonFields(dir),
       event: jobGet(dir, "event"),
+      warnings: jobWarnings(dir),
     },
     log: readJobLog(dir),
   };
@@ -564,19 +592,20 @@ export async function runManagerJob(
   const addon = jobGet(dir, "addon");
 
   // Before the job reads as ended, so no answer after it comes from the old checks.
+  const keepWarnings = (warnings: string[]) => saveWarnings(dir, warnings);
   const dropChecks = () => { if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile); };
 
   markJobRunning(dir);
   try {
     if (kind === "enable") {
       jobSet(dir, "step", `enabling ${addon}`);
-      await ops.enable(addon);
+      await collectWarnings(() => ops.enable(addon), keepWarnings);
     } else if (kind === "disable") {
       // Again here: root may have locked it while the job waited to start.
       const locked = disableLocked(addon, locks);
       if (locked) throw new Fatal(locked);
       jobSet(dir, "step", `disabling ${addon}`);
-      await ops.disable(addon);
+      await collectWarnings(() => ops.disable(addon), keepWarnings);
     } else if (kind === "update") {
       jobSet(dir, "step", "installing the latest release");
       await ops.update(() => {
@@ -755,28 +784,24 @@ export async function runManagerAction(
         return 0;
       }
       case "cloudflare-list": {
-        const edge = readFirewallEdgeNeeds();
-        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
         return reply({ ok: true, data: { ...view, templates: tokenTemplates() } }, options.emitReply !== false);
       }
       case "cloudflare-save": {
         const body = await readJsonRequest(options.input, 32 * 1024);
         const saved = await saveCloudflareConnection(body, options.cloudflare);
-        const edge = readFirewallEdgeNeeds();
-        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
         return reply({ ok: true, data: { ...view, templates: tokenTemplates(), id: saved.id, notice: saved.notice } }, options.emitReply !== false);
       }
       case "cloudflare-remove": {
         const body = await readJsonRequest(options.input, 4 * 1024);
         const removed = await removeCloudflareConnection(String(body.id ?? ""), options.cloudflare);
-        const edge = readFirewallEdgeNeeds();
-        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
         return reply({ ok: true, data: { ...view, templates: tokenTemplates(), notice: removed.notice } }, options.emitReply !== false);
       }
       case "cloudflare-check": {
         await checkCloudflareConnections(options.cloudflare);
-        const edge = readFirewallEdgeNeeds();
-        const view = cloudflareConnectionViews(edge, { includeDns: false, includeEdge: true, requirePanelGate: true }, options.cloudflare?.paths);
+        const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
         return reply({ ok: true, data: { ...view, templates: tokenTemplates(), notice: "Checked Cloudflare connections." } }, options.emitReply !== false);
       }
       case "run": {

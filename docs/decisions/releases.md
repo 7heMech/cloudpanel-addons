@@ -258,7 +258,13 @@ the addons from `--addons`, if any. With none it installs the manager and its
 CloudPanel hooks with every addon off, the state disabling the last addon
 leaves, and the operator enables addons on the Addons page or in the
 `clp-addons` menu. It never asks, so it needs no terminal. The addon names and
-what each addon needs, such as Docker, live only in the binary.
+what each addon needs, such as Docker, live only in the binary, so the script
+reads the names from the downloaded one's `--help` and stops at one the release
+does not have, before it replaces anything.
+
+It ends with the pages of the addons it was given, or, given none, with the
+Addons page and the optional guides under `/addons/setup` (left out while root
+has Setup off). It recommends no addon.
 
 Over an installed binary it refuses to go to an older version: an older release
 cannot read all that a newer one saved, and `clp-addons update --version` checks
@@ -303,13 +309,14 @@ trusts GitHub's.
 
 ## Default selection
 
-No addon is enabled by default; the installer recommends System Tweaks, which
-holds the security fixes. `update` never adds an addon.
+No addon is enabled by default, and `update` never adds one.
 
 A new install, one with no artifact manifest at all and no addon enabled,
 does lock System Tweaks ([root locks](security.md#root-locks)), before it
 enables any addon, so the panel can switch its protections on but never off,
-and System Tweaks enabled later starts from its defaults. Re-running the installer on an installed box,
+and System Tweaks enabled later starts from its defaults. The installer says so
+only when it enables System Tweaks; otherwise the confirmation before enabling
+it does. Re-running the installer on an installed box,
 and `update`, never add a lock: that box's switches may be off on purpose.
 A manifest that is there but cannot be read still marks an installed box.
 `update` prints a one-line hint to run `clp-addons lock system-tweaks` while

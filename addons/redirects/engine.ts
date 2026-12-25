@@ -16,6 +16,7 @@ import {
   discoverCloudflareApi, INACTIVE_ZONES, indexActiveZones, readTokenAccess, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey,
   type CloudflareConnection, type CloudflareConnectionReport, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
@@ -408,7 +409,7 @@ export class RedirectsRun {
     this.zones.set(key, state);
     try {
       const [records, ruleset] = await Promise.all([
-        state.records ?? api.records(ref.zone.id),
+        state.records ?? api.records(ref.zone.id, PERMISSIONS.dns.label),
         state.rulesetLoaded ? Promise.resolve(state.ruleset) : api.entrypoint(ref.zone.id, REDIRECT_PHASE),
       ]);
       state.records = records;

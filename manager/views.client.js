@@ -88,15 +88,19 @@ async function managerJobFinished(job) {
     location.reload();
     return;
   }
+  const setup = CLP_ROOT.getElementById('setup-page-root');
   // Setup draws itself anew, as its buttons are bound to a part of the page a repaint replaces.
-  const shown = await (CLP_ROOT.getElementById('setup-page-root')
+  const shown = await (setup
     ? setupRefresh(null, true).then(function () { return true; }, function (error) { notify(error.message, 'error'); return false; })
     : repaintPage());
   findAddons();
   showBadge();
   // What needs action or is left to do can depend on the addon too, which only the server knows.
   clpGuide.refresh();
-  if (shown && job && job.state === 'done') {
+  if (shown && job && job.state === 'done' && job.warnings && job.warnings.length) {
+    // The Addons page's own notice says them all; the message only sends the eye there.
+    notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '. See what to check ' + (setup ? 'on the Addons page.' : 'at the top of the page.'), 'warn');
+  } else if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {
     notify('Job failed: ' + (job.error || job.step), 'error');
@@ -123,15 +127,13 @@ function findAddons() {
 }
 
 async function enableAddon(name, source) {
-  const title = source && source.dataset ? source.dataset.installsDocker : '';
-  if (title && !await confirmAction({
-    title: 'Install Docker for ' + title + '?',
-    text: title + ' runs each of its sites in a Docker container, and Docker is not installed on this server.',
-    details: [
-      "Docker's own installer from get.docker.com adds its apt repository and installs Docker Engine. This takes a few minutes.",
-      'Disabling ' + title + ' later leaves Docker installed.',
-    ],
-    confirmLabel: 'Install Docker and enable',
+  // Set by the server only where enabling changes something at once.
+  const asks = source && source.dataset && source.dataset.enable ? JSON.parse(source.dataset.enable) : null;
+  if (asks && !await confirmAction({
+    title: 'Enable ' + asks.title + '?',
+    text: 'This happens as soon as you enable it:',
+    details: asks.lines,
+    confirmLabel: asks.installs ? 'Install ' + asks.installs + ' and enable' : 'Enable',
   })) return;
   clearNotice();
   startManagerJob('/api/addons/' + encodeURIComponent(name) + '/enable', 'Enabling ' + name, source, name);
@@ -147,10 +149,7 @@ async function disableAddon(name, title, source) {
     // stop and match them up.
     title: 'Disable ' + (title || name) + '?',
     text: 'It stops appearing in CloudPanel and its pages stop answering.',
-    details: [
-      'Nothing it created is deleted: its data is kept and enabling it again returns the same instances.',
-      "Anything it injected into CloudPanel's own pages is removed.",
-    ],
+    details: JSON.parse(source.dataset.disable),
     confirmLabel: 'Disable',
     danger: true,
   });

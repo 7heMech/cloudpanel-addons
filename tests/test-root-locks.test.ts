@@ -1,12 +1,13 @@
 // Root locks: the gateway lets a locked addon's protections only move toward the safer state.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test, spyOn } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import { addonLocked, lockState, lockedAddons, switchesOnOnly } from "../lib/root-locks";
 import { changeLock } from "../lib/lock-addon";
-import { freshBox, lockNewInstall } from "../cli/install";
+import { freshBox, lockNewInstall, nextSteps } from "../cli/install";
+import { log } from "../lib/log";
 import { lockHint } from "../cli/update";
 
 const uid = process.getuid?.() ?? 0;
@@ -207,6 +208,18 @@ test("a fresh install locks System Tweaks; a re-run of the installer and an upda
   expect(lockHint(true, fresh.file, uid)).toBeNull();
   // Nothing to suggest for an addon the box does not use.
   expect(lockHint(false, rerun.file, uid)).toBeNull();
+});
+
+test("the installer ends with the chosen addons' pages, or neutrally where to choose", () => {
+  const dashboard = "https://panel.example.com/addons/";
+  expect(nextSteps([{ name: "stager", title: "Stager" }, { name: "git", title: "Git Deploy" }], dashboard)).toEqual([
+    "Stager: https://panel.example.com/addons/stager/", "Git Deploy: https://panel.example.com/addons/git/",
+  ]);
+  expect(nextSteps([], dashboard)).toEqual([
+    "Choose your addons: https://panel.example.com/addons/",
+    "Optional guides, starting with securing the server: https://panel.example.com/addons/setup",
+  ]);
+  expect(nextSteps([], dashboard, true)).toEqual(["Choose your addons: https://panel.example.com/addons/"]);
 });
 
 // A manifest that cannot be read once made a re-run look like a first install.

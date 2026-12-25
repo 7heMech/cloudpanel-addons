@@ -10,6 +10,7 @@ export const STAGER_ADDON = defineAddon({
   name: "stager",
   title: "Stager",
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
+  disabling: ["Staging sites stay. To remove one, delete it in CloudPanel, or an Instatic copy in Instatic CMS."],
   changed: [
     { in: "2.2.0", note: "A new staging copy's mail is now held without SMTP Relay too: this server refuses what it sends with PHP's mail() or sendmail. Mail a plugin sends over SMTP or through an API is not held. Copies made before this with SMTP Relay off can still send; Stager's Mail tab shows those cloned in the last 14 days, and holds or releases each one." },
     { in: "2.2.0", note: "A clone or promote is refused when it would leave less than 5% of the disk, or less than 512 MB, free. A promote is also refused when links in the two sites would make it lose the live site's uploads or configuration." },

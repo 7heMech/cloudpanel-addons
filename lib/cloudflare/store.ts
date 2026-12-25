@@ -13,7 +13,7 @@ import { errorMessage } from "../errors";
 import { withFileLock } from "../file-lock";
 import { log } from "../log";
 import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../migration";
-import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
+import { addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
 import { type ApiFetch, type Backoff, isTransient, ProviderError, redact } from "../provider-http";
 import { readState, writeState } from "../root-state";
 import { oneLine } from "../validate";
@@ -21,8 +21,10 @@ import {
   accessView, grants, readAccess, selfReadPermission, targetFor, uncertain, type AccessView, type Reached, type TokenAccess,
 } from "./access";
 import { CloudflareApi, UnreadableToken, type CfAccount, type CfZone, type Verified } from "./api";
-import { DEFAULT_EDGE_DEFAULTS, parseEdgeDefaults, pendingRuleCleanup } from "./edge";
-import { PERMISSIONS, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions } from "./tokens";
+import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, pendingRuleCleanup } from "./edge";
+import {
+  PERMISSIONS, TOKEN_SCOPES, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions, type PermissionScopes, type TokenScope,
+} from "./tokens";
 
 export const MAX_CLOUDFLARE_CONNECTIONS = 12;
 const LABEL_MAX = 40;
@@ -387,23 +389,24 @@ export function hasSharedCloudflareStore(paths?: Partial<CloudflareStorePaths>):
 }
 
 /**
- * Reads what Firewall's Cloudflare edge needs of a token, for building token
- * templates and permission tables without importing `addons/firewall`: its
- * saved defaults, and the managed rules some zone still holds that they no
- * longer want. Falls back to `DEFAULT_EDGE_DEFAULTS` when no edge config
- * exists yet so newly created tokens include Zone Settings and Config Rules
- * edits by default.
+ * Reads what Firewall's Cloudflare edge needs of a token, for permission
+ * tables without importing `addons/firewall`: its approved defaults, and the
+ * managed rules some zone still holds that they no longer want. Nothing while
+ * they are not approved, since Firewall then writes nothing.
  */
 export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?: number } = {}): EdgePermissionNeeds {
   const firewallDir = options.firewallDir ?? addonStateDir("firewall");
   const rootUid = options.rootUid ?? ROOT_UID;
-  let defaults = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: [...DEFAULT_EDGE_DEFAULTS.skipFirewallIps] };
+  let defaults: ReturnType<typeof parseEdgeDefaults> | null = null;
   try {
-    const raw = readState<{ defaults?: unknown } | null>(join(firewallDir, "cloudflare-edge.json"), rootUid, () => null);
-    if (raw && typeof raw === "object" && raw.defaults && typeof raw.defaults === "object") {
-      defaults = parseEdgeDefaults(raw.defaults);
+    const raw = readState<{ defaults?: unknown; approved?: unknown; approvedDigest?: unknown } | null>(join(firewallDir, "cloudflare-edge.json"), rootUid, () => null);
+    if (raw && typeof raw === "object" && raw.approved === true) {
+      const saved = parseEdgeDefaults(raw.defaults ?? DEFAULT_EDGE_DEFAULTS);
+      // As Firewall reads it: an approval saved without a digest covers the defaults saved with it.
+      if (!raw.approvedDigest || raw.approvedDigest === edgeDefaultsDigest(saved)) defaults = saved;
     }
-  } catch { /* fall back to recommended defaults */ }
+  } catch { /* nothing is known to be in use */ }
+  if (!defaults) return EMPTY_EDGE_DEFAULTS;
   let tracked: Record<string, string[]> = {};
   let noted: string[] = [];
   try {
@@ -416,6 +419,46 @@ export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?:
   } catch { /* no cleanup known */ }
   const cleanup = pendingRuleCleanup(defaults, tracked, noted);
   return cleanup.length ? { ...defaults, cleanup } : defaults;
+}
+
+/** The connection Cloudflare Access is on through or left something behind on that repair still deletes, and the one the panel's tunnel was set up with. */
+function firewallPanelUse(options: { firewallDir?: string; rootUid?: number }): Partial<Record<"panelGate" | "panelTunnel", string>> {
+  const read = <T>(name: string): T | null => {
+    try { return readState<T | null>(join(options.firewallDir ?? addonStateDir("firewall"), name), options.rootUid ?? ROOT_UID, () => null); } catch { return null; }
+  };
+  const gate = read<{ on?: unknown; level?: unknown; leftover?: unknown; connectionId?: unknown }>("panel-gate.json");
+  const tunnel = read<{ connectionId?: unknown }>("panel-tunnel.json");
+  const usesAccess = gate?.leftover === true || (gate?.on === true && gate.level !== "domain");
+  return {
+    ...(usesAccess && typeof gate?.connectionId === "string" ? { panelGate: gate.connectionId } : {}),
+    ...(typeof tunnel?.connectionId === "string" ? { panelTunnel: tunnel.connectionId } : {}),
+  };
+}
+
+/** What Firewall requires of each connection's token. */
+export function firewallPermissionScopes(options: { firewallDir?: string; rootUid?: number } = {}): (connectionId: string) => PermissionScopeOptions {
+  const use = firewallPanelUse(options);
+  return (id) => ({ includeDns: false, includeEdge: true, requirePanelGate: use.panelGate === id, requirePanelTunnel: use.panelTunnel === id });
+}
+
+/** Which of the Connect Cloudflare dialog's boxes start ticked. */
+export interface TokenScopePicks {
+  /** What the page and the other enabled addons use. Cloudflare Access and the tunnel, which reach the whole account, are never among them. */
+  page: TokenScope[];
+  /** What a saved connection serves besides, by id, so replacing its token does not lose it. */
+  connections: Record<string, TokenScope[]>;
+}
+
+const SCOPE_ADDONS: Partial<Record<TokenScope, string>> = { dns: "dns", redirects: "redirects", edge: "firewall" };
+
+export function tokenScopePicks(
+  page: TokenScope,
+  options: { firewallDir?: string; rootUid?: number; enabled?: (addon: string) => boolean } = {},
+): TokenScopePicks {
+  const enabled = options.enabled ?? ((addon: string) => existsSync(addonConfigFile(addon)));
+  const connections: Record<string, TokenScope[]> = {};
+  for (const [scope, id] of Object.entries(firewallPanelUse(options))) (connections[id] ??= []).push(scope as TokenScope);
+  return { page: TOKEN_SCOPES.filter((scope) => scope === page || (SCOPE_ADDONS[scope] !== undefined && enabled(SCOPE_ADDONS[scope]))), connections };
 }
 
 /** Reads only saved Cloudflare connections metadata (never touches secrets.json). */
@@ -513,7 +556,7 @@ export function listCloudflareSecrets(paths?: Partial<CloudflareStorePaths>): Cl
 /** Browser-safe view of saved Cloudflare connections, with permission evaluation for the calling addon. */
 export function cloudflareConnectionViews(
   edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
-  scopeOptions: PermissionScopeOptions = {},
+  scopes: PermissionScopes = {},
   paths?: Partial<CloudflareStorePaths>,
 ): {
   connections: CloudflareConnectionView[];
@@ -531,7 +574,7 @@ export function cloudflareConnectionViews(
       ...report,
       label: connection.label,
       hasToken: Boolean(store.tokens[connection.id]),
-      access: stored?.active ? accessView(stored, edge, scopeOptions) : null,
+      access: stored?.active ? accessView(stored, edge, typeof scopes === "function" ? scopes(connection.id) : scopes) : null,
     };
   });
   const accounts = store.reports.flatMap((connection) => connection.accounts.map((account) => ({

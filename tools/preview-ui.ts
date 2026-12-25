@@ -52,6 +52,7 @@ import { dashboardView as redirectsDashboardView, layout as redirectsLayout } fr
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
+import { tokenScopePicks } from "../lib/cloudflare/store";
 import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
@@ -325,7 +326,7 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(),
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
   };
 }
@@ -488,7 +489,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), serverIps: PREVIEW_SERVER_IPS, log,
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("redirects", { enabled: () => false }), serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -1072,16 +1073,17 @@ function firewallPreviewState(url: URL) {
           id: "cf-1", label: "Agency", active: true, status: "active",
           accounts: [{ id: "a".repeat(32), name: "Example Agency" }, { id: "b".repeat(32), name: "Clients" }],
           zones: 4, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: ["on", "drift"].includes(url.searchParams.get("gate") ?? "") }),
         },
         {
           id: "cf-2", label: "Church", active: true, status: "active",
           accounts: [{ id: "c".repeat(32), name: "Church account" }],
           zones: 1, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true }),
         },
       ],
       templates: cloudflareTokenTemplates(),
+      tokenScopes: tokenScopePicks("edge", { enabled: () => false }),
       serverIps: ["203.0.113.10", "2001:db8::10"],
     },
   };
@@ -3241,12 +3243,17 @@ const server = Bun.serve({
         id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
         step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
         createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
+        warnings: state === "failed" ? ["PHP upload-progress guard not reconciled, repair will retry: php8.3-fpm did not reload"] : [],
+      } : state === "warned" ? {
+        id: "20260910T093000Z-abc124", kind: "disable", addon: "firewall", state: "done", step: "disabled firewall", error: "",
+        createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "2026-09-10T09:30:09Z",
+        warnings: ["The Cloudflare Tunnel for panel.example.com keeps running as clp-addons-panel-tunnel.service; to remove it, enable Firewall and remove it under Panel access."],
       } : null;
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
-        dockerInstalled: () => url.searchParams.has("docker"),
+        unitInstalled: () => url.searchParams.has("docker"),
         setupOff: () => url.searchParams.get("setup") === "off",
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
@@ -3258,8 +3265,8 @@ const server = Bun.serve({
       const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
-        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(ADDONS[openDialog]!.title)}" hidden></div>`
-          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(!el)return;var on=document.querySelector('button[onclick*="enableAddon(\\''+el.dataset.addon+'\\'"]');if(on)on.click();else disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
+        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" hidden></div>`
+          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(!el)return;var on=document.querySelector('button[onclick*="enableAddon(\\''+el.dataset.addon+'\\'"]');if(!on)on=document.querySelector('button[onclick*="disableAddon(\\''+el.dataset.addon+'\\'"]');if(on)on.click()})</script></body>`));
     }
     if (path === "/addons/maintenance/" || path === "/addons/maintenance") {
       const fleet = maintenancePreviewFleet(url);

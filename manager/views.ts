@@ -9,6 +9,7 @@ import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import { serviceInstalled } from "../lib/systemd";
+import { disableLines, enableNotice } from "../lib/addon-changes";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
 import { setupOff, type SetupView, type ViewerBadge } from "./setup";
@@ -25,7 +26,7 @@ import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
 import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
-function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, dockerInstalled: () => boolean): string {
+function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, installed: (unit: string) => boolean): string {
   const spec = ADDONS[name];
   if (!spec) return "";
   const title = spec.title ?? spec.name;
@@ -38,12 +39,13 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
   const unlock = lock === "damaged"
     ? "Root's lock file cannot be read or trusted; root runs clp-addons lock on the server."
     : `Root runs clp-addons unlock ${spec.name} on the server to unlock.`;
-  const docker = !enabled && spec.requiresUnits?.includes("docker") && !dockerInstalled() ? ` data-installs-docker="${esc(title)}"` : "";
+  const enabling = enabled ? null : enableNotice(spec, { lock, installed });
+  const asks = enabling?.lines.length ? ` data-enable="${esc(JSON.stringify({ title, ...enabling }))}"` : "";
   const toggle = !enabled
-    ? `<button class="btn" type="button"${docker} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
+    ? `<button class="btn" type="button"${asks} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
     : lock !== "unlocked"
       ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
-      : `<button class="btn" type="button" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
+      : `<button class="btn" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
   const actions = enabled && href
     ? `<a class="btn btn-primary" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
       ${toggle}`
@@ -102,15 +104,19 @@ function managerJobKey(job: ManagerJobView): string {
   return job.kind === "update" ? "update" : job.addon;
 }
 
-function managerJobFailure(job: ManagerJobView | null): string {
-  const failure = job && job.state === "failed" ? job : null;
-  const failureBlock = failure
-    ? `<div class="alert" id="job-failure" data-job="${esc(failure.id)}">
-  <strong>${esc(describeJob(failure))} failed.</strong> ${esc(failure.error || "No reason was recorded.")}
-  <button class="btn" type="button" onclick="dismissFailure('${escJs(failure.id)}')">Dismiss</button>
-</div>`
-    : "";
-  return failureBlock;
+function managerJobOutcome(job: ManagerJobView | null): string {
+  const failed = job?.state === "failed";
+  // The job's output leaves the page once the job ends, so its warnings are shown here.
+  const warnings = job?.warnings ?? [];
+  if (!job || !(failed || (job.state === "done" && warnings.length))) return "";
+  const heading = failed
+    ? `<strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}`
+    : `<strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(ADDONS[job.addon]?.title ?? job.addon)}, but check this:</strong>`;
+  return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
+  ${heading}
+  ${warnings.length ? `<ul>${warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
+  <button class="btn" type="button" onclick="dismissFailure('${escJs(job.id)}')">Dismiss</button>
+</div>`;
 }
 
 type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: string };
@@ -150,14 +156,14 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
   const since = options.since ?? "0.0.0";
   const seen = options.seen ?? [];
   const locks = options.locks ?? lockSnapshot();
-  const dockerInstalled = options.dockerInstalled ?? (() => serviceInstalled("docker"));
+  const unitInstalled = options.unitInstalled ?? serviceInstalled;
   const live = liveManagerJob(options.job ?? null);
   let unread = false;
   const rows = (names: string[], on: boolean) => names.map((name) => {
@@ -165,7 +171,7 @@ export function indexPage(
     // What changed in an addon that is off concerns nobody; that it exists may.
     const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
     if (notice) unread = true;
-    return addonRow(name, on, live, notice, locks, dockerInstalled);
+    return addonRow(name, on, live, notice, locks, unitInstalled);
   }).join("");
   const list = (title: string, names: string[], on: boolean) =>
     `<section class="card addon-list"><h2>${title} <span class="hint">${names.length}</span></h2>${rows(names, on)}</section>`;
@@ -183,7 +189,7 @@ export function indexPage(
     ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${readAll}</div>`
     : "";
   const content = '<h1 class="visually-hidden">Addons</h1>' +
-    managerJobFailure(options.job ?? null) +
+    managerJobOutcome(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
     search +
@@ -224,7 +230,7 @@ export function updatePage(
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <h1 class="visually-hidden">Update CloudPanel Addons</h1>
-  ${managerJobFailure(options.job ?? null)}
+  ${managerJobOutcome(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
     <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>

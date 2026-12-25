@@ -363,7 +363,7 @@ describe("the card", () => {
     const none = box();
     writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
     writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
-    expect((await card(none)).html).toContain("fwEditCloudflare('')\">Connect Cloudflare</button>");
+    expect((await card(none)).html).toContain("fwEditCloudflare('', 'panelTunnel')\">Connect Cloudflare</button>");
     const lacking = await card(box(["DNS Write", "API Tokens Read"]));
     expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
     expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');
