@@ -180,6 +180,11 @@ answers for, in the zone that holds its rule. With no rule found, no record is
 deleted. On confirmation, Redirects deletes the placeholders, then the rule,
 then any stand-in site. Every other DNS record is left as it is.
 
+A row shows only what differs or needs something. Under the target it names a
+status other than 301, or a path or query string that is dropped; under the
+status, what to do about it. Details has the rest: the status code, what is kept,
+the zone and its connection.
+
 ### Deleted zones
 
 A tracked zone no connection lists is gone, with its rule, only when every
