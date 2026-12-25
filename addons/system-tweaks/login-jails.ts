@@ -317,8 +317,8 @@ function applyDomainLog(enabled: boolean, options: LoginJailOptions = {}): boole
 
 // --- fail2ban's files ------------------------------------------------------
 
-function sshPorts(ctx: Context): string[] {
-  const ports = [...sshdConfig(ctx).entries()].filter(([key]) => key === "port" || key.startsWith("port#")).map(([, value]) => value);
+function sshPorts(config: Map<string, string>): string[] {
+  const ports = [...config.entries()].filter(([key]) => key === "port" || key.startsWith("port#")).map(([, value]) => value);
   return ports.length ? ports : ["ssh"];
 }
 
@@ -403,12 +403,12 @@ export function jailFiles(settings: LoginJailSettings, input: {
   };
 }
 
-function wantedFiles(ctx: Context, settings: LoginJailSettings): ReturnType<typeof jailFiles> {
+function wantedFiles(ctx: Context, settings: LoginJailSettings, sshd?: Map<string, string>): ReturnType<typeof jailFiles> {
   return jailFiles(settings, {
     panelUid: ctx.paths.panelUid ?? panelUserUid(),
     domainUid: domainUid(ctx),
     proxies: panelProxies(ctx),
-    sshPorts: settings.ssh ? sshPorts(ctx) : [],
+    sshPorts: settings.ssh ? sshPorts(sshd ?? sshdConfig(ctx)) : [],
   });
 }
 
@@ -535,7 +535,10 @@ export function sshLogin(config: Map<string, string>): SshLogin | null {
 }
 
 /** `details: false` leaves out who is banned and what sshd accepts, which take a command each. */
-export function loginJailsStatus(options: LoginJailOptions = {}, { details = true } = {}): LoginJailsStatus {
+export function loginJailsStatus(
+  options: LoginJailOptions = {},
+  { details = true, config }: { details?: boolean; config?: Map<string, string> } = {},
+): LoginJailsStatus {
   const ctx = contextOf(options);
   const problems: string[] = [];
   let panelLog: boolean | null = null;
@@ -550,7 +553,7 @@ export function loginJailsStatus(options: LoginJailOptions = {}, { details = tru
       customDomain = { name: name ?? ctx.paths.domainVhost, logged: wanted === vhost, supported: wanted !== null };
     }
   } catch (error) { problems.push(errorMessage(error)); }
-  const sshd = details ? sshLogin(sshdConfig(ctx)) : null;
+  const sshd = details ? sshLogin(config ?? sshdConfig(ctx)) : null;
   const missing = missingPackages(options);
   if (missing.includes("fail2ban")) {
     return { missing, service: "inactive", running: [], panelLog, customDomain, bans: [], sshd, problem: problems.join("; ") };
@@ -570,16 +573,15 @@ export function loginJailsStatus(options: LoginJailOptions = {}, { details = tru
 }
 
 /** How the files on the server differ from the settings: `stale` for a jail that is on, `leftover` for one that is off. */
-function fileDrift(settings: LoginJailSettings, status: LoginJailsStatus, options: LoginJailOptions = {}): Pick<LoginJailsStatus, "stale" | "leftover"> {
-  const ctx = contextOf(options);
+function fileDrift(ctx: Context, settings: LoginJailSettings, status: LoginJailsStatus, config: Map<string, string>): Pick<LoginJailsStatus, "stale" | "leftover"> {
   const paths = files(ctx.paths);
   const jails = regularText(paths.jails) ?? "";
   const logged = [ctx.paths.panelConf, ctx.paths.domainVhost].some((path) => path && regularText(path)?.includes("clp-addons:login-log"));
   const none = !settings.panel && !settings.ssh;
-  const panel = !settings.panel && (logged || jails.includes("[clp-addons-") || (none && [paths.defaults, paths.filter].some(present)));
+  const panel = !settings.panel && (logged || jails.includes("[clp-addons-") || (none && Object.values(paths).some(present)));
   const ssh = !settings.ssh && /^\[sshd\]\nenabled = true$/m.test(jails);
   const applies = !none && !status.missing.length && status.service !== "masked";
-  const wanted = applies ? wantedFiles(ctx, settings) : null;
+  const wanted = applies ? wantedFiles(ctx, settings, config) : null;
   const stale = wanted !== null && (["defaults", "jails", "filter"] as const).some((key) => regularText(paths[key]) !== wanted[key]);
   return { ...(stale && { stale }), ...((panel || ssh) && { leftover: { ...(panel && { panel }), ...(ssh && { ssh }) } }) };
 }
@@ -610,10 +612,12 @@ function settle(ctx: TweakContext<Settings, Options>, wanted: Settings, options 
   return applied.changed;
 }
 
-function loginJailsOrError(settings: LoginJailSettings, options?: LoginJailOptions): (LoginJailsStatus & LoginJailSettings) | { error: string } {
+function loginJailsOrError(settings: LoginJailSettings, options: LoginJailOptions = {}): (LoginJailsStatus & LoginJailSettings) | { error: string } {
   try {
-    const status = loginJailsStatus(options);
-    return { ...status, ...fileDrift(settings, status, options), ...settings };
+    const ctx = contextOf(options);
+    const config = sshdConfig(ctx);
+    const status = loginJailsStatus(options, { config });
+    return { ...status, ...fileDrift(ctx, settings, status, config), ...settings };
   }
   catch (error) { return { error: errorMessage(error) }; }
 }

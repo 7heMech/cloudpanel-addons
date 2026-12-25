@@ -10,7 +10,7 @@ import { failAction } from "../../lib/action";
 import { PANEL_USER } from "../../lib/paths";
 import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
 import {
-  FPM_DIR, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths,
+  FPM_DIR, OUTDATED_GUARD, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths, type PoolGuardStatus,
 } from "./pool-guard";
 import GUARD_SCRIPT from "./file-manager-guard.php" with { type: "text" };
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
@@ -108,10 +108,10 @@ export const installFileManagerGuard = guard.install;
 export const queueFileManagerGuard = guard.queue;
 export const removeFileManagerGuard = guard.remove;
 
-interface FileManagerGuardState { enabled: boolean; active: boolean; leftover?: true }
+type FileManagerGuardState = PoolGuardStatus & { enabled: boolean };
 
 function fileManagerGuardLine(state: FileManagerGuardState): string {
-  return mismatchLine(state.enabled, state.active, state.leftover);
+  return state.enabled && state.outdated ? OUTDATED_GUARD : mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 type Options = { fileManagerGuard?: FileManagerGuardOptions };

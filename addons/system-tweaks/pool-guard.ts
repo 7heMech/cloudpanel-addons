@@ -60,6 +60,17 @@ export interface PoolGuardContext<P extends PoolGuardPaths = PoolGuardPaths> {
   healthTimeoutMs: number;
 }
 
+export interface PoolGuardStatus {
+  active: boolean;
+  /** Not in force, but some of it is still on the server. */
+  leftover?: true;
+  /** The running pool refuses, with a script this release did not write: an earlier release's, until the repair an update starts. */
+  outdated?: true;
+}
+
+/** What a row says of an `outdated` guard that is on: not a fault, since an update that changes it leaves one for a moment. */
+export const OUTDATED_GUARD = "An earlier or edited copy of this guard is in force. clp-addons replaces it at its next repair, right after an update or within 15 minutes.";
+
 interface PoolGuardSpec<P extends PoolGuardPaths> {
   /** As failures name it: "the vhost guard". */
   name: string;
@@ -116,9 +127,11 @@ export function poolGuard<P extends PoolGuardPaths>(spec: PoolGuardSpec<P>) {
     };
   }
 
+  const refuses = async (ctx: PoolGuardContext<P>): Promise<boolean> =>
+    inPlace(ctx).pool && (spec.socket?.held(ctx) ?? true) && await spec.refusing(ctx).catch(() => false);
+
   async function enforced(ctx: PoolGuardContext<P>): Promise<boolean> {
-    const now = inPlace(ctx);
-    return now.script && now.pool && (spec.socket?.held(ctx) ?? true) && await spec.refusing(ctx).catch(() => false);
+    return inPlace(ctx).script && await refuses(ctx);
   }
 
   /** The binary and arguments the panel's FPM runs with, from systemd's merged view of its unit. */
@@ -152,10 +165,11 @@ export function poolGuard<P extends PoolGuardPaths>(spec: PoolGuardSpec<P>) {
     script,
 
     /** Both files are in place as this release writes them, and the running pool refuses as they say. */
-    async status(options: PoolGuardOptions<P> = {}): Promise<{ active: boolean; leftover?: true }> {
+    async status(options: PoolGuardOptions<P> = {}): Promise<PoolGuardStatus> {
       const ctx = contextOf(options);
       if (await enforced(ctx)) return { active: true };
-      return { active: false, ...((present(ctx.paths.pool) || present(ctx.paths.script)) && { leftover: true as const }) };
+      const outdated = !inPlace(ctx).script && trusted(ctx.paths.script, ctx.paths.rootUid) !== null && await refuses(ctx);
+      return { active: false, ...(outdated && { outdated }), ...((present(ctx.paths.pool) || present(ctx.paths.script)) && { leftover: true as const }) };
     },
 
     /**

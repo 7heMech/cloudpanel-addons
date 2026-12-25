@@ -1540,6 +1540,8 @@ test("the page shows the vhost guard as on, waiting for repair, or off", () => {
   const flagged = html({ enabled: true, active: true, stored: [{ domain: "shop.example.com", field: "Root Directory" }] });
   expect(flagged).toContain("<li>shop.example.com: Root Directory</li>");
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
+    .toContain('Not applied</span> <span>See below.</span>');
+  expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
     .toContain("<pre>chown root:root /etc/nginx/sites-enabled/shop.example.com.conf\nchmod 644 /etc/nginx/sites-enabled/shop.example.com.conf\nclp-addons repair</pre>");
   expect(html({ enabled: true, active: true, stored: { error: "panel database is not readable" } })).toContain("Stored site settings could not be checked: panel database is not readable");
 });
@@ -2853,6 +2855,8 @@ const DRIFT: Record<string, Drift> = {
     unreadable: { "a file others can write": (b) => chmodSync(b.panelVhost, 0o777), "no anchor": (b) => writeFileSync(b.panelVhost, "server {}\n") },
   },
   "vhost guard": {
+    // It still refuses, as an earlier release's does until the repair an update starts.
+    plain: ["on, partly applied: edited script"],
     row: "blockVhostInjection", verb: "set-vhost-guard", stored: flag("blockVhostInjection"),
     partly: {
       "edited script": (b) => append(b.vhostGuardPaths.script),
@@ -2877,6 +2881,7 @@ const DRIFT: Record<string, Drift> = {
     unreadable: { "no nft": (b) => { b.options.phpPools!.run = () => failed("not found"); } },
   },
   "File Manager": {
+    plain: ["on, partly applied: edited script"],
     row: "confineFileManager", verb: "set-file-manager-guard", stored: flag("confineFileManager"),
     partly: {
       "edited script": (b) => append(b.fileManagerGuardPaths.script),
@@ -2962,6 +2967,14 @@ const DRIFT: Record<string, Drift> = {
       "files gone, still running": (b) => rmSync(b.options.loginJails!.paths!.fail2banDir!, { recursive: true }),
       "nginx log back to CloudPanel's": (b) => writeFileSync(b.options.loginJails!.paths!.panelConf!, LOGIN_NGINX_CONF),
       "fail2ban stopped": (b) => { b.options.loginJails!.run!("systemctl", ["stop", "fail2ban"]); },
+      "only the jail file left": (b) => {
+        const { fail2banDir, panelConf } = b.options.loginJails!.paths!;
+        b.options.loginJails!.run!("systemctl", ["stop", "fail2ban"]);
+        writeFileSync(panelConf!, LOGIN_NGINX_CONF);
+        rmSync(fail2banDir!, { recursive: true });
+        mkdirSync(dirname(jailFile(b)), { recursive: true });
+        writeFileSync(jailFile(b), "[sshd]\nenabled = false\n");
+      },
     },
     unreadable: {
       "nginx.conf others can write": (b) => chmodSync(b.options.loginJails!.paths!.panelConf!, 0o777),
@@ -3075,6 +3088,67 @@ for (const [name, drift] of Object.entries(DRIFT)) {
     expect(wrong).toEqual([]);
   });
 }
+
+test("a guard script an earlier release wrote is no fault while the pool still refuses with it", async () => {
+  const b = box();
+  for (const [verb, key, script, fpm] of [
+    ["set-vhost-guard", "blockVhostInjection", b.vhostGuardPaths.script, b.fpm],
+    ["set-file-manager-guard", "confineFileManager", b.fileManagerGuardPaths.script, b.fm],
+  ] as const) {
+    await act(b, [verb], { enabled: true });
+    append(script, "// 2.1.3\n");
+    const row = async () => rowOf(dashboardView(await act(b, ["state"])), key);
+    expect(await row()).toContain("An earlier or edited copy of this guard is in force.");
+    expect(await row()).not.toContain("badge tone-");
+    chmodSync(script, 0o666);
+    expect(await row()).toContain("Not applied</span>");
+    chmodSync(script, 0o644);
+    fpm.loaded = false;
+    expect(await row()).toContain("Not applied</span>");
+    fpm.loaded = true;
+  }
+  await systemTweaksMaintenance(b.options).catch(() => {});
+  const html = dashboardView(await act(b, ["state"]));
+  for (const key of ["blockVhostInjection", "confineFileManager"]) expect(rowOf(html, key)).not.toContain("st-status");
+});
+
+test("updates that lost their file say what the switch then shows, and a masked timer how to unmask it", async () => {
+  const b = box();
+  await act(b, ["set-updates"], { enabled: true });
+  const row = async () => rowOf(dashboardView(await act(b, ["state"])), "enabled");
+  append(b.dropIn);
+  expect(await row()).toMatch(/ checked/);
+  expect(await row()).toContain(`Automatic updates are switched on, but their files are missing or changed. ${RUN_REPAIR}`);
+  rmSync(b.dropIn);
+  expect(await row()).not.toMatch(/ checked/);
+  expect(await row()).toContain("This is on in System Tweaks' settings, but its file is missing or changed. Switch it on to put it back.");
+  b.timers.set("apt-daily.timer", "masked");
+  expect(await row()).toContain("systemctl unmask apt-daily.timer apt-daily-upgrade.timer");
+});
+
+test("an upload-progress file that no longer turns it off does not count, and one PHP is not some", async () => {
+  const b = box();
+  DRIFT["upload progress"]!.setup!(b);
+  rmSync(join(b.options.uploadProgress!.paths!.fpmBinDir!, "php-fpm8.4"));
+  await act(b, ["set-upload-guard"], { enabled: true });
+  const row = async () => rowOf(dashboardView(await act(b, ["state"])), "uploadProgressGuard");
+  const all = (await act(b, ["state"])).uploadProgress.fpms.length;
+  expect(await row()).not.toContain("clp-addons' setting is missing");
+  writeFileSync(guardFile(b, "8.3"), "");
+  expect(await row()).toContain("clp-addons' setting is missing; run");
+  expect(all).toBeGreaterThan(0);
+});
+
+test("the page asks sshd for its configuration once", async () => {
+  const b = box();
+  fakeFail2ban(b);
+  await act(b, ["set-login-jails"], { ssh: true });
+  const run = b.options.loginJails!.run!;
+  let asked = 0;
+  b.options.loginJails!.run = (command, args) => { if (command === "sshd") asked++; return run(command, args); };
+  await act(b, ["state"]);
+  expect(asked).toBe(1);
+});
 
 test("an sshd jail its operator runs is told apart from one System Tweaks left", async () => {
   const b = box();

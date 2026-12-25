@@ -487,6 +487,31 @@ test("foreign, edited and symlinked socket drop-ins are refused before any mutat
   expect(s.calls.some((call) => ["stop", "start", "restart", "daemon-reload"].includes(call[1]!))).toBe(false);
 });
 
+test("the status says why repair leaves a file alone, and only then", () => {
+  const s = socketServer();
+  const path = s.options.paths!.socketFile!;
+  expect(databaseStatus(s.options, true).refused).toBeUndefined();
+  mkdirSync(join(s.dir, "mariadb.socket.d"), { mode: 0o755 });
+  writeFileSync(path, "[Socket]\nListenStream=3307\n", { mode: 0o644 });
+  for (const on of [true, false]) {
+    expect(databaseStatus(s.options, on)).toMatchObject({
+      leftover: true, refused: `${path} is not an unchanged System Tweaks socket file; it was left unchanged. Check it there, or remove it.`,
+    });
+  }
+  rmSync(path);
+
+  writeFileSync(s.file, "[mysqld]\nmax_connections = 10\n");
+  expect(databaseStatus(s.options, true).refused).toBe(`${s.file} was not written by clp-addons; it was left unchanged. Check it there, or remove it.`);
+  expect(databaseStatus(s.options, false).refused).toBeUndefined();
+  writeFileSync(s.file, `${DATABASE_FILE}# edited\n`);
+  expect(databaseStatus(s.options, true).refused).toBeUndefined();
+
+  // Repair looks at the units only to put the files back, not to remove them.
+  s.socket.accept = "yes";
+  expect(databaseStatus(s.options, true).refused).toContain("does not exclusively activate mariadb.service");
+  expect(databaseStatus(s.options, false).refused).toBeUndefined();
+});
+
 test("an operator's writable drop-in directory blocks writing there, not withdrawal", async () => {
   const s = socketServer();
   const dir = join(s.dir, "mariadb.socket.d");
@@ -702,6 +727,11 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   expect(local).not.toContain("accepts connections only from this server");
   expect(dashboardView({ ...state, database: { ...database, exposed: [], loopback: false, fileInPlace: false, remoteClients: [] } }))
     .toContain("MySQL already accepts connections only from this server.");
+  for (const [loopback, says] of [[true, "Repair cannot put the saved restriction in place: /etc/x"], [false, "and repair leaves it: /etc/x"]] as const) {
+    const html = dashboardView({ ...state, database: { ...database, exposed: [], loopback, leftover: true, refused: "/etc/x is not ours.", remoteClients: [] } });
+    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).toContain(says);
+    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).not.toContain("clp-addons repair");
+  }
   const socketPending = dashboardView({ ...state, database: { ...database, loopback: true, fileInPlace: true, socketUnit: "mariadb.socket", defaultPassword: [] } });
   expect(socketPending).toContain("mariadb.socket");
   expect(socketPending).not.toContain("systemctl restart mysql");

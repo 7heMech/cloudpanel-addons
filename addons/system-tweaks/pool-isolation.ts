@@ -300,7 +300,7 @@ export function installPoolIsolation(options: PoolIsolationOptions = {}): boolea
 /** Our drop-in on every PHP-FPM unit that has one, a removed PHP's included. */
 function dropInsPresent(paths: PoolIsolationPaths): string[] {
   const dirs = existsSync(paths.systemdDir) ? readdirSync(paths.systemdDir).filter((name) => /^php[0-9]+\.[0-9]+-fpm\.service\.d$/.test(name)) : [];
-  return dirs.map((dir) => join(paths.systemdDir, dir, DROP_IN)).filter((file) => existsSync(file));
+  return dirs.map((dir) => join(paths.systemdDir, dir, DROP_IN)).filter(present);
 }
 
 /** Returns whether anything changed. */

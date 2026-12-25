@@ -51,7 +51,7 @@ export interface FpmUploadProgress {
   enabled: boolean;
   /** Who decided it: this project's drop-in, another config file, or PHP's own default. */
   setBy: "clp-addons" | "config" | "default";
-  /** This project's drop-in is there, though a later file decides. */
+  /** This project's drop-in turns it off, though a later file decides. */
   overridden?: true;
   /** The file that decided it; empty for PHP's default. */
   source: string;
@@ -183,6 +183,7 @@ function inspect(
   const ours = join(scanDir, PHP_GUARD_INI_NAME);
   const all = decide(files);
   const without = decide(files.filter((file) => file !== ours));
+  const own = decide([ours]).value;
   const enabled = all.value === undefined ? defaultEnabled : iniBoolean(all.value);
   const offWithoutGuard = without.value === undefined ? !defaultEnabled : !iniBoolean(without.value);
   const offWithoutGuardBy = offWithoutGuard ? (without.value === undefined ? "default" : "config") : undefined;
@@ -191,7 +192,7 @@ function inspect(
     version,
     enabled,
     setBy: all.value === undefined ? "default" : all.source === ours ? "clp-addons" : "config",
-    ...(all.source !== ours && existsSync(ours) && { overridden: true as const }),
+    ...(all.source !== ours && own !== undefined && !iniBoolean(own) && { overridden: true as const }),
     source: all.source,
     offWithoutGuard,
     ...(offWithoutGuardBy ? { offWithoutGuardBy } : {}),
@@ -295,7 +296,7 @@ function uploadProgressDetails({ guard, fpms }: UploadGuardState): string {
   const summary = on === 0 ? `Upload progress is off on ${fpms.length === 1 ? "the one PHP-FPM" : `all ${count}`}` : `Upload progress is on in ${on} of ${count}`;
   const poolText = pools ? `, ${on ? "and" : "but"} ${pools === 1 ? "1 pool turns" : `${pools} pools turn`} it on` : "";
   const guarded = fpms.filter((row) => row.setBy === "clp-addons" || row.overridden).length;
-  const drift = guard ? (guarded < fpms.length ? ". clp-addons' setting is missing from some; run clp-addons repair as root" : "")
+  const drift = guard ? (guarded < fpms.length ? `. clp-addons' setting is missing${guarded ? ` from ${fpms.length - guarded}` : ""}; run clp-addons repair as root` : "")
     : guarded ? ". clp-addons' setting is still in place" : "";
   return `
           <details class="st-fold">

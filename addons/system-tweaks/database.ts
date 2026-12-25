@@ -103,6 +103,8 @@ export interface DatabaseStatus {
   fileInPlace: boolean;
   /** It is not, but some of what this addon writes is. */
   leftover?: true;
+  /** Why repair leaves this addon's files as they are, as sentences. */
+  refused?: string;
   /** MariaDB's activation socket; changes need both this unit and MySQL restarted. */
   socketUnit?: string;
 }
@@ -366,23 +368,34 @@ function socketState(ctx: Context, service: ServiceState, managed: string | null
   return { unit: DATABASE_SOCKET_UNIT, active: state === "active", service, bindings: parsed };
 }
 
-export function databaseStatus(options: DatabaseOptions = {}): DatabaseStatus {
+/** `loopback` is the saved choice, which decides what repair would do with the files. */
+export function databaseStatus(options: DatabaseOptions = {}, loopback = false): DatabaseStatus {
   const ctx = contextOf(options);
   let socket: SocketState | null = null;
   let socketFile: string | null = null;
-  let socketKnown = true;
+  // Do not claim a complete persistent setting when its socket file or unit cannot be checked.
+  let socketKnown = false;
+  let refused = "";
   try {
     socketFile = readSocketFile(ctx.paths.socketFile, ctx.paths.rootUid);
-    socket = socketState(ctx, serviceState(ctx), socketFile);
-  } catch {
-    // Do not claim a complete persistent setting when its socket file or unit cannot be checked.
-    socketKnown = false;
+    try {
+      socket = socketState(ctx, serviceState(ctx), socketFile);
+      socketKnown = true;
+    } catch (error) {
+      if (loopback) refused = `${errorMessage(error)}.`;
+    }
+  } catch (error) {
+    refused = `${errorMessage(error)}. Check it there, or remove it.`;
   }
   const shown = listeners(ctx, socket?.active ? socket.bindings.ports : []);
   const file = optionFile(ctx);
   const fileInPlace = socketKnown && file !== null && current(file) === DATABASE_FILE && (!socket || socketFile === renderSocketFile(socket.bindings.loopback));
-  const leftover = !fileInPlace && ((file !== null && (current(file)?.startsWith(DATABASE_MARKER) ?? false)) || present(ctx.paths.socketFile));
-  const files = { fileInPlace, ...(leftover && { leftover: true as const }) };
+  const content = file === null ? null : current(file);
+  const ours = content?.startsWith(DATABASE_MARKER) ?? false;
+  const leftover = !fileInPlace && (ours || present(ctx.paths.socketFile));
+  if (loopback && !refused && file === null) refused = "MySQL has no config directory here to hold it.";
+  if (loopback && !refused && content !== null && !ours) refused = `${file} was not written by clp-addons; it was left unchanged. Check it there, or remove it.`;
+  const files = { fileInPlace, ...(leftover && { leftover: true as const }), ...(!fileInPlace && refused && { refused }) };
   const socketInfo = socket ? { socketUnit: socket.unit } : {};
   if ("error" in shown) {
     return {
@@ -638,16 +651,17 @@ export function reconcileDatabaseFile(on: boolean, options: DatabaseOptions = {}
 type DatabaseState = (DatabaseStatus & { loopback: boolean }) | { error: string };
 
 function databaseOrError(loopback: boolean, options?: DatabaseOptions): DatabaseState {
-  try { return { ...databaseStatus(options), loopback }; }
+  try { return { ...databaseStatus(options, loopback), loopback }; }
   catch (error) { return { error: errorMessage(error) }; }
 }
 
 function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
   if (state.listenersUnknown) return `${badge("Unknown", "warn")} <span>Where MySQL listens could not be read: ${esc(state.listenersUnknown)}.</span>`;
   const files = state.loopback
-    ? (state.fileInPlace ? "" : ` The saved restriction is missing, changed or could not be checked. ${RUN_REPAIR}`)
+    ? (state.fileInPlace ? "" : state.refused ? ` Repair cannot put the saved restriction in place: ${esc(state.refused)}`
+      : ` The saved restriction is missing or changed. ${RUN_REPAIR}`)
     : state.fileInPlace ? ` The setting this wrote is still there and applies each time MySQL starts. ${RUN_REPAIR}`
-      : state.leftover ? ` Part of what this wrote is still there. ${RUN_REPAIR}` : "";
+      : state.leftover ? ` Part of what this wrote is still there${state.refused ? `, and repair leaves it: ${esc(state.refused)}` : `. ${RUN_REPAIR}`}` : "";
   const unsettled = files ? `${badge(state.loopback ? "Not applied" : "Not removed", "warn")} ` : "";
   if (!state.running) return `${unsettled}<span>MySQL is not listening on TCP here.${files}</span>`;
   if (!state.exposed.length) {

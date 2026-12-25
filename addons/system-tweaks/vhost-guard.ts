@@ -4,7 +4,9 @@
  * sees it, prepended to CloudPanel's `[clp]` pool (see `pool-guard.ts`).
  */
 import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
-import { FPM_DIR, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths } from "./pool-guard";
+import {
+  FPM_DIR, OUTDATED_GUARD, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths, type PoolGuardStatus,
+} from "./pool-guard";
 import GUARD_SCRIPT from "./vhost-guard.php" with { type: "text" };
 import {
   installVarnishBackends, removeVarnishBackends, varnishBackendsPresent, varnishBackendSummary, type VarnishBackendOptions,
@@ -12,7 +14,7 @@ import {
 import { storedVhostValues, type StoredVhostValue, type VhostValuesOptions } from "./vhost-values";
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { mismatchLine, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
 import { commandHtml, taskNotice } from "../../lib/notices";
 import { errorMessage } from "../../lib/errors";
@@ -58,10 +60,8 @@ export const installVhostGuard = guard.install;
 export const queueVhostGuard = guard.queue;
 export const removeVhostGuard = guard.remove;
 
-interface VhostGuardState {
+interface VhostGuardState extends PoolGuardStatus {
   enabled: boolean;
-  active: boolean;
-  leftover?: true;
   stored: StoredVhostValue[] | { error: string };
   homeLogs: string[];
   ownLogrotate: string[];
@@ -79,6 +79,9 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 }
 
 function vhostGuardLine(state: VhostGuardState): string {
+  if (state.enabled && state.outdated) return OUTDATED_GUARD;
+  // Repair alone does not change these; the line below says what to do.
+  if (state.enabled && !state.active && (state.homeLogs.length || "error" in state.stored)) return `${badge("Not applied", "warn")} <span>See below.</span>`;
   return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
@@ -138,6 +141,7 @@ export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options
       vhostGuard: {
         enabled: settings.blockVhostInjection,
         active,
+        ...(guardStatus.outdated && varnish.active && { outdated: true as const }),
         ...(!active && (guardStatus.active || guardStatus.leftover || varnishBackendsPresent(options.varnishBackend)) && { leftover: true as const }),
         stored: storedOrError(options.vhostValues),
         homeLogs: varnish.homeLogs,

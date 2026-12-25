@@ -52,7 +52,14 @@ function updatesLine(status: UpdatesStatus): string {
     return `${badge("Not installed", "bad")} <span>This needs unattended-upgrades, the distro's package for it.</span>`;
   }
   if (status.configUnknown) return `${badge("Unknown", "warn")} <span>apt's configuration could not be read: ${esc(status.configUnknown)}</span>`;
-  if (status.stale) return `${badge("Not applied", "warn")} <span>Automatic updates are switched on, but their files are missing or changed. ${RUN_REPAIR}</span>`;
+  if (status.stale) {
+    const what = status.managed ? "Automatic updates are switched on, but their files are missing or changed."
+      : "This is on in System Tweaks' settings, but its file is missing or changed.";
+    const fix = status.timer.state === "masked"
+      ? `Run ${commandHtml("systemctl unmask apt-daily.timer apt-daily-upgrade.timer")}, then ${commandHtml("clp-addons repair")}, as root.`
+      : status.managed ? RUN_REPAIR : "Switch it on to put it back.";
+    return `${badge("Not applied", "warn")} <span>${what} ${fix}</span>`;
+  }
   if (status.leftover) {
     return status.managed
       ? `${badge("Not removed", "warn")} <span>This is off in System Tweaks' settings, but its file is still there. Switch it off to remove it.</span>`
@@ -313,7 +320,7 @@ function bansTable(bans: Ban[]): string {
 /** Logins through CloudPanel's custom domain reach the panel from loopback, so the sites' nginx counts them. */
 function customDomainLine(jails: LoginJailsReady): string {
   const domain = jails.customDomain;
-  if (!domain || !jails.panel || jails.missing.length) return "";
+  if (!domain || !jails.panel || jails.missing.length || jails.service === "masked") return "";
   if (!domain.supported) {
     return taskNotice({
       title: `Logins through ${esc(domain.name)} are not counted`,
