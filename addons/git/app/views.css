@@ -40,6 +40,7 @@
 .git-fleet .commit-cell { max-width: 260px; overflow-wrap: anywhere; }
 .git-fleet .git-branch { max-width: 170px; overflow-wrap: anywhere; }
 .git-fleet .hint { font-size: 13px; }
+.git-problem { margin-top: 8px; }
 .git-fleet .commit-cell .mono { font-size: 13px; }
 .git-fleet .action-cell .actions { flex-wrap: nowrap; justify-content: flex-end; }
 .git-empty { padding: 52px 24px; text-align: center; }

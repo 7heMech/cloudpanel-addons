@@ -11,7 +11,7 @@ import {
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
 import {
-  MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
+  JOB_RETENTION_DAYS, MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
 } from "../action";
 import { gitHookPath } from "./hook";
 import type { GitSiteStatus } from "./service";
@@ -311,6 +311,17 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
     </details>`;
 }
 
+/** The fleet's Last deployment cell, which says why a site needs the operator. */
+function deploymentCell(site: GitSiteStatus): string {
+  const job = site.lastJob;
+  if (!site.siteType) return '<span class="badge state-failed">Unavailable</span><div class="hint">No longer in CloudPanel</div>';
+  if (!site.configured) return '<span class="badge state-failed">Unavailable</span><div class="hint">Its settings cannot be read</div>';
+  const problem = site.keyMissing ? "Deploy key missing" : job?.state !== "failed" && deliveryRefused(site) ? "Last push not deployed" : "";
+  return `${job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span><div class="hint">${relativeTime(job.startedAt || job.createdAt)}</div>`
+    : site.commit ? `<span class="hint">None in the last ${JOB_RETENTION_DAYS} days</span>`
+    : '<span class="badge state-queued">Not deployed</span>'}${problem ? `<div class="git-problem"><span class="badge tone-warn">${problem}</span></div>` : ""}`;
+}
+
 /** Why a site needs the operator, or "" when it does not. */
 function attention(site: GitSiteStatus): string {
   if (!site.siteType) return "no longer in CloudPanel";
@@ -329,28 +340,22 @@ export function fleetView(sites: GitSiteStatus[]): string {
   });
 
   const row = (site: GitSiteStatus): string => {
-    const job = site.lastJob;
     const domain = esc(site.domain);
     const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", site.siteType ? filterWord("type", siteTypeLabel(site.siteType)) : ""].filter(Boolean).join(" ");
     return `
-      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}"${running(site) ? ` data-job="${esc(job!.id)}"` : ""} tabindex="0" aria-selected="false"
+      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""} tabindex="0" aria-selected="false"
         onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
         <td class="site-select">
           <input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${available(site) ? "" : " disabled"}>
         </td>
         <td class="site-cell">${domain}
-          <div class="hint" title="${esc(site.config?.remote ?? "")}">${esc(site.config ? repositoryName(site.config.remote) : "Settings unavailable")}</div>
-          <div class="hint">${esc(site.siteType ? siteTypeLabel(site.siteType) : "Site no longer in CloudPanel")}</div>
+          ${site.config ? `<div class="hint" title="${esc(site.config.remote)}">${esc(repositoryName(site.config.remote))}</div>` : ""}
         </td>
-        <td data-label="Branch" class="git-branch mono">${esc(site.config?.branch ?? "—")}</td>
+        <td data-label="Branch" class="git-branch">${site.config ? `<span class="mono">${esc(site.config.branch)}</span>` : '<span class="hint">Unknown</span>'}</td>
         <td data-label="Current checkout" class="commit-cell wide-cell">${site.commit
           ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span><div class="hint">${esc(site.commit.subject)}</div>`
           : '<span class="hint">No checkout yet</span>'}</td>
-        <td data-label="Last deployment">
-          ${!site.configured || !site.siteType ? '<span class="badge state-failed">Unavailable</span>'
-            : job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span><div class="hint">${relativeTime(job.startedAt || job.createdAt)}</div>`
-            : '<span class="badge state-queued">Not deployed</span>'}
-        </td>
+        <td data-label="Last deployment">${deploymentCell(site)}</td>
         <td class="action-cell"><div class="actions">
           <button class="btn" type="button" onclick="deployGitSite('${esc(site.domain)}')"${available(site) ? "" : " disabled"}>${running(site) ? "Deploying…" : "Deploy"}</button>
           <a class="btn" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">Manage</a>
@@ -358,17 +363,24 @@ export function fleetView(sites: GitSiteStatus[]): string {
       </tr>`;
   };
 
+  const filter = fleetFilterHtml({
+    count: sites.length,
+    filters: [
+      { value: "attention", label: "Needs attention" }, { value: "deploying", label: "Deploying" },
+      ...valueFilters("Type", "type", sites.map((site) => site.siteType ? siteTypeLabel(site.siteType) : "")),
+    ],
+    summary: `${sites.length} sites`,
+  });
+
   return `
     <div class="page-heading">
       <div>
         <h1>Git Deploy</h1>
-        <p>Monitor your deployments and ship updates across your sites.</p>
+        <p>Deploy sites from their Git repositories.</p>
       </div>
-      <div class="actions">
-        <a class="btn" href="/sites">Connect a site</a>
-      </div>
+      ${sites.length ? '<div class="actions"><a class="btn" href="/sites">Connect a site</a></div>' : ""}
     </div>
-    ${needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
+    ${filter && needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
     <div class="card card-table git-fleet">
       ${
         sites.length === 0
@@ -378,14 +390,7 @@ export function fleetView(sites: GitSiteStatus[]): string {
         ${FLEET_SELECTION_HTML}
         <button class="btn btn-primary toolbar-end" type="button" data-needs-selection disabled onclick="deployGitSelected()">Deploy selected</button>
       </div>
-      ${fleetFilterHtml({
-        count: sites.length,
-        filters: [
-          { value: "attention", label: "Needs attention" }, { value: "deploying", label: "Deploying" },
-          ...valueFilters("Type", "type", sites.map((site) => site.siteType ? siteTypeLabel(site.siteType) : "")),
-        ],
-        summary: `${sites.length} sites`,
-      })}
+      ${filter}
       <div class="table-scroll"><table class="fleet-table git-fleet-table">
         <thead><tr>
           <th scope="col" class="site-select"><input type="checkbox" id="select-all" aria-label="Select all sites" onchange="selectAllSites(this.checked)"></th>

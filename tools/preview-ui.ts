@@ -591,7 +591,8 @@ function gitPreviewLog(site: GitSiteStatus): string {
 /**
  * Connected sites and first-time setup. ?first-deploy, ?no-delivery,
  * ?other-provider, ?unavailable, ?no-key, ?no-hook and ?state= cover the
- * expandable controls, and ?many adds sites until the fleet search shows.
+ * expandable controls, ?expired drops www's job record as age does, and ?many
+ * adds sites until the fleet search shows.
  */
 const gitChanges = new Map<string, GitSiteStatus>();
 
@@ -625,7 +626,7 @@ function gitPreviewSites(url: URL): GitSiteStatus[] {
       },
       publicKey: url.searchParams.has("no-key") ? "" :
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewKeyForTheUiOnlyNotARealKey00 clp-addons deploy key for www.example.com",
-      commit: firstDeploy ? null : commit, lastJob: firstDeploy ? null : job,
+      commit: firstDeploy ? null : commit, lastJob: firstDeploy || url.searchParams.has("expired") ? null : job,
     },
     {
       // A site the Git tab has never been used on: what an operator meets first.

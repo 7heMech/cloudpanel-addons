@@ -122,11 +122,13 @@ GitHub summary for other remotes) and an Other providers & CI summary with the
 generic POST. A site nobody has connected yet shows only the connection form.
 
 `/addons/git/` is the fleet view: each configured site's branch, checkout and
-latest deployment. A line above the table names the sites that need attention,
-and why, only when some do: a site absent from CloudPanel or with unreadable
-settings, a failed deployment, an SSH remote with no deploy key, or a last
-delivery the token let in that deployed nothing for a reason other than another
-branch. The fleet reply carries no webhook tokens and no keys; it reads a key
+latest deployment. The Last deployment cell says when and why a site needs
+attention: it is absent from CloudPanel or its settings are unreadable, its
+deployment failed, its SSH remote has no deploy key, or the last delivery the
+token let in deployed nothing for a reason other than another branch. Once the
+list has its search, a line above the table names those sites too, as they may
+be off screen. A checkout whose job record has expired reads None in the last
+14 days, not Not deployed. The fleet reply carries no webhook tokens and no keys; it reads a key
 only for an SSH remote, to say whether one exists. Rows are selected by click
 or checkbox for Deploy selected, which skips active jobs and unavailable sites,
 so a site's name is plain text and its Manage button opens the site's page;
