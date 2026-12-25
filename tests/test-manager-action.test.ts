@@ -22,7 +22,6 @@ import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
 import { listJobIds } from "../lib/job-store";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
-import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 
 function makeJobsDir(): string {
   return mkdtempSync(join(tmpdir(), "clp-manager-jobs-"));
@@ -570,19 +569,12 @@ describe("the manager index", () => {
     expect(added).not.toContain('<ul class="addon-changed">');
   });
 
-  test("always links Setup, which the header does not", async () => {
-    for (const enabled of [[], ["dns"]]) {
-      expect(await render(enabled, null, { available: ["stager"] })).toContain('<a class="btn" id="clp-setup-button" href="/addons/setup">Setup</a>');
-    }
-  });
-
-  test("links Access before Setup only while an addon others can be let into is on", async () => {
-    const title = (access: string) => `<div class="addons-title"><h1>Addons</h1>${access}<a class="btn" id="clp-setup-button"`;
-    for (const addon of DELEGATABLE_ADDONS) {
-      expect(await render(["firewall", addon], null)).toContain(title('<a class="btn" href="/addons/access">Access</a>'));
-      expect(await render(["firewall"], null, { available: [addon] })).toContain(title(""));
-    }
-    expect(await render([], null)).toContain(title(""));
+  test("names itself in the tab, and has Mark all read beside the search only while something is unread", async () => {
+    const row = (html: string) => /<div class="addon-find">.*?<\/div>/.exec(html)![0].replace(/ (?:data-|on|aria-|placeholder)[^ >]*(?:="[^"]*")?/g, "");
+    const unread = await render(["dns", "stager"], null, { version: "2.0.0", since: "1.5.2" });
+    expect(unread).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
+    expect(row(unread)).toMatch(/<input [^>]*id="addon-find"[^>]*><button class="btn" type="button"[^>]*>Mark all read<\/button><\/div>/);
+    expect(row(await render(["dns"], null, { version: "2.0.0", since: "2.0.0" }))).not.toContain("<button");
   });
 
   test("leaves out a badge an administrator has opened", async () => {

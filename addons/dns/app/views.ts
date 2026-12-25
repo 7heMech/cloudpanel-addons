@@ -424,7 +424,7 @@ function panelHostCard(state: DnsState): string {
         <button class="btn" type="button" onclick="dnsAdoptPanelHost('${esc(state.customDomain.name)}')">${adoptLabel}</button></div>`
     : "";
   const form = `<form class="dns-panel-host-form" onsubmit="dnsSavePanelHost(event)">
-      <input id="dns-panel-host-name" name="name" aria-label="Panel hostname" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ' list="dns-zone-list"' : ""} value="${esc(host?.name ?? "")}">${zones}
+      <input id="dns-panel-host-name" name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ' list="dns-zone-list"' : ""} value="${esc(host?.name ?? "")}">${zones}
       <button class="btn" type="button" onclick="dnsRandomPanelHost()">Random</button>
       <button class="btn" type="submit">${host ? "Change" : "Save"}</button>
       ${host ? '<button class="btn btn-danger" type="button" onclick="dnsRemovePanelHost()">Remove</button>' : ""}</form>`;
@@ -459,7 +459,7 @@ function panelHostCard(state: DnsState): string {
       ${extraProblems.length ? `<ul class="dns-panel-host-changes">${extraProblems.map((problem) => `<li class="tone-bad">${esc(problem)}</li>`).join("")}</ul>` : ""}
       ${next ? `<p class="dns-panel-host-next">${next}</p>` : ""}`;
   }
-  return `<div class="card" id="dns-panel-host"><div class="card-header"><div><h2>Panel hostname</h2>
+  return `<div class="card" id="dns-panel-host"><div class="card-header"><div><h2>CloudPanel's domain</h2>
       <p class="hint">${hasCloudflare
         ? "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it, then proxies it through Cloudflare. A wildcard record in the zone can cover it instead."
         : "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it. A wildcard record in the zone can cover it instead."}</p></div></div>

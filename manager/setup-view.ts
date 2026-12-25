@@ -1,6 +1,7 @@
 import { esc } from "../lib/app-http";
 import { actionKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type GuideItem, type SetupGuide } from "./setup-guides";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { commandsHtml } from "../lib/notices";
 import { CLI_VERSION } from "../lib/version";
 
@@ -72,7 +73,7 @@ function branches(steps: GuideItem[]): Map<string, string> {
 }
 
 function panelHostInline(step: GuideItem, ctx: SetupContext | undefined, guideId: string): string {
-  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open Panel hostname</a></div>`;
+  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a></div>`;
   const ips = [ctx.serverIps.ipv4, ctx.serverIps.ipv6].filter(Boolean);
   if (!ctx.dnsConnected) {
     const ipCodes = ips.map((ip) => `<button class="btn setup-copy-chip" type="button" data-setup-copy="${esc(ip!)}" title="Copy ${esc(ip!)}"><code>${esc(ip!)}</code></button>`).join(" ");
@@ -103,7 +104,7 @@ function panelHostInline(step: GuideItem, ctx: SetupContext | undefined, guideId
         <p class="hint">DNS creates a temporary unproxied record so Let's Encrypt can verify it, then proxies it or hands it off to your zone's wildcard.</p>
         ${adopt}
         <form class="setup-host-form" onsubmit="setupSavePanelHost(event)">
-          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="Panel hostname" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
+          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
           <button class="btn" type="button" data-setup-random-host>Random</button>
           <button class="btn${ctx.dnsPanelHost ? "" : " btn-primary"}" type="submit">${ctx.dnsPanelHost ? "Change" : "Save"}</button>
           ${ctx.dnsPanelHost ? `<button class="btn" type="button" data-setup-copy="${esc(ctx.dnsPanelHost)}">Copy</button>` : ""}
@@ -142,6 +143,7 @@ function unlocksNoteHtml(dependents: GuideItem[]): string {
 }
 
 function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string, unlocksHint: string): string {
+  const openLabel = `Open ${esc(step.addon?.title ?? step.title)}`;
   if (step.manual && step.state !== "skipped" && step.addon?.enabled) {
     const link = (cls: string) => `<a class="${cls}" href="${esc(step.href)}">${esc(step.manual!.linkLabel)}</a>`;
     return step.state === "done"
@@ -157,13 +159,13 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
         <div class="setup-controls"><a class="btn" href="${esc(targetHref)}"${external}>${esc(targetLabel)}</a></div>`;
     }
     const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
-    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>Open ${esc(step.addon?.title ?? "settings")}</a></div>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>${openLabel}</a></div>`;
   }
   if (step.state === "skipped") {
     return `<div class="setup-controls"><button class="btn btn-primary" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo skip</button></div>`;
   }
   if (step.state === "na") {
-    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">Open ${esc(step.title)}</a></div>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">${openLabel}</a></div>`;
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
@@ -185,7 +187,7 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
   if (inline) {
     return `<div class="setup-controls">
       <button class="btn btn-primary" type="button" data-setup-inline-url="${esc(inline.url)}" data-setup-inline-body="${esc(JSON.stringify(inline.body))}" data-setup-inline-done="${esc(inline.doneMessage)}">${esc(inline.label)}</button>
-      <a class="btn" href="${esc(step.href)}">Open ${esc(step.addon?.title ?? "settings")}</a>
+      <a class="btn" href="${esc(step.href)}">${openLabel}</a>
       ${skipBtn}
     </div>${unlocksHint}`;
   }
@@ -201,7 +203,7 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
   }
   const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
   return `<div class="setup-controls">
-    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="Open ${esc(step.title)}">Open ${esc(step.title)}</a>
+    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="${openLabel}: ${esc(step.title)}">${openLabel}</a>
     ${skipBtn}
   </div>${unlocksHint}`;
 }
@@ -442,11 +444,12 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
   const payload = JSON.stringify({
     context: view.context ?? null,
     badge: viewerBadge(view, release, user),
+    ...view.enabledAddons ? { access: view.enabledAddons.some(isDelegatableAddon) } : {},
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;
 
   if (view.off) {
-    return `${script}<div class="page-heading"><div><h1>Setup</h1></div></div><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
+    return `${script}<h1 class="visually-hidden">Setup</h1><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
   }
 
   const started = openGuides(view);
@@ -462,8 +465,9 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
 </section>`
     : "";
 
-  return `${script}<div class="page-heading"><div><h1>Setup</h1><p>${lead}</p></div>${started.length || view.actions.length
-    ? '<div class="page-actions"><button class="btn" type="button" data-setup-refresh>Check again</button></div>' : ""}</div>
+  return `${script}<h1 class="visually-hidden">Setup</h1>
+<div class="page-lead"><p>${lead}</p>${started.length || view.actions.length
+    ? '<button class="btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
 ${usageShareAskHtml(view.usageSharing)}
 ${actionBandHtml(view.actions)}
 ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}

@@ -5,7 +5,6 @@ import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
-import { isDelegatableAddon } from "../lib/delegated-addons";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
@@ -148,11 +147,6 @@ function lockSnapshot(): (addon: string) => LockState {
   };
 }
 
-/** The way to Setup, with the header's badge and its reason while there is one: the loader draws it as the page is parsed, from this badge or the tab's last one. */
-function setupButtonHtml(badge: ViewerBadge | null | undefined): string {
-  return `<a class="btn" id="clp-setup-button" href="${SETUP_PATH}">Setup</a><script>clpGuide.badge(${badge ? JSON.stringify(badge).replaceAll("<", "\\u003c") : ""})</script>`;
-}
-
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
@@ -178,9 +172,6 @@ export function indexPage(
 
   const liveKey = live ? managerJobKey(live) : null;
   const claimed = liveKey && (enabled.includes(liveKey) || available.includes(liveKey)) ? liveKey : null;
-  const search = enabled.length + available.length > 0
-    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>`
-    : "";
   const enabledHtml = enabled.length
     ? list("Enabled", enabled, true)
     : `<div class="card empty">${available.length
@@ -188,9 +179,10 @@ export function indexPage(
       : "No addons are currently available."}</div>`;
   const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
-  // Grants cover these addons only, so with none of them on there is nobody to let in.
-  const access = enabled.some(isDelegatableAddon) ? '<a class="btn" href="/addons/access">Access</a>' : "";
-  const content = `<div class="page-heading"><div class="addons-title"><h1>Addons</h1>${access}${setupButtonHtml(options.badge)}</div><div class="page-actions addons-news">${readAll}<a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  const search = enabled.length + available.length > 0
+    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${readAll}</div>`
+    : "";
+  const content = '<h1 class="visually-hidden">Addons</h1>' +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
@@ -231,7 +223,7 @@ export function updatePage(
   const live = liveManagerJob(options.job ?? null);
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
-  <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
+  <h1 class="visually-hidden">Update CloudPanel Addons</h1>
   ${managerJobFailure(options.job ?? null)}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
@@ -251,11 +243,11 @@ export function updatePage(
   </article>
   ${releaseChangesCard(info?.current ?? currentVersion)}
 </div>`;
-  return managerPage("Update CloudPanel Addons", content, update, options);
+  return managerPage("Update CloudPanel Addons", content, update, { ...options, tab: "updates" });
 }
 
 export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {
-  const content = `<div class="page-heading"><h1>Page not found</h1><a class="btn" href="/addons/">Back to Addons</a></div>
+  const content = `<div class="page-heading"><h1>Page not found</h1></div>
   <div class="card empty">Nothing is at this address. The page may have moved or been removed.</div>`;
   return managerPage("Page not found · CloudPanel Addons", content, update, { ...options, status: 404 });
 }
@@ -268,7 +260,7 @@ export function setupPage(
   const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    setup: true,
+    tab: "setup",
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });
@@ -279,10 +271,10 @@ export function setupErrorPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
-  const content = `<div class="page-heading"><div><h1>Setup</h1></div></div>${errorBlock(error)}`;
+  const content = `<h1 class="visually-hidden">Setup</h1>${errorBlock(error)}`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    setup: true,
+    tab: "setup",
     status: options.status ?? 502,
   });
 }
@@ -295,6 +287,7 @@ export function accessPage(
   const content = `<div id="access-page-root"${view.damaged ? ' data-access-damaged="1"' : ""}>${accessContent(view)}</div>`;
   return managerPage("Delegated access · CloudPanel Addons", content, update, {
     ...options,
+    tab: "access",
     extraCss: ACCESS_PAGE_CSS,
     extraScript: ACCESS_PAGE_JS,
   });
@@ -305,9 +298,10 @@ export function accessErrorPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
-  const content = `<div class="page-heading"><div><h1>Delegated access</h1></div><a class="btn" href="/addons/">Back to Addons</a></div>${errorBlock(error)}`;
+  const content = `<h1 class="visually-hidden">Delegated access</h1>${errorBlock(error)}`;
   return managerPage("Delegated access · CloudPanel Addons", content, update, {
     ...options,
+    tab: "access",
     extraCss: ACCESS_PAGE_CSS,
     status: options.status ?? 502,
   });
@@ -326,6 +320,7 @@ export function accessPreviewPage(
 ): Response {
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
+    tab: "access",
     css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
     script: "",
     user: options.user,
@@ -337,13 +332,14 @@ function managerPage(
   title: string,
   content: string,
   update: UpdateNotice | null | undefined,
-  options: ManagerPageOptions & { setup?: boolean; extraCss?: string; extraScript?: string; status?: number },
+  options: ManagerPageOptions & { tab?: "access" | "setup" | "updates"; badge?: ViewerBadge | null; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
-    setup: options.setup,
+    tab: options.tab,
+    badge: options.badge,
     user: options.user,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `

@@ -82,22 +82,22 @@ export function panelGateCheck(summary: Pick<PanelGateView, "level" | "hostname"
 
 export const FIREWALL_SETUP: SetupStep[] = [
   {
-    id: "hetzner-firewall", level: "secure", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
+    id: "hetzner-firewall", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
     why: "If every site is proxied through Cloudflare, has Hetzner drop traffic that goes around it. Skip it if any site is not.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
-    id: "netcup-firewall", level: "secure", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
+    id: "netcup-firewall", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
     why: "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.",
     check: () => netcupCheck(netcupSetupState()),
   },
   {
-    id: "cloudflare-edge", level: "sites", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
+    id: "cloudflare-edge", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
     why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once so new Cloudflare zones inherit them automatically.",
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },
   {
-    id: "panel-gate", level: "domain", title: "Panel access", href: GATE_CARD, requires: ["panel-hostname"],
+    id: "panel-gate", title: "Sign in only at CloudPanel's domain", href: GATE_CARD, requires: ["panel-hostname"],
     why: "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.",
     check: (options) => panelGateCheck(panelGateSummary(options?.gate as GateOptions | undefined)),
   },

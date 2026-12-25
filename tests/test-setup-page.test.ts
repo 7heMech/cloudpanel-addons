@@ -8,15 +8,17 @@ import { setupPanelHtml } from "../manager/setup-view";
 import { El, newPage } from "./page-dom";
 
 const step = (id: string, state: SetupItem["state"] = "todo", over: Partial<SetupItem> = {}): SetupItem =>
-  ({ id, level: "secure", title: `Title ${id}`, href: `/addons/x/#${id}`, addon: null, state, reason: "r", ...over });
-const view = (over: Partial<SetupView> = {}): SetupView => ({ off: false, actions: [], steps: [step("a"), step("b"), step("c")], guides: ["secure"], enabledAddons: ["stager"], ...over });
+  ({ id, title: `Title ${id}`, href: `/addons/x/#${id}`, addon: null, state, reason: "r", ...over });
+const view = (over: Partial<SetupView> = {}): SetupView => ({ off: false, actions: [], steps: [step("login-jails"), step("updates"), step("phpmyadmin")], guides: ["secure"], enabledAddons: ["stager"], ...over });
 
 /** Setup open in a browser tab; `click` presses a button and draws what the server answers then. */
 function open(first: SetupView) {
   const { page, document } = newPage();
+  const access = new El("a", page);
+  access.attrs.set("id", "clp-access-tab");
+  page.body.appendChild(access);
   const root = new El("div", page);
-  root.parentNode = page.body;
-  page.body.children.push(root);
+  page.body.appendChild(root);
   root.attrs.set("id", "setup-page-root");
   root.innerHTML = setupPanelHtml(first);
   const notices: string[] = [];
@@ -39,7 +41,7 @@ function open(first: SetupView) {
   new Function(...Object.keys(globals), SETUP_PAGE_JS)(...Object.values(globals));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
-    page, root, notices, posted,
+    page, root, notices, posted, access,
     async click(selector: string, then: SetupView) {
       const target = root.querySelector(selector);
       if (!target) throw new Error(`no ${selector}`);
@@ -62,19 +64,22 @@ function open(first: SetupView) {
 describe("the keyboard focus on Setup", () => {
   test("goes to the open step after a skip, and to the step itself after its undo", async () => {
     const tab = open(view());
-    await tab.click('[data-setup-skip="a"]', view({ steps: [step("a", "skipped"), step("b"), step("c")] }));
-    expect(tab.focus).toBe("toggle=b");
+    await tab.click('[data-setup-skip="login-jails"]', view({ steps: [step("login-jails", "skipped"), step("updates"), step("phpmyadmin")] }));
+    expect(tab.focus).toBe("toggle=updates");
+    await tab.click('[data-setup-unskip="login-jails"]', view());
+    expect(tab.focus).toBe("toggle=login-jails");
     // Another step is the open one, yet the one undone takes the focus.
-    await tab.click('[data-setup-unskip="a"]', view({ steps: [step("z"), step("a"), step("b"), step("c")] }));
-    expect(tab.focus).toBe("toggle=a");
+    const later = open(view({ steps: [step("login-jails"), step("updates"), step("phpmyadmin", "skipped")] }));
+    await later.click('[data-setup-unskip="phpmyadmin"]', view());
+    expect(later.focus).toBe("toggle=phpmyadmin");
     // A locked step's button leads to what it waits on.
-    const locked = open(view({ steps: [step("a"), step("b", "skipped")] }));
-    await locked.click('[data-setup-unskip="b"]', view({ steps: [step("a"), step("b", "blocked", { requires: ["a"], blockedBy: [{ id: "a", title: "A" }] })] }));
-    expect(locked.focus).toBe("jump=a");
+    const locked = open(view({ steps: [step("login-jails"), step("updates", "skipped")] }));
+    await locked.click('[data-setup-unskip="updates"]', view({ steps: [step("login-jails"), step("updates", "blocked", { requires: ["login-jails"], blockedBy: [{ id: "login-jails", title: "A" }] })] }));
+    expect(locked.focus).toBe("jump=login-jails");
   });
 
   test("does the same after a mark by hand and its undo", async () => {
-    const staging = (over: Partial<SetupView> = {}) => view({ steps: [], guides: ["staging-clones-live-dns"], ...over });
+    const staging = (over: Partial<SetupView> = {}) => view({ steps: [], guides: ["staging"], ...over });
     const tab = open(staging());
     await tab.click('[data-setup-mark="staging-copy"]', staging({ markedIds: ["staging-copy"] }));
     expect(tab.focus).toBe("toggle=staging-promote");
@@ -85,8 +90,8 @@ describe("the keyboard focus on Setup", () => {
   });
 
   test("goes to the guide's row once it ended or was stopped, and to its first open step once started", async () => {
-    const one = open(view({ steps: [step("a")] }));
-    await one.click('[data-setup-skip="a"]', view({ steps: [step("a", "skipped")] }));
+    const one = open(view({ steps: [step("login-jails")] }));
+    await one.click('[data-setup-skip="login-jails"]', view({ steps: [step("login-jails", "skipped")] }));
     expect(one.focus).toBe("start=secure");
     // With nothing to start again there is no button, so the row itself takes it.
     const inline = view({ steps: [step("phpmyadmin", "todo", { addon: { name: "system-tweaks", title: "System Tweaks", enabled: true } })] });
@@ -98,8 +103,8 @@ describe("the keyboard focus on Setup", () => {
     const tab = open(view());
     await tab.click('[data-setup-stop="secure"]', view({ guides: [] }));
     expect(tab.focus).toBe("start=secure");
-    await tab.click('[data-setup-start="secure"]', view({ steps: [step("a", "done"), step("b"), step("c")] }));
-    expect(tab.focus).toBe("toggle=b");
+    await tab.click('[data-setup-start="secure"]', view({ steps: [step("login-jails", "done"), step("updates"), step("phpmyadmin")] }));
+    expect(tab.focus).toBe("toggle=updates");
     expect(tab.page.scrolled.map((el) => el.attrs.get("id"))).toContain("setup-guide-secure");
     expect(tab.posted).toEqual([{ stop: "secure" }, { start: "secure" }]);
   });
@@ -109,11 +114,13 @@ describe("the keyboard focus on Setup", () => {
     await tab.click("[data-setup-refresh]", view());
     expect(tab.focus).toBe("refresh=");
     await tab.click("[data-setup-refresh]", view({ guides: [] }));
-    expect(tab.page.active.tag).toBe("h1");
+    // The line above the guides, since the heading is not seen.
+    expect(tab.page.active.closest(".page-lead")).not.toBeNull();
+    expect(tab.page.active.tag).toBe("p");
     const kept = open(view());
-    kept.root.querySelector('[data-setup-toggle="c"]')!.focus();
+    kept.root.querySelector('[data-setup-toggle="phpmyadmin"]')!.focus();
     await kept.back(view());
-    expect(kept.focus).toBe("toggle=c");
+    expect(kept.focus).toBe("toggle=phpmyadmin");
     const away = open(view());
     await away.back(view());
     expect(away.focus).toBe("nowhere");
@@ -127,18 +134,27 @@ describe("the keyboard focus on Setup", () => {
   });
 });
 
+test("the Access tab follows an addon switched on in Setup, and an answer that names no addons leaves it", async () => {
+  const tab = open(view({ enabledAddons: ["firewall"] }));
+  expect(tab.access.hidden).toBe(true);
+  await tab.back(view({ enabledAddons: ["firewall", "git"] }));
+  expect(tab.access.hidden).toBe(false);
+  await tab.back(view({ enabledAddons: undefined }));
+  expect(tab.access.hidden).toBe(false);
+});
+
 describe("what Setup says when a guide ends", () => {
   test("finished, all skipped, and nothing once stopped", async () => {
-    const steps = [step("a", "done"), step("b")];
+    const steps = [step("login-jails", "done"), step("updates")];
     const finished = open(view({ steps }));
-    await finished.click('[data-setup-skip="b"]', view({ steps: [steps[0]!, step("b", "skipped")] }));
+    await finished.click('[data-setup-skip="updates"]', view({ steps: [steps[0]!, step("updates", "skipped")] }));
     expect(finished.notices).toEqual(["You finished Secure this server."]);
-    const skipped = open(view({ steps: [step("b")] }));
-    await skipped.click('[data-setup-skip="b"]', view({ steps: [step("b", "skipped")] }));
+    const skipped = open(view({ steps: [step("updates")] }));
+    await skipped.click('[data-setup-skip="updates"]', view({ steps: [step("updates", "skipped")] }));
     expect(skipped.notices).toEqual(["You skipped every step of Secure this server."]);
     const stopped = open(view({ steps }));
     // Its last step was done meanwhile, so its row reads as finished too.
-    await stopped.click('[data-setup-stop="secure"]', view({ guides: [], steps: [steps[0]!, step("b", "skipped")] }));
+    await stopped.click('[data-setup-stop="secure"]', view({ guides: [], steps: [steps[0]!, step("updates", "skipped")] }));
     expect(stopped.notices).toEqual([]);
   });
 
@@ -147,12 +163,12 @@ describe("what Setup says when a guide ends", () => {
       const el = open(view({ steps })).root.querySelector('[data-setup-pick="secure"]')!;
       return [el.dataset.setupEnded, el.querySelector(".setup-pick-meta")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
     };
-    expect(row([step("a", "skipped"), step("b", "skipped")])).toEqual(["skipped", "2 steps, all skipped", "var(--muted)"]);
-    expect(row([step("a", "done"), step("b", "skipped")])).toEqual(["finished", "2 steps, 1 done, the rest skipped", "var(--panel)"]);
+    expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "2 steps, all skipped", "var(--muted)"]);
+    expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "2 steps, 1 done, the rest skipped", "var(--panel)"]);
   });
 
   test("each guide and step button's name begins with the words on it", () => {
-    const tab = open(view({ steps: [step("a"), step("b", "skipped")], guides: ["secure", "staging-clones-live-dns"], markedIds: ["staging-copy"] }));
+    const tab = open(view({ steps: [step("login-jails"), step("updates", "skipped")], guides: ["secure", "staging"], markedIds: ["staging-copy"] }));
     for (const button of tab.root.querySelectorAll("button[aria-label]")) {
       expect(button.attrs.get("aria-label")!.toLowerCase()).toStartWith(button.textContent.trim().toLowerCase());
     }

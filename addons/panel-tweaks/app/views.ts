@@ -38,7 +38,7 @@ const COPY: TweakCopy[] = [
   {
     key: "autoSsl",
     category: "Sites",
-    title: "SSL after site creation",
+    title: "SSL for new sites",
     description: "Adds a checked Let's Encrypt option to the new-site forms. Once the site is created, its domain gets a certificate while the page is open.",
   },
   {

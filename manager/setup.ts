@@ -7,7 +7,7 @@ import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog"
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
-import { SETUP_LEVELS, type ActionNeeded, type ActionNeededCheck, type SetupCheck, type SetupLevel, type SetupStep } from "../lib/addon-definition";
+import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLockSync } from "../lib/file-lock";
@@ -20,7 +20,7 @@ import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
-import { guideItems, manualStepIds, openGuides, orderSteps } from "./setup-guides";
+import { guideItems, manualStepIds, openGuides } from "./setup-guides";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
@@ -37,7 +37,6 @@ export const CHECK_LIMIT_MS = 10_000;
 
 export interface SetupItem {
   id: string;
-  level: SetupLevel;
   title: string;
   href: string;
   why?: string;
@@ -108,13 +107,7 @@ export interface FirstRunState {
   seen?: string[];
   /** Dealt with for this release, or there was nothing to show in it. */
   closed?: true;
-  /** Ask later: not before this, and not again in this release after the second time. */
-  laterUntil?: number;
-  snoozes?: number;
 }
-
-export type FirstRunOutcome = "seen" | "later";
-export const FIRST_RUN_LATER_MS = 24 * 60 * 60 * 1000;
 
 interface UserPrefs { guides?: string[]; skipped?: string[]; marked?: string[]; firstRun?: FirstRunState }
 type Prefs = Record<string, UserPrefs>;
@@ -140,7 +133,6 @@ function panelConfig(panelDb: string): Record<string, string> {
 export const CORE_SETUP: SetupStep[] = [
   {
     id: "remote-backups",
-    level: "sites",
     title: "Remote backups",
     href: "/admin/remote-backup",
     why: "Stores scheduled site backups off this server so a disk or host failure does not lose data.",
@@ -257,7 +249,7 @@ export async function actionItems(source: SetupSource = catalogSource(), options
   return found.flat();
 }
 
-/** Every step, by level: CloudPanel's own first, then the addons' in catalog order, with dependents placed under a prerequisite of their level. */
+/** Every step: CloudPanel's own first, then the addons' in catalog order. */
 export async function setupSteps(
   prefs: UserPrefs,
   source: SetupSource = catalogSource(),
@@ -279,7 +271,7 @@ export async function setupSteps(
     const result = off && (found.state === "todo" || (step.whileOff === "na" && found.state !== "na")) ? off : found;
     if (step.hostSpecific && result.state === "na" && !result.listed) return null;
     const item: SetupItem = {
-      id: step.id, level: step.level, title: step.title, href: result.href ?? step.href,
+      id: step.id, title: step.title, href: result.href ?? step.href,
       ...(step.why ? { why: step.why } : {}),
       ...(step.requires?.length ? { requires: step.requires } : {}),
       addon: addon && { name: addon.name, title: addon.title, enabled: addon.enabled },
@@ -290,7 +282,7 @@ export async function setupSteps(
   }));
   const present = raw.filter((entry): entry is { item: SetupItem; step: SetupStep } => entry !== null);
   const byId = new Map(present.map((entry) => [entry.item.id, entry.item]));
-  const items = present.map(({ item, step }): SetupItem => {
+  return present.map(({ item, step }): SetupItem => {
     if (!step.requires?.length || item.state === "done") return item;
     const unmet = step.requires
       .map((reqId) => byId.get(reqId))
@@ -304,11 +296,9 @@ export async function setupSteps(
       reason: `Needs ${unmet.map((req) => req.title).join(" and ")} first`,
     };
   });
-  const order = Object.keys(SETUP_LEVELS) as SetupLevel[];
-  return order.flatMap((level) => orderSteps(items.filter((item) => item.level === level)));
 }
 
-/** Only what this release keeps: a release candidate also stored Hide. */
+/** Only what this release keeps: a release candidate also stored Hide, and the pop-up's Ask later. */
 function userPrefs(stored: unknown): UserPrefs {
   if (!stored || typeof stored !== "object") return {};
   const { guides, skipped, marked, firstRun } = stored as Record<string, unknown>;
@@ -318,14 +308,12 @@ function userPrefs(stored: unknown): UserPrefs {
 
 function storedFirstRun(stored: unknown): FirstRunState | undefined {
   if (!stored || typeof stored !== "object") return undefined;
-  const { release, seen, closed, laterUntil, snoozes } = stored as Record<string, unknown>;
+  const { release, seen, closed } = stored as Record<string, unknown>;
   if (typeof release !== "string") return undefined;
   return {
     release,
     ...(Array.isArray(seen) ? { seen: seen.filter((key): key is string => typeof key === "string") } : {}),
     ...(closed === true ? { closed } : {}),
-    ...(typeof laterUntil === "number" ? { laterUntil } : {}),
-    ...(typeof snoozes === "number" ? { snoozes } : {}),
   };
 }
 
@@ -498,16 +486,19 @@ export function firstRunIds(view: SetupView, release: string): string[] {
   return updateEntries(view, release, true).flatMap((entry) => entry.keys);
 }
 
-/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask later. */
-function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
-  return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
-}
+const firstRunClosed = ({ firstRun }: SetupView, release: string): boolean => firstRun?.release === release && firstRun.closed === true;
+
+/**
+ * Whether nobody has answered the usage-sharing question yet. Until then the
+ * pop-up has two steps and is due whatever was closed before, but only on addon
+ * pages: on CloudPanel's own, someone may need to fix a site quickly.
+ */
+export const asksUsageSharing = (view: SetupView): boolean => !view.off && view.usageSharing?.answered === false;
 
 /** Whether a release's pop-up is due: unanswered usage sharing, or notices of an update this administrator has not dealt with. */
-export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
-  if (view.off || firstRunSettled(view.firstRun, release, now)) return false;
-  if (view.usageSharing && !view.usageSharing.answered) return true;
-  return updateEntries(view, release).length > 0;
+export function firstRunPending(view: SetupView, release: string): boolean {
+  if (view.off) return false;
+  return asksUsageSharing(view) || (!firstRunClosed(view, release) && updateEntries(view, release).length > 0);
 }
 
 /** Whether there is an update summary to show again, dealt with or not. Usage sharing alone is not one: Setup asks about it itself. */
@@ -516,17 +507,13 @@ export function firstRunHasItems(view: SetupView, release: string): boolean {
 }
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
-export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
-  return !view.off && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
+export function firstRunNeedsClosing(view: SetupView, release: string): boolean {
+  return !view.off && !firstRunClosed(view, release) && !firstRunPending(view, release);
 }
 
 /** `ids`: the notices the pop-up covers now, kept as seen. */
-export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
-  if (outcome === "seen") return { release, seen: [...new Set([...state?.seen ?? [], ...ids])], closed: true };
-  const same = state?.release === release;
-  // Another tab's Ask later, after this release was dealt with or while it waits, changes nothing.
-  if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
-  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
+export function closeFirstRun(state: FirstRunState | undefined, ids: string[], release: string): FirstRunState {
+  return { release, seen: [...new Set([...state?.seen ?? [], ...ids])], closed: true };
 }
 
 /** The Action needed items that lead an administrator to Setup. */
@@ -583,7 +570,7 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
 /**
  * When CloudPanel has no built-in Custom Domain but the administrator reached
  * the panel over a trusted HTTPS hostname through a tunnel or reverse proxy,
- * mark Panel hostname done, unblock Passkeys (keeping its own reason), and keep
+ * mark CloudPanel's domain done, unblock Passkeys (keeping its own reason), and keep
  * Panel access open with a reminder that Only through its domain closes 8443.
  */
 export function applyRequestOrigin(view: SetupView, proxyHost: string | null): SetupView {
@@ -625,11 +612,15 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
 }
 
 export type SetupChange = { skip: string } | { unskip: string } | { mark: string } | { unmark: string }
-  /** `reopen`: the steps whose skip or mark goes, so a guide with nothing open starts over. */
-  | { start: string; reopen: string[] } | { stop: string }
+  | StartedGuides | { stop: string }
   /** Guides found finished in `given`; anything the administrator changed since wins. */
   | { finished: string[]; given: Pick<SetupView, "guides" | "skippedIds" | "markedIds"> }
-  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number; ifUnchanged?: FirstRunState | null } | { firstRun: "reset" };
+  /** The pop-up dealt with, and the guides picked in it. */
+  | { firstRun: "seen"; ids: string[]; release: string } & Partial<StartedGuides>
+  | { firstRun: "close"; ids: string[]; release: string; ifUnchanged: FirstRunState | null } | { firstRun: "reset" };
+
+/** `reopen`: the steps whose skip or mark goes, so a guide with nothing open starts over. */
+export interface StartedGuides { start: string[]; reopen: string[] }
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
@@ -643,22 +634,24 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
     else if ("unskip" in change) skipped.delete(change.unskip);
     else if ("mark" in change) marked.add(change.mark);
     else if ("unmark" in change) marked.delete(change.unmark);
-    else if ("start" in change) {
-      guides.add(change.start);
-      for (const id of change.reopen) {
-        skipped.delete(id);
-        marked.delete(id);
-      }
-    }
     else if ("stop" in change) guides.delete(change.stop);
     else if ("finished" in change) {
       const { guides: started, skippedIds, markedIds } = change.given;
       if (JSON.stringify([mine.guides, mine.skipped, mine.marked]) !== JSON.stringify([started, skippedIds, markedIds])) return;
       for (const id of change.finished) guides.delete(id);
     }
-    // An automatic close read the record before taking the lock; a reset or answer since then wins.
-    else if ("ifUnchanged" in change && JSON.stringify(firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
-    else firstRun = change.firstRun === "reset" ? undefined : nextFirstRun(firstRun, change.firstRun, change.ids, change.release, change.now);
+    else if ("firstRun" in change) {
+      // An automatic close read the record before taking the lock; a reset or answer since then wins.
+      if (change.firstRun === "close" && JSON.stringify(firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
+      firstRun = change.firstRun === "reset" ? undefined : closeFirstRun(firstRun, change.ids, change.release);
+    }
+    if ("start" in change) {
+      for (const id of change.start ?? []) guides.add(id);
+      for (const id of change.reopen ?? []) {
+        skipped.delete(id);
+        marked.delete(id);
+      }
+    }
     const kept = idPrefs({ guides, skipped, marked }, firstRun);
     if (Object.keys(kept).length) prefs[user] = kept;
     else delete prefs[user];

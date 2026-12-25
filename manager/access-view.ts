@@ -43,7 +43,7 @@ function levelOptions(selected: AccessLevel): string {
 const ADMIN_ONLY_AREAS = [
   "API credentials",
   "Shared DNS profiles",
-  "Panel hostname",
+  "CloudPanel's domain",
   "DNS-only domains",
   "Redirects",
   "Firewall (including per-site Cloudflare switches)",
@@ -310,13 +310,8 @@ export function accessContent(view: AccessAdminView): string {
     { id: "users", label: "Users", count: view.users.length, content: usersPanel(view) },
   ];
 
-  return `<div class="page-heading">
-      <div>
-        <h1>Delegated access</h1>
-        <p>Choose which site tools CloudPanel Site Managers and Users can open on their own sites.</p>
-      </div>
-      <a class="btn" href="/addons/">Back to Addons</a>
-    </div>
+  return `<h1 class="visually-hidden">Delegated access</h1>
+    <div class="page-lead"><p>Choose which site tools CloudPanel Site Managers and Users can open on their own sites.</p></div>
     ${damagedAlert}
     ${sectionShellHtml("access", "Access sections", tabs, "roles")}`;
 }

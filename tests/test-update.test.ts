@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 
 // The mocks below are registered at import time. The full suite uses Bun's
 // per-file isolation so these overrides cannot affect another test file.
@@ -343,6 +343,21 @@ test("bootstrap local artifacts are checked without invoking the remote verifier
   expect(calls).not.toContain("verifyAttestation");
   expect(calls).toContain(`writeAtomic:${CLI_BIN}`);
   expect(calls).toContain("startUnits");
+});
+
+test("an addon named to install.sh has its earlier release notes read, unless it was on already", async () => {
+  const notes = spyOn(await import("../cli/toggle"), "readEarlierNotes").mockImplementation(() => {});
+  try {
+    hasInstalledAddon = false;
+    await cmdInstall(["stager", "--local=/tmp/bootstrap"]);
+    expect(notes.mock.calls.map(([spec]) => spec.name)).toEqual(["stager"]);
+    notes.mockClear();
+    hasInstalledAddon = true;
+    await cmdInstall(["stager", "--local=/tmp/bootstrap"]);
+    expect(notes).not.toHaveBeenCalled();
+  } finally {
+    notes.mockRestore();
+  }
 });
 
 test("install.sh with no addons named provisions the platform with none enabled", async () => {

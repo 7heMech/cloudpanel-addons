@@ -14,7 +14,7 @@ function managerJobCard(source, key, standalone) {
   card.className = 'card';
   card.setAttribute('data-manager-job-card', key);
   // Where the server puts a job no card claims: under the heading, above the cards.
-  const heading = CLP_ROOT.querySelector('.page-heading');
+  const heading = CLP_ROOT.querySelector('.page-lead, .page-heading') || CLP_ROOT.querySelector('#clp-content h1');
   if (heading && heading.parentNode) heading.parentNode.insertBefore(card, heading.nextSibling);
   else {
     const parent = CLP_ROOT.querySelector('main') || CLP_ROOT.body || CLP_ROOT;
@@ -88,9 +88,14 @@ async function managerJobFinished(job) {
     location.reload();
     return;
   }
-  const shown = await repaintPage();
+  // Setup draws itself anew, as its buttons are bound to a part of the page a repaint replaces.
+  const shown = await (CLP_ROOT.getElementById('setup-page-root')
+    ? setupRefresh(null, true).then(function () { return true; }, function (error) { notify(error.message, 'error'); return false; })
+    : repaintPage());
   findAddons();
   showBadge();
+  // What needs action or is left to do can depend on the addon too, which only the server knows.
+  clpGuide.refresh();
   if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {
@@ -198,9 +203,10 @@ function showNewsRead(rows) {
 }
 
 // The badge after the list changed: notes light it only while an enabled
-// addon, the only kind with a link in its row, has unread ones.
+// addon, the only kind with a link in its row, has unread ones. Our other pages
+// have no rows, which says nothing about the notes.
 function showBadge() {
-  if (!CLP_ROOT.getElementById('clp-setup-button')) return;
+  if (!CLP_ROOT.querySelector('.addon-row')) return;
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null'); } catch (e) {}
   if (saved && !CLP_ROOT.querySelector('[data-news] a[href]')) clpGuide.badge(Object.assign({}, saved, { news: false }));

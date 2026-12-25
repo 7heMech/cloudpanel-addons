@@ -204,17 +204,18 @@ Redirects migration finishes, ignoring them on v2 reads.
 
 ## Panel hostname
 
-The panel hostname is planned alongside sites and DNS-only domains with a fixed
-`A` and `AAAA`-only profile and no mail. Saving requires a DNS connection,
-refuses existing site domains, and exposes CloudPanel's current custom domain
-for one-click adoption when unset. The UI includes a Random generator producing
-an eight-character unambiguous lowercase label starting with `a-z` and
-continuing with `a-z` and `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because
-Let's Encrypt publishes leaf names to Certificate Transparency logs, a random
-name deters casual guessing while [Panel access](firewall.md#panel-access) enforces
-access control. Records track as orphans on removal. While this name or
-CloudPanel's custom domain is a CNAME to a Cloudflare Tunnel, no plan touches it,
-whichever entry or row covers it, as addresses in its place would cut the panel off.
+The panel hostname, **CloudPanel's domain** on the page and in Setup, is planned
+alongside sites and DNS-only domains with a fixed `A` and `AAAA`-only profile
+and no mail. Saving requires a DNS connection, refuses existing site domains,
+and exposes CloudPanel's current custom domain for one-click adoption when
+unset. The UI includes a Random generator producing an eight-character
+unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
+`2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because Let's Encrypt publishes
+leaf names to Certificate Transparency logs, a random name deters casual
+guessing while [Panel access](firewall.md#panel-access) enforces access control.
+Records track as orphans on removal. While this name or CloudPanel's custom
+domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
+row covers it, as addresses in its place would cut the panel off.
 
 On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
 and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,

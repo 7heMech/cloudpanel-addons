@@ -9,8 +9,9 @@
 .addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
 .addon-row.is-flashed { outline-offset: -2px; }
 .addon-row:target { background: rgb(38 125 221 / 7%); scroll-margin-top: 20px; }
-.addon-find { margin: 0 0 20px; }
-.addon-find input { max-width: 320px; }
+.addon-find { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 20px; }
+.addon-find > input { max-width: 320px; }
+.addon-find > .btn { flex-shrink: 0; }
 .addon-about h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .addon-about h3 a { color: inherit; text-decoration: none; }
 .addon-about h3 a:hover { color: var(--link); }
@@ -24,7 +25,7 @@
 html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .addon-row .manager-job-status { grid-column: 1 / -1; margin-top: 8px; }
 @media (max-width: 575px) {
-  .addon-find input { max-width: none; }
+  .addon-find > input { max-width: none; }
   .addon-list > h2, .addon-row { padding-left: 16px; padding-right: 16px; }
   .addon-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
@@ -34,7 +35,6 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .job-log-details { margin-top: 10px; }
 .job-log-details summary { color: var(--muted); font-size: 14px; cursor: pointer; }
 .job-log-details pre { max-height: 240px; margin: 10px 0 0; }
-.update-page { max-width: 800px; margin: 0 auto; }
 .update-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 0 0 25px; }
 .update-versions dt { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
 .update-versions dd { margin: 0; font-family: var(--mono); font-size: 22px; overflow-wrap: anywhere; }
@@ -60,17 +60,3 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .panel-holds li span { display: block; }
 .panel-holds a { color: var(--accent); }
 .panel-holds code { font-size: 13px; }
-/* Setup sits by the title, under the header's Addons link and its badge, so the way from one to the other is short. */
-.addons-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.addons-title h1 { margin: 0 10px 0 0; }
-.addons-title .btn { white-space: nowrap; }
-@media (min-width: 761px) { .addons-title { min-height: 50px; } }
-/* Mark all read clears what an update brought and Updates lists it, so they are one control; Updates is a plain button again once all is read. */
-.addons-news { flex-wrap: nowrap; gap: 0; }
-.addons-news > .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
-.addons-news > .btn:not(:first-child) { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.addons-news > .btn:is(:hover, :focus-visible) { position: relative; }
-/* The header's badge again, on the button's corner, so it takes no room. */
-#clp-setup-button { position: relative; }
-#clp-setup-button > .clp-addons-badge { top: -4px; right: -4px; margin: 0; }
-#clp-setup-button > .clp-addons-badge.is-action { top: -8px; right: -8px; }

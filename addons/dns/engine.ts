@@ -155,7 +155,7 @@ export const PANEL_PROFILE_ID = "panel-hostname";
 export function panelProfile(proxied: boolean): Profile {
   const row = (type: "A" | "AAAA", content: string) => ({ type, name: "{domain}", content, proxied, ttl: 1, priority: null, apexOnly: false });
   return {
-    id: PANEL_PROFILE_ID, name: "Panel hostname", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")], mailcow: false,
+    id: PANEL_PROFILE_ID, name: "CloudPanel's domain", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")], mailcow: false,
   };
 }
 

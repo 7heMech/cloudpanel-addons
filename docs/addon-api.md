@@ -77,7 +77,7 @@ Pick the narrowest. A level says who may ask, never which site: a delegated verb
 | `/addons/<name>/` | `handler`, built with `createAddonApp()` or `createSiteAddonApp()` |
 | Tab in a site's pages | `siteTab`, and `siteTabTarget("<name>")` in `targets` |
 | Elsewhere in CloudPanel, such as a row in Sites or a card in site settings | An `AddonTarget` in `targets`, on a template and anchor from `lib/panel-anchors.ts` |
-| A guide in Setup, and Action needed there | `setup`, `actionNeeded` |
+| A guide in Setup, and Action needed there | `setup`, with the step's id in a guide in `manager/setup-guides.ts`, and `actionNeeded` |
 | A window of its own | `renderToolWindow()` (`lib/app-ui.ts`), as Terminal does |
 
 A link in a Sites row takes a class from `lib/row-actions.ts` and sits beside CloudPanel's own actions, never in place of them. Anything injected for a non-administrator starts hidden until `GET /addons/api/my-access` confirms the grant; `siteTabTarget()` does this for the tab.

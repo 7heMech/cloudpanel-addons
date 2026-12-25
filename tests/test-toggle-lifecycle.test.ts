@@ -149,6 +149,8 @@ mock.module("./lib/sso-auth.ts", () => ({
   panelUserUid: () => 1000,
 }));
 
+const { ADDONS } = await import("./addons/catalog.ts");
+for (const name of Object.keys(ADDONS)) if (failing.includes("activate:" + name)) ADDONS[name].activate = () => { throw new Error(name + " did not activate"); };
 const cli = await import("./cli/toggle.ts");
 let error;
 try {
@@ -280,6 +282,17 @@ test("enabling an addon marks its earlier release notes read, and only its own",
   expect(seen().length).toBeGreaterThan(0);
   expect(seen().every((key) => key.startsWith("dns@"))).toBe(true);
 }, 30_000);
+
+test("an addon whose activation fails stays on with its earlier release notes read, which a retry would leave", () => {
+  const root = fixture({ provisioned: true, enabled: [] });
+  const manager = join(root, "state", "manager");
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const run = toggle([{ verb: "enable", addon: "dns" }], { root, version: "2.2.0", failing: ["activate:dns"] });
+  expect(run.error).toBe("dns did not activate");
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(readFileSync(join(manager, "news-seen.json"), "utf8")).toContain('"dns@');
+});
 
 test("enabling on a box that was never installed runs the full bootstrap", () => {
   const run = toggle([{ verb: "enable", addon: "stager" }], { provisioned: false });
