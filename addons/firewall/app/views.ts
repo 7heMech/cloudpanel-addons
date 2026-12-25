@@ -559,21 +559,9 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     ? `<div class="notice" id="fw-edge-wait" role="status">Cloudflare asked this server to wait until ${waitClock(edge.waitUntil)} UTC. Checks resume after that; zones below show what was last read.</div>`
     : "";
 
-  const approvalBanner = !edge.approved
-    ? `<div class="card split-card fw-edge-banner" id="fw-edge-approval-banner">
-        <div>
-          <div class="fw-edge-banner-head">${badgeHtml("Not approved", "warn")}<h2>Review and approve edge defaults</h2></div>
-          <p class="hint">Firewall reads your Cloudflare zones and writes nothing until you approve these defaults once. After approval, every zone is kept at them, new ones included, even when a setting is changed in Cloudflare. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>
-        </div>
-        <div class="actions fw-edge-banner-actions">
-          <button class="btn btn-primary" type="button" onclick="fwSaveEdge(true)">Review and approve</button>
-        </div>
-      </div>`
-    : "";
-
   const headerStatus = edge.approved
-    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))} · ` : ""}Every zone is kept at these defaults, new ones too. Destructive changes and conflicts ask first.</p>`
-    : `<p class="hint fw-edge-status-hint">These defaults apply to every reachable Cloudflare zone once approved.</p>`;
+    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))}. ` : ""}Every zone is kept at these defaults, new ones too. Destructive changes and conflicts ask first.</p>`
+    : `<p class="hint fw-edge-status-hint">Firewall writes nothing to Cloudflare until you approve these defaults once. After that it keeps every zone your tokens reach at them, new ones included, even when a setting is changed in Cloudflare. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>`;
 
   const headerActions = edge.approved
     ? `<div class="actions fw-edge-header-actions">
@@ -590,7 +578,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const defaultsCard = `
     <div class="card hz-card" id="fw-edge-card">
       <div class="card-header">
-        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? badgeHtml("Approved", "ok") : ""}</div>${headerStatus}</div>
+        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? "" : badgeHtml("Not approved", "warn")}</div>${headerStatus}</div>
         ${headerActions}
       </div>
       ${migrationBanner}
@@ -663,7 +651,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       </details>`
     : "";
 
-  return `${waiting}${approvalBanner}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
+  return `${waiting}${defaultsCard}${zonesCard}${logCard}${cloudflareConnectionsCard(cf)}`;
 }
 
 /** What a provider's firewall already holds for every site, as last read against a list that could be read; the switches below stay as they are. */

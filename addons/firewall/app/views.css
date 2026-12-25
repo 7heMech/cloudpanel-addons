@@ -113,14 +113,10 @@ p.nc-connect-status { margin: 16px 0 0; }
 @media (max-width: 940px) {
   .dns-access-cols:not(.dns-access-section) { display: none; }
 }
-.fw-edge-banner { align-items: center; gap: 16px 24px; }
-.fw-edge-banner-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 6px; }
-.fw-edge-banner-head h2 { margin: 0; }
-.fw-edge-banner-actions { flex-shrink: 0; flex-wrap: nowrap; }
-.fw-edge-banner-actions .btn, .fw-edge-header-actions .btn, #fw-edge-zones-card > .card-header .btn, #fw-cf-card > .card-header > .btn { white-space: nowrap; }
+.fw-edge-header-actions .btn, #fw-edge-zones-card > .card-header .btn, #fw-cf-card > .card-header > .btn { white-space: nowrap; }
 .fw-edge-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .fw-edge-title-row h2 { margin: 0; }
-.fw-edge-status-hint { margin: 6px 0 0; }
+.card-header p.fw-edge-status-hint { margin: 6px 0 0; }
 .fw-edge-header-actions, #fw-edge-zones-card > .card-header .actions { flex-shrink: 0; flex-wrap: nowrap; }
 #fw-edge-zones-card > .card-header { align-items: flex-start; gap: 12px 16px; }
 #fw-edge-zones-card > .card-header .hint { margin: 4px 0 0; }
@@ -159,7 +155,7 @@ p.nc-connect-status { margin: 16px 0 0; }
 .fw-edge-review-reason { margin-top: 2px; padding-left: 2px; font-size: 13px; }
 #fw-edge-review-dialog .btn-danger { background: var(--bad); border-color: var(--bad); color: var(--panel); }
 @media (max-width: 940px) {
-  .fw-edge-banner { flex-direction: column; align-items: stretch; }
+  #fw-edge-card > .card-header { flex-wrap: wrap; }
   .fw-edge-zone-table td.site-cell { flex: 1 1 100%; width: 100%; }
   .fw-edge-zone-table td[data-label="Status"], .fw-edge-zone-table td[data-label="Current edge"] { flex: 1 1 100%; width: 100%; }
   .fw-edge-choice { max-width: 100%; width: 100%; }

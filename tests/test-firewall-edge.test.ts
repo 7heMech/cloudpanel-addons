@@ -1845,7 +1845,8 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
         needsApproval: true, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [],
       },
     });
-    expect(midSetup).toContain('id="fw-edge-approval-banner"');
+    expect(midSetup).toContain("Not approved");
+    expect(midSetup).toContain("writes nothing to Cloudflare until you approve");
     expect(midSetup).toContain('id="fw-edge-form"');
     expect(midSetup).toContain("Review and approve defaults");
 
