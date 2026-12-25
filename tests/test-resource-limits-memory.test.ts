@@ -364,6 +364,19 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
   expect(enabled).not.toContain("with Redis's own limit");
 });
 
+test("no Memory row describes itself as on while its switch is off", async () => {
+  const { memoryCard } = await import("../addons/resource-limits/app/memory-view");
+  const card = memoryCard({
+    settings: { ...DEFAULT_MEMORY, mysql: false, redis: false, oom: false }, plan: memoryPlan(3819, "balanced"),
+    mysql: { installed: true, inPlace: false, pending: false },
+    redis: { installed: true, maxmemoryMb: 0, policy: "noeviction", usedMb: 212, capped: false, problem: "" },
+    oom: { inPlace: false }, varnishMb: 512, memcachedMb: 64,
+  }, []);
+  for (const key of ["mysql", "redis", "oom"]) expect(card).toContain(`id="tweak-note-memory-${key}"><p>With this on, `);
+  expect(card).toContain("Using 212 MB, with no limit.");
+  expect(card).toContain('<p class="st-status">With this off, the kernel usually kills MySQL first, the largest process.</p>');
+});
+
 test("Restart MySQL is offered only while MySQL's settings wait for a restart", () => {
   const base = { categories: [], defaultCategoryId: null, sites: [] };
   const plan = memoryPlan(3819, "balanced");

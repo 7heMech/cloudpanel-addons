@@ -110,7 +110,7 @@ function redisMemoryLine(state: Memory): string {
 function oomLine(state: Memory): string {
   if (state.oom.inPlace && state.settings.oom) return "";
   if (state.settings.oom) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  return "The kernel usually kills MySQL first, the largest process.";
+  return "With this off, the kernel usually kills MySQL first, the largest process.";
 }
 
 const statusLine = (html: string) => html ? `<p class="st-status">${html}</p>` : "";
@@ -142,7 +142,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         key: "memory-mysql",
         title: "Size MySQL to this server",
         description: [
-          "The profile sets its buffers and connection limit. CloudPanel allows 512 connections of up to 34 MB each, too many for a small server.",
+          "With this on, the profile sets its buffers and connection limit. CloudPanel allows 512 connections of up to 34 MB each, too many for a small server.",
           "Applies at MySQL's next restart; the switch does not restart it. Connections over the limit get a Too many connections error.",
         ],
         checked: state.settings.mysql,
@@ -153,7 +153,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         key: "memory-redis",
         title: "Cap Redis",
         description: [
-          "Limits Redis to the profile's share. When full, it deletes the keys used least recently instead of running the server out of memory.",
+          "With this on, Redis stops at the profile's share. When full, it deletes the keys used least recently instead of using up the server's memory.",
           "Applies at once. Leave it off if a site keeps data in Redis it cannot lose, such as a job queue.",
         ],
         checked: state.settings.redis,
@@ -163,7 +163,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
       })}${settingRow({
         key: "memory-oom",
         title: "Protect MySQL and nginx when memory runs out",
-        description: "The kernel then kills a site's PHP worker, which fails one request, instead of MySQL or nginx, which takes every site down.",
+        description: "With this on, the kernel kills a site's PHP worker, which fails one request, instead of MySQL or nginx, which takes every site down.",
         checked: state.settings.oom,
         onchange: "setMemory(this)",
         extra: statusLine(oomLine(state)),

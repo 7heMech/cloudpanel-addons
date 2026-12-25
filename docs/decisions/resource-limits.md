@@ -173,6 +173,8 @@ never a size. Choosing a profile does not enable a service's sizing switch.
 The budget always assumes both sizing switches are on, and a line under it names
 the services whose switch is off. A row does not repeat its switch: it shows
 what the service uses, and a badge only when something waits or is not applied.
+Its description starts with "With this on", so it stays true beside the status
+of a row that is off.
 The Redis row shows use against the profile's cap only when its switch is
 enabled and the live values match the profile, so an operator's own matching
 limit does not look like an active addon cap. Out-of-memory protection is independent of sizing.
