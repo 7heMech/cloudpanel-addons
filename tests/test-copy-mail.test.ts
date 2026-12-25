@@ -182,6 +182,18 @@ describe("without SMTP Relay", () => {
     expect(b.holds()).toMatchObject([{ domain: COPY, refused: true }]);
   });
 
+  test("a new refusal stays when the record it is already on cannot be saved again", async () => {
+    const b = box();
+    b.onSet = () => chmodSync(b.dir, 0o500);
+    try {
+      await b.clone();
+    } finally {
+      chmodSync(b.dir, 0o700);
+    }
+    expect(b.holds()).toMatchObject([{ domain: COPY, refused: true }]);
+    expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
   test("a live site can never be held", async () => {
     const b = box();
     await b.clone();
