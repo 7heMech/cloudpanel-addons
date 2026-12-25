@@ -432,6 +432,10 @@ function panelHostCard(state: DnsState): string {
       ? { label: "Needs attention", tone: "bad", hint: host.problem }
       : siteStatus({ domain: host.name, type: "panel", httpRole: "site", httpProfileId: "panel-hostname", mailProfileId: null, plan: host.plan, ssl: null }, state.automatic);
     const pending = host.plan?.changes.filter((change) => change.action !== "note") ?? [];
+    // This card has no Details, so it names the zone, connection and wildcard itself.
+    const zone = host.plan?.zone;
+    const managedBy = zone ? `${(!pending.length && host.plan?.wildcard) || zone.name}${state.connections.length > 1 ? ` · ${zone.connection}` : ""}` : "";
+    const line = status.hint || managedBy;
     const settings = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
     const custom = host.customDomain;
     const isPowerDns = host.plan?.zone ? host.plan.zone.provider === "powerdns" : !hasCloudflare;
@@ -448,7 +452,7 @@ function panelHostCard(state: DnsState): string {
         : `Next: enter ${esc(host.name)} under ${settings} in CloudPanel. DNS proxies it through Cloudflare once CloudPanel has its certificate.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
     // Show extra problems only past the first, which is already in the badge hint.
     const extraProblems = host.problem ? planProblems : planProblems.slice(1);
-    body = `<div class="dns-panel-host-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${status.hint ? `<span class="hint">${esc(status.hint)}</span>` : ""}</div>
+    body = `<div class="dns-panel-host-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${line ? `<span class="hint">${esc(line)}</span>` : ""}</div>
       ${host.plan?.wildcardBlocked && !hasProblems ? `<p class="hint dns-wildcard-note">${esc(host.plan.wildcardBlocked)}.</p>` : ""}
       ${pending.length && !hasProblems ? `<ul class="dns-panel-host-changes">${pending.map((change) =>
         `<li><span class="badge dns-${esc(change.action)}">${esc(LOG_LABELS[change.action] ?? change.action)}</span> <strong>${esc(change.subject)}</strong> <span class="hint">${esc(change.detail)}</span></li>`).join("")}</ul>` : ""}

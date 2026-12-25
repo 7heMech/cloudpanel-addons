@@ -24,8 +24,8 @@
 .dns-default-field label { display:block; margin:0 0 4px; }
 .dns-default-field select { width:auto; min-width:200px; }
 .dns-profile-tools .btn { white-space:nowrap; }
-.dns-site-table td select { min-width:100px; padding:7px 27px 7px 11px; background-position:right 9px center; font-size:14px; }
-.dns-site-table td.dns-mail-cell select { min-width:160px; }
+.dns-site-table td select { min-width:100px; padding:7px 27px 7px 11px; background-position:right 6px center; font-size:14px; }
+.dns-site-table td.dns-mail-cell select { min-width:161px; }
 .dns-site-card .bulk-assign { flex-wrap:wrap; }
 .dns-site-card .bulk-assign > select { min-width:140px; padding:7px 30px 7px 11px; background-position:right 9px center; font-size:14px; }
 .dns-role-select.dns-role-default { color:var(--muted); }
@@ -136,8 +136,8 @@ p.dns-dialog-note { margin:20px 0 0; }
 @media (max-width:940px) {
   .fleet-table.dns-site-table td.dns-status { flex:1 1 calc(100% - 120px); }
   .dns-status .dns-clamp { -webkit-line-clamp:4; }
-  .fleet-table.dns-site-table td.dns-http-cell,
-  .fleet-table.dns-site-table td.dns-mail-cell { flex:1 1 130px; order:1; }
+  .fleet-table.dns-site-table td.dns-http-cell { flex:1 1 110px; order:1; }
+  .fleet-table.dns-site-table td.dns-mail-cell { flex:1 1 150px; order:1; }
   .fleet-table.dns-site-table td.action-cell:has(.btn) { flex:0 0 auto; align-self:center; }
   .fleet-table.dns-profile-table td.site-cell { flex:1 1 calc(100% - 220px); }
   .fleet-table.dns-profile-table .dns-card-sites { display:inline; color:var(--muted); font-weight:400; }
