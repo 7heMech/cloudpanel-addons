@@ -757,6 +757,32 @@ const job: JobView = {
     notes: ["The source site's files and database were copied successfully."],
   },
 };
+const stagerInstaticJob: JobView = {
+  ...job, source: "pages.example.com", target: "stg.pages.example.com",
+  result: {
+    siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
+    vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+    instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
+    notes: [
+      "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
+      "Compare its pages with pages.example.com's. The import reported 14 table(s), 212 row(s) and 38 media file(s), but an account without the content.manage capability exports only its own rows, with no error.",
+      "Enter integration secrets such as API keys and TOTP seeds again. They were not copied.",
+      "Install pages.example.com's plugins again. They were not copied.",
+      "Absolute links typed into a page still name pages.example.com.",
+    ],
+  },
+};
+const stagerPromoteJob: JobView = {
+  ...job, kind: "promote", source: "stg.example.com", target: "www.example.com",
+  result: {
+    siteType: "php", siteUser: "example", preserved: ["wp-config.php", "wp-content/uploads"],
+    previousRoot: "/home/example/htdocs/.clp-stager-prev-www.example.com-20260911T164000Z-a1b2c3",
+    databaseBackup: "/var/lib/clp-addons/stager/jobs/20260911T164000Z-a1b2c3/live-db.sql.gz", contentBackup: null,
+    notes: [
+      "The live database was not changed, so content edited in stg.example.com's database is not on www.example.com.",
+    ],
+  },
+};
 const logs = "[09:30:02] Preparing staging site\n[09:30:16] Copying files\n[09:31:48] Importing database\n[09:32:10] Clone completed";
 
 const instaticCreationJob: InstaticJobView = {
@@ -3436,7 +3462,9 @@ const server = Bun.serve({
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
       html = stagerLayout("Promote to live", promoteView(currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
-      html = stagerLayout("Staging site details", jobView(currentJob, logs), { notice, admin: isAdmin });
+      // ?instatic and ?promoted draw a finished Instatic clone and a finished promote.
+      const shown = url.searchParams.has("instatic") ? stagerInstaticJob : url.searchParams.has("promoted") ? stagerPromoteJob : currentJob;
+      html = stagerLayout("Staging site details", jobView(shown, logs), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/api/jobs/preview-job/events" || (path === "/addons/stager/api/jobs/preview-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
       return previewJobEventStream(req, server, { ...currentJob, state: "running", result: null }, logs, () => finishedPreviewJobs.add(job.id));
     } else if (path === "/addons/stager/api/jobs/preview-job") {
