@@ -12,6 +12,7 @@
   .instatic-phone-actions { display: flex; }
   .instatic-phone-actions .btn { flex: 1 1 auto; }
 }
+.sites-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .logs-port { margin: 0 0 12px; }
 .snapshot-box { background: var(--surface); border: 1px solid var(--border); border-radius: 4px; padding: 12px 16px; margin-bottom: 16px; }
 .snapshot-file { font-weight: 600; margin-bottom: 4px; }
