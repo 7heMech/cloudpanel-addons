@@ -351,15 +351,15 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
     oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
   };
   const html = dashboardView({ ...base, memory });
-  expect(html).toContain("Sizing off</span>");
-  expect(html).toContain("The profile is saved; MySQL sizing and Cap Redis are both off.");
+  expect(html).toContain("MySQL and Redis are shown at the profile&#x27;s sizes, but both switches below are off.");
+  expect(html).toContain(">Pending</span>");
   expect(html).toContain("CloudPanel's values come back at MySQL's next restart.");
   expect(html).toContain(`with Redis's own limit of ${plan.redisMb} MB`);
   expect(html).toMatch(/data-setting="memory-oom"[^>]* checked/);
   expect(html).not.toMatch(/data-setting="memory-(?:mysql|redis)"[^>]* checked/);
 
   const enabled = dashboardView({ ...base, memory: { ...memory, settings: { ...memory.settings, redis: true } } });
-  expect(enabled).not.toContain("Sizing off</span>");
+  expect(enabled).toContain("MySQL is shown at the profile&#x27;s size, but its switch below is off.");
   expect(enabled).toContain(`Using 1 MB of ${plan.redisMb} MB`);
   expect(enabled).not.toContain("with Redis's own limit");
 });
@@ -509,8 +509,9 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
     current: { ...STOCK_PROFILE, maxChildren: 3 }, categoryId: null, categoryName: null, drifted: false,
   };
   const categorised = { ...site, categoryId: "lite", categoryName: "Lite" };
+  expect(memoryCard(memory, [categorised])).not.toContain("switch below is off");
   expect(memoryCard(memory, [categorised])).toContain("PHP worst case <b>768 MB</b>");
-  expect(memoryCard(memory, [categorised])).toContain(">Fits</span>");
+  expect(memoryCard(memory, [categorised])).toContain("Every PHP worker at its memory_limit fits in RAM.");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: -1 }])).toContain("1 site has an unlimited or unreadable memory_limit");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: null }])).toContain(">Unknown</span>");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: 4096 }])).toContain("Lower Lite&#x27;s worker limit");

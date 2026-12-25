@@ -123,14 +123,13 @@ async function deleteCategory(button) {
   const row = button.closest('tr[data-category]');
   const category = JSON.parse(row.dataset.category);
   const count = Number(row.dataset.sites || '0');
-  const details = ['The name and its limits are removed, here and from the choice for new sites.'];
-  if (count) {
-    details.push(plural(count, 'site') + ' in it go back to what CloudPanel writes for a new site: on demand, 250 max children, 100 requests per worker.');
-  }
+  const isDefault = CLP_ROOT.getElementById('default-category').value === category.id;
   const accepted = await confirmAction({
     title: 'Delete ' + category.name + '?',
-    text: 'The limits saved under this name are discarded.',
-    details: details,
+    text: count
+      ? plural(count, 'site') + (count === 1 ? ' in it goes' : ' in it go') + ' back to CloudPanel’s limits: on demand, up to 250 workers, recycled every 100 requests.'
+      : 'No site is in it.',
+    details: isDefault ? ['New sites get CloudPanel’s limits until you choose another category for them.'] : [],
     confirmLabel: 'Delete',
     danger: true,
   });
@@ -196,9 +195,9 @@ async function assignSelected() {
       ? 'Their PHP-FPM pools are rewritten with the limits saved under that name, and PHP-FPM is reloaded.'
       : 'Their PHP-FPM pools go back to what CloudPanel writes for a new site.',
     details: [
-      moving.length + ' of the ' + plural(rows.length, 'selected site') + ' change; the rest are already there.',
+      moving.length < rows.length ? moving.length + ' of the ' + rows.length + ' selected sites change; the rest are already there.' : '',
       'A reload does not interrupt requests that are already running.',
-    ],
+    ].filter(Boolean),
     confirmLabel: id ? 'Assign' : 'Remove',
     danger: !id,
   });
