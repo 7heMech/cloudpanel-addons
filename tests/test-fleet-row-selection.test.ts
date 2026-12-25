@@ -16,6 +16,7 @@ test("on a phone, Select all reaches the sites past the ten-site cut and search 
       hidden: false,
       dataset: { domain: `site${index}.test` },
       setAttribute: (name: string, value: string) => attributes.set(name, value),
+      removeAttribute: (name: string) => attributes.delete(name),
       hasAttribute: (name: string) => attributes.has(name),
       toggleAttribute: (name: string, on: boolean) => { if (on) attributes.set(name, ""); else attributes.delete(name); },
       querySelector: (sel: string) => sel === ".site-checkbox" ? box : null,
@@ -81,7 +82,7 @@ test("a search keystroke leaves the rows in their order; anything else sorts the
   const parent = { appendChild: () => { moved++; } };
   const rows = ["site10.test", "site2.test"].map((domain) => ({
     hidden: false, dataset: { domain }, parentNode: parent,
-    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+    setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
   }));
   const head = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
   const root = {
@@ -112,7 +113,7 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
   const parent = { appendChild: () => { moved++; } };
   const rows = ["site10.test", "site2.test"].map((domain) => ({
     hidden: false, dataset: { domain }, parentNode: parent,
-    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+    setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
   }));
   let head: Record<string, unknown> = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
   const root = {
@@ -135,4 +136,26 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
   expect(typeof head.onclick).toBe("function");
   expect(typeof head.onkeydown).toBe("function");
   expect(head.tabIndex).toBe(0);
+});
+
+test("only a row a click can tick is marked selectable", () => {
+  const row = (box: { checked: boolean; disabled: boolean } | null) => {
+    const attributes: Record<string, string> = { "aria-selected": "false" };
+    return {
+      attributes, hidden: false, hasAttribute: () => false, querySelector: () => box,
+      setAttribute: (name: string, value: string) => { attributes[name] = value; },
+      removeAttribute: (name: string) => { delete attributes[name]; },
+    };
+  };
+  const rows = [
+    row({ checked: false, disabled: false }),
+    row({ checked: true, disabled: false }),
+    row({ checked: true, disabled: true }),
+    row({ checked: false, disabled: true }),
+    row(null),
+  ];
+  const root = { querySelectorAll: () => [], getElementById: () => null };
+  const paint = new Function("CLP_ROOT", `${FLEET_ROW_SELECTION_JS}\nreturn paintFleetSelection;`)(root);
+  paint(rows);
+  expect(rows.map((each) => each.attributes["aria-selected"])).toEqual(["false", "true", "true", undefined, undefined]);
 });

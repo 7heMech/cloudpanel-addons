@@ -251,9 +251,9 @@ describe("Stager SSE job monitoring", () => {
       called.push(path);
       return { data: { job: { state: "done", step: "" }, log: "finished" } };
     };
-    const elements: Record<string, { textContent: string; className: string }> = {
-      "#job-state": { textContent: "", className: "" },
-      "#job-step": { textContent: "", className: "" },
+    const elements: Record<string, { textContent: string; className: string; dataset: Record<string, string> }> = {
+      "#job-state": { textContent: "Deploying", className: "badge state-running", dataset: {} },
+      "#job-step": { textContent: "", className: "", dataset: {} },
     };
     const root = { querySelector: (selector: string) => elements[selector] ?? null };
     const location = { href: "https://panel.example.test/addons/stager/", reload: () => { throw new Error("reloaded"); } };
@@ -270,10 +270,14 @@ describe("Stager SSE job monitoring", () => {
 
     source!.onmessage!({ data: JSON.stringify({ job: { state: "running", step: "Copying files" }, log: "" }) });
     expect(elements["#job-step"]!.textContent).toBe("Copying files");
+    expect(elements["#job-state"]!.textContent).toBe("Deploying");
 
     source!.listeners.restarting!();
-    expect(elements["#job-state"]!.textContent).toBe("reconnecting");
+    expect(elements["#job-state"]!.textContent).toBe("Reconnecting");
     expect(fetched).toEqual([]);
+
+    source!.onmessage!({ data: JSON.stringify({ job: { state: "running", step: "Copying files" }, log: "" }) });
+    expect(elements["#job-state"]).toMatchObject({ textContent: "Deploying", className: "badge state-running" });
 
     source!.onerror!();
     expect(source!.closed).toBe(true);
@@ -281,7 +285,7 @@ describe("Stager SSE job monitoring", () => {
     expect(fetched).toEqual(["/addons/stager/health"]);
     expect(called).toEqual(["/api/jobs/20260910T093000Z-a1b2c3"]);
     expect(finished).toEqual([{ state: "done", step: "" }]);
-    expect(elements["#job-state"]!.textContent).toBe("done");
+    expect(elements["#job-state"]).toMatchObject({ textContent: "Done", className: "badge state-done" });
   });
 
   it("updateJobUI auto-expands details when output arrives and respects user closure", () => {
