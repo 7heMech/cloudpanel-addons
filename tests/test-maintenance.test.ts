@@ -529,7 +529,7 @@ test("a site Nginx does not cover is never drawn as in maintenance", () => {
   const uncovered = site({ domain: "new.example.com", enabled: true, uncovered: "Nginx has no vhost for it yet" });
   const rendered = fleetView(fleetOf([site({ enabled: true }), uncovered], true));
   expect(rendered).toContain('<span class="badge state-uncovered" data-status-domain="new.example.com" title="Nginx has no vhost for it yet">Not covered</span>');
-  expect(rendered).toContain("Not covered: Nginx has no vhost for it yet.");
+  expect(rendered).toContain('<div class="hint">Nginx has no vhost for it yet.</div>');
   expect(rendered).toContain("1 of 2 in maintenance");
   expect(rendered).toContain("except the 1 site Nginx does not cover");
   // Off and outside the override, it is live, and the note still says why a switch would do nothing.
@@ -557,7 +557,7 @@ test("the fleet selects rows and switches the selected sites, with search from s
 test("fleet overview renders the global override in a card of its own", () => {
   const globalOn = fleetView(fleetOf([site({ enabled: true }), site({ domain: "two.example.com" })], true, ["203.0.113.8"]));
   expect(globalOn).toContain("<h2>Global maintenance</h2>");
-  expect(globalOn).toContain('<input type="checkbox" id="global-toggle" checked');
+  expect(globalOn).toContain('<input type="checkbox" aria-label="Global maintenance" id="global-toggle" checked');
   expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="one.example.com">In maintenance</span>');
   expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="two.example.com">In maintenance (global)</span>');
   // Global bypasses fold into a summary that counts them.
@@ -571,6 +571,31 @@ test("fleet overview renders the global override in a card of its own", () => {
   // No site at all -> nothing for the override to cover.
   expect(fleetView(fleetOf([]))).toContain('id="global-toggle"  disabled');
   expect(fleetView(fleetOf([site({ error: "unavailable" })]))).not.toContain('id="global-toggle"  disabled');
+});
+
+test("the global confirmation counts the sites it changes", async () => {
+  const row = (checked: boolean, extra: { show?: string; disabled?: boolean } = {}) => ({
+    dataset: { show: extra.show ?? "live type-php" }, querySelector: () => ({ checked, disabled: extra.disabled === true }),
+  });
+  const ask = async (rows: ReturnType<typeof row>[], enabled: boolean): Promise<{ text: string; details: string[] }> => {
+    let asked: any;
+    const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: (selector: string) => selector.startsWith(".maintenance-fleet-table") ? rows : [], addEventListener() {} };
+    const { toggle } = new Function("CLP_ROOT", "confirmAction", "plural",
+      `${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\nreturn { toggle: toggleGlobalMaintenance };`)(
+      root, async (options: unknown) => { asked = options; return false; }, (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`,
+    ) as { toggle: (enabled: boolean) => Promise<void> };
+    await toggle(enabled);
+    return asked;
+  };
+  const mixed = [row(true), row(false), row(false), row(true, { show: "live uncovered type-php" }), row(false, { disabled: true })];
+  const on = await ask(mixed, true);
+  expect(on.text).toBe("Visitors to 4 sites get the 503 maintenance page until it is turned off.");
+  expect(on.details).toEqual([
+    "2 sites are live now.", "1 site stays live, because Nginx does not cover it.",
+    "Each site keeps its own setting and its own maintenance page.", "1 site has a setting that could not be read.",
+  ]);
+  expect((await ask(mixed, false)).details).toEqual(["2 sites go live again.", "1 site stays in maintenance.", "1 site has a setting that could not be read."]);
+  expect((await ask([row(true), row(true)], true)).text).toBe("Visitors to all 2 sites get the 503 maintenance page until it is turned off.");
 });
 
 test("both bypass lists offer the operator's IP and hold Save until the list changes", () => {

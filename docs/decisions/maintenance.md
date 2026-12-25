@@ -34,8 +34,9 @@ with the redrawn fleet, which the page repaints.
 
 Above the table one card holds the global override, the page's main control: a
 switch that decides what visitors get for every site at once and changes nothing
-a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation names
-the site count and how many have maintenance saved off. While it is on, a banner
+a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation counts
+the sites that go into maintenance, those live now and any Nginx does not cover;
+turning it off counts the sites that go live and those that stay in maintenance. While it is on, a banner
 above both cards says every site serves the maintenance page, and a site whose own
 setting is off, or could not be read, shows an "In maintenance (global)" badge;
 turning it off returns each site to its saved setting. Turning it on or off

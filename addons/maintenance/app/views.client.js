@@ -209,28 +209,32 @@ async function toggleSelected(enabled) {
 // get without touching what each site has saved. Say so before it is used.
 async function toggleGlobalMaintenance(targetEnabled) {
   const toggle = CLP_ROOT.getElementById('global-toggle');
-  // One Nginx flag covers every CloudPanel site, including any whose own
-  // status could not be read, so the scope is the whole inventory.
-  const all = Array.from(CLP_ROOT.querySelectorAll('input[data-toggle-domain]'));
-  const known = all.filter(function (input) { return !input.disabled; });
-  const count = all.length;
+  // One Nginx flag covers every site Nginx runs the check for, including any
+  // whose own setting could not be read.
+  const rows = Array.from(CLP_ROOT.querySelectorAll('.maintenance-fleet-table tr[data-domain]'));
+  const covered = rows.filter(function (row) { return row.dataset.show.split(' ').indexOf('uncovered') === -1; });
+  const inputs = covered.map(function (row) { return row.querySelector('input[data-toggle-domain]'); });
+  const known = inputs.filter(function (input) { return !input.disabled; });
   const savedOff = known.filter(function (input) { return !input.checked; }).length;
-  const unknown = all.length - known.length;
-  const details = targetEnabled
-    ? ['Every site serves the 503 maintenance page, including the ' + savedOff + ' with maintenance saved off.',
-       'Each site keeps its own saved setting and its own maintenance page.']
-    : ['Sites with maintenance saved on stay in maintenance.',
-       'The other sites go live again.'];
-  if (unknown) {
-    details.push(unknown === 1
-      ? 'The saved setting for 1 site could not be read and is not counted above.'
-      : 'The saved settings for ' + unknown + ' sites could not be read and are not counted above.');
+  const savedOn = known.length - savedOff;
+  const unknown = inputs.length - known.length;
+  const uncovered = rows.length - covered.length;
+  const details = [];
+  const say = function (count, one, many) { if (count) details.push(count === 1 ? '1 site ' + one : count + ' sites ' + many); };
+  if (targetEnabled) {
+    say(savedOff, 'is live now.', 'are live now.');
+    say(uncovered, 'stays live, because Nginx does not cover it.', 'stay live, because Nginx does not cover them.');
+    details.push('Each site keeps its own setting and its own maintenance page.');
+  } else {
+    say(savedOff, 'goes live again.', 'go live again.');
+    say(savedOn, 'stays in maintenance.', 'stay in maintenance.');
   }
+  say(unknown, 'has a setting that could not be read.', 'have settings that could not be read.');
   const accepted = await confirmAction({
     title: targetEnabled ? 'Turn on global maintenance?' : 'Turn off global maintenance?',
     text: targetEnabled
-      ? 'Global maintenance covers all ' + plural(count, 'site') + ' on this panel.'
-      : 'Global maintenance stops covering all ' + plural(count, 'site') + ' on this panel.',
+      ? 'Visitors to ' + (uncovered || rows.length === 1 ? '' : 'all ') + plural(covered.length, 'site') + ' get the 503 maintenance page until it is turned off.'
+      : 'Each site goes back to its own setting.',
     details: details,
     confirmLabel: targetEnabled ? 'Turn on' : 'Turn off',
     danger: targetEnabled,
@@ -319,7 +323,7 @@ async function saveTemplate() {
     paintTemplateKind(true);
     updateTemplatePreview();
     notify(reply.data.removed ? 'Saved; some tags were removed.' : templateCopy('saved'), reply.data.removed ? 'warn' : 'ok');
-  } catch (error) { notify('Could not save the template: ' + error.message, 'error'); }
+  } catch (error) { notify('Could not save the page: ' + error.message, 'error'); }
   finally { busy(false); setTemplateEditable(true); }
 }
 
@@ -342,7 +346,7 @@ async function resetTemplate() {
     paintTemplateKind(false);
     notify(templateCopy('reset-done'), 'ok');
   } catch (error) {
-    notify('Could not reset the template: ' + error.message, 'error');
+    notify('Could not reset the page: ' + error.message, 'error');
   } finally {
     busy(false);
     const toggle = templateToggle();

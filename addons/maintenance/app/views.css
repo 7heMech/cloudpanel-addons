@@ -55,6 +55,8 @@ html.dark #template-ace .ace_comment { color:#93a1ad; }
   .editor-toolbar > .switch-field { margin-left:auto; }
 }
 @media (max-width:760px) {
+  .maintenance-global { flex-wrap:nowrap; align-items:flex-start; }
+  .maintenance-global > label.switch-field { flex:0 0 auto; }
   .editor-tabs .btn { padding-left:12px; padding-right:12px; }
   .heading-controls { flex:1 1 100%; gap:8px; }
   .heading-controls .btn { margin-left:auto; padding-left:12px; padding-right:12px; }
