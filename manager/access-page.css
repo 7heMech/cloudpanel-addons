@@ -5,14 +5,6 @@
 
 .access-role-table th { vertical-align: top; }
 .access-role-table td { vertical-align: top; }
-.access-col-scope {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 400;
-  text-transform: none;
-  color: var(--muted);
-}
 .access-addon-head {
   display: flex;
   flex-wrap: wrap;
@@ -178,23 +170,17 @@ html.dark .access-unavailable { background: transparent; }
   border-left: 1px solid var(--row-border);
 }
 .access-admin-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  columns: 2;
+  column-gap: 24px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .access-admin-list li {
-  max-width: 100%;
-  padding: 3px 9px;
-  background: var(--surface);
-  border: 1px solid var(--row-border);
-  border-radius: 4px;
-  font-size: 13px;
+  break-inside: avoid;
+  padding: 3px 0;
+  font-size: 14px;
   line-height: 1.4;
-  color: var(--text);
-  overflow-wrap: anywhere;
 }
 .access-locations {
   margin: 12px 0 0;
@@ -289,7 +275,6 @@ html.dark .access-unavailable { background: transparent; }
 
 .access-preview-banner {
   margin-bottom: 16px;
-  border-left: 3px solid var(--accent);
 }
 .access-preview-banner-main {
   display: flex;

@@ -120,8 +120,8 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       <table class="fleet-table access-role-table">
         <thead><tr>
           <th scope="col">Addon</th>
-          <th scope="col" class="access-role-col">Site Manager<span class="access-col-scope">All sites</span></th>
-          <th scope="col" class="access-role-col">User<span class="access-col-scope">Assigned sites</span></th>
+          <th scope="col" class="access-role-col">Site Manager</th>
+          <th scope="col" class="access-role-col">User</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -134,7 +134,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
   <div class="card access-boundaries">
     <div class="access-boundaries-col">
       <h2>Always administrator-only</h2>
-      <p class="hint">Never exposed to non-administrators, even with Site Write.</p>
+      <p class="hint">Site Write never includes these.</p>
       <ul class="access-admin-list">${adminOnlyItems}</ul>
     </div>
     <div class="access-boundaries-col access-boundaries-where">
