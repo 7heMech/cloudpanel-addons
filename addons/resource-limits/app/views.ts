@@ -205,7 +205,7 @@ function categoryRow(category: PoolCategory, sites: number): string {
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
   const show = [site.drifted ? "drifted" : "", filterWord("php", `PHP ${site.phpVersion}`), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(workerSummary(site.current))}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
     <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}</span></td>
     <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
