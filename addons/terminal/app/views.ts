@@ -59,9 +59,9 @@ function rootButton(root: RootAccess, user: string): string {
   }
   return `
       <button class="btn" type="button" onclick="const dialog = CLP_ROOT.getElementById('root-allow-dialog'); dialog.showModal(); dialog.querySelector('.copy-button').focus()">Root terminal</button>
-      <dialog id="root-allow-dialog" aria-labelledby="root-allow-title">
+      <dialog id="root-allow-dialog" aria-labelledby="root-allow-title" aria-describedby="root-allow-steps">
         <div class="dialog-header"><h2 id="root-allow-title">Ask root for access</h2></div>
-        <p>Turn on 2FA for your account first, under <a href="/security">Account → Security</a>. Then root runs this on the server:</p>
+        <p id="root-allow-steps">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>. Then root runs this on the server:</p>
         ${commandBlock(`clp-addons terminal root allow ${user}`)}
         <form method="dialog" class="actions dialog-actions">
           <button class="btn" type="submit">Close</button>
