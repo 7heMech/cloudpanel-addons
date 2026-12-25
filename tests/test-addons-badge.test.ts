@@ -52,7 +52,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${loaderCall}\n${tabCall};during();\n${options.script ?? ""}
-    return { clpGuide, ${options.script === MANAGER_INDEX_JS ? "readAllNews, managerJobFinished" : options.script === SETUP_PAGE_JS ? "setupRefresh" : ""} };`)(
+    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "readAllNews, managerJobFinished", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
     ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
   readyState = "complete";
   const first = during[0]!;
@@ -247,6 +247,20 @@ describe("the badge without a reload", () => {
     expect(await change({ skip: "updates" }, view([step("login-jails", "skipped"), step("updates", "skipped")]))).toEqual([null, 0]);
     expect(await change({ start: "secure" }, view([step("login-jails"), step("updates")]))).toEqual(["dot", 2]);
     expect(await change({ stop: "secure" }, view([step("login-jails"), step("updates")], { guides: [] }))).toEqual([null, 0]);
+  });
+
+  test("and Setup with its buttons stays in place when a job that ran as it opened ends", async () => {
+    const before = view([step("login-jails"), step("updates")]);
+    const tab = await open(setupPage(before, null, { user: "ops", version: "2.2.0" }), { script: MANAGER_INDEX_JS + SETUP_PAGE_JS });
+    const root = tab.page.body.querySelector("#setup-page-root")!;
+    const after = view([step("login-jails", "done"), step("updates")]);
+    tab.answer({ ok: true, data: { badge: badge({ steps: 1 }), html: setupPanelHtml(after, "2.2.0", "ops") } });
+    await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "done" });
+    expect(tab.requests.some((url) => url.includes("/api/setup?fresh=1"))).toBe(true);
+    // The element the clicks are bound to, with the new state in it.
+    expect(tab.page.body.querySelector("#setup-page-root")).toBe(root);
+    expect(root.listeners.click).toHaveLength(1);
+    expect(tab.state().setup).toBe("Setup: 1 step left");
   });
 
   test("goes when a refresh of Setup answers for another administrator", async () => {

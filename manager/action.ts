@@ -136,7 +136,7 @@ function startedGuides(view: SetupView, ids: string[]): StartedGuides | null {
 /** The pop-up's answer: what it listed is seen, and the guides picked in it start. */
 async function answeredChange(start: string | undefined, user: string, proxyHost: string | undefined, release: string, options: CreateJobOptions): Promise<SetupChange | null> {
   const view = await setupAsSeen(user, proxyHost, options);
-  const started = startedGuides(view, start ? start.split(",") : []);
+  const started = startedGuides(view, start === undefined ? [] : start.split(","));
   return started && { firstRun: "seen", ids: firstRunIds(view, release), release, ...started };
 }
 
@@ -671,6 +671,8 @@ export async function runManagerAction(
           if (manual !== undefined && !manualStepIds().includes(manual)) return failReply(`no Setup step to mark '${manual}'`, undefined, options.emitReply !== false);
           const firstRun = flags["first-run"];
           if (flags.share !== undefined && (firstRun !== "seen" || !/^(true|false)$/.test(flags.share))) return failReply("'--share=true|false' goes with --first-run=seen", undefined, options.emitReply !== false);
+          // Else the pop-up's answer would be left out, and usage sharing saved without it.
+          if (firstRun !== undefined && (step ?? manual) !== undefined) return failReply("'--first-run' goes without --skip, --unskip, --mark and --unmark", undefined, options.emitReply !== false);
           const release = options.version ?? CLI_VERSION;
           // Off, Setup lists nothing, and "seen" would forget what it listed before.
           if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);

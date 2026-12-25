@@ -219,7 +219,7 @@ test("root saves the pop-up's two answers together, and nothing of one it refuse
     }) as unknown as typeof usageShare.saveUsageSharing);
     try {
       const answer = (...flags: string[]) => run("setup-pref", "--user=ops", "--first-run=seen", ...flags);
-      for (const wrong of [["--share=true", "--start=secure,nothing"], ["--share=true", "--start=secure,,mail"], ["--share=maybe", "--start=secure"], ["--share=", "--start=secure"]]) {
+      for (const wrong of [["--share=true", "--start=secure,nothing"], ["--share=true", "--start=secure,,mail"], ["--share=true", "--start="], ["--share=true", "--skip=login-jails"], ["--unmark=staging-copy"], ["--share=maybe", "--start=secure"], ["--share=", "--start=secure"]]) {
         expect(await answer(...wrong).catch((error: Error) => error.message)).toBeString();
       }
       // Usage sharing is no part of any other change.
@@ -477,6 +477,12 @@ describe("the tiles the guides are picked from", () => {
         expect(contrast(paint(edge, theme), paint(inside, theme, panel))).toBeGreaterThanOrEqual(3);
       }
     }
+  });
+
+  test("reaches exactly to the dialog's edges, which are nearer where a dialog has less padding", () => {
+    // The width each padding of a dialog begins at, in the pop-up's own rules and in those every dialog has.
+    const widths = (css: string, selector: RegExp) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").split(/^@media /m).slice(1)].filter((block) => selector.test(block)).map((block) => block.slice(0, block.indexOf("{")).trim());
+    expect(widths(SETUP_GUIDE_CSS, /\.guide-body \{[^}]*margin: -20px;/)).toEqual(widths(APP_UI_CSS, /\n  dialog \{ padding: 20px;/));
   });
 
   test("what does not fit fades out at the bottom, and the fade takes no click", () => {

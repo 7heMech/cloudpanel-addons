@@ -103,10 +103,13 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
 .guide-bar .btn { flex: 0 0 auto; }
 .guide-bar .guide-x { margin: 0; }
 
-@media (max-width: 760px) {
+/* From here down a dialog has less padding, which the page reaches out through. */
+@media (max-width: 940px) {
   .guide-body { --guide-end: 20px; margin: -20px; padding: 20px 20px 0; scroll-padding: 20px; }
   .guide-body::after { margin: 0 -20px; }
   .guide-picks { --pick-out: 10px; gap: 8px; }
+}
+@media (max-width: 760px) {
   .guide-head { padding-top: 16px; padding-bottom: 14px; }
   .guide-row small { -webkit-line-clamp: 2; }
   .guide-foot { gap: 8px; }
