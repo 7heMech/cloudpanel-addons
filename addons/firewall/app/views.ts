@@ -320,7 +320,7 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
     ...(info.on && info.open ? [`${info.open} ${words.on} and lets anyone in; the next repair takes it off.`] : []),
   ]);
   const fwName = (name: string) => `<span class="hz-fw-name">${esc(name)}</span>`;
-  const attached = [...(info.on && info.firewall ? [fwName(info.firewall)] : []), ...view.others.map(esc)];
+  const attached = [...(info.on && info.firewall ? [info.firewall] : []), ...view.others].map(fwName);
   const others = attached.length ? ` On it: ${attached.join(", ")}.` : "";
   const open = info.open && !info.on ? ` ${fwName(info.open)} keeps ports 80 and 443 open to anyone.` : "";
   const rules = view.rules ? ` ${fwName(view.rules.name)} keeps CloudPanel's Firewall rules open.` : "";
