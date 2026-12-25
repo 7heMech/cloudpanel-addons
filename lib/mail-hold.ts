@@ -70,7 +70,14 @@ export function writeCopyHolds(store: MailHoldStore, next: CopyHold[]): void {
       throw error;
     }
   }
-  if (changed) save(next);
+  if (!changed) return;
+  try {
+    save(next);
+  } catch (error) {
+    // Else a copy just let go could send while its record says it cannot.
+    if (old.length || users.length) refuseSubmissions(old, [...old, ...users], store.run ?? runCommand);
+    throw error;
+  }
 }
 
 /** Puts `users` ahead of the operator's own value, taking out whichever of `ours` were there. */

@@ -92,8 +92,11 @@ async function setCopyMail(button) {
   busy(true);
   try {
     const reply = await sendJson('/api/mail', { domain: domain, held: held });
-    repaintView(CLP_ROOT.getElementById('stager-mail'), reply.html);
-    notify(held ? domain + '\'s mail is held' : domain + ' can send mail', 'ok');
+    const card = CLP_ROOT.getElementById('stager-mail');
+    repaintView(card, reply.html);
+    // Without a button, SMTP Relay decides for it now, and may discard it still.
+    const now = Array.prototype.find.call(card.querySelectorAll('[data-hold]'), function (each) { return each.dataset.domain === domain; });
+    notify(held ? domain + '\'s mail is held' : now ? domain + ' can send mail' : 'Stager no longer holds ' + domain + '\'s mail; SMTP Relay decides where it goes', 'ok');
   } catch (e) {
     notify('Could not change ' + domain + '\'s mail: ' + e.message, 'error');
   } finally {

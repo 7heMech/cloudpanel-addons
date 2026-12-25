@@ -4,13 +4,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { withFileLock } from "../lib/file-lock";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeSmtpAction, type SmtpPaths, type SmtpState } from "../addons/smtp/action";
 import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths } from "../addons/stager/mail";
 import { handle } from "../addons/stager/app/index";
-import { jobsView, newCloneView } from "../addons/stager/app/views";
+import { jobsView, mailCard, newCloneView } from "../addons/stager/app/views";
 import { tendDisabledStager } from "../cli/addon-hooks";
 import { ADDONS } from "../addons/catalog";
 import { appRequest } from "./app-request";
@@ -166,6 +166,20 @@ describe("without SMTP Relay", () => {
     expect(existsSync(b.paths.holdsFile)).toBe(false);
     await setCopyMail(b.paths, [CLONE], COPY, true);
     expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("a copy let go is refused again when that cannot be put on record", async () => {
+    const b = box();
+    b.settings.set(SETTING, "root, live");
+    await b.clone();
+    b.onSet = () => chmodSync(b.dir, 0o500);
+    try {
+      await expect(setCopyMail(b.paths, [], COPY, false)).rejects.toThrow();
+    } finally {
+      chmodSync(b.dir, 0o700);
+    }
+    expect(b.settings.get(SETTING)).toBe("!addon-stg, root, live");
+    expect(b.holds()).toMatchObject([{ domain: COPY, refused: true }]);
   });
 
   test("a live site can never be held", async () => {
@@ -415,6 +429,60 @@ describe("with SMTP Relay", () => {
     }
   });
 
+  test("a copy whose place in Discard would take a live site's relay from it stays out, refused by Postfix", async () => {
+    for (const before of [null, "postmark"]) {
+      const b = box();
+      // Ahead of the live site by name, so its claim on the shared sender would come first.
+      b.panel("UPDATE site SET domain_name = 'zzz.example.com' WHERE id = 1");
+      await b.enableSmtp();
+      await b.smtp("save-profile", POSTMARK);
+      await b.smtp("assign", { domains: ["zzz.example.com"], profileId: "postmark" });
+      // From before the copy was made; with it there, the grant is refused.
+      b.policy((policy) => { policy.grants["zzz.example.com"] = [COPY]; });
+      if (before) await b.smtp("assign", { domains: [COPY], profileId: before });
+      await b.disableSmtp();
+      await b.clone();
+      await b.enableSmtp();
+      const live = async () => { const site = (await b.smtp("list") as SmtpState).sites.find((row) => row.domain === "zzz.example.com")!; return [site.profileId, site.blocked]; };
+      expect(await live()).toEqual(["postmark", null]);
+      expect(b.settings.get(SETTING)).toBe(HELD);
+      expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held: true, by: "stager" }]);
+
+      // Through repairs and other changes too, until an administrator lets it send, in either addon.
+      await b.smtp("reconcile");
+      await b.smtp("set-default", { profileId: "postmark" });
+      expect(b.settings.get(SETTING)).toBe(HELD);
+      if (before) await setCopyMail(b.paths, [], COPY, false);
+      else await b.smtp("assign", { domains: [COPY], profileId: null });
+      expect(b.settings.has(SETTING)).toBe(false);
+      expect(await live()).toEqual(["postmark", null]);
+    }
+  });
+
+  test("a new clone it cannot take is held by Postfix, and its note says so", async () => {
+    const b = box();
+    b.panel("UPDATE site SET domain_name = 'zzz.example.com' WHERE id = 1");
+    await b.enableSmtp();
+    await b.smtp("save-profile", POSTMARK);
+    await b.smtp("assign", { domains: ["zzz.example.com"], profileId: "postmark" });
+    b.policy((policy) => { policy.grants["zzz.example.com"] = [COPY]; });
+    expect(await b.clone()).toContain(`This server refuses ${COPY}'s mail`);
+    expect(b.settings.get(SETTING)).toBe(HELD);
+  });
+
+  test("a copy let go before SMTP Relay first saw it is no new site for the default profile", async () => {
+    const b = box();
+    await b.enableSmtp();
+    await b.smtp("set-default", { profileId: "dont-send" });
+    await b.disableSmtp();
+    b.policy((policy) => { policy.knownSiteIds = [1]; });
+    await b.clone();
+    await setCopyMail(b.paths, [], COPY, false);
+    await b.enableSmtp();
+    expect(await b.profileOf(COPY)).toBeNull();
+    expect(copyMail(b.paths, [])).toEqual([{ domain: COPY, held: false, by: "smtp" }]);
+  });
+
   test("disabled while a clone waits for it, Postfix refuses the copy instead", async () => {
     const b = box();
     await b.enableSmtp();
@@ -500,6 +568,21 @@ describe("the page", () => {
     Bun.spawnSync([process.execPath, "-e", script], { cwd: join(import.meta.dir, ".."), env: { ...process.env, CLP_ADDONS_ACTION_TEST_BIN: join(dir, "action") } });
     const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
     expect(calls.map((call) => /set-mail --domain (\S+) --hold (\S+)/.exec(call)?.slice(1))).toEqual([[COPY, "yes"], [COPY, "no"]]);
+  });
+
+  test("letting a copy send says so only when nothing else holds it, and keeps the button to come back to", async () => {
+    const script = readFileSync(join(import.meta.dir, "../addons/stager/app/views.client.js"), "utf8");
+    const source = /async function setCopyMail[\s\S]*?\n}\n/.exec(script)![0];
+    const said = async (buttons: { dataset: { domain: string } }[]) => {
+      const notices: string[] = [];
+      await new Function("confirmAction", "busy", "sendJson", "repaintView", "notify", "CLP_ROOT", `${source} return setCopyMail;`)(
+        async () => true, () => {}, async () => ({ html: "" }), () => {}, (text: string) => notices.push(text), { getElementById: () => ({ querySelectorAll: () => buttons }) },
+      )({ dataset: { domain: COPY, hold: "no" } });
+      return notices;
+    };
+    expect(await said([{ dataset: { domain: COPY } }])).toEqual([`${COPY} can send mail`]);
+    expect(await said([{ dataset: { domain: LIVE } }])).toEqual([`Stager no longer holds ${COPY}'s mail; SMTP Relay decides where it goes`]);
+    for (const held of [true, false]) expect(mailCard([{ domain: COPY, held, by: "stager" }])).toContain(`id="stager-mail-${COPY}"`);
   });
 
   test("lists the copies' mail, with the way to change each, and escapes", () => {

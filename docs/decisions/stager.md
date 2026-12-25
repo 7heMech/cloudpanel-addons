@@ -273,7 +273,11 @@ Relay fails to take over stays refused, and the job note names whichever holds
 it.
 
 Enabling SMTP Relay puts the refused copies in `dont-send` and then lifts the
-refusal, unless a copy is one it cannot route. Disabling it has Postfix refuse
+refusal, unless a copy is one it cannot route. A copy whose place there would
+take the senders of a live site, one granted the copy's domain before it was
+made, stays in no profile and refused until an administrator lets it send. A
+copy on record is never a new site for the default profile, so one that was let
+go stays so. Disabling it has Postfix refuse
 the recorded copies that are in `dont-send`, whatever was chosen for them
 before, or all of them if its policy cannot be read, and only then withdraws
 anything. Their assignment is taken out of the saved policy, so a copy let go

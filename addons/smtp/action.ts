@@ -822,8 +822,9 @@ function commit(paths: SmtpPaths, before: SmtpPolicy, next: SmtpPolicy, sites: S
 // ---------------------------------------------------------------------------
 
 const holdStore = (paths: SmtpPaths, run: Run): MailHoldStore => ({ file: paths.holdsFile, rootUid: paths.rootUid, run });
-const refusedSites = (copies: CopyHold[], sites: SmtpSiteRow[]): SmtpSiteRow[] =>
-  sites.filter((site) => copies.some((copy) => copy.refused && copy.id === site.id && copy.user === site.user));
+const sitesOf = (copies: CopyHold[], sites: SmtpSiteRow[]): SmtpSiteRow[] =>
+  sites.filter((site) => copies.some((copy) => copy.id === site.id && copy.user === site.user));
+const refusedSites = (copies: CopyHold[], sites: SmtpSiteRow[]): SmtpSiteRow[] => sitesOf(copies.filter((copy) => copy.refused), sites);
 
 /** The sites whose mail is discarded, for Stager's list of staging copies: a blocked one's is not, wherever it is assigned. */
 export function discardedSites(options: Partial<SmtpPaths> = {}): Set<string> {
@@ -832,25 +833,40 @@ export function discardedSites(options: Partial<SmtpPaths> = {}): Set<string> {
     .filter(({ profile }) => profile?.id === DONT_SEND.id).map(({ site }) => site.domain));
 }
 
-/** The policy with every copy Postfix refuses in Don't send, before the default for new sites or a request is applied. */
+/**
+ * The policy with every copy Postfix refuses in Don't send, before a request is
+ * applied. A copy that would take a site's senders from its profile there stays
+ * out and refused, since the live site's mail comes first. The default for new
+ * sites is for none of the copies, one that was let go included.
+ */
 function withRefusedCopies(policy: SmtpPolicy, copies: CopyHold[], sites: SmtpSiteRow[]): SmtpPolicy {
   const refused = refusedSites(copies, sites);
-  if (!refused.length) return policy;
-  const next = structuredClone(policy);
+  const unknown = sitesOf(copies, sites).filter((site) => !policy.knownSiteIds.includes(site.id));
+  if (!refused.length && !unknown.length) return policy;
+  let next = structuredClone(policy);
+  next.knownSiteIds.push(...unknown.map((site) => site.id));
   for (const site of refused) {
-    next.assignments[site.domain] = DONT_SEND.id;
-    next.knownSiteIds.push(site.id);
+    const candidate = structuredClone(next);
+    candidate.assignments[site.domain] = DONT_SEND.id;
+    if (!newBlock(next, candidate, sites)) next = candidate;
+    // Not in the profile it had before it was held either, or it would send through that.
+    else delete next.assignments[site.domain];
   }
   return stablePolicy(next);
 }
 
-/** Lifts Postfix's refusal of each copy the saved policy now decides for. One that is blocked keeps it. */
-function takeOverCopies(paths: SmtpPaths, copies: CopyHold[], sites: SmtpSiteRow[], run: Run): void {
+/**
+ * Lifts Postfix's refusal of each copy the saved policy now decides for. One that
+ * is blocked keeps it, and so does one in no profile that nobody `chose` to have
+ * there: `before`, the policy the change began with, had to leave it out.
+ */
+function takeOverCopies(paths: SmtpPaths, copies: CopyHold[], sites: SmtpSiteRow[], run: Run, before: SmtpPolicy, chosen: string[] = []): void {
   const refused = new Set(refusedSites(copies, sites).map((site) => site.id));
   if (!refused.size) return;
   const policy = readPolicy(paths);
   const taken = new Set(routesFor(policy, sites)
-    .filter(({ site, profile }) => refused.has(site.id) && (profile || policy.assignments[site.domain] !== DONT_SEND.id))
+    .filter(({ site, profile }) => refused.has(site.id) && (profile || (!policy.assignments[site.domain] &&
+      (before.assignments[site.domain] === DONT_SEND.id || chosen.includes(site.domain)))))
     .map(({ site }) => site.id));
   writeCopyHolds(holdStore(paths, run), copies.map((copy) => taken.has(copy.id) ? { ...copy, refused: false } : copy));
 }
@@ -1123,7 +1139,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
     if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, options.deliveryWaitMs ?? DELIVERY_WAIT_MS));
     if (verb === "reconcile" || verb === "sync-sites") {
       const result = reconcile(paths, policy, siteSet, run, verb === "reconcile", saved);
-      takeOverCopies(paths, copies, sites, run);
+      takeOverCopies(paths, copies, sites, run, policy);
       return reply.result(verb, result);
     }
     let next = structuredClone(policy);
@@ -1156,7 +1172,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       next.grants[grants.domain] = grants.domains;
     }
     commit(paths, policy, next, sites, run, saved);
-    takeOverCopies(paths, copies, sites, run);
+    takeOverCopies(paths, copies, sites, run, policy, assignment?.domains);
     return reply.result(verb, stateOf(paths, stablePolicy(next), siteSet));
   });
 }
