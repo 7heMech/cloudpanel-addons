@@ -680,7 +680,8 @@ administrator who has opened only CloudPanel's pages lacks.
   opens on CloudPanel's pages too.
 - **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
-  Setup survives CloudPanel's reload after a save and new tabs work too. On
+  Setup survives CloudPanel's reload after a save and new tabs work too. It also
+  stays on CloudPanel's pages below that path, such as a backup provider's form. On
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
   card holding the Custom Domain or Remote Backup field, or Account → Security's
   card; a missing target leaves only the bar. Back to Setup or close clears it.

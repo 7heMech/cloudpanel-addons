@@ -697,6 +697,25 @@ test("CloudPanel's pinned footer is hidden from the first paint while the bar ba
   expect(SETUP_GUIDE_SCRIPT).toInclude("getElementById('clp-setup-bar-style')");
 });
 
+test("the bar back to Setup follows to CloudPanel's pages below the one a step opened, and nowhere else", async () => {
+  const asks = async (path: string, pathname: string) => {
+    const asked: string[] = [];
+    const guide = new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
+      { addEventListener() {} }, { body: { style: {} }, head: { appendChild() {} }, querySelector: () => null, getElementById: () => null, createElement: () => ({}) },
+      { getItem: (key: string) => key === "clp-setup-return" ? JSON.stringify({ id: "step", path }) : null, setItem() {}, removeItem() {} },
+      { href: `https://panel.example${pathname}`, pathname }, {}, { prototype: { attachShadow() {} } },
+      async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ ok: true }) }; },
+    ) as { start(): Promise<unknown> };
+    await guide.start();
+    return asked[0]!.includes("bar=step");
+  };
+  for (const page of ["/admin/remote-backup", "/admin/remote-backup/new/custom-rclone", "/admin/remote-backup/edit/dropbox"]) expect(await asks("/admin/remote-backup", page)).toBe(true);
+  expect(await asks("/security", "/security/enable/mfa")).toBe(true);
+  for (const page of ["/admin/settings", "/admin", "/admin/remote-backups", "/addons/"]) expect(await asks("/admin/remote-backup", page)).toBe(false);
+  // Every addon is below the Addons page, which is not a step's own page.
+  expect([await asks("/addons/", "/addons/"), await asks("/addons/", "/addons/dns/")]).toEqual([true, false]);
+});
+
 describe("the pop-up's own script", () => {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
