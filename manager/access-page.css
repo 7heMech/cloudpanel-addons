@@ -300,6 +300,7 @@ html.dark .access-unavailable { background: transparent; }
 
 @media (max-width: 680px) {
   .access-actions-grid { grid-template-columns: 1fr; gap: 12px; }
+  .access-admin-list { columns: 1; }
   .access-override-grid { grid-template-columns: 1fr; }
   .access-users-save { padding: 12px 14px; }
   .card-table > .access-save-bar .btn-primary { width: 100%; min-height: 44px; }
