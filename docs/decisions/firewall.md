@@ -820,7 +820,9 @@ and removing it only once netcup confirms no addon policy remains attached.
 Chrony and ntpd are left untouched with a review note.
 
 Without labels, owned policies match by name plus description prefix
-`Managed by clp-addons`, storing list mtime as `; Cloudflare's list of <time>`.
+`Managed by clp-addons`, storing list mtime as `, Cloudflare list of <time>`. netcup
+refuses a description with HTML's special characters, an apostrophe included, so
+none the addon writes there has one.
 A policy claiming a newer list is kept only if every rule matches the role's
 ports, falls inside this server's Cloudflare ranges, includes both families and
 ICMP and ICMPv6, and allows UDP exclusively from all six pinned NTP addresses;
