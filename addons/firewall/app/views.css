@@ -162,7 +162,6 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-banner { flex-direction: column; align-items: stretch; }
   .fw-edge-zone-table td.site-cell { flex: 1 1 100%; width: 100%; }
   .fw-edge-zone-table td[data-label="Status"], .fw-edge-zone-table td[data-label="Current edge"] { flex: 1 1 100%; width: 100%; }
-  .fw-edge-zone-table td.action-cell:empty { display: none; }
   .fw-edge-clamp { -webkit-line-clamp: none; }
   .fw-edge-choice { max-width: 100%; width: 100%; }
   .fw-edge-log-time { width: auto; }
