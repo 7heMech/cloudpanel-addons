@@ -12,9 +12,9 @@ import {
 import { storedVhostValues, type StoredVhostValue, type VhostValuesOptions } from "./vhost-values";
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { mismatchLine, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
-import { commandHtml, RUN_REPAIR, taskNotice } from "../../lib/notices";
+import { commandHtml, taskNotice } from "../../lib/notices";
 import { errorMessage } from "../../lib/errors";
 
 const DEFAULT_VHOST_GUARD_PATHS: PoolGuardPaths = {
@@ -78,9 +78,7 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 }
 
 function vhostGuardLine(state: VhostGuardState): string {
-  if (state.active) return `${badge("On", "ok")} <span>Site configuration and log protections are active.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  return `${badge("Off", "plain")} <span>Site configuration and log protections are off.</span>`;
+  return mismatchLine(state.enabled, state.active);
 }
 
 const SHOWN = 10;

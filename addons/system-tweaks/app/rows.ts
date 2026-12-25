@@ -1,6 +1,7 @@
 // The pieces a tweak's row on the page is made of; each tweak module renders its own row with them.
 import { esc } from "../../../lib/app-http";
 import { badgeHtml, settingRowHtml, type SettingRow } from "../../../lib/app-ui";
+import { RUN_REPAIR } from "../../../lib/notices";
 import { declaresLock } from "../../../lib/root-locks";
 import type { SystemTweaksVerb } from "../tweak";
 
@@ -23,9 +24,16 @@ export function frozen(verb: SystemTweaksVerb, locked: boolean): boolean {
   return locked && declaresLock("system-tweaks", verb);
 }
 
-/** The status line under a row's description. */
+/** The status line under a row's description; nothing when there is nothing to add to the switch. */
 export function statusLine(html: string): string {
-  return `<p class="st-status">${html}</p>`;
+  return html ? `<p class="st-status">${html}</p>` : "";
+}
+
+/** The status of a protection the switch says all about: empty unless the server disagrees with it. */
+export function mismatchLine(enabled: boolean, active: boolean): string {
+  if (enabled === active) return "";
+  return enabled ? `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`
+    : `${badge("Still on", "warn")} <span>The server still has this in place.</span>`;
 }
 
 export function listing(items: string[]): string {

@@ -239,8 +239,8 @@ export function panelCertLine(state: PanelCertState): string {
   const line = {
     shared: `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel uses CloudPanel's default certificate.${
       state.replace ? ` ${RUN_REPAIR}` : ""}</span>`,
-    generated: `${badge("Generated", "ok")} <span>The panel uses a certificate made on this server for ${esc((state.names ?? []).join(", "))}.${until}</span>`,
-    own: `${badge("Own", "ok")} <span>The panel uses its own certificate${state.subject ? `, ${esc(state.subject)}` : ""}.${until}</span>`,
+    generated: `<span>The panel uses a certificate made on this server for ${esc((state.names ?? []).join(", "))}.${until}</span>`,
+    own: `<span>The panel uses its own certificate${state.subject ? `, ${esc(state.subject)}` : ""}.${until}</span>`,
     unknown: `${badge("Unknown", "warn")} <span>${esc(state.problem ?? "")}</span>`,
   }[state.kind];
   const fingerprint = state.kind === "generated" && state.fingerprint
@@ -277,7 +277,7 @@ export const PANEL_CERT_TWEAK = tweak<{ replacePanelCert: boolean }, { panelCert
     key: "replacePanelCert",
     title: "Use a unique panel certificate",
     description: [
-      "Replaces the default port 8443 certificate with one generated for this server.",
+      "Replaces CloudPanel's default certificate on port 8443, whose private key is public, with one generated for this server.",
       "Leaves any certificate you installed yourself alone. Turning this off keeps the current certificate.",
     ],
     checked: panelCert.replace,

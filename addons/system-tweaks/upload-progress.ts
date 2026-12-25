@@ -289,11 +289,11 @@ function uploadProgressDetails(fpms: FpmUploadProgress[]): string {
   const on = fpms.filter((row) => row.enabled).length;
   const pools = fpms.reduce((total, row) => total + row.poolsOn.length, 0);
   const count = `${fpms.length} PHP-FPM${fpms.length === 1 ? "" : "s"}`;
-  const summary = on === 0 ? `Off on ${fpms.length === 1 ? "its one PHP-FPM" : `all ${count}`}` : `On in ${on} of ${count}`;
-  const poolText = pools ? `, on again in ${pools} pool${pools === 1 ? "" : "s"}` : "";
+  const summary = on === 0 ? `Upload progress is off on ${fpms.length === 1 ? "the one PHP-FPM" : `all ${count}`}` : `Upload progress is on in ${on} of ${count}`;
+  const poolText = pools ? `, ${on ? "and" : "but"} ${pools === 1 ? "1 pool turns" : `${pools} pools turn`} it on` : "";
   return `
           <details class="st-fold">
-            <summary>${badge(on || pools ? "Check" : "Off", on || pools ? "warn" : "ok")} ${summary}${poolText}</summary>
+            <summary>${on || pools ? `${badge("Check", "warn")} ` : ""}${summary}${poolText}</summary>
             <div class="table-scroll"><table class="st-table"><thead><tr><th>PHP-FPM</th><th class="st-state">Upload progress</th></tr></thead>
               <tbody>${fpms.map((row) => stateRow(row.label, uploadProgressSource(row),
                 row.enabled ? badge("On", "bad") : row.poolsOn.length ? badge("Partly", "warn") : badge("Off", "ok"))).join("")}</tbody></table></div>
@@ -319,7 +319,7 @@ export const UPLOAD_GUARD_TWEAK = tweak<{ uploadProgressGuard: boolean }, Option
   row: ({ uploadProgress }, locked) => switchRow("set-upload-guard", {
     key: "uploadProgressGuard",
     title: "PHP upload-progress mitigation",
-    description: "Turns off PHP session upload progress in every PHP-FPM, mitigating CVE-2026-109619 and CVE-2026-115560. Off removes only its own setting.",
+    description: "Turns off PHP session upload progress in every PHP-FPM, mitigating CVE-2026-109619 and CVE-2026-115560. Switching this off leaves your own PHP settings as they are.",
     checked: uploadProgress.guard,
     extra: uploadProgressDetails(uploadProgress.fpms),
   }, locked),

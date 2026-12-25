@@ -7,10 +7,9 @@
  */
 import { addonStateDir, UPDATE_MOTD_DIR } from "../../lib/paths";
 import { chmodSync, existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
-import { RUN_REPAIR } from "../../lib/notices";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { mismatchLine, statusLine, switchRow } from "./app/rows";
 
 const DEFAULT_MOTD_PATHS = {
   banner: `${UPDATE_MOTD_DIR}/10-cloudpanel`,
@@ -135,10 +134,9 @@ export function applyMotd(serverInfo: boolean, options: MotdOptions = {}): boole
 type MotdState = MotdStatus & { enabled: boolean };
 
 function motdLine(state: MotdState): string {
-  if (state.enabled && state.script && !state.banner) return `${badge("On", "ok")} <span>SSH logins show this server's state.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  if (state.banner) return `${badge("Off", "plain")} <span>SSH logins show CloudPanel's banner.</span>`;
-  return `${badge("Off", "plain")} <span>SSH logins show no message: CloudPanel's banner is turned off. <code>chmod 775 /etc/update-motd.d/10-cloudpanel</code> turns it back on.</span>`;
+  if (state.enabled) return mismatchLine(true, state.script && !state.banner);
+  if (state.banner) return "";
+  return "SSH logins show no message: CloudPanel's banner is turned off. <code>chmod 775 /etc/update-motd.d/10-cloudpanel</code> turns it back on.";
 }
 
 /** Show the server's state at SSH login in place of CloudPanel's banner. */

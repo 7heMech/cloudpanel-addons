@@ -12,8 +12,7 @@ import { runCommand, type CommandResult } from "../../lib/command";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { COMMAND_MS, TELEMETRY_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
-import { RUN_REPAIR } from "../../lib/notices";
+import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 const DEFAULT_TELEMETRY_PATHS = {
@@ -142,10 +141,8 @@ type TelemetryState = TelemetryStatus & { enabled: boolean };
 
 function telemetryLine(state: TelemetryState): string {
   if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (!state.agent) return `${badge("No agent", "plain")} <span>CloudPanel's clp-agent is not installed here.</span>`;
-  if (state.blocked) return `${badge("Blocked", "ok")} <span>clp-agent can reach only this server.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  return `${badge("Sending", "plain")} <span>clp-agent sends CloudPanel every site's domain and every panel user's name and email once a day.</span>`;
+  if (!state.agent) return "CloudPanel's clp-agent is not installed here.";
+  return mismatchLine(state.enabled, state.blocked);
 }
 
 /** Deny CloudPanel's clp-agent every address but loopback. */
@@ -177,7 +174,7 @@ export const TELEMETRY_TWEAK = tweak<{ blockTelemetry: boolean }, { telemetry?: 
     key: "blockTelemetry",
     title: "Block CloudPanel telemetry",
     description: [
-      "Cuts CloudPanel's clp-agent off from the network, so it stops sending the server's ID and hardware, every site's domain and every panel user's name and email.",
+      "Cuts CloudPanel's clp-agent off from the network. Otherwise it sends the server's ID and hardware, every site's domain and every panel user's name and email once a day.",
       "The agent keeps recording the dashboard's graphs.",
     ],
     checked: telemetry.enabled,

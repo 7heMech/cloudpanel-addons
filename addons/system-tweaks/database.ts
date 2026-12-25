@@ -640,8 +640,8 @@ function databaseOrError(loopback: boolean, options?: DatabaseOptions): Database
 
 function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
   if (state.listenersUnknown) return `${badge("Unknown", "warn")} <span>Where MySQL listens could not be read: ${esc(state.listenersUnknown)}.</span>`;
-  if (!state.running) return `${badge("Not running", "plain")} <span>MySQL is not listening on TCP here.</span>`;
-  if (!state.exposed.length) return `${badge("This server only", "ok")} <span>MySQL accepts connections only from this server.</span>`;
+  if (!state.running) return "MySQL is not listening on TCP here.";
+  if (!state.exposed.length) return state.loopback ? "" : "MySQL already accepts connections only from this server.";
   const where = `Listens on ${listing(state.exposed)}.`;
   if (state.loopback && state.fileInPlace) {
     if (state.socketUnit) return `${badge("Not applied", "warn")} <span>${where} The saved restriction applies when MySQL and ${esc(state.socketUnit)} are stopped and started together.</span>`;
@@ -662,8 +662,7 @@ function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
 function defaultPasswordNote(state: DatabaseStatus): string {
   const found = state.defaultPassword;
   if ("error" in found) return `<p class="st-status hint">Root's password could not be checked: ${esc(found.error)}</p>`;
-  if (!state.running) return "";
-  if (!found.length) return `<p class="st-status hint">Root does not log in with a default password.</p>`;
+  if (!state.running || !found.length) return "";
   const what = found.map((hit) => `${hit.password === "root" ? "a default password" : "no password"} from ${hit.from === "loopback" ? "this server" : "other hosts"}`);
   return taskNotice({
     title: `MySQL's root account logs in with ${listing(what)}`,
@@ -674,8 +673,8 @@ function defaultPasswordNote(state: DatabaseStatus): string {
 
 function databaseRow(state: DatabaseState, locked: boolean): string {
   const description = [
-    "Limits MySQL and MariaDB connections to this server. Sites and the panel keep working; apps on other machines lose access and need an SSH tunnel.",
-    "Off by default because remote apps may rely on direct access. Switching this restarts MySQL, briefly disconnecting sites.",
+    "Sites and the panel keep working; apps on other machines lose access to MySQL or MariaDB and need an SSH tunnel.",
+    "Switching this restarts MySQL, briefly disconnecting sites.",
   ];
   if ("error" in state) {
     return settingRow({ key: "databaseLoopback", title: "MySQL on this server only", description, control: "",

@@ -1,5 +1,6 @@
 @import "../../../lib/assets/tweak-rows.css";
 .st-install { margin-top: 12px; }
+.card > .st-status { color: var(--muted); font-size: 14px; }
 .st-kv { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr); gap: 10px 25px; align-items: baseline;
   margin: 0; padding-top: 18px; border-top: 1px solid var(--row-border); font-size: 14px; }
 .st-kv dt { color: var(--muted); }
@@ -23,7 +24,7 @@
 .st-option:last-child { padding-bottom: 0; }
 .st-option-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .st-option-row > div { min-width: 0; }
-.st-option-row label:not(.switch) { color: var(--text); font-weight: 500; }
+.st-option-row label:not(.switch) { margin: 0; color: var(--text); font-weight: 500; }
 .st-option-row .hint { margin: 2px 0 0; font-size: 13px; }
 .st-option-row .switch { flex: 0 0 auto; margin: 0; }
 .st-option-row select { flex: 0 1 200px; width: auto; min-width: 0; }
@@ -32,6 +33,7 @@
 .st-reboot-time input { flex: 0 1 170px; min-width: 0; }
 .st-reboot-time + .hint { margin-top: 6px; font-size: 13px; }
 .st-backup-options { display: grid; grid-template-columns: auto minmax(60px, 100px); align-items: center; justify-content: start; gap: 8px 14px; margin-top: 12px; }
+.st-backup-options label { margin: 0; }
 .st-backup-options select { min-width: 0; }
 .st-fold { margin-top: 14px; }
 .st-fold > summary { cursor: pointer; color: var(--muted); font-size: 14px; }

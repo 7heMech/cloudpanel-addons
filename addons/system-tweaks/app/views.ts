@@ -4,11 +4,11 @@ import { mountPath } from "../../../lib/mount";
 import { commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
-import type { CoverageRow, LastRun, UpdateSchedule, UpdateSettings, UpdatesStatus } from "../updates";
+import type { CoverageRow, LastRun, UpdateSettings, UpdatesStatus } from "../updates";
 import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
-import { badge, lockableRow, settingRow, stateRow } from "./rows";
+import { badge, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
@@ -17,7 +17,10 @@ export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), 
 
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;
-  const status = state.active ? badge("On", "ok") : state.enabled ? badge("Paused", "warn") : badge("Off", "plain");
+  const status = !state.enabled ? esc(state.problem)
+    : state.active ? ""
+    : state.problem ? `${badge("Paused", "warn")} <span>${esc(state.problem)}</span>`
+    : mismatchLine(true, false);
   const select = (key: "level" | "threads", count: number, label: string) => `
     <label for="backup-${key}">${label}</label>
     <select id="backup-${key}" aria-label="${label}" data-current="${state[key]}" onchange="setBackupCompression(this)"${available ? "" : " disabled"}>
@@ -28,13 +31,13 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
     <div class="tweak-list">${settingRow({
       key: "backup-compression", title: "Compress remote backups with Zstandard",
       description: [
-        "Creates backup.tar.zst for CloudPanel's Remote Backups. Higher levels can make smaller files but use more CPU time and memory. One worker thread is the default.",
-        "Old backups, database dumps, schedules and retention are unchanged. To restore, download it and run tar --zstd -xf ../backup.tar.zst in an empty subdirectory.",
+        "CloudPanel's Remote Backups become backup.tar.zst, which its File Manager cannot extract. Old backups, database dumps, schedules and retention are unchanged.",
+        "Higher compression levels can make smaller files but use more CPU time and memory.",
       ],
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
-      extra: `<p class="st-status">${status} <span>${esc(state.problem || (state.active ? "The next remote backup uses backup.tar.zst." : "CloudPanel's backup format is unchanged."))}</span></p>
+      extra: `${statusLine(status)}
         <div class="st-backup-options">${select("level", MAX_BACKUP_LEVEL, "Compression level")}${select("threads", 8, "Worker threads")}</div>
-        ${state.enabled ? '<p class="hint">Restore .tar.zst archives over SSH; CloudPanel’s File Manager does not offer extraction for this format.</p>' : ""}`,
+        <p class="hint st-suggest">To restore a downloaded backup.tar.zst, run ${commandHtml("tar --zstd -xf ../backup.tar.zst")} over SSH, in an empty subdirectory next to it.</p>`,
     })}</div>
   </div>`;
 }
@@ -43,23 +46,17 @@ const DAY_MS = 86_400_000;
 /** How long a required reboot may wait, with automatic reboot off, before the page says so. */
 const REBOOT_OVERDUE_DAYS = 7;
 
-const SCHEDULE_RUNS: Record<UpdateSchedule, string> = {
-  hourly: "Runs every hour.",
-  "6h": "Runs every 6 hours.",
-  daily: "Runs once a day.",
-};
-
-function updatesLine(status: UpdatesStatus, settings: UpdateSettings): string {
+function updatesLine(status: UpdatesStatus): string {
   if (!status.installed) {
-    return `${badge("Not installed", "bad")} <span>unattended-upgrades, the distro's package for this, is not installed.</span>`;
+    return `${badge("Not installed", "bad")} <span>This needs unattended-upgrades, the distro's package for it.</span>`;
   }
   if (status.enabled) {
-    const next = status.timer.next ? ` Next run ${esc(status.timer.next)}.` : "";
-    if (status.managed) return `${badge("On", "ok")} <span>${SCHEDULE_RUNS[settings.schedule]}${next}</span>`;
+    const next = status.timer.next ? `Next run ${esc(status.timer.next)}.` : "";
+    if (status.managed) return next;
     const where = status.outsideSource ? ` in ${esc(status.outsideSource)}` : "";
-    return `${badge("On", "ok")} <span>Configured outside System Tweaks${where}.${next}</span>`;
+    return `${badge("On", "ok")} <span>Configured outside System Tweaks${where}. ${next}</span>`;
   }
-  if (!status.managed) return `${badge("Off", "plain")}`;
+  if (!status.managed) return "";
   const why = status.overriddenBy
     ? `${esc(status.overriddenBy)} turns it off again after System Tweaks' file.`
     : status.timer.state !== "enabled"
@@ -123,7 +120,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings): string {
   const scheduleRow = `
             <div class="st-option">
               <div class="st-option-row">
-                <div><label for="update-schedule">Schedule</label><p class="hint">How often apt checks for and installs security updates.</p></div>
+                <div><label for="update-schedule">Schedule</label></div>
                 <select id="update-schedule" aria-label="Update schedule" data-current="${settings.schedule}" onchange="setUpdateSchedule(this)">
                   <option value="hourly"${settings.schedule === "hourly" ? " selected" : ""}>Every hour</option>
                   <option value="6h"${settings.schedule === "6h" ? " selected" : ""}>Every 6 hours</option>
@@ -148,7 +145,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings): string {
     checked: status.managed,
     disabled: !status.installed,
     onchange: "setUpdates(this)",
-    extra: `<p class="st-status" id="updates-status">${updatesLine(status, settings)}</p>${phpGap(status)}${lists}${install}${options}`,
+    extra: `${statusLine(updatesLine(status))}${phpGap(status)}${lists}${install}${options}`,
   });
 }
 
@@ -184,8 +181,8 @@ function statusList(status: UpdatesStatus, now: number): string {
     ? `<details class="st-run-details"><summary>Failure details</summary><pre>${esc(status.lastRun.message)}</pre></details>` : "";
   const overdue = required && !status.reboot && now - Date.parse(required.since) > REBOOT_OVERDUE_DAYS * DAY_MS
     ? taskNotice({
-      title: `A reboot has been needed since ${esc(required.since.slice(0, 10))}`,
-      text: `The server still runs the old ${required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}, and automatic reboot is off. Restart it, or switch on Reboot when required.`,
+      title: `The server still runs the old ${required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}`,
+      text: `Automatic reboot is off. Restart the server, or switch on ${status.managed ? "" : "Install updates automatically, then "}Reboot when required.`,
     })
     : "";
   return `
@@ -251,7 +248,7 @@ type LoginJailsReady = Exclude<LoginJails, { error: string }>;
 const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} failed logins within an hour`;
 
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
-  if (!on) return `${badge("Off", "plain")}`;
+  if (!on) return "";
   if (jails.missing.length) return `${badge("Not running", "warn")} <span>Install fail2ban below.</span>`;
   if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban.service is masked. Run ${commandHtml("systemctl unmask fail2ban")}, then ${commandHtml("clp-addons repair")}, as root.</span>`;
   if (jail === PANEL_JAIL && jails.panelLog === null) {
@@ -261,7 +258,7 @@ function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
   if (!jails.running.includes(jail) || (jail === PANEL_JAIL && !jails.panelLog)) {
     return `${badge("Not running", "warn")} <span>${RUN_REPAIR}</span>`;
   }
-  return `${badge("On", "ok")} <span>fail2ban is watching.</span>`;
+  return "";
 }
 
 /** The setting never changes sshd. */
@@ -311,7 +308,7 @@ function customDomainLine(jails: LoginJailsReady): string {
   if (!domain.logged || !jails.running.includes(DOMAIN_JAIL)) {
     return taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: "Run this as root:", command: "clp-addons repair" });
   }
-  return `<p class="hint st-suggest">Logins through ${esc(domain.name)} count too. A block for those covers HTTPS on port 443 for every site on this server, because the firewall cannot tell sites apart.</p>`;
+  return `<p class="hint st-suggest">Logins through ${esc(domain.name)} count too, and a block for those covers HTTPS on port 443 for every site on this server.</p>`;
 }
 
 function loginJailsCard(jails: LoginJails, locked: boolean): string {
@@ -323,7 +320,7 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     </div>`;
   }
   const install = jails.missing.length && (jails.panel || jails.ssh) ? `
-      <p class="st-status">${badge("Not installed", "bad")} <span>${esc(jails.missing.join(", "))} ${jails.missing.length === 1 ? "is" : "are"} not installed.</span></p>
+      <p class="st-status">${badge("Not installed", "bad")} <span>These switches need ${listing(jails.missing)}.</span></p>
       <div class="st-install"><button class="btn" type="button" onclick="installFail2ban(this)">Install fail2ban</button></div>` : "";
   return `
     <div class="card" id="st-failed-logins">
@@ -332,22 +329,22 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
         key: "panel",
         title: "Block panel login guessing",
         description: [
-          `After ${LIMIT_TEXT}, fail2ban blocks the address from port 8443 for an hour. This server, private networks and Cloudflare are never blocked.`,
-          "Behind Cloudflare the server sees only Cloudflare's addresses, so nothing is blocked; use Cloudflare's rate limiting there.",
+          `After ${LIMIT_TEXT}, fail2ban blocks the address from port 8443 for an hour, except this server and private networks.`,
+          "Logins through Cloudflare are never blocked, because the server sees only Cloudflare's addresses; use Cloudflare's rate limiting there.",
         ],
         checked: jails.panel,
         onchange: "setLoginJails(this)",
-        extra: `<p class="st-status">${jailLine(jails, PANEL_JAIL, jails.panel)}</p>${customDomainLine(jails)}`,
+        extra: `${statusLine(jailLine(jails, PANEL_JAIL, jails.panel))}${customDomainLine(jails)}`,
       }, locked)}${lockableRow("set-login-jails", {
         key: "ssh",
         title: "Block SSH login guessing",
         description: [
           `After ${LIMIT_TEXT}, fail2ban blocks the address from SSH for an hour.`,
-          "Off by default, because an SSH client that offers several wrong keys counts as failed logins and could block you.",
+          "An SSH client that offers several wrong keys counts as failed logins and could block you. Failed logins from the last hour already count when you switch this on.",
         ],
         checked: jails.ssh,
         onchange: "setLoginJails(this)",
-        extra: `<p class="st-status">${jailLine(jails, "sshd", jails.ssh)}</p>${jails.ssh ? '<p class="hint st-suggest">Failed SSH logins from the last hour count as soon as this is on, even right after fail2ban is installed.</p>' : ""}${sshdWarning(jails.sshd)}`,
+        extra: `${statusLine(jailLine(jails, "sshd", jails.ssh))}${sshdWarning(jails.sshd)}`,
       }, locked)}
       </div>${install}${jails.running.length ? bansTable(jails.bans) : ""}
     </div>`;
@@ -429,8 +426,7 @@ export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: 
     <div class="page-heading">
       <div>
         <h1>System Tweaks</h1>
-        <p>Hardening, automatic updates, panel PHP, remote backups and the SSH login message.</p>
-        <p class="hint">Every 15 minutes it also clears PHP and ImageMagick temp files that timed-out requests left in /tmp. PHP worker limits and memory sizing are in <a href="/addons/resource-limits/">Resource Limits</a>.</p>
+        <p>Every 15 minutes System Tweaks clears PHP and ImageMagick temp files that timed-out requests left in /tmp. PHP worker limits and memory sizing are in <a href="/addons/resource-limits/">Resource Limits</a>.</p>
       </div>
     </div>
     ${sectionShellHtml("system-tweaks", "System Tweaks sections", tabs, "updates")}`;

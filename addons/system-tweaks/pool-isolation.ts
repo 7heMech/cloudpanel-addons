@@ -27,8 +27,7 @@ import { daemonReload } from "../../lib/systemd";
 import { regularText } from "../../lib/trusted-file";
 import { COMMAND_MS, PHP_POOLS_GATEWAY_TIMEOUT_MS } from "./limits";
 import { saveThenApply, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
-import { RUN_REPAIR } from "../../lib/notices";
+import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 const POOL_TABLE = "clp_addons_php_pools";
@@ -334,9 +333,7 @@ type PhpPoolsState = PoolIsolationStatus & { enabled: boolean };
 
 function phpPoolsLine(state: PhpPoolsState): string {
   if (state.problem) return `${badge("Not applied", "warn")} <span>${esc(state.problem)}</span>`;
-  if (state.active) return `${badge("On", "ok")} <span>Each PHP-FPM pool accepts connections only from Nginx and its own site user.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  return `${badge("Off", "plain")} <span>PHP-FPM pool isolation is off.</span>`;
+  return mismatchLine(state.enabled, state.active);
 }
 
 type Options = { phpPools?: PoolIsolationOptions };

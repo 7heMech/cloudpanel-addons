@@ -12,6 +12,12 @@ logins, Remote backups, and SSH login. Because every mutation replies with the
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
+A row has a status line only when it adds something to its switch: a problem, a
+protection that is on but not in place or off but still there, or a fact the
+switch cannot show, such as the certificate's fingerprint, where MySQL listens
+or the next update run. A switch with no status line under it is in effect as
+it stands.
+
 Disabling withdraws protections under the settings lock and removes
 `system-tweaks.conf` only after releasing it. Before releasing the lock,
 withdrawal writes a `withdrawn` mark beside `settings.json` so waiting page

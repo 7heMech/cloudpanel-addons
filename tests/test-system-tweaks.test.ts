@@ -1520,14 +1520,23 @@ test("settings.json keeps its format and the state names its parts in a fixed or
   ]);
 });
 
+/** One row of the page, so a status can be shown to be missing from it. */
+function rowOf(html: string, key: string): string {
+  const row = html.split(`id="tweak-${key}"`)[1]?.split('class="tweak-row"')[0];
+  if (!row) throw new Error(`no row ${key}`);
+  return row;
+}
+
 test("the page shows the vhost guard as on, waiting for repair, or off", () => {
   const html = (partial: Omit<SystemTweaksState["vhostGuard"], "homeLogs" | "ownLogrotate"> & { homeLogs?: string[]; ownLogrotate?: string[] }) => dashboardView({
     updates: updatesStatus({ run: () => ({ ok: false, stdout: "", stderr: "" }) }), settings: { ...DEFAULT_UPDATE_SETTINGS },
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" }, phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { homeLogs: [], ownLogrotate: [], ...partial }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, active: true, stored: [] })).toContain("Site configuration and log protections are active.");
-  expect(html({ enabled: true, active: false, stored: [] })).toContain("Not applied");
-  expect(html({ enabled: false, active: false, stored: [] })).toContain("Site configuration and log protections are off.");
+  const row = (enabled: boolean, active: boolean) => rowOf(html({ enabled, active, stored: [] }), "blockVhostInjection");
+  expect(row(true, true)).not.toContain("st-status");
+  expect(row(false, false)).not.toContain("st-status");
+  expect(row(true, false)).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
+  expect(row(false, true)).toContain("Still on</span> <span>The server still has this in place.");
   const flagged = html({ enabled: true, active: true, stored: [{ domain: "shop.example.com", field: "Root Directory" }] });
   expect(flagged).toContain("<li>shop.example.com: Root Directory</li>");
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
@@ -1566,10 +1575,10 @@ test("the page shows PHP pool isolation as on, waiting for repair, or off", () =
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, active: true, problem: "" })).toContain("Each PHP-FPM pool accepts connections only from Nginx and its own site user.");
-  expect(html({ enabled: true, active: false, problem: "" })).toContain(RUN_REPAIR);
+  expect(rowOf(html({ enabled: true, active: true, problem: "" }), "isolatePhpPools")).not.toContain("st-status");
+  expect(rowOf(html({ enabled: true, active: false, problem: "" }), "isolatePhpPools")).toContain(RUN_REPAIR);
   expect(html({ enabled: true, active: false, problem: "nft is not installed." })).toContain("nft is not installed.");
-  expect(html({ enabled: false, active: false, problem: "" })).toContain("PHP-FPM pool isolation is off.");
+  expect(rowOf(html({ enabled: false, active: false, problem: "" }), "isolatePhpPools")).not.toContain("st-status");
 });
 
 test("CloudPanel telemetry is blocked by default, switches off and back, and goes with the addon", async () => {
@@ -1641,9 +1650,11 @@ test("the page shows telemetry as blocked, waiting for repair, sending, or witho
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, agent: true, blocked: true, problem: "" })).toContain("clp-agent can reach only this server.");
-  expect(html({ enabled: true, agent: true, blocked: false, problem: "" })).toContain("Not applied");
-  expect(html({ enabled: false, agent: true, blocked: false, problem: "" })).toContain("every panel user's name and email once a day");
+  expect(rowOf(html({ enabled: true, agent: true, blocked: true, problem: "" }), "blockTelemetry")).not.toContain("st-status");
+  expect(rowOf(html({ enabled: true, agent: true, blocked: false, problem: "" }), "blockTelemetry")).toContain("Not applied");
+  const sending = rowOf(html({ enabled: false, agent: true, blocked: false, problem: "" }), "blockTelemetry");
+  expect(sending).toContain("every panel user&#x27;s name and email once a day");
+  expect(sending).not.toContain("st-status");
   expect(html({ enabled: true, agent: false, blocked: false, problem: "" })).toContain("clp-agent is not installed here");
 });
 
@@ -1705,18 +1716,22 @@ test("the page shows the login message as server info, waiting for repair, or Cl
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
     phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" },
   });
-  expect(html({ enabled: true, script: true, banner: false })).toContain("SSH logins show this server's state.");
-  expect(html({ enabled: true, script: true, banner: true })).toContain(RUN_REPAIR);
-  expect(html({ enabled: false, script: false, banner: true })).toContain("SSH logins show CloudPanel's banner.");
+  expect(rowOf(html({ enabled: true, script: true, banner: false }), "serverInfoMotd")).not.toContain("st-status");
+  expect(rowOf(html({ enabled: true, script: true, banner: true }), "serverInfoMotd")).toContain(RUN_REPAIR);
+  expect(rowOf(html({ enabled: false, script: false, banner: true }), "serverInfoMotd")).not.toContain("st-status");
   expect(html({ enabled: false, script: false, banner: false })).toContain("chmod 775 /etc/update-motd.d/10-cloudpanel");
 });
 
 test("the page shows forged IPs as blocked, or as trusted and needing repair", async () => {
   const b = box();
   const state = await act(b, ["state"]);
-  expect(dashboardView(state)).toContain(`Forwarded visitor IP protection is off. ${RUN_REPAIR}`);
+  expect(rowOf(dashboardView(state), "blockForgedRealIp")).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
   restoreSystemTweaks(b.options);
-  expect(dashboardView(await act(b, ["state"]))).toContain("Forwarded visitor IPs are trusted only from local and private proxies.");
+  const blocked = await act(b, ["state"]);
+  expect(rowOf(dashboardView(blocked), "blockForgedRealIp")).not.toContain("st-status");
+  const off = (trustsAnyAddress: boolean) => rowOf(dashboardView({ ...blocked, realIp: { blockForged: false, trustsAnyAddress, problem: "" } }), "blockForgedRealIp");
+  expect(off(true)).not.toContain("st-status");
+  expect(off(false)).toContain("only from local and private proxies even with this off");
 });
 
 // --- upload progress ----------------------------------------------------------
@@ -2349,23 +2364,22 @@ test("invalid update schedules are rejected by the action and /api/updates witho
   } finally { systemTweaksService.setUpdates = original; }
 });
 
-test("the page renders the update schedule control and summary line, and setUpdateSchedule posts and reverts on error", async () => {
+test("the page renders the update schedule control, and setUpdateSchedule posts and reverts on error", async () => {
   const b = box();
   const offHtml = dashboardView(await act(b, ["state"]));
   expect(offHtml).toContain("With the distro&#x27;s unattended-upgrades: its security updates and every PHP version CloudPanel ships.");
   expect(offHtml).not.toContain('id="update-schedule"');
 
-  const expected: Record<"hourly" | "6h" | "daily", { line: string; option: string }> = {
-    hourly: { line: "Runs every hour.", option: '<option value="hourly" selected>Every hour</option>' },
-    "6h": { line: "Runs every 6 hours.", option: '<option value="6h" selected>Every 6 hours</option>' },
-    daily: { line: "Runs once a day.", option: '<option value="daily" selected>Once a day</option>' },
+  const expected: Record<"hourly" | "6h" | "daily", string> = {
+    hourly: '<option value="hourly" selected>Every hour</option>',
+    "6h": '<option value="6h" selected>Every 6 hours</option>',
+    daily: '<option value="daily" selected>Once a day</option>',
   };
   for (const schedule of UPDATE_SCHEDULES) {
     const state = await act(b, ["set-updates"], { enabled: true, schedule });
     const html = dashboardView(state);
-    expect(html).toContain(expected[schedule].line);
     expect(html).toContain(`<select id="update-schedule" aria-label="Update schedule" data-current="${schedule}" onchange="setUpdateSchedule(this)">`);
-    expect(html).toContain(expected[schedule].option);
+    expect(html).toContain(expected[schedule]);
   }
 
   const { client, control, events, replies } = systemTweaksClient();
@@ -2452,9 +2466,11 @@ test("the page shows update options only once updates are on, and says what sile
   // Partly covered is not covered, and a pool that turns upload progress back on is not Off.
   expect(outside).toContain("Repositories: 1 of 3 covered, 1 partly");
   expect(outside).toContain('<span class="badge tone-warn">Partly</span>');
-  expect(outside).toContain("Off on its one PHP-FPM, on again in 1 pool");
-  expect(outside).toContain("The server still runs the old kernel, and automatic reboot is off.");
-  expect(dashboardView(state, Date.parse("2026-10-03T00:00:00Z"))).not.toContain("A reboot has been needed");
+  expect(outside).toContain("Upload progress is off on the one PHP-FPM, but 1 pool turns it on");
+  expect(outside).toContain("<strong>The server still runs the old kernel</strong>");
+  // Reboot when required is only on the page once updates are.
+  expect(outside).toContain("switch on Install updates automatically, then Reboot when required.");
+  expect(dashboardView(state, Date.parse("2026-10-03T00:00:00Z"))).not.toContain("still runs the old kernel");
 
   const managed = dashboardView({
     ...state,
@@ -2464,7 +2480,7 @@ test("the page shows update options only once updates are on, and says what sile
   expect(managed).toContain('data-setting="nginx"');
   expect(managed).toContain('<option value="now" selected>Right after the update run</option>');
   expect(managed).not.toContain("skip CloudPanel's PHP");
-  expect(managed).not.toContain("A reboot has been needed");
+  expect(managed).not.toContain("still runs the old kernel");
   expect(outside).not.toContain("Automatic reboot is on");
   expect(managed).toContain("Automatic reboot is on: the next update run restarts the server.");
 
@@ -2496,7 +2512,7 @@ test("set-login-jails stores the jails, and without fail2ban the page offers to 
   expect(JSON.parse(readFileSync(b.settingsFile, "utf8"))).toMatchObject({ loginJails: { panel: true, ssh: true }, fail2banBefore: null });
   const html = dashboardView(state);
   expect(html).toContain("Install fail2ban");
-  expect(html).toContain("fail2ban, python3-systemd, nftables are not installed.");
+  expect(html).toContain("These switches need fail2ban, python3-systemd and nftables.");
 });
 
 test("the Failed logins card lists bans with an Unblock each, and warns about what sshd accepts", () => {
@@ -2520,13 +2536,14 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   const keyboard = dashboardView({ ...base, loginJails: { ...jails, sshd: { password: false, keyboard: true, rootLogin: "prohibit-password" } } });
   expect(keyboard).toContain("<strong>SSH accepts passwords</strong>");
   expect(keyboard).toContain(Bun.escapeHTML("'KbdInteractiveAuthentication no' >>"));
-  expect(html).toContain("fail2ban is watching.");
+  expect(rowOf(html, "panel")).not.toContain("st-status");
+  expect(rowOf(html, "ssh")).not.toContain("st-status");
   const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
   expect(quiet).toContain("Blocked addresses: none");
   expect(quiet).not.toContain("SSH accepts");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("no separate panel nginx");
   const domain = (customDomain: typeof jails.customDomain) => dashboardView({ ...base, loginJails: { ...jails, customDomain } });
-  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("Logins through cp.example.com count too. A block for those covers HTTPS on port 443 for every site");
+  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("Logins through cp.example.com count too, and a block for those covers HTTPS on port 443 for every site");
   expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("<strong>Logins through cp.example.com are not counted yet</strong>");
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain(`Not running</span> <span>${RUN_REPAIR}`);
@@ -2565,7 +2582,7 @@ test("remote backup compression saves only after validation, survives repair, an
   expect(tabWarns({ ...unsupported, enabled: false })).toBe(false);
   expect(html).toContain("Compress remote backups with Zstandard");
   expect(html).toContain("Worker threads");
-  expect(html).toContain("Restore .tar.zst archives over SSH");
+  expect(html).toContain("To restore a downloaded backup.tar.zst");
   writeFileSync(remoteCommand, original);
   await systemTweaksMaintenance(b.options);
   expect(readFileSync(remoteCommand, "utf8")).toContain("clp-addons:backup-zstd:3:1");
