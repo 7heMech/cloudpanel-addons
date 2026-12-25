@@ -18,7 +18,12 @@ const BULK_NONE = "-";
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
-const TEMPLATE_HINT = "<code>{site}</code> is the site's domain. A leading www. is removed only when the bare domain contains a dot and is not another CloudPanel site. <code>{from.local}</code> and <code>{from.domain}</code> are the name and domain of the From the app asked for, used only when that domain is the site's own or one of its extra sending domains. <code>{from.local}@{site}</code> keeps <code>wordpress@</code> or <code>orders@</code> on the site's domain.";
+const TEMPLATE_HELP = `<dl class="smtp-tokens hint">
+          <dt><code>{site}</code></dt><dd>The site's domain, without its www. unless the bare domain is another CloudPanel site.</dd>
+          <dt><code>{from.local}</code></dt><dd>The name the app asked for, such as wordpress or orders.</dd>
+          <dt><code>{from.domain}</code></dt><dd>The domain the app asked for.</dd>
+        </dl>
+        <p class="hint">If the app gives no valid From, or one outside the site's own and extra sending domains, the last two become noreply and <code>{site}</code>.</p>`;
 
 const TYPE_LABELS: Record<string, string> = { static: "Static", nodejs: "Node.js", python: "Python", "reverse-proxy": "Reverse proxy" };
 function typeLabel(site: SmtpSiteView): string {
@@ -91,7 +96,8 @@ function setupCard(state: SmtpState, alone: boolean): string {
   return `<div class="card smtp-setup"><h2>Set up SMTP Relay</h2><ol class="smtp-checklist">
     ${step("Create a profile", "One SMTP account: its server, login and the From its sites send with.",
       '<button class="btn btn-primary" type="button" onclick="smtpEditProfile(\'\')">New profile</button>')}
-    ${step("Assign sites, or choose the profile new sites join", "Pick it in a site's Mail column, in bulk, or under Profiles.", alone ? defaultField(state) : '<span class="hint">After step 1</span>')}
+    ${alone ? step("Choose where new sites' mail goes", "Each new site starts with this. You can change it per site.", defaultField(state))
+      : step("Assign sites, or choose the profile new sites join", "Pick it in a site's Mail column, in bulk, or under Profiles.", '<span class="hint">After step 1</span>')}
     ${step("Send a test", "Test on a site's row sends one and shows what the SMTP server answered.", '<span class="hint">After step 2</span>')}
   </ol></div>`;
 }
@@ -173,7 +179,7 @@ export function dashboardContent(state: SmtpState): string {
         ${field("smtp-sender", "From", '<input id="smtp-sender" name="sender" required autocomplete="off" placeholder="noreply@{site}">', "", true)}
       </div>
       <details class="disclosure smtp-from-help"><summary><div><span class="summary-title">How From is chosen</span></div></summary>
-        <p class="hint">${TEMPLATE_HINT}</p></details>
+        ${TEMPLATE_HELP}</details>
       ${dialogActions("Save profile")}
     </form></dialog>
     <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" onsubmit="smtpSaveGrants(event)">
@@ -181,7 +187,7 @@ export function dashboardContent(state: SmtpState): string {
       <p class="hint">A site always sends as its own domain. Add any other domain its apps send as, such as example.com for app.example.com. Its mail goes through the site's profile, and no site in another profile can send as it.</p>
       <div class="form-grid">
         ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com"></textarea>',
-          "One domain per line. Leave it empty for the site's own domain only.", true)}
+          "One domain per line.", true)}
       </div>
       ${dialogActions("Save domains")}
     </form></dialog>

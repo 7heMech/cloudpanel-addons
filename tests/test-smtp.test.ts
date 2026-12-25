@@ -650,6 +650,9 @@ test("with no sites and no default the page is the setup checklist alone, which 
   expect(empty).toContain('id="smtp-profile-dialog"');
   expect(empty.match(/id="smtp-default"/g)).toHaveLength(1);
   expect(empty).toContain('<option value="dont-send"');
+  // With no sites there is no Mail column or Profiles tab to point at.
+  expect(empty).toContain("Choose where new sites' mail goes");
+  expect(empty).not.toContain("Mail column");
   // Sites can be discarded before any relay exists, so they bring the tabs.
   const fresh = dashboardContent(await act(box(SITES), "list") as SmtpState);
   expect(fresh).toContain("Set up SMTP Relay");
