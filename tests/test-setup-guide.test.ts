@@ -385,6 +385,19 @@ describe("what the pop-up shows", () => {
     expect(byHand).toInclude("Mark it as done when you go back.");
     expect(byHand).not.toInclude("checks it again");
   });
+
+  test("the bar on the Addons page says to enable the step's addon, by hand or not, and leads back to the step", () => {
+    const addon = { name: "firewall", title: "Firewall", enabled: false };
+    const bar = returnBarHtml(view({ steps: [stepItem("panel-gate", "todo", { title: "Panel gate", addon })] }), "enable:panel-gate");
+    expect(bar).toInclude("<strong>Panel gate</strong>");
+    expect(bar).toInclude("Enable Firewall, then go back to this step.");
+    expect(bar).toInclude('href="/addons/setup#panel-gate"');
+    const byHand = view({ enabledAddons: [] });
+    expect(returnBarHtml(byHand, "enable:staging-copy")).toInclude("Enable Stager, then go back to this step.");
+    expect(returnBarHtml(byHand, "enable:staging-copy")).not.toInclude("Mark it as done");
+    // A reload once it is on.
+    expect(returnBarHtml(view({ enabledAddons: ["stager"] }), "enable:staging-copy")).toInclude("Go back to this step.");
+  });
 });
 
 describe("the tiles the guides are picked from", () => {
