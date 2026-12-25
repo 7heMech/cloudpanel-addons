@@ -354,9 +354,9 @@ interface Chrome extends AddonChrome {
   updateNotice?: UpdateNotice | null;
   /** False for pages reached by a site manager. */
   admin?: boolean;
-  /** Which of our own pages this is; an addon's belong to Addons. Setup deals with the release's pop-up itself and draws the badge from its own answer. */
+  /** Which of our own pages this is, for the header's menu; an addon's belong to Addons. Setup deals with the release's pop-up itself and draws the badge from its own answer. */
   tab?: "access" | "setup" | "updates";
-  /** What the manager knows of the badge without asking root, for a tab that knows nothing yet. */
+  /** What the manager knows of the badge without asking root, for a browser tab that knows nothing yet. */
   badge?: { actions: number; steps: number; news: boolean; user: string } | null;
   /** Signed-in administrator, so the client draws no other one's badge; the request's own when left out. */
   user?: string;
@@ -473,21 +473,27 @@ export function faviconHtml(logos: PanelLogos | null): string {
   return `<link rel="icon" type="${type}" href="${esc(logos.favicon)}">\n`;
 }
 
+const PAGE_NAMES = { access: "Access", setup: "Setup", updates: "Updates" } as const;
+
 /**
- * Our own pages, above every administrator page of ours. Access is there while
- * it has something to govern, hidden otherwise, so a page can show it once an
- * addon was switched. The script draws Setup's badge as the page is parsed.
+ * The header's Addons link on our own pages: a menu of the four, named after
+ * the one that is open. Access is there while it has something to govern,
+ * hidden otherwise, so a page can show it once an addon was switched.
  */
-function addonsTabsHtml({ base, tab, badge }: Chrome): string {
+function addonsMenuHtml({ base, tab }: Chrome, viewer: string | undefined): string {
   const link = (key: Chrome["tab"], label: string, href: string, attributes = "") =>
-    `<a class="clp-addon-nav-link" href="${href}"${attributes}${tab === key ? ' aria-current="page"' : ""}>${label}</a>`;
+    `<a href="${href}"${attributes}${base === "/addons" && tab === key ? ' aria-current="page"' : ""}>${label}</a>`;
   const access = tab === "access" || accessInUse.getStore()?.() === true;
-  return `<nav class="clp-addon-tabs addons-tabs${base === "/addons" ? "" : " is-addon"}" aria-label="Addons navigation">${
+  const name = tab ? PAGE_NAMES[tab] : "Addons";
+  const label = tab ? `${name}, Addons menu` : "Addons menu";
+  return `<div class="addons-menu">
+        <button class="clp-addon-primary-link clp-addon-nav is-active" id="clp-addons-button" type="button" aria-expanded="false" aria-controls="clp-addons-menu" aria-label="${label}" data-name="${label}"${viewer ? ` data-user="${esc(viewer)}"` : ""}>${name}</button>
+        <div class="clp-addon-menu" id="clp-addons-menu" hidden>${
     link(undefined, "Addons", "/addons/")}${
-    link("access", "Access", ACCESS_PATH, ` id="clp-access-tab"${access ? "" : " hidden"}`)}${
-    link("setup", "Setup", SETUP_PATH, ' id="clp-setup-tab"')
-  }<script>clpGuide.badge(${badge ? JSON.stringify(badge).replaceAll("<", "\\u003c") : ""})</script>${
-    link("updates", "Updates", UPDATE_PATH)}</nav>`;
+    link("access", PAGE_NAMES.access, ACCESS_PATH, ` id="clp-access-tab"${access ? "" : " hidden"}`)}${
+    link("setup", PAGE_NAMES.setup, SETUP_PATH, ' id="clp-setup-tab"')}${
+    link("updates", PAGE_NAMES.updates, UPDATE_PATH)}</div>
+      </div>`;
 }
 
 export function renderLayout(title: string, content: string, chrome: Chrome): string {
@@ -500,17 +506,18 @@ export function renderLayout(title: string, content: string, chrome: Chrome): st
   const addonsActive = isAddonsRoute && !hasSite;
   const primaryNav = `      <a class="clp-addon-primary-link" href="/dashboard">Dashboard</a>
       <a class="clp-addon-primary-link${hasSite ? " is-active" : ""}" href="/"${hasSite ? ' aria-current="page"' : ""}>Sites</a>${isAdmin
-        ? `\n      <a class="clp-addon-primary-link clp-addon-nav${addonsActive ? " is-active" : ""}" href="/addons/"${addonsActive ? ' aria-current="page"' : ""}${viewer ? ` data-user="${esc(viewer)}"` : ""} title="Addons">Addons</a>
-      <script>${SETUP_GUIDE_LOADER}${chrome.tab === "setup" ? "" : "clpGuide.start();"}</script>`
+        ? `\n      ${addonsActive ? addonsMenuHtml(chrome, viewer)
+          : `<a class="clp-addon-primary-link clp-addon-nav" href="/addons/"${viewer ? ` data-user="${esc(viewer)}"` : ""} title="Addons">Addons</a>`}
+      <script>${SETUP_GUIDE_LOADER}${chrome.badge ? `clpGuide.badge(${JSON.stringify(chrome.badge).replaceAll("<", "\\u003c")});` : ""}${chrome.tab === "setup" ? "" : "clpGuide.start();"}</script>`
         : ""}`;
-  const pageTabs = chrome.site
+  const siteHeader = chrome.site
     ? `      ${siteInfoHtml(chrome.site)}
       <nav class="clp-addon-tabs" aria-label="Site navigation">
 ${siteTabs(chrome.site, chrome.site.activeSlug)
   .map((tab) => `        <a class="clp-addon-nav-link" href="${esc(tab.href)}"${tab.active ? ' aria-current="page"' : ""}>${esc(tab.label)}</a>`)
   .join("\n")}
       </nav>`
-    : isAdmin && isAddonsRoute ? addonsTabsHtml(chrome) : "";
+    : "";
   const logos = panelLogos();
   return `<!doctype html>
 <html lang="en">
@@ -538,11 +545,11 @@ ${primaryNav}
       </button>
       ${isAdmin ? ADMIN_HEADER_EXTRA_TOOLS : ""}
       <div class="clp-addon-account">
-        <button class="clp-addon-tool" id="clp-account-button" type="button" onclick="toggleAccountMenu()"
+        <button class="clp-addon-tool" id="clp-account-button" type="button"
           aria-haspopup="true" aria-expanded="false" aria-label="Account">
           <img class="clp-addon-avatar" src="${DEFAULT_AVATAR}" alt="" width="35" height="35">
         </button>
-        <div class="clp-addon-account-menu" id="clp-account-menu" hidden>
+        <div class="clp-addon-menu" id="clp-account-menu" hidden>
           <a href="${PANEL_SETTINGS_URL}">Settings</a>
           <a href="${PANEL_LOGOUT_URL}">Logout</a>
         </div>
@@ -550,7 +557,7 @@ ${primaryNav}
     </div>
   </div>
 </header>
-<main>${pageTabs}${FLASH_HTML}${viewRoot(content)}</main>
+<main>${siteHeader}${FLASH_HTML}${viewRoot(content)}</main>
 ${CONFIRM_HTML}${isAdmin ? STEP_UP_HTML : ""}
 <footer class="clp-addon-footer">
   <a href="https://github.com/7heMech/cloudpanel-addons/issues" target="_blank" rel="noopener noreferrer">Report an addon issue</a>

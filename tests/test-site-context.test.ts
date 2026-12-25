@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { ADDON_SITE_TABS, siteInfoHtml, siteTabs } from "../lib/site-context";
 import { renderFragment, renderLayout, renderToolWindow } from "../lib/app-ui";
 import { accessInUse } from "../lib/request-user";
 import APP_UI_CSS from "../lib/assets/app-ui.css" with { type: "text" };
+import APP_UI_JS from "../lib/assets/app-ui.client.js" with { type: "text" };
 import { siteLayoutTarget } from "../lib/panel-nav";
 import { TEMPLATES } from "../lib/panel-anchors";
 import { DNS_TARGETS } from "../addons/dns/inject/nameservers";
@@ -14,6 +15,7 @@ import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MAINTENANCE_TARGETS } from "../addons/maintenance/inject/targets";
 import { readPanelPublicIp } from "../lib/panel-snapshot";
 import { panelPublicIp } from "../lib/panel-public-ip";
+import { type El, newPage } from "./page-dom";
 
 const php = { domain: "shop.example.test", user: "shop", type: "php" };
 
@@ -75,7 +77,9 @@ test("the site shell draws the site's tabs and highlights Sites", () => {
   expect(html).toContain("203.0.113.10");
   const sitesLink = html.slice(html.indexOf('href="/"'), html.indexOf('href="/addons/"'));
   expect(sitesLink).toContain('aria-current="page"');
-  expect(html).not.toContain('href="/addons/" aria-current="page"');
+  // As on CloudPanel's own site pages, Addons is a plain link there.
+  expect(html).toMatch(/<a class="clp-addon-primary-link clp-addon-nav" href="\/addons\/"[^>]*>Addons<\/a>/);
+  expect(html).not.toContain("clp-addons-menu\"");
 });
 
 test("site information omits the instance address when the panel has none", () => {
@@ -85,37 +89,40 @@ test("site information omits the instance address when the panel has none", () =
   expect(html).not.toContain("IP Address");
 });
 
-/** Our own strip as a page draws it: its tabs in order, a hidden one in brackets, the current one starred. */
-const strip = (html: string): string | null => {
-  const nav = /<nav class="clp-addon-tabs addons-tabs[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1];
-  if (nav === undefined) return null;
-  return [...nav.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, attributes, label]) =>
+/** The header's Addons menu as a page draws it: what its button says, then its pages in order, a hidden one in brackets, the open one starred. */
+const menu = (html: string): string | null => {
+  const [, name, list] = /<button [^>]*id="clp-addons-button"[^>]*>([^<]*)<\/button>\s*<div [^>]*id="clp-addons-menu" hidden>([\s\S]*?)<\/div>/.exec(html) ?? [];
+  if (list === undefined) return null;
+  return `${name}: ` + [...list.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, attributes, label]) =>
     `${/ hidden/.test(attributes!) ? `(${label})` : label}${attributes!.includes('aria-current="page"') ? "*" : ""}`).join(" ");
 };
 const page = (chrome: Partial<Parameters<typeof renderLayout>[2]> = {}) =>
   renderLayout("Fleet", "<p>content</p>", { base: "/addons/maintenance", script: "", ...chrome });
 
-test("every administrator page of ours opens with our pages as tabs, an addon's under Addons", () => {
+test("the header of every administrator page of ours has a menu of our pages, named after the one that is open", () => {
   const html = page();
-  expect(strip(html)).toBe("Addons* (Access) Setup Updates");
+  // An addon's page is none of the four.
+  expect(menu(html)).toBe("Addons: Addons (Access) Setup Updates");
   expect(html).not.toContain('aria-label="Site navigation"');
-  expect(html).toContain('href="/addons/" aria-current="page"');
-  const hrefs = [.../<nav class="clp-addon-tabs[\s\S]*?<\/nav>/.exec(html)![0].matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+  const hrefs = [.../id="clp-addons-menu"[\s\S]*?<\/div>/.exec(html)![0].matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
   expect(hrefs).toEqual(["/addons/", "/addons/access", "/addons/setup", "/addons/update"]);
-  // Outside the part a page repaints, so a repaint neither moves it nor loses its badge.
-  expect(html.indexOf("addons-tabs")).toBeLessThan(html.indexOf('<div id="clp-content">'));
-  expect(strip(page({ base: "/addons" }))).toBe("Addons* (Access) Setup Updates");
-  expect(strip(page({ base: "/addons", tab: "setup" }))).toBe("Addons (Access) Setup* Updates");
-  expect(strip(page({ base: "/addons", tab: "updates" }))).toBe("Addons (Access) Setup Updates*");
+  // Outside the part a page repaints, so a repaint neither closes it nor loses its badge.
+  expect(html.indexOf("clp-addons-menu")).toBeLessThan(html.indexOf('<div id="clp-content">'));
+  expect(menu(page({ base: "/addons" }))).toBe("Addons: Addons* (Access) Setup Updates");
+  expect(menu(page({ base: "/addons", tab: "setup" }))).toBe("Setup: Addons (Access) Setup* Updates");
+  expect(menu(page({ base: "/addons", tab: "updates" }))).toBe("Updates: Addons (Access) Setup Updates*");
+  // What is read out starts with what is seen, and says what it opens.
+  expect(html).toContain('aria-label="Addons menu"');
+  expect(page({ base: "/addons", tab: "setup" })).toContain('aria-label="Setup, Addons menu"');
 });
 
 test("Access is among them while an addon others can be let into is on, and on its own page always", () => {
-  expect(strip(accessInUse.run(() => true, page))).toBe("Addons* Access Setup Updates");
-  expect(strip(accessInUse.run(() => false, page))).toBe("Addons* (Access) Setup Updates");
-  expect(strip(accessInUse.run(() => false, () => page({ base: "/addons", tab: "access" })))).toBe("Addons Access* Setup Updates");
+  expect(menu(accessInUse.run(() => true, page))).toBe("Addons: Addons Access Setup Updates");
+  expect(menu(accessInUse.run(() => false, page))).toBe("Addons: Addons (Access) Setup Updates");
+  expect(menu(accessInUse.run(() => false, () => page({ base: "/addons", tab: "access" })))).toBe("Access: Addons Access* Setup Updates");
 });
 
-test("nobody but an administrator gets them, nor does a page that is part of something else", () => {
+test("nobody but an administrator gets it, nor does a page that is part of something else", () => {
   accessInUse.run(() => true, () => {
     for (const [name, html] of Object.entries({
       "a site manager's page": page({ base: "/addons/instatic", admin: false }),
@@ -124,24 +131,124 @@ test("nobody but an administrator gets them, nor does a page that is part of som
       "a fragment in CloudPanel's page": renderFragment("Fleet", "<p>content</p>", { base: "/addons/maintenance", script: "" }).html,
       "a tool window": renderToolWindow("Terminal", "<p>content</p>", { base: "/addons/terminal", script: "" }),
     })) {
-      expect(strip(html), name).toBeNull();
+      expect(menu(html), name).toBeNull();
       expect(html, name).not.toMatch(/href="\/addons\/(access|setup|update)"|id="clp-(access|setup)-tab"/);
     }
   });
 });
 
-test("the tabs keep one place and width on every page, and on a phone or tablet leave an addon's page to its own", () => {
+/** The header's menus with their own script; timers run when `wait` is called. */
+function header() {
+  const { page: tab, document } = newPage();
+  const html = page();
+  tab.body.innerHTML = html.slice(html.indexOf("<header"), html.indexOf("</header>") + 9) + '<main id="main"><a id="elsewhere" href="/x">x</a></main>';
+  const timers = new Map<number, () => void>();
+  let next = 0;
+  const source = APP_UI_JS.slice(APP_UI_JS.indexOf("function headerMenu"), APP_UI_JS.indexOf("function csrf"));
+  new Function("CLP_ROOT", "document", "setTimeout", "clearTimeout", source)(document, document,
+    (fn: () => void) => { timers.set(++next, fn); return next; }, (id: number) => timers.delete(id));
+  const get = (id: string) => document.getElementById(id)!;
+  const fire = (el: El, type: string, event = {}) => { for (const listener of el.listeners[type] ?? []) listener({ target: el, pointerType: "mouse", ...event }); };
+  const area = get("clp-addons-button").parentNode!;
+  return {
+    tab, get, area,
+    open: (name = "addons") => { expect(get(`clp-${name}-button`).getAttribute("aria-expanded")).toBe(String(!get(`clp-${name}-menu`).hidden)); return !get(`clp-${name}-menu`).hidden; },
+    wait: () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) fn(); },
+    click: (id: string) => fire(get(id), "click"),
+    on: (type: string, target: El, event = {}) => fire(tab.body, type, { target, ...event }),
+    hover: (type: "pointerenter" | "pointerleave", pointerType = "mouse") => fire(area, type, { pointerType }),
+  };
+}
+
+describe("the header's Addons menu", () => {
+  test("opens and closes on a click, and closes on a press or the focus elsewhere", () => {
+    const at = header();
+    expect(at.open()).toBe(false);
+    at.click("clp-addons-button");
+    expect(at.open()).toBe(true);
+    at.click("clp-addons-button");
+    expect(at.open()).toBe(false);
+    for (const type of ["pointerdown", "focusin"]) {
+      at.click("clp-addons-button");
+      at.on(type, at.get("clp-setup-tab"));
+      expect(at.open(), type).toBe(true);
+      at.on(type, at.get("elsewhere"));
+      expect(at.open(), type).toBe(false);
+    }
+  });
+
+  test("is placed at its button each time it opens, so a row that scrolled or wrapped is followed", () => {
+    const at = header();
+    const placed: Record<string, unknown> = {};
+    const list = at.get("clp-addons-menu");
+    list.style = { setProperty: (name: string, value: string) => { placed[name] = value; } };
+    at.get("clp-addons-button").getBoundingClientRect = () => ({ top: 60, bottom: 104, left: 187 });
+    list.closest(".clp-addon-header")!.getBoundingClientRect = () => ({ top: -10, bottom: 104, left: 0 });
+    at.click("clp-addons-button");
+    expect([placed["--clp-menu-x"], list.style.top]).toEqual(["187px", "114px"]);
+  });
+
+  test("opens for a mouse that rests on it, and a click then keeps it open", () => {
+    const at = header();
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter");
+    expect(at.open()).toBe(false);
+    at.wait();
+    expect(at.open()).toBe(true);
+    at.hover("pointerleave");
+    at.wait();
+    expect(at.open()).toBe(false);
+    // Only passing over it opens nothing.
+    at.hover("pointerenter");
+    at.hover("pointerleave");
+    at.wait();
+    expect(at.open()).toBe(false);
+    at.hover("pointerenter");
+    at.wait();
+    at.click("clp-addons-button");
+    at.hover("pointerleave");
+    at.wait();
+    expect(at.open()).toBe(true);
+  });
+
+  test("stays closed for a finger that lands on it, and for a mouse the page opened under", () => {
+    const at = header();
+    at.on("pointerover", at.get("clp-addons-button"));
+    at.hover("pointerenter");
+    at.wait();
+    expect(at.open()).toBe(false);
+    at.on("pointerover", at.get("elsewhere"));
+    at.hover("pointerenter", "touch");
+    at.wait();
+    expect(at.open()).toBe(false);
+  });
+
+  test("closes on Escape, with the focus back on its button only if it was inside", () => {
+    const at = header();
+    at.click("clp-addons-button");
+    at.get("clp-setup-tab").focus();
+    at.on("keydown", at.get("clp-setup-tab"), { key: "Escape" });
+    expect([at.open(), at.tab.active.id]).toEqual([false, "clp-addons-button"]);
+    at.get("elsewhere").focus();
+    at.click("clp-addons-button");
+    at.on("keydown", at.get("elsewhere"), { key: "Escape" });
+    expect([at.open(), at.tab.active.id]).toEqual([false, "elsewhere"]);
+  });
+
+  test("leaves the account's menu to a click, which puts the focus on its first link", () => {
+    const at = header();
+    at.click("clp-account-button");
+    expect([at.open("account"), at.open(), at.tab.active.textContent]).toEqual([true, false, "Settings"]);
+    at.on("focusin", at.get("elsewhere"));
+    expect(at.open("account")).toBe(false);
+  });
+});
+
+test("the header's links stay where CloudPanel's are with a menu among them", () => {
   const css = APP_UI_CSS.replace(/\s+/g, " ");
-  // A page with a menu of sections, or a short one, would otherwise move them.
-  expect(css).not.toMatch(/main:has/);
+  // The menu's button is the first in its own box, and must not take the first link's margin.
+  expect(css).not.toMatch(/\.clp-addon-primary-nav \.clp-addon-primary-link:first-child/);
   expect(css.match(/(?:^|[} ])main \{[^}]*max-width: ([^;]+);/)?.[1]).toBe("1200px");
-  expect(css).toMatch(/html:has\(\.addons-tabs\) \{ overflow-y: scroll; \}/);
-  // Not drawn at all there, which also keeps it from the keyboard and from screen readers.
-  const rule = ".addons-tabs.is-addon { display: none; }";
-  expect(css.split(rule)).toHaveLength(2);
-  expect(css.slice(0, css.indexOf(rule)).match(/@media [^{]*/g)!.at(-1)!.trim()).toBe("@media (width <= 940px)");
-  expect(page()).toContain('class="clp-addon-tabs addons-tabs is-addon"');
-  for (const tab of [undefined, "access", "setup", "updates"] as const) expect(page({ base: "/addons", tab })).toContain('class="clp-addon-tabs addons-tabs"');
 });
 
 test("the shell ships one confirmation dialog and one notice holder for every addon", () => {

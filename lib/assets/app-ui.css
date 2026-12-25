@@ -40,7 +40,7 @@ h1 { font-size: 30px; }
 h2, h3 { font-size: 18px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 [hidden] { display: none !important; }
-.clp-addon-header { width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
+.clp-addon-header { position: relative; width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
   box-shadow: var(--header-shadow); }
 .clp-addon-header-inner { display: flex; flex-wrap: wrap; align-items: stretch; min-height: 75px; }
 /* CloudPanel top-aligns its logo (.header .logo { padding: 20px 0 0 20px }) rather than
@@ -66,9 +66,17 @@ html.dark .clp-addon-logo-dark { display: block; }
 .clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14.45px; }
 .clp-addon-primary-link { display: flex; align-items: center; padding: 0 15px; margin-left: 0;
   color: var(--header-link); font-size: 16px; font-weight: 700; white-space: nowrap; }
-.clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 10px; }
+.clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 10px; }
 .clp-addon-primary-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-primary-link.is-active { color: var(--text); }
+/* Addons is a button there on our own pages, and opens a menu of them. */
+.addons-menu { display: flex; }
+#clp-addons-button { gap: 8px; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; }
+#clp-addons-button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg); }
+#clp-addons-button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+#clp-addons-menu { left: min(var(--clp-menu-x), 100% - 198px); width: 190px; border-top: 0; border-radius: 0 0 6px 6px; }
+#clp-addons-menu > a { position: relative; padding: 11px 18px; font-size: 16px; }
 .clp-addon-header-tools { display: flex; margin-left: auto; }
 .clp-addon-header-inner > #clp-addons-update-notice { margin: 0 20px 0 auto; }
 .clp-addon-header-inner > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: 0; }
@@ -110,10 +118,13 @@ html.dark #theme-switch .moon { display: none; }
 #clp-account-button::after { content: ""; display: inline-block; border-top: 4px solid;
   border-right: 4px solid transparent; border-left: 4px solid transparent; margin-left: 4px; }
 #clp-account-button > .clp-addon-avatar { width: 35px; height: 35px; border-radius: 50%; }
-.clp-addon-account-menu { position: absolute; top: 100%; right: 6px; z-index: 30; min-width: 160px;
+.clp-addon-menu { position: absolute; z-index: 30;
   padding: 6px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
   box-shadow: 0 8px 28px rgb(0 0 0 / 16%); text-align: left; }
-.clp-addon-account-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+#clp-account-menu { top: 100%; right: 6px; min-width: 160px; }
+.clp-addon-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+.clp-addon-menu > a[aria-current="page"] { background: rgb(38 125 221 / 12%); }
+.clp-addon-menu > a:focus-visible { outline-offset: -2px; }
 /* A phone has the root shell control at the end of the navigation row instead
    of in the header row, which has no room for a fourth tool beside the logo. */
 .clp-addon-primary-nav > .clp-root-shell-nav { display: none; }
@@ -126,7 +137,7 @@ html.dark #theme-switch .moon { display: none; }
     position: sticky; right: 0; padding: 0 16px; border-left: 1px solid var(--border);
     background: var(--header-bg); font-size: 15px; font-weight: 400; }
 }
-.clp-addon-account-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
+.clp-addon-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
 main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; flex: 1; min-width: 0; }
 /* The strip scrolls when the tabs outgrow it, but never shows a bar: overflow-x
    alone also turns overflow-y into auto, and a 16px overflow at desktop width
@@ -140,14 +151,7 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; 
   border-bottom: 3px solid transparent; white-space: nowrap; }
 .clp-addon-nav-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-nav-link[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
-/* The same strip for our own pages, over each of them, so it is lower than the
-   panel's. It clips what leaves it, so the outline goes inside. A page too
-   short to scroll keeps the scrollbar's room, or the strip would move. */
-html:has(.addons-tabs) { overflow-y: scroll; }
-.addons-tabs { margin-bottom: 20px; }
-.addons-tabs > .clp-addon-nav-link { position: relative; padding: 14px 15px 11px; }
-.addons-tabs > .clp-addon-nav-link:focus-visible { outline-offset: -3px; }
-/* Where the tab names the page, its line says the rest. */
+/* Where the header names the page, its line says the rest. */
 .page-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 20px; }
 .page-lead > p { flex: 1 1 220px; margin: 0; color: var(--muted); }
 .page-lead > .btn { flex-shrink: 0; }
@@ -543,9 +547,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 }
 @media (max-width: 940px) {
   .clp-addon-header-inner { flex-wrap: wrap; }
-  /* The header's links have a row of their own here, with Addons and its badge
-     in it, so an addon's page goes from there straight to its sections. */
-  .addons-tabs.is-addon { display: none; }
   /* Measured from zero rather than from the logo, so the tools keep their place
      on this row instead of being wrapped onto one of their own by the last
      pixel of it; the logo then takes whatever is left, and gives way rather
@@ -569,14 +570,13 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   #clp-account-button > .clp-addon-avatar { width: 26px; height: 26px; }
   .clp-addon-primary-nav { order: 2; width: 100%; overflow-x: auto; border-top: 1px solid var(--border); padding: 0 5px; gap: 0; }
   /* The first link starts where the logo does, as the panel's own row does. */
-  .clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 0; }
+  .clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 0; }
   .clp-addon-primary-link { min-height: 48px; }
   /* Starts where the logo and the first navigation link start, rather than in
      the middle of a row of its own. */
   .clp-addon-header-inner > #clp-addons-update-notice { justify-content: flex-start; padding: 10px 20px; }
   main { padding: 20px 12px 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
-  .addons-tabs { margin-bottom: 20px; }
   /* To the edge of the screen, so an entry cut off there says the row goes on. */
   .section-nav { margin-right: -12px; }
   .section-link { padding: 9px 12px; }

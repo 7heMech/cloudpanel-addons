@@ -13,6 +13,7 @@ export class El {
   listeners: Record<string, ((event: unknown) => unknown)[]> = {};
   constructor(readonly tag: string, readonly page: Page) {}
   type = "";
+  style = { setProperty() {} } as Record<string, unknown>;
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   getAttribute(name: string) { return this.attrs.get(name) ?? null; }
   setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); }
@@ -124,7 +125,7 @@ export class El {
   }
   querySelector(selector: string): El | null { return this.querySelectorAll(selector)[0] ?? null; }
   getClientRects() { return this.closest("[hidden]") ? [] : [{}]; }
-  getBoundingClientRect() { return { top: 100, bottom: 200 }; }
+  getBoundingClientRect() { return { top: 100, bottom: 200, left: 0 }; }
   focus() { if (!this.disabled && !this.closest("[hidden]")) this.page.active = this; }
   attachShadow() {}
   scrollIntoView() { this.page.scrolled.push(this); }

@@ -134,7 +134,7 @@ describe("the keyboard focus on Setup", () => {
   });
 });
 
-test("the Access tab follows an addon switched on in Setup, and an answer that names no addons leaves it", async () => {
+test("Access in the menu follows an addon switched on in Setup, and an answer that names no addons leaves it", async () => {
   const tab = open(view({ enabledAddons: ["firewall"] }));
   expect(tab.access.hidden).toBe(true);
   await tab.back(view({ enabledAddons: ["firewall", "git"] }));
