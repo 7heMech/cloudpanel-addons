@@ -3,16 +3,17 @@
 import { ADDONS, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout, type SetupNavState } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
+import { isDelegatableAddon } from "../lib/delegated-addons";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
 import { serviceInstalled } from "../lib/systemd";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
-import type { SetupView } from "./setup";
-import { setupPanelHtml, setupShows } from "./setup-view";
+import { setupOff, type SetupView, type ViewerBadge } from "./setup";
+import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
 import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
@@ -147,10 +148,15 @@ function lockSnapshot(): (addon: string) => LockState {
   };
 }
 
+/** The way to Setup, with the header's badge and its reason while there is one: the loader draws it as the page is parsed, from this badge or the tab's last one. */
+function setupButtonHtml(badge: ViewerBadge | null | undefined): string {
+  return `<a class="btn" id="clp-setup-button" href="${SETUP_PATH}">Setup</a><script>clpGuide.badge(${badge ? JSON.stringify(badge).replaceAll("<", "\\u003c") : ""})</script>`;
+}
+
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; dockerInstalled?: () => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -161,7 +167,9 @@ export function indexPage(
   const live = liveManagerJob(options.job ?? null);
   let unread = false;
   const rows = (names: string[], on: boolean) => names.map((name) => {
-    const notice = addonNews(name, version, since, seen);
+    const found = addonNews(name, version, since, seen);
+    // What changed in an addon that is off concerns nobody; that it exists may.
+    const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
     if (notice) unread = true;
     return addonRow(name, on, live, notice, locks, dockerInstalled);
   }).join("");
@@ -175,12 +183,14 @@ export function indexPage(
     : "";
   const enabledHtml = enabled.length
     ? list("Enabled", enabled, true)
-    : `<div class="card empty">${esc(available.length
-      ? "No addons are enabled. Enable one below to add it to CloudPanel."
-      : "No addons are currently available.")}</div>`;
+    : `<div class="card empty">${available.length
+      ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
+      : "No addons are currently available."}</div>`;
   const availableHtml = available.length ? list("Available", available, false) : "";
-  const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
+  const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
+  // Grants cover these addons only, so with none of them on there is nobody to let in.
+  const access = enabled.some(isDelegatableAddon) ? '<a class="btn" href="/addons/access">Access</a>' : "";
+  const content = `<div class="page-heading"><div class="addons-title"><h1>Addons</h1>${access}${setupButtonHtml(options.badge)}</div><div class="page-actions addons-news">${readAll}<a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
     managerJobFailure(options.job ?? null) +
     panelHoldsNotice(options.holds ?? []) +
     managerJobBlock(options.job ?? null, claimed) +
@@ -258,8 +268,7 @@ export function setupPage(
   const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    activeNav: "setup",
-    setupNav: { show: setupShows(view), attention: view.actions.length > 0 },
+    setup: true,
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });
@@ -273,7 +282,7 @@ export function setupErrorPage(
   const content = `<div class="page-heading"><div><h1>Setup</h1></div></div>${errorBlock(error)}`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    activeNav: "setup",
+    setup: true,
     status: options.status ?? 502,
   });
 }
@@ -328,14 +337,13 @@ function managerPage(
   title: string,
   content: string,
   update: UpdateNotice | null | undefined,
-  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; setupNav?: SetupNavState; extraCss?: string; extraScript?: string; status?: number },
+  options: ManagerPageOptions & { setup?: boolean; extraCss?: string; extraScript?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
-    activeNav: options.activeNav,
-    setupNav: options.setupNav,
+    setup: options.setup,
     user: options.user,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `

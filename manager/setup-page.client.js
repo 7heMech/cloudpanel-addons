@@ -1,4 +1,3 @@
-let clpSetupPath = '';
 let clpSetupOpen = {};
 let clpSetupLastFocusCheck = 0;
 let clpSetupRefreshTicket = 0;
@@ -37,21 +36,29 @@ function setupFlash(el, cls, ms) {
   setTimeout(function () { el.classList.remove(cls); }, ms || 1100);
 }
 
-function setupPathOf(workspace, stepId) {
-  const row = workspace.querySelector('[data-setup-step="' + CSS.escape(stepId) + '"]');
-  const panel = row && row.closest('[data-setup-path]');
-  return panel ? panel.dataset.setupPath : '';
+function setupGuides() {
+  return Array.from(CLP_ROOT.querySelectorAll('[data-setup-guide]'));
 }
 
-function setupSetStepOpen(workspace, pathId, stepId) {
-  const panel = workspace.querySelector('[data-setup-path="' + CSS.escape(pathId) + '"]');
-  if (!panel) return;
-  clpSetupOpen[pathId] = stepId || '';
-  panel.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const id = row.dataset.setupStep;
+function setupRow(guide, stepId) {
+  return guide.querySelector('[data-setup-step="' + CSS.escape(stepId) + '"]');
+}
+
+/** The first started guide that lists the step, which more than one may. */
+function setupGuideOf(stepId) {
+  return setupGuides().find(function (guide) { return setupRow(guide, stepId); }) || null;
+}
+
+function setupSetHash(id) {
+  if (history.replaceState) history.replaceState(null, '', id ? '#' + encodeURIComponent(id) : location.pathname + location.search);
+}
+
+function setupSetStepOpen(guide, stepId) {
+  clpSetupOpen[guide.dataset.setupGuide] = stepId || '';
+  guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
     const state = row.dataset.setupState;
     if (state === 'blocked') return;
-    const isOpen = id === stepId;
+    const isOpen = row.dataset.setupStep === stepId;
     row.classList.toggle('is-open', isOpen);
     const head = row.querySelector('[data-setup-toggle]');
     if (head) head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
@@ -63,75 +70,20 @@ function setupSetStepOpen(workspace, pathId, stepId) {
       const mark = row.querySelector('.setup-mark');
       if (mark) mark.innerHTML = isOpen ? SETUP_MARK_HERE : SETUP_MARK_TODO;
     }
-    const seg = workspace.querySelector('[data-setup-seg="' + CSS.escape(id) + '"]');
-    if (seg) seg.classList.toggle('is-here', isOpen && pathId === clpSetupPath && state === 'todo');
   });
 }
 
-function setupSwitchPath(workspace, pathId, pushHash) {
-  const tabs = Array.from(workspace.querySelectorAll('[data-setup-tab]'));
-  if (!tabs.length) return;
-  const chosen = tabs.some(function (tab) { return tab.dataset.setupTab === pathId; })
-    ? pathId
-    : (workspace.dataset.initialPath || tabs[0].dataset.setupTab);
-  clpSetupPath = chosen;
-  tabs.forEach(function (tab) {
-    const selected = tab.dataset.setupTab === chosen;
-    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
-    tab.setAttribute('tabindex', selected ? '0' : '-1');
-  });
-  workspace.querySelectorAll('[data-setup-path]').forEach(function (panel) {
-    panel.hidden = panel.dataset.setupPath !== chosen;
-  });
-  workspace.querySelectorAll('[data-setup-seg]').forEach(function (seg) {
-    const id = seg.dataset.setupSeg;
-    const ownerPath = setupPathOf(workspace, id);
-    const isOpen = ownerPath === chosen && clpSetupOpen[chosen] === id && seg.dataset.setupSegState === 'todo';
-    seg.classList.toggle('is-here', isOpen);
-  });
-  if (pushHash && history.replaceState) {
-    const openId = clpSetupOpen[chosen];
-    history.replaceState(null, '', '#' + encodeURIComponent(openId || ('path:' + chosen)));
-  }
-}
-
-function setupSelectStep(stepId, pushHash) {
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace || !stepId) return;
-  const pathId = setupPathOf(workspace, stepId);
-  if (!pathId) return;
-  const row = workspace.querySelector('[data-setup-step="' + CSS.escape(stepId) + '"]');
-  if (row && row.dataset.setupState === 'blocked') {
-    const btn = row.querySelector('[data-setup-jump]');
-    if (btn) setupJumpTo(btn.dataset.setupJump, stepId);
-    return;
-  }
-  setupSwitchPath(workspace, pathId, false);
-  setupSetStepOpen(workspace, pathId, stepId);
-  if (pushHash && history.replaceState) {
-    history.replaceState(null, '', '#' + encodeURIComponent(stepId));
-  }
-}
-
-function setupJumpTo(targetId, fromStepId) {
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace || !targetId) return;
-  const targetRow = workspace.querySelector('[data-setup-step="' + CSS.escape(targetId) + '"]');
+/** Opens a step, or for a locked one the step it waits on, which its guide always lists. */
+function setupJumpTo(guide, targetId, fromStepId) {
+  const targetRow = guide && setupRow(guide, targetId);
   if (!targetRow) return;
-  // A Guide button pointing to a step that is currently locked forwards to its prerequisite.
   if (targetRow.dataset.setupState === 'blocked') {
-    const reqBtn = targetRow.querySelector('[data-setup-jump]');
-    if (reqBtn && reqBtn.dataset.setupJump && reqBtn.dataset.setupJump !== targetId) {
-      setupJumpTo(reqBtn.dataset.setupJump, targetId);
-    }
+    const need = targetRow.querySelector('[data-setup-jump]');
+    if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump, targetId);
     return;
   }
-  const toPath = setupPathOf(workspace, targetId);
-  if (!toPath) return;
-  const fromPath = fromStepId ? setupPathOf(workspace, fromStepId) : '';
-  setupSwitchPath(workspace, toPath, false);
-  setupSetStepOpen(workspace, toPath, targetId);
-  if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(targetId));
+  setupSetStepOpen(guide, targetId);
+  setupSetHash(targetId);
 
   const control = targetRow.querySelector('.setup-host-input')
     || targetRow.querySelector('.setup-step-body .btn-primary')
@@ -149,16 +101,13 @@ function setupJumpTo(targetId, fromStepId) {
   }
   setupFlash(targetRow.querySelector('.setup-unlocks'), 'is-pulse', 1200);
 
-  if (fromStepId && fromPath && fromPath === toPath) {
-    const panel = workspace.querySelector('[data-setup-path="' + CSS.escape(toPath) + '"]');
-    const rows = panel ? Array.from(panel.querySelectorAll('[data-setup-step]')) : [];
-    const ids = rows.map(function (el) { return el.dataset.setupStep; });
-    const a = ids.indexOf(targetId);
-    const b = ids.indexOf(fromStepId);
+  if (fromStepId) {
+    const rows = Array.from(guide.querySelectorAll('[data-setup-step]'));
+    const a = rows.indexOf(targetRow);
+    const b = rows.indexOf(setupRow(guide, fromStepId));
     if (a >= 0 && b > a) {
-      rows.forEach(function (el, idx) {
-        const cls = idx === a ? 'trace-from' : idx === b ? 'trace-to' : (idx > a && idx < b ? 'trace-mid' : '');
-        if (cls) setupFlash(el, cls, 1000);
+      rows.slice(a, b + 1).forEach(function (el, idx) {
+        setupFlash(el, idx === 0 ? 'trace-from' : idx === b - a ? 'trace-to' : 'trace-mid', 1000);
       });
     }
   }
@@ -205,45 +154,31 @@ function setupApplyPasskeyOrigin() {
 }
 
 function setupSnapshotDom() {
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace) return null;
-  const states = {};
-  const branches = {};
-  workspace.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const id = row.dataset.setupStep;
-    states[id] = row.dataset.setupState;
-    if (row.dataset.setupBranchOf) branches[id] = row.dataset.setupBranchOf;
+  const guides = {};
+  setupGuides().forEach(function (guide) {
+    const states = {};
+    const branches = {};
+    guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
+      states[row.dataset.setupStep] = row.dataset.setupState;
+      if (row.dataset.setupBranchOf) branches[row.dataset.setupStep] = row.dataset.setupBranchOf;
+    });
+    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, branches: branches };
   });
-  const tabCounts = {};
-  workspace.querySelectorAll('[data-setup-tab-count]').forEach(function (el) {
-    tabCounts[el.dataset.setupTabCount] = el.textContent;
-  });
-  return { states: states, branches: branches, tabCounts: tabCounts, path: clpSetupPath, open: Object.assign({}, clpSetupOpen) };
+  return { guides: guides, open: Object.assign({}, clpSetupOpen) };
 }
 
-function setupAnimateDiff(before) {
-  if (!before || setupCalm()) return;
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace) return;
+function setupAnimateDiff(guide, before) {
+  if (setupCalm()) return;
   const freed = [];
   const parentsToDraw = new Set();
-  workspace.querySelectorAll('[data-setup-step]').forEach(function (row) {
+  guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
     const id = row.dataset.setupStep;
     const now = row.dataset.setupState;
     const prev = before.states[id];
-    if (prev && prev !== now) {
-      const seg = workspace.querySelector('[data-setup-seg="' + CSS.escape(id) + '"]');
-      if (seg) setupFlash(seg, 'is-changed', 1000);
-    }
+    if (prev && prev !== now) setupFlash(guide.querySelector('[data-setup-seg="' + CSS.escape(id) + '"]'), 'is-changed', 1000);
     if (prev === 'blocked' && now !== 'blocked') {
-      freed.push({ row: row, id: id, parent: before.branches[id] || '' });
+      freed.push({ row: row, parent: before.branches[id] || '' });
       if (before.branches[id]) parentsToDraw.add(before.branches[id]);
-    }
-  });
-  workspace.querySelectorAll('[data-setup-tab-count]').forEach(function (el) {
-    const pathId = el.dataset.setupTabCount;
-    if (before.tabCounts[pathId] !== undefined && before.tabCounts[pathId] !== el.textContent) {
-      setupFlash(el, 'is-changed', 1000);
     }
   });
   freed.forEach(function (entry, idx) {
@@ -258,16 +193,16 @@ function setupAnimateDiff(before) {
     }
   });
   parentsToDraw.forEach(function (parentId) {
-    const parentRow = workspace.querySelector('[data-setup-step="' + CSS.escape(parentId) + '"]');
+    const parentRow = setupRow(guide, parentId);
     if (parentRow) parentRow.classList.add('rail-draw');
   });
   if (freed.length) {
     setTimeout(function () {
-      workspace.querySelectorAll('.just-unlocked, .just-promoted, .rail-draw').forEach(function (el) {
+      guide.querySelectorAll('.just-unlocked, .just-promoted, .rail-draw').forEach(function (el) {
         el.classList.remove('just-unlocked', 'just-promoted', 'rail-draw');
         el.style.removeProperty('--d');
       });
-      workspace.querySelectorAll('.setup-arm.is-ghost').forEach(function (el) { el.remove(); });
+      guide.querySelectorAll('.setup-arm.is-ghost').forEach(function (el) { el.remove(); });
     }, 1600);
   }
 }
@@ -279,9 +214,10 @@ function setupAnimateDiff(before) {
  */
 function setupShowTarget(id, moved) {
   const action = id.indexOf('action:') === 0;
+  const guide = action ? null : setupGuideOf(id);
   const row = action
     ? CLP_ROOT.querySelector('[data-setup-action="' + CSS.escape(id.slice(7)) + '"]')
-    : CLP_ROOT.querySelector('[data-setup-step="' + CSS.escape(id) + '"]');
+    : guide && setupRow(guide, id);
   // A locked step's prerequisite has already been brought forward.
   if (!row || row.dataset.setupState === 'blocked') return;
   const control = row.querySelector(action ? '.setup-action-cta .btn' : '[data-setup-toggle]');
@@ -293,55 +229,36 @@ function setupShowTarget(id, moved) {
 function setupInitPage(before, moved) {
   const state = setupReadState();
   if (state && state.badge) clpGuide.badge(state.badge);
-  if (!before && state && typeof clpSetupShow === 'function') clpSetupShow(state.show, state.attention);
   let fromHash = '';
   if (!before) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
   }
-  setupInitWorkspace(before, fromHash);
+  setupInitGuides(before, fromHash);
   if (fromHash) setupShowTarget(fromHash, moved);
 }
 
-function setupInitWorkspace(before, fromHash) {
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace) return;
-  // Seed each path's default open step from the server-rendered markup.
-  const defaults = {};
-  workspace.querySelectorAll('[data-setup-path]').forEach(function (panel) {
-    const openRow = panel.querySelector('[data-setup-step].is-open');
-    defaults[panel.dataset.setupPath] = openRow ? openRow.dataset.setupStep : '';
-  });
-  if (before) {
-    // Preserve the operator's tab and open/closed step unless step state changed.
-    Object.keys(defaults).forEach(function (pathId) {
-      const hasPrev = Object.prototype.hasOwnProperty.call(before.open, pathId);
-      const prevOpen = before.open[pathId];
-      const panel = workspace.querySelector('[data-setup-path="' + CSS.escape(pathId) + '"]');
-      const pathChanged = panel ? Array.from(panel.querySelectorAll('[data-setup-step]')).some(function (row) {
-        const id = row.dataset.setupStep;
-        return before.states[id] !== row.dataset.setupState;
-      }) : false;
-      if (hasPrev && prevOpen === '' && !pathChanged) {
-        clpSetupOpen[pathId] = '';
-      } else {
-        const prevRow = prevOpen && workspace.querySelector('[data-setup-step="' + CSS.escape(prevOpen) + '"]');
-        const keepPrev = prevRow && prevRow.dataset.setupState === before.states[prevOpen] && prevRow.dataset.setupState !== 'blocked';
-        clpSetupOpen[pathId] = keepPrev ? prevOpen : defaults[pathId];
-      }
-      setupSetStepOpen(workspace, pathId, clpSetupOpen[pathId]);
-    });
-    setupSwitchPath(workspace, before.path || workspace.dataset.initialPath || '', false);
-    setupAnimateDiff(before);
-  } else {
-    clpSetupOpen = defaults;
-    if (fromHash.startsWith('path:')) {
-      setupSwitchPath(workspace, fromHash.slice(5), false);
-    } else if (fromHash && setupPathOf(workspace, fromHash)) {
-      setupSelectStep(fromHash, false);
-    } else {
-      setupSwitchPath(workspace, clpSetupPath || workspace.dataset.initialPath || '', false);
+function setupInitGuides(before, fromHash) {
+  clpSetupOpen = {};
+  setupGuides().forEach(function (guide) {
+    const name = guide.dataset.setupGuide;
+    const openRow = guide.querySelector('[data-setup-step].is-open');
+    let open = openRow ? openRow.dataset.setupStep : '';
+    const last = before && before.guides[name];
+    if (last) {
+      // Keeps the operator's open step, or none, unless a step changed under it.
+      const kept = before.open[name];
+      const keptRow = kept && setupRow(guide, kept);
+      const same = Array.from(guide.querySelectorAll('[data-setup-step]')).every(function (row) {
+        return last.states[row.dataset.setupStep] === row.dataset.setupState;
+      });
+      if (kept === '' ? same : keptRow && keptRow.dataset.setupState === last.states[kept] && keptRow.dataset.setupState !== 'blocked') open = kept;
     }
-  }
+    setupSetStepOpen(guide, open);
+    if (last) setupAnimateDiff(guide, last);
+  });
+  const linked = fromHash && setupGuideOf(fromHash);
+  if (linked && setupRow(linked, fromHash).dataset.setupState === 'blocked') setupJumpTo(linked, fromHash);
+  else if (linked) setupSetStepOpen(linked, fromHash);
   setupApplyPasskeyOrigin();
 }
 
@@ -366,17 +283,70 @@ async function setupApi(body, fresh) {
   return (await setupFetch('/addons/api/setup' + (fresh ? '?fresh=1' : ''), body)).data;
 }
 
-async function setupRefresh(body, fresh) {
+/** Where the keyboard was: a control Setup draws anew, its step and its guide. */
+function setupPlaceOf(control) {
+  const step = control.closest('[data-setup-step]');
+  const guide = control.closest('[data-setup-guide]');
+  const mark = Array.from(control.attributes).find(function (attribute) { return attribute.name.indexOf('data-setup-') === 0; });
+  return {
+    step: step ? step.dataset.setupStep : '',
+    guide: guide ? guide.dataset.setupGuide : '',
+    control: mark ? '[' + mark.name + '="' + CSS.escape(mark.value) + '"]' : '',
+    share: Boolean(control.closest('.setup-share, .setup-share-line')),
+  };
+}
+
+/** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
+function setupNextFocus(root, place, body) {
+  const heading = root.querySelector('h1');
+  if (place.share) return root.querySelector('.setup-share-line input') || heading;
+  const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
+  if (place.guide && !guide) {
+    const row = root.querySelector('[data-setup-pick="' + CSS.escape(place.guide) + '"]');
+    return (row && row.querySelector('.btn')) || row || heading;
+  }
+  const row = guide && place.step && setupRow(guide, place.step);
+  const same = place.control && (row || guide || root).querySelector(place.control);
+  if (same && same.getClientRects().length) return same;
+  if (!guide) return heading;
+  const undone = body && (body.unskip || body.unmark);
+  const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
+  return (next && next.querySelector('.setup-step-head')) || guide.querySelector('[data-setup-stop]');
+}
+
+/** Hands the focus a repaint dropped to what stands in its place; one that went elsewhere meanwhile stays. */
+function setupKeepFocus(root, place, body) {
+  const active = CLP_ROOT.activeElement;
+  if (!place || (active && active !== document.body)) return;
+  const target = setupNextFocus(root, place, body);
+  if (!target) return;
+  if (!target.matches('a, button, input')) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
+}
+
+/** `from`: the control that asked, which being disabled may have lost the focus already. */
+async function setupRefresh(body, fresh, from) {
   const root = CLP_ROOT.getElementById('setup-page-root');
   if (!root) return;
   const ticket = ++clpSetupRefreshTicket;
   const data = await setupApi(body, fresh);
   if (ticket !== clpSetupRefreshTicket) return data;
   const before = setupSnapshotDom();
+  const active = CLP_ROOT.activeElement;
+  const focused = active && root.contains(active) ? active : from;
+  const place = focused ? setupPlaceOf(focused) : null;
   repaintView(root, data.html);
-  // The badge first: for another administrator it drops the link state kept for the last one.
   setupInitPage(before);
-  if (typeof clpSetupShow === 'function') clpSetupShow(data.show, data.attention, true);
+  Object.keys(before.guides).forEach(function (name) {
+    // Its row says when a guide ended because nothing is open, not because it was stopped.
+    const ended = !(body && body.stop) && root.querySelector('[data-setup-pick="' + CSS.escape(name) + '"][data-setup-ended]');
+    if (!ended) return;
+    const title = before.guides[name].title;
+    notify(ended.dataset.setupEnded === 'skipped' ? 'You skipped every step of ' + title + '.' : 'You finished ' + title + '.', 'ok');
+  });
+  if (body && body.start) setupShowStarted(body.start);
+  setupKeepFocus(root, place, body);
   return data;
 }
 
@@ -415,8 +385,8 @@ function setupCopyAndOpen(value, url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-function setupRandomPanelHost() {
-  const input = CLP_ROOT.getElementById('setup-panel-host-name');
+function setupRandomPanelHost(button) {
+  const input = button.form && button.form.querySelector('.setup-host-input');
   if (!input) return;
   const ctx = setupReadContext();
   const zones = ((ctx && ctx.dnsZones) || []).slice().sort(function (a, b) { return b.length - a.length; });
@@ -490,7 +460,7 @@ async function setupSavePanelHostName(name, source) {
     } else {
       notify((reply.data && reply.data.notice) || ('Saved ' + name + '.'), 'ok');
     }
-    await setupRefresh(null, true);
+    await setupRefresh(null, true, source);
   } catch (error) {
     notify(error.message, 'error');
     if (source) source.disabled = false;
@@ -516,7 +486,7 @@ async function setupRunInline(target) {
       try { localStorage.setItem('clp_tweaks_rev', String(Date.now())); } catch (error) {}
     }
     notify(doneMessage, 'ok');
-    await setupRefresh(null, true);
+    await setupRefresh(null, true, target);
   } catch (error) {
     target.disabled = false;
     notify(error.message, 'error');
@@ -535,7 +505,7 @@ async function setupAnswerUsageSharing(button) {
     const reply = await setupPostUsageSharing(enabled, true);
     if (reply.data && typeof reply.data.enabled === 'boolean' && reply.data.enabled !== enabled) notify('Another administrator already answered. Setup now shows their answer.', 'error');
     else notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
-    await setupRefresh(null, false);
+    await setupRefresh(null, false, button);
   } catch (error) {
     buttons.forEach(function (each) { each.disabled = false; });
     notify(error.message, 'error');
@@ -562,7 +532,7 @@ async function setupToggleUsageSharing(input) {
   try {
     await setupPostUsageSharing(input.checked);
     notify(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off; the daily update check no longer sends usage.', 'ok');
-    await setupRefresh(null, false);
+    await setupRefresh(null, false, input);
   } catch (error) {
     input.checked = !input.checked;
     notify(error.message, 'error');
@@ -591,10 +561,10 @@ async function setupEnableAddon(addon, target) {
           return;
         }
         notify('Enabled ' + (job.addon || addon) + '.', 'ok');
-        await setupRefresh(null, true);
+        await setupRefresh(null, true, target);
       });
     } else {
-      await setupRefresh(null, true);
+      await setupRefresh(null, true, target);
     }
   } catch (error) {
     target.disabled = false;
@@ -603,26 +573,18 @@ async function setupEnableAddon(addon, target) {
 }
 
 async function setupHandleClick(event) {
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  const tab = event.target.closest && event.target.closest('[data-setup-tab]');
-  if (tab && workspace) {
-    setupSwitchPath(workspace, tab.dataset.setupTab, true);
-    return;
-  }
+  const guide = event.target.closest && event.target.closest('[data-setup-guide]');
   const jump = event.target.closest && event.target.closest('[data-setup-jump]');
   if (jump) {
-    setupJumpTo(jump.dataset.setupJump, jump.dataset.setupFrom || '');
+    setupJumpTo(guide, jump.dataset.setupJump, jump.dataset.setupFrom || '');
     return;
   }
   const toggle = event.target.closest && event.target.closest('[data-setup-toggle]');
-  if (toggle && workspace) {
+  if (toggle && guide) {
     const id = toggle.dataset.setupToggle;
-    const pathId = setupPathOf(workspace, id);
-    if (pathId) {
-      const next = clpSetupOpen[pathId] === id ? '' : id;
-      setupSetStepOpen(workspace, pathId, next);
-      if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(next || ('path:' + pathId)));
-    }
+    const next = clpSetupOpen[guide.dataset.setupGuide] === id ? '' : id;
+    setupSetStepOpen(guide, next);
+    setupSetHash(next);
     return;
   }
   const copyBtn = event.target.closest && event.target.closest('[data-setup-copy]');
@@ -642,7 +604,7 @@ async function setupHandleClick(event) {
   }
   const randomHost = event.target.closest && event.target.closest('[data-setup-random-host]');
   if (randomHost) {
-    setupRandomPanelHost();
+    setupRandomPanelHost(randomHost);
     return;
   }
   const inline = event.target.closest && event.target.closest('[data-setup-inline-url]');
@@ -668,54 +630,37 @@ async function setupHandleClick(event) {
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
   if (refresh) {
     refresh.disabled = true;
-    setupRefresh(null, true).catch(function (error) { notify(error.message, 'error'); refresh.disabled = false; });
+    setupRefresh(null, true, refresh).catch(function (error) { notify(error.message, 'error'); refresh.disabled = false; });
     return;
   }
-  const pref = event.target.closest && event.target.closest('[data-setup-skip], [data-setup-unskip], [data-setup-hide], [data-setup-show]');
+  const pref = event.target.closest && event.target.closest('[data-setup-skip], [data-setup-unskip], [data-setup-mark], [data-setup-unmark], [data-setup-start], [data-setup-stop]');
   if (!pref) return;
-  const data = pref.dataset;
-  const body = data.setupSkip ? { skip: data.setupSkip }
-    : data.setupUnskip ? { unskip: data.setupUnskip }
-    : data.setupHide !== undefined ? { hidden: true }
-    : data.setupShow !== undefined ? { hidden: false }
-    : null;
-  if (!body) return;
+  const body = {};
+  ['Skip', 'Unskip', 'Mark', 'Unmark', 'Start', 'Stop'].forEach(function (name) {
+    if (pref.dataset['setup' + name]) body[name.toLowerCase()] = pref.dataset['setup' + name];
+  });
   pref.disabled = true;
   try {
-    const data = await setupRefresh(body, false);
-    if (body.hidden) {
-      notify(data && data.show
-        ? 'Suggestions hidden. Setup stays in the header while Action needed items remain.'
-        : 'Setup link hidden from header. Reopen it anytime from the Addons page.', 'ok');
-    }
+    await setupRefresh(body, false, pref);
   } catch (error) {
     pref.disabled = false;
     notify(error.message, 'error');
   }
 }
 
-function setupHandleKeydown(event) {
-  const tab = event.target.closest && event.target.closest('[role="tab"][data-setup-tab]');
-  if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  const workspace = CLP_ROOT.querySelector('[data-setup-workspace]');
-  if (!workspace) return;
-  const tabs = Array.from(workspace.querySelectorAll('[data-setup-tab]'));
-  const i = tabs.indexOf(tab);
-  if (i < 0) return;
-  event.preventDefault();
-  const nextIdx = event.key === 'Home' ? 0
-    : event.key === 'End' ? tabs.length - 1
-    : (i + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-  const nextTab = tabs[nextIdx];
-  setupSwitchPath(workspace, nextTab.dataset.setupTab, true);
-  nextTab.focus();
+/** The guide just started, in view with the focus on its first open step. */
+function setupShowStarted(name) {
+  const guide = CLP_ROOT.getElementById('setup-guide-' + name);
+  if (!guide) return;
+  guide.scrollIntoView({ block: 'start', behavior: setupCalm() ? 'auto' : 'smooth' });
+  const head = guide.querySelector('.is-open [data-setup-toggle]');
+  if (head) head.focus({ preventScroll: true });
 }
 
 (function () {
   const root = CLP_ROOT.getElementById('setup-page-root');
   if (!root) return;
   root.addEventListener('click', setupHandleClick);
-  root.addEventListener('keydown', setupHandleKeydown);
   window.addEventListener('hashchange', function () { setupInitPage(null, true); });
   // An answer in the pop-up shows here once it has closed, before its link moves the page.
   window.addEventListener('clp-setup-guide-closed', function (event) {

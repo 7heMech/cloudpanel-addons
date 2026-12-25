@@ -12,6 +12,8 @@ import {
 import { fatal, log, requireRoot } from "../lib/log";
 import { MANAGER_UNIT, SYSTEMD_DIR } from "../lib/paths";
 import { existsSync, rmSync } from "node:fs";
+import { markNewsSeen } from "../manager/action";
+
 /**
  * Accounts and directories before files, files before units, units before
  * anything is started. A toggle on a provisioned box does not run this:
@@ -62,6 +64,15 @@ function undoEnable(spec: AddonSpec, before: AddonSpec[]): void {
   }
 }
 
+/** What changed before an addon was used here is no news to whoever enables it. An update that enables one leaves its notes unread, since they say why. */
+export function readEarlierNotes(spec: AddonSpec): void {
+  try {
+    markNewsSeen([spec.name]);
+  } catch (error) {
+    log.warn(`${spec.name}: could not mark its earlier release notes as read: ${errorMessage(error)}`);
+  }
+}
+
 async function enableAddon(spec: AddonSpec): Promise<void> {
   ensureRequiredUnits(spec);
   const installed = enabledAddons();
@@ -79,6 +90,7 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   // An addon whose activation fails stays enabled: what it already changed on
   // the server is then still shown, repaired and withdrawn by a disable.
   spec.activate?.(wasEnabled);
+  if (!wasEnabled) readEarlierNotes(spec);
   log.ok(`${spec.name} enabled`);
 }
 

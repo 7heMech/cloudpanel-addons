@@ -3,6 +3,7 @@
 .addon-list { padding: 0; }
 .addon-list > h2 { margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 16px; }
 .addon-list > h2 .hint { margin-left: 4px; font-weight: 400; }
+.card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
 .addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
   padding: 16px 24px; border-top: 1px solid var(--row-border); }
 .addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
@@ -59,3 +60,17 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .panel-holds li span { display: block; }
 .panel-holds a { color: var(--accent); }
 .panel-holds code { font-size: 13px; }
+/* Setup sits by the title, under the header's Addons link and its badge, so the way from one to the other is short. */
+.addons-title { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.addons-title h1 { margin: 0 10px 0 0; }
+.addons-title .btn { white-space: nowrap; }
+@media (min-width: 761px) { .addons-title { min-height: 50px; } }
+/* Mark all read clears what an update brought and Updates lists it, so they are one control; Updates is a plain button again once all is read. */
+.addons-news { flex-wrap: nowrap; gap: 0; }
+.addons-news > .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.addons-news > .btn:not(:first-child) { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.addons-news > .btn:is(:hover, :focus-visible) { position: relative; }
+/* The header's badge again, on the button's corner, so it takes no room. */
+#clp-setup-button { position: relative; }
+#clp-setup-button > .clp-addons-badge { top: -4px; right: -4px; margin: 0; }
+#clp-setup-button > .clp-addons-badge.is-action { top: -8px; right: -8px; }

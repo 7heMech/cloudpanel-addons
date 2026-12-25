@@ -88,13 +88,15 @@ import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
 import type { JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
-import { setupPanelHtml, setupShows } from "../manager/setup-view";
+import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
+import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
 import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
+import { requestUser } from "../lib/request-user";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
@@ -1730,13 +1732,13 @@ function panelSecurityStub(dark: boolean): string {
 
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
+  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
  * CloudPanel's own header with the Addons link and its badge, on a page that
  * loads the panel's stylesheets. ?action=mixed makes the badge amber,
- * ?setup=done&share=on clears it, ?setup=done&unread leaves the dot for
+ * ?setup=done&share=on clears it, ?guides=secure leaves the dot for a started guide, ?setup=done&unread leaves the dot for
  * release notices, and ?update adds the update notice.
  */
 function withPanelHeader(html: string): string {
@@ -1745,7 +1747,7 @@ function withPanelHeader(html: string): string {
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
-    <div class="nav-link-container"><a href="/dashboard">Dashboard</a><a href="/sites">Sites</a>${unwrapTwig(target.snippet("/addons/"))}</div>
+    <div class="nav-link-container"><a href="/dashboard">Dashboard</a> <a href="/sites">Sites</a> ${unwrapTwig(target.snippet("/addons/"))}</div>
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
@@ -2669,6 +2671,11 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
     reason: "Agency's token lacks API Tokens: Read, which this release uses to check what the token may do", href: "/addons/dns/#dns-connection",
   },
 ];
+const SETUP_PREVIEW_2FA: ActionItem = {
+  id: "step-up-2fa", addon: null, title: "Set up 2FA", quiet: true,
+  reason: "Your 2FA code or a passkey confirms switching a protection off or raising delegated access, and your account has neither. 2FA you add counts after 24 hours.",
+  href: "/security", label: "Open Account → Security",
+};
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
@@ -2686,21 +2693,24 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
 const SETUP_PREVIEW_RELEASE = "2.2.0";
 const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
+  /** Null until a button changes them, which `?guides=` sets for the page. */
+  guides: Set<string> | null;
   skipped: Set<string>;
-  hidden: boolean | null;
+  marked: Set<string>;
   usageSharing: { answered: boolean; enabled: boolean } | null;
   usageSharingParam: string | null;
   /** `?firstrun` shows the release's pop-up until it is answered. */
   firstRunDone: boolean;
   firstRunAgain: boolean;
-} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
+} = { guides: null, skipped: new Set<string>(["updates"]), marked: new Set<string>(), usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
+ * Setup opens with no guide started; ?guides=secure,sites starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
- * ?setup=done shows a server with nothing left to suggest, ?setup=fallback one
+ * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
- * suggestion done, ?action=hidden with Setup hidden. ?share=ask|on|off picks the
+ * checked step done, ?action=2fa only the suggestion to set up 2FA. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
  * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
  * alone; ?firstrun=update the one after an update, which asks about usage
@@ -2783,11 +2793,12 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
   });
   const base: SetupView = {
     off: scenario === "off",
-    hidden: setupPreviewPrefs.hidden ?? (action === "hidden"),
-    actions: action ? SETUP_PREVIEW_ACTIONS : [],
+    actions: action === "2fa" ? [SETUP_PREVIEW_2FA] : action ? SETUP_PREVIEW_ACTIONS : [],
     steps: scenario === "off" ? [] : steps,
     enabledAddons,
+    guides: [...setupPreviewPrefs.guides ?? (page.get("guides") ?? "").split(",").filter(Boolean)].sort(),
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
+    markedIds: [...setupPreviewPrefs.marked].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE, seen: [] },
     context: {
@@ -2816,7 +2827,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/usage-sharing" && req.method === "POST") {
     const body = await req.json().catch(() => null) as Record<string, unknown> | null;
     if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
-    const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
+    const page = guidePageParams(req);
     setupPreviewPrefs.usageSharingParam = page.get("share");
     if (!(body.first === true && setupPreviewPrefs.usageSharing)) setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
     const view = setupPreviewView(page);
@@ -2826,7 +2837,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
+    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
     const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
     if (!popup && !bar) return Response.json({ ok: true, badge });
     return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
@@ -2836,22 +2847,29 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
-    if (typeof body.hidden === "boolean") setupPreviewPrefs.hidden = body.hidden;
+    if (typeof body.mark === "string") setupPreviewPrefs.marked.add(body.mark);
+    if (typeof body.unmark === "string") setupPreviewPrefs.marked.delete(body.unmark);
+    const before = setupPreviewView(guidePageParams(req));
+    const guide = typeof body.start === "string" ? setupGuide(body.start) : undefined;
+    const guides = setupPreviewPrefs.guides = new Set(before.guides);
+    if (guide) {
+      const items = guideItems(before, guide);
+      if (!hasOpenStep(items)) for (const { id } of items) { setupPreviewPrefs.skipped.delete(id); setupPreviewPrefs.marked.delete(id); }
+      guides.add(guide.id);
+    }
+    if (typeof body.stop === "string") guides.delete(body.stop);
+    for (const id of finishedGuides(before)) if (id !== guide?.id) guides.delete(id);
     if (typeof body.firstRun === "string") {
       setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
       setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
     }
   }
-  const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
-  const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
-  const view = setupPreviewView(page, !headerOnly);
+  const view = setupPreviewView(guidePageParams(req));
   return Response.json({
     ok: true,
     data: {
-      show: setupShows(view),
-      attention: view.actions.length > 0,
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
+      html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
     },
   });
 }
@@ -2995,6 +3013,7 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT || 4100),
   async fetch(req, server) {
+    requestUser.enterWith(SETUP_PREVIEW_USER);
     const url = new URL(req.url);
     const path = url.pathname;
     if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
@@ -3235,6 +3254,7 @@ const server = Bun.serve({
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         dockerInstalled: () => url.searchParams.has("docker"),
+        setupOff: () => url.searchParams.get("setup") === "off",
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },

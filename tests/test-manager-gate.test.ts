@@ -82,8 +82,9 @@ for (const { path, method, headers, body: requestBody } of ${JSON.stringify(requ
   let body = null;
   const text = await res.text();
   try { body = JSON.parse(text); } catch (e) { /* the page is HTML */ }
-  const chip = /<a [^>]*id="clp-setup-chip"[^>]*>/.exec(text)?.[0] ?? null;
-  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, chip, html: text.startsWith("<!doctype html>"), reached: [...reached] });
+  const addons = /<a [^>]*class="[^"]*clp-addon-nav[ "][^>]*>/.exec(text)?.[0] ?? null;
+  const kept = /clpGuide\\.badge\\((.*?)\\)<\\/script>/.exec(text)?.[1] ?? null;
+  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, addons, kept, html: text.startsWith("<!doctype html>"), reached: [...reached] });
 }
 console.log(JSON.stringify(out));
 `;
@@ -591,7 +592,7 @@ test("old PHP Resources URLs redirect behind the administrator gate, including l
 
 test("the Setup checklist asks root for the signed-in administrator's own list", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const view = { ok: true, data: { off: false, actions: [], steps: [] } };
   const [read, unguarded, skip, junk] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/setup" },
     { path: "/addons/api/setup", method: "POST", body: JSON.stringify({ skip: "updates" }) },
@@ -600,7 +601,7 @@ test("the Setup checklist asks root for the signed-in administrator's own list",
   ], false, { "manager:setup": view, "manager:setup-pref": view });
   expect(read!.status).toBe(200);
   expect(read!.reached).toContain("gateway manager setup --user=ops");
-  expect(read!.body).toMatchObject({ ok: true, data: { show: false, attention: false } });
+  expect(read!.body).toMatchObject({ ok: true, data: { badge: { actions: 0, steps: 0, news: false, user: "ops" } } });
   expect(unguarded!.status).toBe(403);
   expect(unguarded!.reached).not.toContain("gateway");
   expect(skip!.reached).toContain("gateway manager setup-pref --user=ops --skip=updates");
@@ -612,13 +613,13 @@ test("the Setup checklist asks root for the signed-in administrator's own list",
 });
 
 test("the Setup guide answers administrators only, and asks root only when it may have something to show", () => {
-  const quiet = { ok: true, data: { off: false, hidden: false, actions: [], steps: [], usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } } };
+  const quiet = { ok: true, data: { off: false, actions: [], steps: [], usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } } };
   const [first, second, bar] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide" },
     { path: "/addons/api/setup/guide?bar=%3Cb%3E" },
   ], false, { "manager:setup": quiet, "manager:setup-pref": quiet });
-  const none = { ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } };
+  const none = { ok: true, badge: { actions: 0, steps: 0, news: false, user: "ops" } };
   expect(first!.body).toEqual(none);
   expect(first!.reached).toContain("gateway manager setup --user=ops");
   expect(first!.reached).toContain("gateway manager setup-pref --user=ops --first-run=close");
@@ -651,7 +652,7 @@ test("the Setup guide answers administrators only, and asks root only when it ma
 test("a quiet answer keeps the header badge, and what changes it is asked again", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
-  const open = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
+  const open = { off: false, guides: ["secure"], actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [step] };
   const guide = { path: "/addons/api/setup/guide" };
   const [first, kept, skip, after, read, asked] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     guide, guide,
@@ -662,24 +663,34 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
     "manager:setup-pref": { ok: true, data: { ...open, actions: [], steps: [{ ...step, state: "skipped" }] } },
     "manager:mark-news-seen": { ok: true, data: [] },
   });
-  expect(first!.body).toEqual({ ok: true, badge: { actions: 1, setup: true, news: false, user: "ops" } });
+  expect(first!.body).toEqual({ ok: true, badge: { actions: 1, steps: 1, news: false, user: "ops" } });
   expect(kept!.body).toEqual(first!.body);
   expect(kept!.reached).not.toContain("gateway");
-  expect((skip!.body as { data: { badge: unknown } }).data.badge).toEqual({ actions: 0, setup: false, news: false, user: "ops" });
-  expect(after!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
+  expect((skip!.body as { data: { badge: unknown } }).data.badge).toEqual({ actions: 0, steps: 0, news: false, user: "ops" });
+  expect(after!.body).toEqual({ ok: true, badge: { actions: 0, steps: 0, news: false, user: "ops" } });
   expect(after!.reached).not.toContain("gateway");
   expect(read!.status).toBe(200);
   expect(asked!.reached).toContain("gateway manager setup --user=ops");
 });
 
+test("the suggestion to set up 2FA leaves the badge of a started guide as it is", () => {
+  const step = { id: "updates", level: "secure", title: "Updates", href: "/addons/system-tweaks/", addon: null, state: "todo", reason: "Off" };
+  const suggestion = { id: "step-up-2fa", title: "Set up 2FA", reason: "x", href: "/security", addon: null, quiet: true };
+  const [header] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/api/setup/guide" }], false, {
+    "manager:setup": { ok: true, data: { off: false, guides: ["secure"], actions: [suggestion], steps: [step] } },
+    "manager:setup-pref": { ok: true, data: {} },
+  });
+  expect(header!.body).toMatchObject({ badge: { actions: 0, steps: 1 } });
+});
+
 test("a quiet administrator's header check needs no root call until something changes it", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { off: false, hidden: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
+  const view = { off: false, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }], steps: [] };
   const job = "20261222T090000Z-abcdef";
-  const header = { path: "/addons/api/setup?header=1" };
+  const header = { path: "/addons/api/setup/guide" };
   const post = (path: string, body = "{}") => ({ path, method: "POST", headers: csrf, body });
   const results = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
-    header, header, { path: "/addons/api/setup?header=1&fresh=1" }, { path: "/addons/api/setup" }, header,
+    header, header, { path: "/addons/api/setup?fresh=1" }, { path: "/addons/api/setup" }, header,
     post("/addons/api/addons/dns/enable"), header, { path: `/addons/api/jobs/${job}` }, header,
     post("/addons/api/addons/dns/disable"), header, post("/addons/api/usage-sharing", JSON.stringify({ enabled: true })), header,
   ], false, {
@@ -690,9 +701,9 @@ test("a quiet administrator's header check needs no root call until something ch
   const asked = results.filter((result) => String(result.path).startsWith("/addons/api/setup"))
     .map((result) => (result.reached as string[]).some((call) => call.startsWith("gateway manager setup --user=ops")));
   expect(asked).toEqual([true, false, true, true, false, true, true, true, true]);
-  const data = { show: true, attention: true, badge: { actions: 1, setup: false, news: false, user: "ops" }, firstRun: false };
-  expect(results[0]!.body).toEqual({ ok: true, data });
-  expect(results[1]!.body).toEqual({ ok: true, data });
+  const badge = { actions: 1, steps: 0, news: false, user: "ops" };
+  expect(results[0]!.body).toEqual({ ok: true, badge });
+  expect(results[1]!.body).toEqual({ ok: true, badge });
   expect((results[3]!.body as { data: { html: string } }).data.html).toInclude("clp-setup-state");
 });
 
@@ -708,20 +719,20 @@ test("a Setup change is read only up to its size limit", () => {
 });
 
 test("opening Setup leaves an update summary due, which it does not show", () => {
-  const view = { off: false, hidden: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
+  const view = { off: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
     usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } };
   const requests = [{ path: "/addons/setup" }, { path: "/addons/api/setup/guide" }];
   const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.2.0");
   expect(page!.reached).not.toContain("gateway manager setup-pref --user=ops --first-run=seen");
-  expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, setup: false, news: true, user: "ops" } });
+  expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, steps: 0, news: true, user: "ops" } });
   expect((guide!.body as { popup: string }).popup).toInclude("What&#x27;s new in v2.2.0");
   const [, fresh] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: { ...view, news: { since: "2.2.0", seen: [] } } } }, "2.2.0");
-  expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, setup: false, news: false, user: "ops" } });
+  expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, steps: 0, news: false, user: "ops" } });
 });
 
 test("the pop-up's answer reaches root with the tunnel or proxy the administrator came through", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const view = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
+  const view = { ok: true, data: { off: false, actions: [], steps: [] } };
   const release = CLI_VERSION;
   const user = "ops";
   const [direct, tunnel, junk, stale, switched] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
@@ -746,21 +757,38 @@ test("the pop-up's answer reaches root with the tunnel or proxy the administrato
   expect(reset!.reached).toContain("gateway manager setup-pref --user=ops --first-run=reset");
 });
 
-test("opening Setup closes the release's pop-up only while its suggestions show", () => {
-  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
-  const seen = "gateway manager setup-pref --user=ops --first-run=seen";
-  const shown = { ok: true, data: { off: false, hidden: false, actions: [], steps: [] } };
-  const hidden = { ok: true, data: { ...shown.data, hidden: true } };
+test("opening Setup closes the release's pop-up", () => {
+  const shown = { ok: true, data: { off: false, actions: [], steps: [] } };
   const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/setup" }], false, { "manager:setup": shown });
-  expect(page!.reached).toContain(seen);
-  const [hiddenPage, unhide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
-    { path: "/addons/setup" },
-    { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ hidden: false }) },
-  ], false, { "manager:setup": hidden, "manager:setup-pref": shown });
-  expect(hiddenPage!.status).toBe(200);
-  expect(hiddenPage!.reached).not.toContain(seen);
-  expect(unhide!.reached).toContain("gateway manager setup-pref --user=ops --hidden=false");
-  expect(unhide!.reached).toContain(seen);
+  expect(page!.reached).toContain("gateway manager setup-pref --user=ops --first-run=seen");
+});
+
+test("starting, stopping and marking reach root, and a finished guide is forgotten there", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const tunnel = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
+  const post = (body: unknown, headers = {}) => ({ path: "/addons/api/setup", method: "POST", headers: { ...csrf, ...headers }, body: JSON.stringify(body) });
+  const step = { id: "panel-hostname", level: "domain", title: "Panel hostname", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
+  const view = { ok: true, data: { off: false, guides: ["domain"], actions: [], steps: [step] } };
+  const pref = "gateway manager setup-pref --user=ops";
+  const [start, stop, mark, unmark, hide, direct, proxied, page, proxiedPage] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    post({ start: "domain" }, tunnel), post({ stop: "domain" }), post({ mark: "staging-copy" }), post({ unmark: "staging-copy" }), post({ hidden: true }),
+    { path: "/addons/api/setup" }, { path: "/addons/api/setup", headers: tunnel },
+    { path: "/addons/setup" }, { path: "/addons/setup", headers: tunnel },
+  ], false, { "manager:setup": view, "manager:setup-pref": view });
+  expect(start!.reached).toContain(`${pref} --start=domain --proxy-host=clp.example.com`);
+  expect(stop!.reached).toContain(`${pref} --stop=domain`);
+  expect(mark!.reached).toContain(`${pref} --mark=staging-copy`);
+  expect(unmark!.reached).toContain(`${pref} --unmark=staging-copy`);
+  expect(hide!.status).toBe(400);
+  expect(direct!.reached).not.toContain(`${pref} --finished=1`);
+  expect(direct!.body).toMatchObject({ data: { badge: { steps: 1 } } });
+  // Only through the tunnel is the panel hostname, the last step here, done.
+  expect(proxied!.reached).toContain(`${pref} --finished=1 --proxy-host=clp.example.com`);
+  expect(proxied!.body).toMatchObject({ data: { badge: { steps: 0 } } });
+  // Opening Setup itself is where most guides are seen finished.
+  expect(page!.html).toBe(true);
+  expect(page!.reached).not.toContain(`${pref} --finished=1`);
+  expect(proxiedPage!.reached).toContain(`${pref} --finished=1 --proxy-host=clp.example.com`);
 });
 
 test("a prompt's usage-sharing answer asks root to keep one already given", () => {
@@ -808,20 +836,29 @@ test("enable and disable jobs clear root's setup-checks cache on completion", as
   }
 });
 
-test("every administrator page names its account on the Setup link, and no one else's page has the link", async () => {
+test("every administrator page names its account on the Addons link, and no one else's page has the link", async () => {
   const access = { ok: true, data: { policy: {}, damaged: false, enabled: [], sites: [], users: [] } };
   const [addon] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/dns/" }], true);
   const [preview] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     { path: "/addons/access/preview?user=someone&addon=dns&domain=example.com" },
   ], false, { "manager:access-get": access });
-  expect(addon!.chip).toInclude('data-user="ops"');
+  expect(addon!.addons).toInclude('data-user="ops"');
   expect(preview!.status).toBe(404);
-  expect(preview!.chip).toInclude('data-user="ops"');
-  expect(await accessPreviewPage("Preview", "", "", null, { user: "ops" }).text()).toInclude('id="clp-setup-chip" href="/addons/setup" data-user="ops"');
+  expect(preview!.addons).toInclude('data-user="ops"');
+  expect(await accessPreviewPage("Preview", "", "", null, { user: "ops" }).text()).toMatch(/clp-addon-nav is-active" href="\/addons\/" aria-current="page" data-user="ops"/);
   const [scoped] = probe({ user: "manager", roles: ["ROLE_SITE_MANAGER"] }, [{ path: "/addons/instatic/new" }], true);
   expect(scoped!.status).not.toBe(403);
   expect(scoped!.html).toBe(true);
-  expect(scoped!.chip).toBeNull();
+  expect(scoped!.addons).toBeNull();
+});
+
+test("the Addons page opens with the badge a page before it asked root for, and asks nothing itself", () => {
+  const step = (id: string) => ({ id, level: "secure", title: id, href: "/x/", addon: null, state: "todo", reason: "r" });
+  const gateway = { "manager:setup": { ok: true, data: { off: false, guides: ["secure"], actions: [], steps: [step("a"), step("b")] } }, "manager:news-seen": { ok: true, data: { since: "2.1.3", seen: [] } } };
+  const [unknown, , known] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/" }, { path: "/addons/api/setup/guide" }, { path: "/addons/" }], false, gateway);
+  expect(unknown!.kept).toBe("");
+  expect(JSON.parse(known!.kept as string)).toEqual({ actions: 0, steps: 2, news: false, user: "ops" });
+  for (const page of [unknown!, known!]) expect((page.reached as string[]).filter((call) => call.startsWith("gateway manager setup"))).toEqual([]);
 });
 
 test("a Setup change saved while the checks run is in their answer", async () => {
@@ -839,11 +876,11 @@ test("a Setup change saved while the checks run is in their answer", async () =>
     const slow = setupView("ops", file, source, {}, off);
     await started.promise;
     changeSetupPrefs("ops", { skip: "one" }, file);
-    changeSetupPrefs("ops", { hidden: true }, file);
+    changeSetupPrefs("ops", { start: "secure", reopen: [] }, file);
     release.resolve();
-    expect(await slow).toMatchObject({ hidden: true, skippedIds: ["one"], steps: [{ id: "one", state: "skipped" }] });
+    expect(await slow).toMatchObject({ guides: ["secure"], skippedIds: ["one"], steps: [{ id: "one", state: "skipped" }] });
     writeFileSync(off, "");
-    expect(await setupView("ops", file, source, {}, off)).toEqual({ off: true, hidden: true, actions: [], steps: [] });
+    expect(await setupView("ops", file, source, {}, off)).toEqual({ off: true, actions: [], steps: [] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -886,7 +923,7 @@ Date.now = () => now;
 let setupCalls = 0;
 let setupImpl = async () => ({ ok: true, data: baseView() });
 const baseView = (over = {}) => ({
-  off: false, hidden: false, actions: [], steps: [],
+  off: false, guides: ["secure"], actions: [], steps: [],
   usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} },
   firstRun: { release: "${version}", closed: true },
   news: { since: "${version}", seen: [] },
@@ -897,14 +934,19 @@ mock.module("./manager/service.ts", () => ({
   accessGet: async () => ({ ok: true, data: {} }),
   accessSave: async () => ({ ok: true, data: {} }),
   managerAction: async () => ({ ok: true, data: [] }),
-  setupAction: async (...args) => { setupCalls++; return setupImpl(...args); },
+  // Forgetting a finished guide answers no page, so it is not counted.
+  setupAction: async (...args) => {
+    if (String(args[1]).startsWith("--finished")) return { ok: true };
+    setupCalls++;
+    return setupImpl(...args);
+  },
 }));
 const { currentQuietEpoch, handleManagerRoute, setupOpened } = await import("./manager/index.ts");
 const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=t", "X-CLP-Addons-CSRF": "t" };
 const auth = { user: "ops", roles: ["ROLE_ADMIN"] };
 const call = (path, init = {}) => handleManagerRoute(new Request("https://panel.example/addons" + path, init), path.split("?")[0], null, null, auth);
 const post = (body) => call("/api/setup", { method: "POST", headers: csrf, body: JSON.stringify(body) });
-const header = async (headers = {}) => (await (await call("/api/setup?header=1", { headers })).json()).data;
+const header = async (headers = {}) => (await (await call("/api/setup/guide", { headers })).json());
 const step = (id, state = "todo") => ({ id, level: "secure", title: id, href: "/" + id, addon: null, state, reason: "r" });
 const answer = (over = {}) => ({ ok: true, data: baseView(over) });
 const same = (got, want, what) => {
@@ -934,16 +976,16 @@ test("quiet cache caps TTL to root's checkedAt, evicts expired entries, and reje
 const checkedAt = now;
 setupImpl = async () => ({ ok: true, data: baseView({ checkedAt, actions: [{ id: "x", title: "X", reason: "x", href: "/addons/dns/", addon: null }] }) });
 now = checkedAt + 55_000;
-const r1 = await call("/api/setup?header=1");
-if ((await r1.json()).data.badge.actions !== 1) throw new Error("expected 1 action");
+const r1 = await call("/api/setup/guide");
+if ((await r1.json()).badge.actions !== 1) throw new Error("expected 1 action");
 const callsBefore = setupCalls;
 now = checkedAt + 59_000;
-await call("/api/setup?header=1");
+await call("/api/setup/guide");
 if (setupCalls !== callsBefore) throw new Error("expected cache hit before checkedAt + 60s");
 now = checkedAt + 60_000;
 setupImpl = async () => ({ ok: true, data: baseView({ checkedAt: now, actions: [] }) });
-const r2 = await call("/api/setup?header=1");
-if (setupCalls !== callsBefore + 1 || (await r2.json()).data.badge.actions !== 0) {
+const r2 = await call("/api/setup/guide");
+if (setupCalls !== callsBefore + 1 || (await r2.json()).badge.actions !== 0) {
   throw new Error("expected quiet entry to expire at checkedAt + 60s");
 }
 
@@ -961,7 +1003,7 @@ if (setupCalls !== afterFreshCalls + 1 || !guideJson.popup) {
   throw new Error("expired quiet entry was resurrected instead of serving due pop-up");
 }
 
-// 3. In-flight GET /api/setup?header=1 cannot repopulate quiet after POST /api/addons/news-seen.
+// 3. In-flight GET /api/setup/guide cannot repopulate quiet after POST /api/addons/news-seen.
 now += 61_000;
 let releaseHeader;
 let headerStarted;
@@ -970,10 +1012,10 @@ setupImpl = async () => {
   headerStarted();
   return new Promise((resolve) => { releaseHeader = resolve; });
 };
-const inflightHeader = call("/api/setup?header=1");
+const inflightHeader = call("/api/setup/guide");
 await headerReady;
 await call("/api/addons/news-seen", { method: "POST", headers: csrf });
-releaseHeader({ ok: true, data: baseView({ news: { since: "2.1.3", seen: [] } }) });
+releaseHeader({ ok: true, data: baseView({ enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } }) });
 await inflightHeader;
 const callsAfterHeader = setupCalls;
 setupImpl = async () => ({ ok: true, data: baseView({ news: { since: "${CLI_VERSION}", seen: [] } }) });
@@ -1011,17 +1053,17 @@ if (setupCalls !== callsAfterReset + 1 || !guideAfterResetJson.popup) {
 test("a Setup change wins over a slower answer root began before it", () => {
   quietProbe(`
 for (const [change, after] of [
-  [{ hidden: true }, { hidden: true, steps: [step("updates")] }],
+  [{ stop: "secure" }, { guides: [], steps: [step("updates")] }],
   [{ skip: "updates" }, { steps: [step("updates", "skipped")] }],
 ]) {
   now += 61_000;
   setupImpl = async () => answer({ steps: [step("updates")] });
-  same((await header()).show, true, "before the change");
+  same((await header()).badge.steps, 1, "before the change");
   const finish = await hold(() => call("/api/setup?fresh=1"));
   setupImpl = async () => answer(after);
   same((await post(change)).status, 200, "the change");
   await finish(answer({ steps: [step("updates")] }));
-  same((await header()).show, false, "after " + JSON.stringify(change));
+  same((await header()).badge.steps, 0, "after " + JSON.stringify(change));
 }
 
 // Two changes at once: the slower answer may lack the other change, so neither is kept.
@@ -1033,7 +1075,7 @@ setupImpl = async () => answer({ steps: [step("a", "skipped"), step("b", "skippe
 await post({ skip: "b" });
 await slower(answer({ steps: [step("a", "skipped"), step("b")] }));
 const before = setupCalls;
-same((await header()).show, false, "after both changes");
+same((await header()).badge.steps, 0, "after both changes");
 same(setupCalls, before + 1, "root is asked after overlapping changes");
 
 // Root may have saved a change whose answer never came.
@@ -1043,27 +1085,21 @@ await header();
 setupImpl = async () => ({ ok: false, error: "timed out" });
 same((await post({ skip: "updates" })).status, 502, "the failed change");
 setupImpl = async () => answer({ steps: [step("updates", "skipped")] });
-same((await header()).show, false, "after the failed change");
+same((await header()).badge.steps, 0, "after the failed change");
 `);
 });
 
 test("a guide check begun before Setup opened does not hide the update summary it left due", () => {
   quietProbe(`
 const due = () => answer({ firstRun: undefined, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } });
-for (const open of [
-  () => post({ hidden: false }),
-  () => setupOpened("ops", due().data, new Request("https://panel.example/addons/setup")),
-]) {
-  now += 61_000;
-  const finish = await hold(() => call("/api/setup/guide"));
-  setupImpl = async () => due();
-  await open();
-  await finish(answer({ hidden: true }));
-  const before = setupCalls;
-  const reply = await (await call("/api/setup/guide")).json();
-  same(setupCalls, before + 1, "root is asked again");
-  same(Boolean(reply.popup), true, "the summary is due");
-}
+const finish = await hold(() => call("/api/setup/guide"));
+setupImpl = async () => due();
+setupOpened("ops", due().data, new Request("https://panel.example/addons/setup"));
+await finish(answer());
+const before = setupCalls;
+const reply = await (await call("/api/setup/guide")).json();
+same(setupCalls, before + 1, "root is asked again");
+same(Boolean(reply.popup), true, "the summary is due");
 `, "2.2.0");
 });
 
@@ -1074,7 +1110,7 @@ let before = setupCalls;
 const finish = await hold(() => header());
 const others = [header(), call("/api/setup/guide"), call("/api/setup/guide?bar=updates"), header({ "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" })];
 const fresh = call("/api/setup?fresh=1");
-same((await finish(open)).show, true, "the first page");
+same((await finish(open)).badge.steps, 1, "the first page");
 await Promise.all([...others, fresh]);
 same(setupCalls, before + 2, "one answer shared, one asked fresh");
 
@@ -1084,7 +1120,7 @@ const older = await hold(() => header());
 setupImpl = async () => answer({ steps: [step("updates", "skipped")] });
 await post({ skip: "updates" });
 now += 61_000;
-same((await header()).show, false, "after the change");
+same((await header()).badge.steps, 0, "after the change");
 same(setupCalls, before + 3, "a page after the change asks root itself");
 await older(open);
 
@@ -1098,13 +1134,13 @@ const bar = call("/api/setup/guide?bar=updates");
 same(setupCalls, before + 1, "a page after Setup opened asks root itself");
 await bar;
 await outdated(open);
-same((await header()).show, false, "the outdated answer is not kept");
+same((await header()).badge.steps, 0, "the outdated answer is not kept");
 
 now += 61_000;
 setupImpl = async () => { throw new Error("gateway gone"); };
 await header().catch(() => {});
 setupImpl = async () => open;
-same((await header()).show, true, "a failed answer is not shared later");
+same((await header()).badge.steps, 1, "a failed answer is not shared later");
 `);
 });
 
@@ -1119,8 +1155,6 @@ same([calls, Boolean(first.popup)], [1, true], "the first page");
 const [again, second] = await asked(guide);
 same([again, second.popup === first.popup, second.badge], [0, true, first.badge], "the next page");
 same(second.cookie.includes("clp_addons_csrf="), true, "its buttons can post");
-const [none, state] = await asked(header);
-same([none, state.firstRun], [0, true], "the header check");
 same((await asked(() => call("/api/setup/guide?bar=updates")))[0], 1, "the bar back to Setup asks root");
 
 for (const deal of [
@@ -1154,11 +1188,11 @@ test("each origin keeps its own header state, and a change drops them all", () =
 const proxied = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
 const direct = { Host: "203.0.113.10:8443" };
 setupImpl = async () => answer({ steps: [step("panel-hostname")] });
-same((await header(proxied)).show, false, "through the proxy");
-same((await header(direct)).show, true, "on the direct port");
+same((await header(proxied)).badge.steps, 0, "through the proxy");
+same((await header(direct)).badge.steps, 1, "on the direct port");
 let before = setupCalls;
-same((await header(proxied)).show, false, "through the proxy again");
-same((await header(direct)).show, true, "on the direct port again");
+same((await header(proxied)).badge.steps, 0, "through the proxy again");
+same((await header(direct)).badge.steps, 1, "on the direct port again");
 same(setupCalls, before, "both are kept");
 
 setupImpl = async () => answer({ steps: [step("panel-hostname", "skipped")] });

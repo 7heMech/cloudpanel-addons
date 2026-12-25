@@ -211,7 +211,7 @@ type Step =
 
 function toggle(
   steps: Step[],
-  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string } = {},
+  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string; version?: string } = {},
 ): Run & { root: string } {
   // A caller may hand back a root a previous toggle left, so a test can spoil
   // what that toggle wrote and watch the next one find it.
@@ -225,6 +225,7 @@ function toggle(
       CLP_TEST_ROOT: root,
       CLP_TEST_STEPS: JSON.stringify(steps),
       CLP_TEST_FAILING: JSON.stringify(options.failing ?? []),
+      ...(options.version ? { CLP_ADDONS_VERSION: options.version } : {}),
     },
   });
   if (result.status !== 0) throw new Error(`child failed: ${result.stderr}`);
@@ -251,6 +252,33 @@ test("a toggle does not re-run first-install work", () => {
   // not about whether the box has ever been set up.
   expect(run.provision).toContain("ensureRequiredUnits");
 });
+
+test("enabling an addon marks its earlier release notes read, and only its own", () => {
+  // Updated from 2.1.3: DNS and Git changed in 2.2.0, and Git is on already.
+  const root = fixture({ provisioned: true, enabled: ["git"] });
+  const manager = join(root, "state", "manager");
+  // Not writable by others, or the lock sets the folder aside.
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const seen = (): string[] => existsSync(join(manager, "news-seen.json")) ? JSON.parse(readFileSync(join(manager, "news-seen.json"), "utf8")) : [];
+  const enable = (addon: string) => toggle([{ verb: "enable", addon }], { root, version: "2.2.0" });
+
+  // Enabling what is on already is a repair, and its notes are news to someone.
+  expect(enable("git").error).toBeUndefined();
+  expect(seen()).toEqual([]);
+
+  // The notes are a courtesy: one that cannot be saved does not fail the enable.
+  mkdirSync(join(manager, "news-seen.json"));
+  const failed = enable("dns");
+  expect(failed.error).toBeUndefined();
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(failed.warnings.join("\n")).toContain("dns: could not mark its earlier release notes as read");
+  rmSync(join(manager, "news-seen.json"), { recursive: true });
+
+  expect(toggle([{ verb: "disable", addon: "dns" }, { verb: "enable", addon: "dns" }], { root, version: "2.2.0" }).error).toBeUndefined();
+  expect(seen().length).toBeGreaterThan(0);
+  expect(seen().every((key) => key.startsWith("dns@"))).toBe(true);
+}, 30_000);
 
 test("enabling on a box that was never installed runs the full bootstrap", () => {
   const run = toggle([{ verb: "enable", addon: "stager" }], { provisioned: false });

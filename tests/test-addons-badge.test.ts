@@ -1,0 +1,219 @@
+// The badge on the Addons link of the addon pages, and the reason on the Addons
+// page's Setup button, with the pages' own scripts and markup.
+import { describe, expect, test } from "bun:test";
+import APP_UI_CSS from "../lib/assets/app-ui.css" with { type: "text" };
+import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
+import { renderLayout } from "../lib/app-ui";
+import type { SetupItem, SetupView, ViewerBadge } from "../manager/setup";
+import MANAGER_INDEX_JS from "../manager/views.client.js" with { type: "text" };
+import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
+import { setupPanelHtml } from "../manager/setup-view";
+import { indexPage, setupPage } from "../manager/views";
+import { El, newPage } from "./page-dom";
+
+const KEY = "clp-addons-badge";
+const badge = (over: Partial<ViewerBadge> = {}): ViewerBadge => ({ actions: 0, steps: 0, news: false, user: "ops", ...over });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** A page of ours in a browser tab: the header's script, then the inline one beside the Setup button, then the page's. */
+async function open(response: Response, options: { kept?: ViewerBadge; answer?: unknown; script?: string } = {}) {
+  const html = await response.text();
+  const { page, document } = newPage();
+  const storage: Record<string, string> = options.kept ? { [KEY]: JSON.stringify(options.kept) } : {};
+  const requests: string[] = [];
+  let answer: unknown = options.answer ?? { ok: false };
+  let readyState = "loading";
+  let repainted = "";
+  page.body.innerHTML = html.slice(html.indexOf("<body>") + 6, html.indexOf("</body>"));
+  const documentElement = { classList: { contains: () => false } };
+  const globals: Record<string, unknown> = {
+    window: { addEventListener() {}, matchMedia: () => ({ matches: true }) },
+    document: Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(document), readyState: { get: () => readyState }, documentElement: { value: documentElement } }),
+    CLP_ROOT: document, CLP_BASE: "/addons", Element: El,
+    location: { href: "https://panel.example/addons/", pathname: "/addons/", search: "", hash: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
+    history: { replaceState() {} }, localStorage: { getItem: () => null, setItem() {} }, CSS: { escape: (value: string) => value },
+    sessionStorage: { getItem: (key: string) => storage[key] ?? null, setItem: (key: string, value: string) => { storage[key] = value; }, removeItem: (key: string) => { delete storage[key]; } },
+    csrf: () => "tok", notify() {}, clearNotice() {}, flashTarget() {},
+    repaintView: (holder: El, markup: string) => { holder.innerHTML = markup; },
+    repaintPage: async () => { page.body.querySelector("main")!.innerHTML = repainted; return true; },
+    fetch: async (url: string) => { requests.push(url); return { ok: true, json: async () => answer }; },
+  };
+  // One scope, as one page has, with each inline script of the header and the heading as the server wrote it.
+  const loaderCall = html.includes("clpGuide.start();</script>") ? "clpGuide.start();" : "";
+  const buttonCall = /<script>(clpGuide\.badge\(.*?\))<\/script>/.exec(html)?.[1] ?? "";
+  const link = () => page.body.querySelector(".clp-addon-nav")!;
+  const drawn = (el: El | null) => {
+    const mark = el?.querySelector(".clp-addons-badge");
+    return mark ? `${mark.className.replace("clp-addons-badge is-", "")}${mark.textContent}` : null;
+  };
+  const state = () => {
+    const button = document.getElementById("clp-setup-button");
+    return { link: drawn(link()), label: link().getAttribute("aria-label"), button: button && (button.getAttribute("aria-label") ?? button.textContent), mark: drawn(button) };
+  };
+  const during: ReturnType<typeof state>[] = [];
+  const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${loaderCall}\n${buttonCall};during();\n${options.script ?? ""}
+    return { clpGuide, ${options.script === MANAGER_INDEX_JS ? "readAllNews, managerJobFinished" : options.script === SETUP_PAGE_JS ? "setupRefresh" : ""} };`)(
+    ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  readyState = "complete";
+  const first = during[0]!;
+  await settle();
+  return {
+    page, api, requests, state, storage, first,
+    answer: (value: unknown) => { answer = value; },
+    async repaint(next: Response) { repainted = /<main>([\s\S]*)<\/main>/.exec(await next.text())![1]!; },
+  };
+}
+
+const index = (over: Parameters<typeof indexPage>[2] = {}, enabled = ["dns", "git"]) =>
+  indexPage(enabled, null, { available: ["stager"], version: "2.2.0", since: "2.2.0", user: "ops", locks: () => "unlocked", dockerInstalled: () => true, setupOff: () => false, ...over });
+const reply = (state: ViewerBadge) => ({ ok: true, badge: state });
+
+describe("the header of an addon page", () => {
+  const layout = (over: Partial<Parameters<typeof renderLayout>[2]> = {}) => renderLayout("T", "", { base: "/addons/dns", script: "", user: "ops", ...over });
+
+  test("has no Setup link, and the Addons link with its badge's script right after it", () => {
+    for (const html of [layout(), layout({ base: "/addons", setup: true })]) {
+      const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+      expect(header.replace(/<script>[\s\S]*?<\/script>/g, "")).not.toContain("/addons/setup");
+      expect(html).not.toMatch(/clp-setup-(chip|nav|dot|shown)/);
+      expect(html).toMatch(/<a class="clp-addon-primary-link clp-addon-nav is-active" href="\/addons\/" aria-current="page" data-user="ops" title="Addons">Addons<\/a>\s*<script>/);
+      expect(html.split("var clpGuide =")).toHaveLength(2);
+      // The root shell keeps its place at the end of the phone's row.
+      expect(header).toMatch(/clp-root-shell-nav" data-clp-root-shell hidden/);
+    }
+    // Setup answers for itself; asking there too would open the pop-up it deals with.
+    expect(layout()).toContain("clpGuide.start();</script>");
+    expect(layout({ base: "/addons", setup: true })).not.toContain("clpGuide.start();");
+  });
+
+  test("draws none of it for anyone but an administrator", () => {
+    const html = layout({ admin: false });
+    for (const gone of ["clp-addon-nav\"", "clpGuide", "clp-addons-badge", "data-user"]) expect(html).not.toContain(gone);
+  });
+
+  test("puts its links where CloudPanel does on a desktop, and leaves the phone's row alone", () => {
+    // As the build rewrites it: everything outside a media query, and what each width adds.
+    const css = APP_UI_CSS.replace(/\s+/g, " ");
+    const nav = [...css.matchAll(/\.clp-addon-primary-nav \{[^}]*?\bgap: ([^;]+);/g)].map((match) => match[1]);
+    expect(nav).toEqual(["14.45px", "0"]);
+    expect(css).toMatch(/@media \(width >= 941px\) \{ \.clp-addon-primary-link \{ padding-top: 1px; \}/);
+  });
+});
+
+describe("the badge on an addon page", () => {
+  test("is there from the first paint, stays on the Addons page, and one request keeps it right", async () => {
+    const tab = await open(index(), { kept: badge({ actions: 1 }), answer: reply(badge({ actions: 1 })) });
+    expect(tab.first).toEqual({ link: "action!", label: "Addons: 1 item needs action", button: "Setup: 1 needs action", mark: "action!" });
+    expect(tab.state()).toEqual(tab.first);
+    expect(tab.requests).toEqual(["/addons/api/setup/guide"]);
+    tab.answer(reply(badge()));
+  });
+
+  test("comes from the server where the tab knows nothing yet, and fades in only when it comes later", async () => {
+    const known = await open(index({ badge: badge({ steps: 3 }) }), { answer: reply(badge({ steps: 3 })) });
+    expect(known.first).toEqual({ link: "dot", label: "Addons: open Setup steps", button: "Setup: 3 steps left", mark: "dot" });
+    const later = await open(index(), { answer: reply(badge({ steps: 3 })) });
+    expect(later.first).toEqual({ link: null, label: null, button: "Setup", mark: null });
+    expect(later.state()).toEqual({ ...known.first, link: "dot is-entering", mark: "dot is-entering" });
+  });
+
+  test("another administrator's is never drawn, on the link or the button", async () => {
+    const theirs = badge({ actions: 2, steps: 1, user: "second" });
+    const none = { link: null, label: null, button: "Setup", mark: null };
+    const kept = await open(index(), { kept: theirs, answer: reply(theirs) });
+    expect([kept.first, kept.state()]).toEqual([none, none]);
+    expect(kept.storage).toEqual({});
+    expect((await open(index({ badge: theirs }))).first).toEqual(none);
+    // A page that does not say whose it is draws nobody's.
+    expect((await open(index({ user: undefined }), { kept: badge({ actions: 1 }) })).first).toEqual(none);
+  });
+});
+
+describe("the Setup button", () => {
+  test("says what needs action before the steps left, one or more, and nothing for release notes", async () => {
+    const button = async (over: Partial<ViewerBadge>) => { const { first } = await open(index(), { kept: badge(over) }); return [first.button, first.mark, first.link]; };
+    expect(await button({ actions: 1, steps: 3, news: true })).toEqual(["Setup: 1 needs action", "action!", "action!"]);
+    expect(await button({ actions: 2 })).toEqual(["Setup: 2 need action", "action!", "action!"]);
+    expect(await button({ steps: 3, news: true })).toEqual(["Setup: 3 steps left", "dot", "dot"]);
+    expect(await button({ steps: 1 })).toEqual(["Setup: 1 step left", "dot", "dot"]);
+    expect(await button({ news: true })).toEqual(["Setup", null, "dot"]);
+    expect(await button({})).toEqual(["Setup", null, null]);
+  });
+
+  test("goes back to plain once its reason is gone", async () => {
+    const tab = await open(index(), { kept: badge({ steps: 1 }), answer: reply(badge()) });
+    expect(tab.first.button).toBe("Setup: 1 step left");
+    expect(tab.state()).toEqual({ link: null, label: null, button: "Setup", mark: null });
+  });
+});
+
+describe("the badge without a reload", () => {
+  const unread = { since: "2.1.3" };
+  const openAddons = () => open(index(unread), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS });
+  const press = async (tab: Awaited<ReturnType<typeof open>>, addon: string) => {
+    const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-actions a`)!;
+    for (const listener of tab.page.body.listeners.click!) listener({ target });
+    await settle();
+  };
+
+  test("goes with the last unread notes of an enabled addon", async () => {
+    const tab = await openAddons();
+    expect(tab.state().link).toBe("dot");
+    await press(tab, "dns");
+    expect(tab.page.body.querySelector("#addon-dns")!.attributes.map(({ name }) => name)).not.toContain("data-news");
+    expect(tab.state().link).toBe("dot");
+    await press(tab, "git");
+    expect(tab.state().link).toBeNull();
+    expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
+  });
+
+  test("goes with Mark all read, which leaves other reasons", async () => {
+    for (const steps of [0, 2]) {
+      const tab = await open(index(unread), { kept: badge({ news: true, steps }), answer: reply(badge({ news: true, steps })), script: MANAGER_INDEX_JS });
+      const all = tab.page.body.querySelector("[data-news-all]")!;
+      await tab.api.readAllNews!(all);
+      await settle();
+      expect(tab.page.body.querySelector("[data-news-all]")).toBeNull();
+      expect([tab.state().link, tab.state().button]).toEqual(steps ? ["dot", "Setup: 2 steps left"] : [null, "Setup"]);
+    }
+  });
+
+  test("is drawn again when an addon was switched and the list painted anew", async () => {
+    const tab = await open(index(unread), { kept: badge({ news: true, steps: 2 }), answer: reply(badge({ news: true, steps: 2 })), script: MANAGER_INDEX_JS });
+    await tab.repaint(index(unread, ["git"]));
+    await tab.api.managerJobFinished!({ kind: "disable", addon: "dns", state: "done" });
+    expect(tab.state()).toMatchObject({ link: "dot", label: "Addons: unread changes and open Setup steps", button: "Setup: 2 steps left", mark: "dot" });
+    // The one addon with unread notes is off now, and with it the reason.
+    await tab.repaint(index(unread, ["security-keys"]));
+    await tab.api.managerJobFinished!({ kind: "disable", addon: "git", state: "done" });
+    expect(tab.state().label).toBe("Addons: open Setup steps");
+  });
+
+  const step = (id: string, state: SetupItem["state"] = "todo"): SetupItem => ({ id, level: "secure", title: id, href: "/x/", addon: null, state, reason: "r" });
+  const view = (steps: SetupItem[], over: Partial<SetupView> = {}): SetupView => ({ off: false, actions: [], guides: ["secure"], steps, ...over });
+  const onSetup = (first: SetupView) => open(setupPage(first, null, { user: "ops", version: "2.2.0" }), { script: SETUP_PAGE_JS });
+
+  test("follows each change made on Setup, which asks nothing of its own", async () => {
+    const tab = await onSetup(view([step("a"), step("b")]));
+    expect(tab.requests).toEqual([]);
+    expect(tab.state().link).toBe("dot");
+    expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge({ steps: 2 }));
+    const change = async (body: unknown, then: SetupView) => {
+      tab.answer({ ok: true, data: { html: setupPanelHtml(then, "2.2.0", "ops") } });
+      await tab.api.setupRefresh!(body, false);
+      return [tab.state().link?.replace(" is-entering", "") ?? null, (JSON.parse(tab.storage[KEY]!) as ViewerBadge).steps];
+    };
+    expect(await change({ skip: "a" }, view([step("a", "skipped"), step("b")]))).toEqual(["dot", 1]);
+    expect(await change({ skip: "b" }, view([step("a", "skipped"), step("b", "skipped")]))).toEqual([null, 0]);
+    expect(await change({ start: "secure" }, view([step("a"), step("b")]))).toEqual(["dot", 2]);
+    expect(await change({ stop: "secure" }, view([step("a"), step("b")], { guides: [] }))).toEqual([null, 0]);
+  });
+
+  test("goes when a refresh of Setup answers for another administrator", async () => {
+    const tab = await onSetup(view([step("a")]));
+    tab.answer({ ok: true, data: { html: setupPanelHtml(view([step("a"), step("b")]), "2.2.0", "second") } });
+    await tab.api.setupRefresh!(null, true);
+    expect(tab.state().link).toBeNull();
+    expect(tab.storage).toEqual({});
+  });
+});
