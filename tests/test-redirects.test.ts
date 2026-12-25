@@ -2045,7 +2045,7 @@ describe("UI layout and setup actions", () => {
         cells: [...cells!.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((cell) => ({ textContent: cell[1]!.replace(/<[^>]*>/g, "") })),
         parentNode: { appendChild: (moved: { dataset: { domain: string } }) => order.push(moved.dataset.domain) },
         getAttribute: attribute, hasAttribute: (name: string) => attribute(name) !== null,
-        setAttribute: () => {}, toggleAttribute: () => {}, querySelector: () => null,
+        setAttribute: () => {}, removeAttribute: () => {}, toggleAttribute: () => {}, querySelector: () => null,
       };
       return row;
     });
