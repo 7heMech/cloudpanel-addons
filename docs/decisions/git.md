@@ -101,7 +101,9 @@ The site-scoped page is a tab in CloudPanel's own site page, mounted through
 `lib/shadow-embed.ts` beside Maintenance and Staging. A connected site leads
 with one status card: the checked-out commit, the last deployment's state badge
 with when and how it started ("4 minutes ago · push"), its error and output,
-and Deploy now. A checkout is reported separately from job success because a
+and Deploy now. Job records expire after 14 days, so a checkout without one says
+that no deployment ran in that time. A site never deployed has one line saying
+what is left to do, beside Deploy now. A checkout is reported separately from job success because a
 failed post-deploy command can leave the new files in place. Deploy is disabled
 while a job is queued or running; a deployment started there is watched in the
 same card, with failed output expanded.

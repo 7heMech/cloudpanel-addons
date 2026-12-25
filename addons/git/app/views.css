@@ -1,13 +1,13 @@
 @import "../../../lib/assets/job.css";
 @import "../../../lib/assets/fleet-row-selection.css";
-.git-status { border-top: 3px solid var(--accent); }
-.git-commit { display: flex; align-items: flex-start; gap: 14px; }
+.git-commit { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.git-commit .btn { flex-shrink: 0; }
 .git-commit h2 { margin: 0 0 8px; font-size: 22px; line-height: 1.35; overflow-wrap: anywhere; }
-.git-commit .badge { margin-top: 4px; flex-shrink: 0; font-family: var(--mono); }
 .git-commit p { margin: 0; }
 .git-deployment { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap;
   border-top: 1px solid var(--border); margin-top: 20px; padding-top: 20px; }
 .git-deployment-state { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.git-deployment-state .hint { margin: 0; }
 .git-status .step:not(:empty) { margin-top: 12px; }
 .git-status .alert { margin: 16px 0 0; }
 .git-summary-text { flex: 1 1 auto; min-width: 0; }
@@ -49,7 +49,7 @@
 }
 @media (max-width: 760px) {
   .git-repo-form .form-grid { grid-template-columns: minmax(0, 1fr); }
-  .git-commit { flex-direction: column; gap: 10px; }
+  .git-commit { flex-direction: column; align-items: stretch; }
   .git-deployment .btn { flex: 1 1 100%; }
   .git-fleet td { padding: 0; }
   .git-fleet td.site-cell, .git-fleet td.git-branch { min-width: 0; max-width: none; }

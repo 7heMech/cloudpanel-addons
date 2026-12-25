@@ -11,7 +11,7 @@ import {
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
 import {
-  MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
+  JOB_RETENTION_DAYS, MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
 } from "../action";
 import { gitHookPath } from "./hook";
 import type { GitSiteStatus } from "./service";
@@ -76,7 +76,7 @@ function repositoryName(remote: string): string {
 }
 
 function relativeTime(iso: string): string {
-  return iso ? `<time datetime="${esc(iso)}" title="${esc(whenText(iso))}">${esc(sinceText(iso))}</time>` : "—";
+  return iso ? `<time datetime="${esc(iso)}" title="${esc(whenText(iso))}">${esc(sinceText(iso))}</time>` : "at an unknown time";
 }
 
 export interface GitSiteViewOptions {
@@ -89,6 +89,7 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
   const preview = options.preview === true;
   const config = site.config;
   const job = site.lastJob;
+  const deployed = site.commit !== null || job !== null;
   const finished = !job || job.state === "done" || job.state === "failed";
   const deployButton = canWrite
     ? `<button class="btn btn-primary" id="git-deploy" type="button"${preview ? " disabled" : ` onclick="deployGitSite('${esc(site.domain)}')"${running(site) ? " disabled" : ""}`}>${running(site) ? "Deploying…" : "Deploy now"}</button>`
@@ -96,25 +97,25 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
   return `
     <div class="card git-status" id="git-job-card">
       <div class="git-commit">
-        ${site.commit ? `<span class="badge mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span>` : ""}
         <div>
-          <h2>${site.commit ? esc(site.commit.subject) : "Ready for your first deployment"}</h2>
+          <h2>${site.commit ? esc(site.commit.subject) : "Not deployed yet"}</h2>
           <p class="hint">${site.commit
-            ? `${esc(site.commit.author || "Unknown author")} · committed ${relativeTime(site.commit.committedAt)}`
+            ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span> by ${esc(site.commit.author || "an unknown author")}, committed ${relativeTime(site.commit.committedAt)}`
             : !canWrite
-              ? "No deployment has run yet."
+              ? "The repository is connected, but its files have not been fetched."
               : config && usesDeployKey(config.remote)
-                ? "Add the deploy key to your repository, then select Deploy now."
-                : "Your repository is configured. Select Deploy now to fetch its files."}</p>
+                ? `${site.publicKey ? "Add the deploy key below" : "Generate the deploy key below, add it"} to your repository, then select Deploy now.`
+                : "Select Deploy now to fetch the repository's files."}</p>
         </div>
+        ${deployed ? "" : deployButton}
       </div>
-      <div class="git-deployment">
+      ${deployed ? `<div class="git-deployment">
         <div class="git-deployment-state">${job
           ? `<span class="badge ${jobStateClass(job.state)}" id="job-state">${esc(stateLabel(job.state))}</span>
           <span class="hint" id="git-job-meta">${relativeTime(job.startedAt || job.createdAt)} · ${job.startedBy === "push" ? "push" : "manual"}</span>`
-          : '<span class="hint">Not deployed yet</span>'}</div>
+          : `<span class="hint">No deployment in the last ${JOB_RETENTION_DAYS} days</span>`}</div>
         ${deployButton}
-      </div>
+      </div>` : ""}
       ${job ? `<div class="step" id="job-step">${esc(!finished ? job.step : "")}</div>` : ""}
       ${job?.error ? `<div class="alert" id="git-job-error">${esc(job.error)}</div>` : ""}
       ${job ? `<details id="git-output" class="git-output"${job.state === "failed" ? " open" : ""}>
@@ -132,10 +133,7 @@ export function siteView(site: GitSiteStatus, log: string, options: GitSiteViewO
     : `<div class="card"><h2>Not configured</h2><p class="hint">Git Deploy is not connected for ${esc(site.domain)}. Site Write access is required to connect a repository.</p></div>`;
   return `
     <div class="page-heading" data-git-domain="${esc(site.domain)}">
-      <div>
-        <h1>Git Deploy</h1>
-        <p>${site.configured ? "Your checkout, latest deployment, and repository settings." : `Connect a repository to deploy ${esc(site.domain)}.`}</p>
-      </div>
+      <h1>Git Deploy</h1>
     </div>
     ${site.configured ? `${statusCard(site, log, options)}${settingsCard(site, options)}` : unconfigured}`;
 }
@@ -210,7 +208,7 @@ function repositoryForm(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
 
   return site.configured ? fields : `
     <div class="card">
-      <div class="git-setup-intro"><h2>Connect your repository</h2><p class="hint">Choose a repository and branch. An SSH deploy key is generated when you save.</p></div>
+      <div class="git-setup-intro"><h2>Connect your repository</h2><p class="hint">With an SSH URL, saving also generates a deploy key to add to the repository.</p></div>
       ${fields}
     </div>`;
 }
@@ -220,7 +218,7 @@ function deployKeySection(site: GitSiteStatus, open: boolean, options: GitSiteVi
   const preview = options.preview === true;
   return `
     <details class="disclosure" id="git-deploy-key"${open ? " open" : ""}>
-      ${summary("Deploy key", site.publicKey ? "SSH access to your repository" : canWrite ? "Missing: generate one to fetch this repository" : "Not generated")}
+      ${summary("Deploy key", site.publicKey ? "SSH access to your repository" : canWrite ? "Missing" : "Not generated")}
         ${
           site.publicKey
             ? `<p class="hint">Add this public key to your repository's deploy keys. The private key stays on this server.</p>
@@ -286,7 +284,7 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
     <ol class="git-hook-steps">
       <li>In your GitHub repository, open <strong>Settings → Webhooks → Add webhook</strong>.</li>
       <li>Paste the URL above as the <strong>Payload URL</strong> and set <strong>Content type</strong> to <span class="mono">application/json</span>.</li>
-      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>. Pushes to <strong>${esc(branch)}</strong> deploy.</li>
+      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>.</li>
     </ol>`;
   return `
     <details class="disclosure git-push" id="git-webhook-setup">

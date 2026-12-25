@@ -117,6 +117,16 @@ describe("Git pages", () => {
     expect(html).not.toContain("Latest deployment");
   });
 
+  test("a site never deployed says what is left to do; one whose job record has expired is not called undeployed", () => {
+    expect(siteView(site, "")).toContain("Add the deploy key below to your repository, then select Deploy now.");
+    expect(siteView({ ...site, publicKey: "" }, "")).toContain("Generate the deploy key below, add it to your repository, then select Deploy now.");
+    expect(siteView(site, "")).toContain('id="git-deploy"');
+    const expired = siteView({ ...site, commit: { hash: "a", shortHash: "a", author: "Ada", committedAt: "", subject: "x" } }, "");
+    expect(expired).toContain("No deployment in the last 14 days");
+    expect(expired).not.toContain("Not deployed yet");
+    expect(expired).toContain("a</span> by Ada, committed at an unknown time");
+  });
+
   test("settings are one card of rows, the missing key first and open, the push switch on its row", () => {
     const missing = siteView({ ...site, publicKey: "" }, "");
     const settings = missing.slice(missing.indexOf("git-settings"));
