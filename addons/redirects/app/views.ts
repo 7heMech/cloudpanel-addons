@@ -2,7 +2,8 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  changeLogCardHtml, checkedAgo, createAddonChrome, formFieldHtml, PHONE_CUT, phoneMoreHtml, plural, sectionShellHtml, type SectionTab,
+  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, plural, sectionShellHtml,
+  type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
@@ -13,7 +14,7 @@ import { waitClock } from "../../../lib/provider-http";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
-const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${CLIENT_BODY}`;
+const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_BODY}`;
 
 const REDIRECT_STATUS_LABELS: Record<number, string> = {
   301: "301 Moved permanently",
@@ -68,7 +69,7 @@ function redirectRow(redirect: RedirectView, state: RedirectsState): string {
   const kept = [redirect.keepPath && "path", redirect.keepQuery && "query"].filter(Boolean);
   const domain = esc(redirect.source);
   const target = esc(redirect.target.replace(/^https?:\/\//, ""));
-  return `<tr data-redirect="${domain}">
+  return `<tr data-domain="${domain}" data-redirect="${domain}" data-find="${domain} ${target}" data-sort-status="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}">
     <td class="site-cell"><strong>${domain}</strong><span class="redir-card-target"><span aria-hidden="true">→</span><span class="visually-hidden">redirects to</span> ${target}</span></td>
     <td data-label="Redirects to" class="redir-target-cell"><span class="redir-target" title="${esc(redirect.target)}">${target}</span>
       <span class="hint">${redirect.status}${kept.length ? ` · keeps ${kept.join(" and ")}` : ""}</span></td>
@@ -123,10 +124,11 @@ function redirectsCard(state: RedirectsState, now: number): string {
   return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
       <p class="hint">Domains forwarded to another address. Mail for these domains is set in DNS.</p></div>${tools}</div>
     ${state.redirects.length
-      ? `<div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
-          <th>Domain</th><th>Redirects to</th><th>Served by</th><th>Status</th><th class="action-cell"></th>
-        </tr></thead><tbody data-phone-cut="redir-list">${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table></div>
-        ${state.redirects.length > PHONE_CUT ? phoneMoreHtml("redir-list", `Show all ${plural(state.redirects.length, "redirect")}`) : ""}`
+      ? `${fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" })}
+        <div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
+          <th data-sort="domain">Domain</th><th data-sort="target">Redirects to</th><th data-sort="served">Served by</th><th data-sort="status">Status</th><th class="action-cell"></th>
+        </tr></thead><tbody>${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table></div>
+        <div class="empty" id="fleet-none" hidden>No redirect matches.</div>`
       : `<div class="empty">No redirect domains yet.${hasCf ? " Add one or find existing rules in Cloudflare." : " Add one to create a local stand-in site."}</div>`}
     ${footer}
   </div>`;

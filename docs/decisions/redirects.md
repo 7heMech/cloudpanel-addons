@@ -131,8 +131,9 @@ before marking the certificate job done. Failed attempts retry after 15 minutes,
 Redirects starts in Ask first mode. Until the operator connects Cloudflare or
 adds a redirect, the page renders a focused first-run card without absent
 Cloudflare controls. Once configured, the page uses `.section-shell` with
-Redirects, Settings, and Activity sections, and cuts tables longer than ten rows
-on phones behind a Show all button (`tbody[data-phone-cut="redir-list"]`).
+Redirects, Settings, and Activity sections. From six redirects on, the list has
+a search over domains and targets, and its columns sort, Status by what needs
+attention first. It ends its page, so phones show it whole.
 
 In Automatic mode, any change that alters what Redirects writes (turning on
 Automatic, saving or taking over redirects, choosing a zone, or releasing a held

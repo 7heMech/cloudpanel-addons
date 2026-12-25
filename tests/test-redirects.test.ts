@@ -1964,7 +1964,7 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
 });
 
 describe("UI layout and setup actions", () => {
-  test("shows first-run card when unconfigured, section-shell when configured, phone cut past 10 rows, and permission actions only when needed", async () => {
+  test("shows first-run card when unconfigured, section-shell when configured, search in a long list, and permission actions only when needed", async () => {
     const env = setup();
     const unconfigured = await env.act("list");
     const firstRunHtml = dashboardContent(unconfigured);
@@ -1978,15 +1978,15 @@ describe("UI layout and setup actions", () => {
     expect(askHtml).toContain("Redirects asks first");
     expect(askHtml).not.toContain("Find in Cloudflare");
 
-    // Phone cut past 10 redirects.
+    // Search, over domains and targets, once the list is long.
     const many = Array.from({ length: 11 }, (_, i) => ({
       source: `old-${i}.example`, target: "https://example.com/new", status: 301 as const,
       keepPath: true, keepQuery: true, mode: "local" as const, standIn: true, plan: null,
     }));
     const manyHtml = dashboardContent({ ...configured, redirects: many });
-    expect(manyHtml).toContain('data-phone-cut="redir-list"');
-    expect(manyHtml).toContain("Show all 11 redirects");
-    expect(dashboardContent({ ...configured, redirects: many.slice(0, 10) })).not.toContain("data-phone-more");
+    expect(manyHtml).toContain('id="fleet-find"');
+    expect(manyHtml).toContain('data-find="old-3.example example.com/new" data-sort-status="4"');
+    expect(dashboardContent({ ...configured, redirects: many.slice(0, 5) })).not.toContain('id="fleet-find"');
 
     // Setup permissionActions: quiet for local-only redirects, flags missing permissions when auto-mode redirects exist with active CF.
     const missingToken = {
