@@ -51,14 +51,14 @@ const COPY: TweakCopy[] = [
     key: "diskUsage",
     category: "Sites",
     title: "Measured site sizes",
-    description: "Enabling starts a low-priority scan now. It refreshes about every 6 hours, or whenever you choose Measure now. Each refresh walks the disk.",
+    description: "Adds a Disk column with the size of each site's files and databases. Switching it on starts a low-priority scan of every site, repeated about every 6 hours.",
     parent: "sitesTable",
   },
   {
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    description: "Turns the Sites table into readable cards on narrow screens: windows under 1100px wide, phones included. Switch it off to keep CloudPanel's sideways-scrolling table.",
+    description: "Shows each site as a card in windows up to 1100px wide. Off keeps CloudPanel's sideways-scrolling table.",
   },
   {
     key: "actionMenu",
@@ -130,20 +130,16 @@ function tweakList(state: PanelTweaksState, category: TweakCopy["category"]): st
     .join("");
 }
 
-function previewCard(state: PanelTweaksState): string {
-  const sites = state.sites.length;
+function previewCard(): string {
   return `
     <div class="card preview-card">
       <div class="card-header">
-        <h2>Preview</h2>
+        <h2>Sites page preview</h2>
         <div class="preview-widths" role="group" aria-label="Preview width">
           <button class="btn is-active" type="button" data-width="0" onclick="setPreviewWidth(this)">This screen</button>
           <button class="btn" type="button" data-width="390" onclick="setPreviewWidth(this)">Phone</button>
         </div>
       </div>
-      <p class="hint">CloudPanel's own Sites page, as the switches above leave it.${sites === 0
-    ? " There are no sites on this box yet, so there is little to see."
-    : ""}</p>
       <div class="preview-frame">
         <iframe id="preview-frame" src="${esc(BASE)}/preview" title="Preview of the Sites page"
           onload="fitPreview()"></iframe>
@@ -157,7 +153,7 @@ export function dashboardView(state: PanelTweaksState, branding: Branding = DEFA
       <div class="card-header"><h2>Sites</h2></div>
       <div class="tweak-list">${tweakList(state, "Sites")}
       </div>
-    </div>${previewCard(state)}`;
+    </div>${previewCard()}`;
   const panelPanel = `
     <div class="card">
       <div class="card-header"><h2>Whole panel</h2></div>
