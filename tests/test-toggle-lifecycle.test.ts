@@ -154,6 +154,8 @@ mock.module("./lib/sso-auth.ts", () => ({
   panelUserUid: () => 1000,
 }));
 
+const { ADDONS } = await import("./addons/catalog.ts");
+for (const name of Object.keys(ADDONS)) if (failing.includes("activate:" + name)) ADDONS[name].activate = () => { throw new Error(name + " did not activate"); };
 const cli = await import("./cli/toggle.ts");
 let error;
 try {
@@ -202,6 +204,7 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
         "clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path", "clp-addons-firewall.path", "clp-addons-firewall.service",
       ],
       smtp: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
+      stager: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       dns: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       "wp-tools": ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-certificates.path", "clp-addons-certificates.service"],
     };
@@ -217,7 +220,7 @@ type Step =
 
 function toggle(
   steps: Step[],
-  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string } = {},
+  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string; version?: string } = {},
 ): Run & { root: string } {
   // A caller may hand back a root a previous toggle left, so a test can spoil
   // what that toggle wrote and watch the next one find it.
@@ -231,6 +234,7 @@ function toggle(
       CLP_TEST_ROOT: root,
       CLP_TEST_STEPS: JSON.stringify(steps),
       CLP_TEST_FAILING: JSON.stringify(options.failing ?? []),
+      ...(options.version ? { CLP_ADDONS_VERSION: options.version } : {}),
     },
   });
   if (result.status !== 0) throw new Error(`child failed: ${result.stderr}`);
@@ -239,7 +243,7 @@ function toggle(
 }
 
 test("enabling an addon restarts nothing that was already running", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // The manager unit's text changes with the addon set, so systemd is told.
   expect(run.systemd).toEqual(["daemon-reload"]);
@@ -273,6 +277,44 @@ test("disable says what stays before taking anything away, and only when there i
   expect(run.said).toEqual(disableLines(ADDONS.dns!).map((line) => [line, 0]));
 });
 
+test("enabling an addon marks its earlier release notes read, and only its own", () => {
+  // Updated from 2.1.3: DNS and Git changed in 2.2.0, and Git is on already.
+  const root = fixture({ provisioned: true, enabled: ["git"] });
+  const manager = join(root, "state", "manager");
+  // Not writable by others, or the lock sets the folder aside.
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const seen = (): string[] => existsSync(join(manager, "news-seen.json")) ? JSON.parse(readFileSync(join(manager, "news-seen.json"), "utf8")) : [];
+  const enable = (addon: string) => toggle([{ verb: "enable", addon }], { root, version: "2.2.0" });
+
+  // Enabling what is on already is a repair, and its notes are news to someone.
+  expect(enable("git").error).toBeUndefined();
+  expect(seen()).toEqual([]);
+
+  // The notes are a courtesy: one that cannot be saved does not fail the enable.
+  mkdirSync(join(manager, "news-seen.json"));
+  const failed = enable("dns");
+  expect(failed.error).toBeUndefined();
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(failed.warnings.join("\n")).toContain("dns: could not mark its earlier release notes as read");
+  rmSync(join(manager, "news-seen.json"), { recursive: true });
+
+  expect(toggle([{ verb: "disable", addon: "dns" }, { verb: "enable", addon: "dns" }], { root, version: "2.2.0" }).error).toBeUndefined();
+  expect(seen().length).toBeGreaterThan(0);
+  expect(seen().every((key) => key.startsWith("dns@"))).toBe(true);
+}, 30_000);
+
+test("an addon whose activation fails stays on with its earlier release notes read, which a retry would leave", () => {
+  const root = fixture({ provisioned: true, enabled: [] });
+  const manager = join(root, "state", "manager");
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const run = toggle([{ verb: "enable", addon: "dns" }], { root, version: "2.2.0", failing: ["activate:dns"] });
+  expect(run.error).toBe("dns did not activate");
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(readFileSync(join(manager, "news-seen.json"), "utf8")).toContain('"dns@');
+});
+
 test("enabling on a box that was never installed runs the full bootstrap", () => {
   const run = toggle([{ verb: "enable", addon: "stager" }], { provisioned: false });
   expect(run.error).toBeUndefined();
@@ -284,7 +326,7 @@ test("enabling on a box that was never installed runs the full bootstrap", () =>
 });
 
 test("re-enabling an addon that is already on changes and reloads nothing", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }, { verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // One daemon-reload for the first toggle, none for the second: the second
   // wrote the same manager unit text it found.
@@ -425,9 +467,9 @@ test("a spoiled unit file is rewritten even though its text still matches", () =
   // has to keep doing it: nothing in clp-addons.service says User=, so systemd
   // runs what it names as root.
   const run = toggle([
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
     { verb: "chmod", addon: "clp-addons.service", mode: 0o666 },
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
   ]);
   expect(run.error).toBeUndefined();
   // Two reloads: the first toggle wrote the unit, the third put its mode back.

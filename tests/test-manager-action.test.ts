@@ -587,7 +587,7 @@ describe("the manager index", () => {
 
   test("shows new and changed notices declared since the box's previous release", async () => {
     for (const version of ["2.0.0-rc.1", "2.0.0-rc.4", "2.0.0"]) {
-      const html = await render(["dns"], null, { available: ["stager"], version, since: "1.5.2" });
+      const html = await render(["dns", "stager"], null, { version, since: "1.5.2" });
       expect(html.match(/>New</g)).toHaveLength(1);
       expect(html.match(/>Changed</g)).toHaveLength(1);
       expect(html).toContain('data-news="dns@2.0.0"');
@@ -604,6 +604,23 @@ describe("the manager index", () => {
       expect(updated).not.toContain('<ul class="addon-changed">');
       expect(updated).not.toContain("readAllNews(this)");
     }
+  });
+
+  test("an addon that is off shows that it is new, and nothing about what changed", async () => {
+    const options = { version: "2.0.0", since: "1.5.2" };
+    const changed = await render([], null, { available: ["stager"], ...options });
+    for (const gone of [">Changed<", '<ul class="addon-changed">', 'data-news="', "readAllNews(this)", STAGER_NOTE]) expect(changed).not.toContain(gone);
+    const added = await render([], null, { available: ["dns"], ...options });
+    expect(added).toContain(">New<");
+    expect(added).not.toContain('<ul class="addon-changed">');
+  });
+
+  test("names itself in the tab, and has Mark all read beside the search only while something is unread", async () => {
+    const row = (html: string) => /<div class="addon-find">.*?<\/div>/.exec(html)![0].replace(/ (?:data-|on|aria-|placeholder)[^ >]*(?:="[^"]*")?/g, "");
+    const unread = await render(["dns", "stager"], null, { version: "2.0.0", since: "1.5.2" });
+    expect(unread).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
+    expect(row(unread)).toMatch(/<input [^>]*id="addon-find"[^>]*><button class="btn" type="button"[^>]*>Mark all read<\/button><\/div>/);
+    expect(row(await render(["dns"], null, { version: "2.0.0", since: "2.0.0" }))).not.toContain("<button");
   });
 
   test("leaves out a badge an administrator has opened", async () => {
@@ -691,8 +708,11 @@ describe("the manager index", () => {
   // Serving nothing is a legitimate state now, so the page has to read as an
   // offer rather than as a dead end.
   test("offers the addons back when none is enabled", async () => {
-    const html = await render([], null, { available: ["instatic", "stager"] });
-    expect(html).toContain("No addons are enabled. Enable one below to add it to CloudPanel.");
+    const html = await render([], null, { available: ["instatic", "stager"], setupOff: () => false });
+    expect(html).toContain("No addons are enabled. Enable one below, or pick a guide in");
+    // With Setup off there is no guide to pick.
+    const off = await render([], null, { available: ["instatic", "stager"], setupOff: () => true });
+    expect(off).toContain("No addons are enabled. Enable one below.</div>");
     expect(html).toContain("enableAddon('instatic', this)");
     expect(html).toContain("enableAddon('stager', this)");
   });

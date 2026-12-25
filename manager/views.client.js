@@ -14,7 +14,7 @@ function managerJobCard(source, key, standalone) {
   card.className = 'card';
   card.setAttribute('data-manager-job-card', key);
   // Where the server puts a job no card claims: under the heading, above the cards.
-  const heading = CLP_ROOT.querySelector('.page-heading');
+  const heading = CLP_ROOT.querySelector('.page-lead, .page-heading') || CLP_ROOT.querySelector('#clp-content h1');
   if (heading && heading.parentNode) heading.parentNode.insertBefore(card, heading.nextSibling);
   else {
     const parent = CLP_ROOT.querySelector('main') || CLP_ROOT.body || CLP_ROOT;
@@ -88,11 +88,18 @@ async function managerJobFinished(job) {
     location.reload();
     return;
   }
-  const shown = await repaintPage();
+  const setup = CLP_ROOT.getElementById('setup-page-root');
+  // Setup draws itself anew, as its buttons are bound to a part of the page a repaint replaces.
+  const shown = await (setup
+    ? setupRefresh(null, true).then(function () { return true; }, function (error) { notify(error.message, 'error'); return false; })
+    : repaintPage());
   findAddons();
+  showBadge();
+  // What needs action or is left to do can depend on the addon too, which only the server knows.
+  clpGuide.refresh();
   if (shown && job && job.state === 'done' && job.warnings && job.warnings.length) {
-    // The page's own notice says them all; the message only sends the eye there.
-    notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '. See what to check at the top of the page.', 'warn');
+    // The Addons page's own notice says them all; the message only sends the eye there.
+    notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '. See what to check ' + (setup ? 'on the Addons page.' : 'at the top of the page.'), 'warn');
   } else if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {
@@ -181,7 +188,28 @@ function readNews(event) {
   const name = link.closest('[data-manager-job-card]').getAttribute('data-manager-job-card');
   fetch(CLP_BASE + '/api/addons/' + encodeURIComponent(name) + '/news-seen', {
     method: 'POST', keepalive: true, headers: { 'X-CLP-Addons-CSRF': csrf() },
-  }).catch(() => {});
+  }).then((response) => { if (response.ok) showNewsRead([link.closest('[data-news]')]); }).catch(() => {});
+}
+
+function showNewsRead(rows) {
+  rows.filter(Boolean).forEach((row) => {
+    row.removeAttribute('data-news');
+    row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
+  });
+  const all = CLP_ROOT.querySelector('[data-news-all]');
+  if (all && !CLP_ROOT.querySelector('[data-news]')) all.remove();
+  showBadge();
+}
+
+// The badge after the list changed: notes light it only while an enabled
+// addon, the only kind with a link in its row, has unread ones. Our other pages
+// have no rows, which says nothing about the notes.
+function showBadge() {
+  if (!CLP_ROOT.querySelector('.addon-row')) return;
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null'); } catch (e) {}
+  if (saved && !CLP_ROOT.querySelector('[data-news] a[href]')) clpGuide.badge(Object.assign({}, saved, { news: false }));
+  else clpGuide.badge();
 }
 document.addEventListener('click', readNews);
 // The row the update pop-up, or the Updates page, sent the administrator to.
@@ -195,16 +223,6 @@ function readAllNews(button) {
     method: 'POST', headers: { 'X-CLP-Addons-CSRF': csrf() },
   }).then((response) => {
     if (!response.ok) throw new Error('not marked');
-    CLP_ROOT.querySelectorAll('[data-news]').forEach((row) => {
-      row.removeAttribute('data-news');
-      row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
-    });
-    button.remove();
-    try {
-      const saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null');
-      if (saved && window.clpGuide && typeof window.clpGuide.badge === 'function') {
-        window.clpGuide.badge({ actions: saved.actions, setup: saved.setup, news: false, user: saved.user });
-      }
-    } catch (e) {}
+    showNewsRead(Array.from(CLP_ROOT.querySelectorAll('[data-news]')));
   }).catch(() => { button.disabled = false; });
 }

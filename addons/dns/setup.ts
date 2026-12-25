@@ -153,12 +153,12 @@ function panelHostContext(): { panelHost: string | null; connected: boolean } {
 
 export const DNS_SETUP: SetupStep[] = [
   {
-    id: "dns-connection", level: "domain", title: "Connect DNS", href: `${PAGE}#dns-connection`,
-    why: "Connect Cloudflare or PowerDNS once so DNS can manage site records, wildcards and the panel hostname automatically. Skip it if you manage DNS elsewhere.",
+    id: "dns-connection", title: "Connect DNS", href: `${PAGE}#dns-connection`,
+    why: "Connect Cloudflare or PowerDNS once so DNS can manage site records, wildcards and CloudPanel's own domain automatically. Skip it if you manage DNS elsewhere.",
     check: () => connectionCheck(dnsState()),
   },
   {
-    id: "panel-hostname", level: "domain", title: "Panel hostname", href: `${PAGE}#dns-panel-host`, whileOff: true,
+    id: "panel-hostname", title: "CloudPanel's domain", href: `${PAGE}#dns-panel-host`, whileOff: true,
     why: "Gives CloudPanel its own HTTPS hostname on port 443, unlocking passkeys and Cloudflare Access.",
     check: () => {
       const { panelHost, connected } = panelHostContext();
@@ -166,7 +166,7 @@ export const DNS_SETUP: SetupStep[] = [
     },
   },
   {
-    id: "dns-automatic", level: "sites", title: "Automatic DNS records", href: `${PAGE}#dns-mode`,
+    id: "dns-automatic", title: "Automatic DNS records", href: `${PAGE}#dns-mode`,
     requires: ["dns-connection"],
     why: "Writes new sites' records and corrects drift automatically instead of stopping at Ask first.",
     check: () => automaticCheck(dnsState()),

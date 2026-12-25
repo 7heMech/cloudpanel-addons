@@ -8,7 +8,9 @@ installed on the staging CloudPanel box, and a release's pull request into
 `main` is installed again as it would merge, so a change is observed on a real
 panel before it reaches a release. A pull request into `dev` is not deployed:
 several are often open at once, and the one box should hold `dev` rather than
-whichever of them pushed last. A push to `dev` of a commit already on `main` is
+whichever of them pushed last. That holds for one stacked on the release's pull
+request too: GitHub matches it to the workflow's `main` filter, so the gate job
+checks its own base. A push to `dev` of a commit already on `main` is
 not deployed either: that is `dev` reset to a merged release, which its pull
 request already installed. A change only to the clp.7he.dev Worker, its page
 or docs is not deployed, since it does not change the binary. Trying one first is
@@ -375,10 +377,11 @@ held-back release is still installed by an explicit `clp-addons update`.
 
 ## Opt-in addon usage sharing
 
-Nothing beyond the check is sent until root says yes, on the Setup page or in its pop-up
-(Share usage or Don't share) or with `clp-addons share-usage on`. Saying yes writes a random
-128-bit install ID to `/var/lib/clp-addons/manager/usage-sharing.json`
-(root-owned `0600`), and the daily check then also carries:
+Nothing beyond the check is sent until root says yes, on the Setup page or in
+the first pop-up (Share usage or Don't share) or with `clp-addons share-usage
+on`. Saying yes writes a random 128-bit install ID to
+`/var/lib/clp-addons/manager/usage-sharing.json` (root-owned `0600`), and the
+daily check then also carries:
 
 ```json
 "usage": {

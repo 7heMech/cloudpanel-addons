@@ -16,7 +16,7 @@ export const MANAGER_VERBS = {
   // Renders every addon's block in the panel's shared templates again; an
   // addon that reconciled only its own would strip the others.
   reconcile: { web: "admin" },
-  // The Setup checklist for the administrator --user names, and their skips and Hide.
+  // Setup for the administrator --user names, and the guides they started, skips and marks.
   setup: { web: "admin" },
   "setup-pref": { web: "admin" },
   // Shared Cloudflare API connections, used by DNS, Redirects, and Firewall.

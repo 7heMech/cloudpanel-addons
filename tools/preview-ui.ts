@@ -3,7 +3,7 @@
 import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
-import { STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
 import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -89,13 +89,15 @@ import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
 import type { JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
-import { setupPanelHtml, setupShows } from "../manager/setup-view";
+import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
-import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
+import { applyRequestOrigin, asksUsageSharing, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS } from "../addons/catalog";
+import { accessInUse, requestUser } from "../lib/request-user";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
@@ -1732,13 +1734,13 @@ function panelSecurityStub(dark: boolean): string {
 
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
+  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
  * CloudPanel's own header with the Addons link and its badge, on a page that
  * loads the panel's stylesheets. ?action=mixed makes the badge amber,
- * ?setup=done&share=on clears it, ?setup=done&unread leaves the dot for
+ * ?setup=done&share=on clears it, ?guides=secure leaves the dot for a started guide, ?setup=done&unread leaves the dot for
  * release notices, and ?update adds the update notice.
  */
 function withPanelHeader(html: string): string {
@@ -1747,7 +1749,7 @@ function withPanelHeader(html: string): string {
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
-    <div class="nav-link-container"><a href="/dashboard">Dashboard</a><a href="/sites">Sites</a>${unwrapTwig(target.snippet("/addons/"))}</div>
+    <div class="nav-link-container"><a href="/dashboard">Dashboard</a> <a href="/sites">Sites</a> ${unwrapTwig(target.snippet("/addons/"))}</div>
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
@@ -2488,7 +2490,7 @@ function instaticDashboard(url?: URL): string {
     [...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
-    readOnly ? { canWrite: false, canCreate: false, admin: false } : {},
+    readOnly ? { canWrite: false, canCreate: false } : {},
   );
 }
 
@@ -2614,42 +2616,31 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
   return null;
 }
 
-const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((level, index) => ([
-  [
-    ["dns-connection", "Connect DNS", "dns", "done", "Cloudflare: Agency", "Automates DNS records, panel hostname DNS, and Cloudflare proxy protection for CloudPanel and its sites.", undefined],
-    ["panel-hostname", "Panel hostname", "dns", "todo", "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel", "Gives CloudPanel a trusted HTTPS hostname so passkeys and Cloudflare proxying work without port 8443.", undefined],
-    ["panel-gate", "Panel access", "firewall", "blocked", "Needs Panel hostname first", "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.", ["panel-hostname"]],
-    ["passkeys", "Passkeys for administrators", "security-keys", "blocked", "Needs Panel hostname first", "Adds hardware security keys and passkeys for administrator sign-in.", ["panel-hostname"]],
-  ],
-  [
-    ["panel-cert", "Port 8443 certificate", "system-tweaks", "done", "The panel serves a certificate made for this server", "Replaces the shared self-signed certificate on port 8443 with a fresh key unique to this server.", undefined],
-    ["login-jails", "Block failed logins", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
-    ["real-ip", "Forged visitor IPs", "system-tweaks", "done", "X-Real-IP is trusted only from the proxies that set it", "Prevents visitors from spoofing X-Real-IP headers in Nginx logs and rate limits.", undefined],
-    ["phpmyadmin", "Lock down phpMyAdmin", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
-    ["updates", "Automatic updates", "system-tweaks", "todo", "Updates are installed by hand", "Installs OS security patches automatically on a schedule.", undefined],
-    ["netcup-firewall", "netcup firewall", "firewall", "todo", "Sites also answer visitors who go around Cloudflare", "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.", undefined],
-  ],
-  [
-    ["remote-backups", "Remote backups", null, "todo", "Sites are backed up on this server only", "Stores scheduled site backups off this server so a disk or host failure does not lose data.", undefined],
-    ["dns-automatic", "Automatic DNS records", "dns", "todo", "DNS asks before it changes records", "Creates and updates Cloudflare records automatically whenever a site is added or changed.", ["dns-connection"]],
-    ["auto-ssl", "SSL after site creation", "panel-tweaks", "todo", "New sites start on a self-signed certificate", "Requests a Let's Encrypt certificate immediately when you create a new site.", undefined],
-    ["php-limits", "PHP limits for new sites", "resource-limits", "done", "New sites join Standard", "Assigns a default PHP memory and worker category to every new site.", undefined],
-    ["smtp-relay", "Outgoing mail relay", "smtp", "done", "Relay: Example Mail", "Sends site mail through an authenticated relay instead of the server's raw IP.", undefined],
-    ["smtp-new-sites", "Mail for new sites", "smtp", "todo", "New sites get no outgoing mail relay automatically", "Grants new sites access to your default SMTP relay without manual setup.", ["smtp-relay"]],
-  ],
-] as const)[index]!.map(([id, title, addon, state, reason, why, requires]): SetupItem => ({
-  id, level, title,
-  href: id === "panel-hostname" ? "/addons/dns/#dns-panel-host"
-    : id === "dns-connection" ? "/addons/dns/#dns-connection"
-    : id === "dns-automatic" ? "/addons/dns/#dns-mode"
-    : id === "passkeys" ? "/security"
-    : addon ? `/addons/${addon}/` : "/admin/remote-backup",
-  why,
-  ...(requires ? { requires: [...requires] } : {}),
-  state: state as SetupItem["state"], reason,
-  ...(state === "blocked" ? { blockedBy: [{ id: "panel-hostname", title: "Panel hostname" }] } : {}),
-  addon: addon ? { name: addon, title: ADDONS[addon]!.title, enabled: addon !== "security-keys" } : null,
-})));
+/** What the checks find on the preview's server, in the addons' own steps; one left out here is not listed, as on another host. */
+const SETUP_PREVIEW_FOUND: Record<string, { state: "todo" | "done"; reason: string }> = {
+  "remote-backups": { state: "todo", reason: "Sites are backed up on this server only" },
+  "dns-connection": { state: "done", reason: "Cloudflare: Agency" },
+  "panel-hostname": { state: "todo", reason: "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel" },
+  "dns-automatic": { state: "todo", reason: "DNS asks before it changes records" },
+  "netcup-firewall": { state: "todo", reason: "Sites also answer visitors who go around Cloudflare" },
+  "cloudflare-edge": { state: "todo", reason: "Review and approve Cloudflare edge defaults once so new zones inherit them automatically" },
+  "panel-gate": { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" },
+  passkeys: { state: "todo", reason: "No administrator has a security key yet" },
+  "auto-ssl": { state: "todo", reason: "New sites start on a self-signed certificate" },
+  "php-limits": { state: "done", reason: "New sites join Standard" },
+  "smtp-relay": { state: "done", reason: "Relay: Example Mail" },
+  "smtp-new-sites": { state: "todo", reason: "New sites join no profile" },
+  "panel-cert": { state: "done", reason: "The panel serves a certificate made for this server" },
+  "login-jails": { state: "todo", reason: "fail2ban is not installed" },
+  "real-ip": { state: "done", reason: "Visitor IP headers are trusted only from local and private proxies" },
+  phpmyadmin: { state: "done", reason: "phpMyAdmin restrictions are active" },
+  updates: { state: "todo", reason: "Updates are installed by hand" },
+};
+const setupPreviewSteps = [
+  ...CORE_SETUP.map((step) => ({ step, addon: null })),
+  ...Object.values(ADDONS).flatMap((spec) => (spec.setup ?? []).map((step) => ({ step, addon: { name: spec.name, title: spec.title, enabled: true } }))),
+].flatMap(({ step: { id, title, href, why, requires }, addon }): SetupItem[] => SETUP_PREVIEW_FOUND[id]
+  ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
     id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
@@ -2671,13 +2662,18 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
     reason: "Agency's token lacks API Tokens: Read, which this release uses to check what the token may do", href: "/addons/dns/#dns-connection",
   },
 ];
+const SETUP_PREVIEW_2FA: ActionItem = {
+  id: "step-up-2fa", addon: null, title: "Set up 2FA", quiet: true,
+  reason: "Your 2FA code or a passkey confirms switching a protection off or raising delegated access, and your account has neither. 2FA you add counts after 24 hours.",
+  href: "/security", label: "Open Account → Security",
+};
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
-  "netcup-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
+  "netcup-firewall": "Only Cloudflare reaches the sites", "panel-gate": "CloudPanel answers only through panel.example.com", "cloudflare-edge": "Full (strict), Always Use HTTPS",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
-  "smtp-new-sites": "New sites join Example Mail",
+  "smtp-new-sites": "New sites send through Example Mail",
 };
 const DEFAULT_PREVIEW_ENABLED = "system-tweaks,firewall,dns,resource-limits,stager,maintenance,git,instatic";
 function initialPreviewEnabled(params: URLSearchParams): string[] {
@@ -2688,25 +2684,29 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
 const SETUP_PREVIEW_RELEASE = "2.2.0";
 const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
+  /** Null until a button changes them, which `?guides=` sets for the page. */
+  guides: Set<string> | null;
   skipped: Set<string>;
-  hidden: boolean | null;
+  marked: Set<string>;
   usageSharing: { answered: boolean; enabled: boolean } | null;
   usageSharingParam: string | null;
   /** `?firstrun` shows the release's pop-up until it is answered. */
   firstRunDone: boolean;
   firstRunAgain: boolean;
-} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
+} = { guides: null, skipped: new Set<string>(["updates"]), marked: new Set<string>(), usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
+ * Setup opens with no guide started; ?guides=secure,mail starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
- * ?setup=done shows a server with nothing left to suggest, ?setup=fallback one
+ * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
- * suggestion done, ?action=hidden with Setup hidden. ?share=ask|on|off picks the
+ * checked step done, ?action=2fa only the suggestion to set up 2FA. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
- * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
- * alone; ?firstrun=update the one after an update, which asks about usage
- * sharing first unless ?share=on|off or it was answered. A link out of Setup,
+ * ?firstrun opens the pop-up of a fresh install on any addon page: usage
+ * sharing, then the guides; ?firstrun=update the one after an update, which asks
+ * about usage sharing first unless ?share=on|off or it was answered. ?fail
+ * refuses its answer. A link out of Setup,
  * or ?clp-setup=<step> by hand, opens the bar back to it.
  */
 function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupView {
@@ -2748,48 +2748,42 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     },
   };
   const enabledSet = new Set(enabledAddons);
-  const freshBlocked: Record<string, { id: string; title: string }> = {
-    "panel-gate": { id: "panel-hostname", title: "Panel hostname" },
-    passkeys: { id: "panel-hostname", title: "Panel hostname" },
-    "dns-automatic": { id: "dns-connection", title: "Connect DNS" },
-    "smtp-new-sites": { id: "smtp-relay", title: "Outgoing mail relay" },
-  };
   const freshReasons: Record<string, string> = {
-    "dns-connection": "No Cloudflare connection is saved",
-    "panel-hostname": "Point a hostname at this server's IP, then enter it under Admin → Settings → Custom Domain",
-    "panel-cert": "CloudPanel uses the stock certificate",
-    "real-ip": "X-Real-IP is trusted from any address",
-    phpmyadmin: "phpMyAdmin answers unauthenticated requests",
-    "php-limits": "New sites use CloudPanel defaults",
-    "smtp-relay": "No mail relay is configured",
+    "dns-connection": "No DNS connection yet",
+    "panel-hostname": "Point a hostname at this server in DNS, then set Custom Domain in CloudPanel",
+    "panel-cert": "The panel serves CloudPanel's default certificate",
+    "real-ip": "Untrusted visitor IP headers are accepted",
+    phpmyadmin: "phpMyAdmin restrictions are off",
+    "php-limits": "New sites keep CloudPanel's PHP limits",
+    "smtp-relay": "Sites send mail straight from this server",
   };
-  const steps = setupPreviewSteps.map((step): SetupItem => {
+  const found = setupPreviewSteps.map((step): SetupItem => {
     const addon = step.addon ? { ...step.addon, enabled: enabledSet.has(step.addon.name) } : null;
     let mapped: SetupItem = { ...step, addon };
     if (fresh) {
-      const req = freshBlocked[step.id];
-      mapped = req
-        ? { ...mapped, state: "blocked", blockedBy: [req], reason: `Needs ${req.title} first` }
-        : { ...mapped, state: "todo", blockedBy: undefined, reason: freshReasons[step.id] ?? step.reason, ...(step.id === "panel-hostname" ? { href: "/admin/settings" } : {}) };
+      mapped = { ...mapped, state: "todo", reason: freshReasons[step.id] ?? step.reason, ...(step.id === "panel-hostname" ? { href: "/admin/settings" } : {}) };
     } else if (scenario === "fallback" && step.id === "dns-connection") {
       mapped = { ...mapped, state: "todo", reason: "Agency's token lacks API Tokens: Read, which DNS now needs to show the token's permissions" };
     } else if (scenario === "done" || scenario === "fallback") {
-      mapped = { ...mapped, state: "done", blockedBy: undefined, reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
+      mapped = { ...mapped, state: "done", reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
-    if (fresh && step.id === "netcup-firewall") mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
+    if (fresh && (step.id === "netcup-firewall" || step.id === "cloudflare-edge")) mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
     if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
-    if ((mapped.state === "todo" || mapped.state === "blocked") && setupPreviewPrefs.skipped.has(mapped.id)) {
-      mapped = { ...mapped, state: "skipped" };
-    }
     return mapped;
+  });
+  const steps = found.map((step): SetupItem => {
+    const blockedBy = found.filter((other) => step.state !== "done" && step.requires?.includes(other.id) && other.state !== "done").map(({ id, title }) => ({ id, title }));
+    if ((step.state === "todo" || blockedBy.length) && setupPreviewPrefs.skipped.has(step.id)) return { ...step, state: "skipped" };
+    return blockedBy.length ? { ...step, state: "blocked", blockedBy, reason: `Needs ${blockedBy.map(({ title }) => title).join(" and ")} first` } : step;
   });
   const base: SetupView = {
     off: scenario === "off",
-    hidden: setupPreviewPrefs.hidden ?? (action === "hidden"),
-    actions: action ? SETUP_PREVIEW_ACTIONS : [],
+    actions: action === "2fa" ? [SETUP_PREVIEW_2FA] : action ? SETUP_PREVIEW_ACTIONS : [],
     steps: scenario === "off" ? [] : steps,
     enabledAddons,
+    guides: [...setupPreviewPrefs.guides ?? (page.get("guides") ?? "").split(",").filter(Boolean)].sort(),
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
+    markedIds: [...setupPreviewPrefs.marked].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE, seen: [] },
     context: {
@@ -2818,7 +2812,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/usage-sharing" && req.method === "POST") {
     const body = await req.json().catch(() => null) as Record<string, unknown> | null;
     if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
-    const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
+    const page = guidePageParams(req);
     setupPreviewPrefs.usageSharingParam = page.get("share");
     if (!(body.first === true && setupPreviewPrefs.usageSharing)) setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
     const view = setupPreviewView(page);
@@ -2828,7 +2822,9 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
+    // Usage sharing is asked on addon pages only, as the manager's route does.
+    const asks = url.searchParams.get("addons") === "1" || !asksUsageSharing(view);
+    const popup = asks && (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
     const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
     if (!popup && !bar) return Response.json({ ok: true, badge });
     return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
@@ -2836,24 +2832,38 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname !== "/addons/api/setup") return null;
   if (req.method === "POST") {
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const page = guidePageParams(req);
+    if (page.has("fail")) return Response.json({ ok: false, error: "the gateway did not answer" }, { status: 502 });
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
-    if (typeof body.hidden === "boolean") setupPreviewPrefs.hidden = body.hidden;
+    if (typeof body.mark === "string") setupPreviewPrefs.marked.add(body.mark);
+    if (typeof body.unmark === "string") setupPreviewPrefs.marked.delete(body.unmark);
+    const before = setupPreviewView(page);
+    const started = [body.start].flat().flatMap((id) => typeof id === "string" ? setupGuide(id) ?? [] : []);
+    const guides = setupPreviewPrefs.guides = new Set(before.guides);
+    for (const guide of started) {
+      const items = guideItems(before, guide);
+      if (!hasOpenStep(items)) for (const { id } of items) { setupPreviewPrefs.skipped.delete(id); setupPreviewPrefs.marked.delete(id); }
+      guides.add(guide.id);
+    }
+    if (typeof body.stop === "string") guides.delete(body.stop);
+    for (const id of finishedGuides(before)) if (!started.some((guide) => guide.id === id)) guides.delete(id);
+    if (typeof body.share === "boolean") {
+      setupPreviewPrefs.usageSharingParam = page.get("share");
+      setupPreviewPrefs.usageSharing ??= { answered: true, enabled: body.share };
+    }
     if (typeof body.firstRun === "string") {
       setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
       setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
     }
   }
-  const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
-  const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
-  const view = setupPreviewView(page, !headerOnly);
+  const view = setupPreviewView(guidePageParams(req));
   return Response.json({
     ok: true,
     data: {
-      show: setupShows(view),
-      attention: view.actions.length > 0,
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
+      html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
+      sharing: view.usageSharing?.enabled,
     },
   });
 }
@@ -2997,7 +3007,9 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT || 4100),
   async fetch(req, server) {
+    requestUser.enterWith(SETUP_PREVIEW_USER);
     const url = new URL(req.url);
+    accessInUse.enterWith(() => (previewEnabled ?? initialPreviewEnabled(url.searchParams)).some(isDelegatableAddon));
     const path = url.pathname;
     if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
     const terminalReply = terminalPreview(req, url);
@@ -3242,6 +3254,7 @@ const server = Bun.serve({
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         unitInstalled: () => url.searchParams.has("docker"),
+        setupOff: () => url.searchParams.get("setup") === "off",
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },
@@ -3408,7 +3421,10 @@ const server = Bun.serve({
             { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
             { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
             { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
-          ], age), { notice, admin: true });
+          ], age, [], "", empty ? [] : url.searchParams.has("mail-error") ? null : [
+            { domain: "qa.shop.example.com", held: false, by: "stager" },
+            { domain: "stg.example.com", held: true, by: url.searchParams.has("smtp") ? "smtp" : "stager" },
+          ]), { notice, admin: true });
     } else if (path === "/addons/stager/new") {
       const source = sites.find((s) => s.domain === url.searchParams.get("source")) ?? null;
       const picker = url.searchParams.has("many")

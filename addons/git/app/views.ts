@@ -365,7 +365,6 @@ export function fleetView(sites: GitSiteStatus[]): string {
         <p>Monitor your deployments and ship updates across your sites.</p>
       </div>
       <div class="actions">
-        <a class="btn" href="/addons/access">Access</a>
         <a class="btn" href="/sites">Connect a site</a>
       </div>
     </div>

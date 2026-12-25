@@ -2013,7 +2013,7 @@ class Action {
     this.savePolicy(next);
     if (pending.mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(pending.mailcowKey));
     this.files.savePending(null);
-    this.cause = panelOnly ? "Panel hostname" : "Confirmed review";
+    this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
     await run.enforce(pending.domains);
     const afterPlans = run.planAll(pending.domains, true);
     await this.record(run, afterPlans, pending.domains);

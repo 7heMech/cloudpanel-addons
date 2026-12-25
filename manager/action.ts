@@ -51,7 +51,8 @@ import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseL
 import { CLI_VERSION } from "../lib/version";
 import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../lib/log";
 import type { PanelHold } from "../lib/panel-holds";
-import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView } from "./setup";
+import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView, type StartedGuides } from "./setup";
+import { finishedGuides, guideItems, hasOpenStep, manualStepIds, setupGuide } from "./setup-guides";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -123,7 +124,29 @@ async function setupAsSeen(user: string, proxyHost: string | undefined, options:
 /** The web server's close of a release with nothing due, checked again here so a reset made since it looked stays. */
 async function closingChange(user: string, proxyHost: string | undefined, release: string, options: CreateJobOptions): Promise<SetupChange | false> {
   const view = await setupAsSeen(user, proxyHost, options);
-  return firstRunNeedsClosing(view, release) && { firstRun: "seen", ids: firstRunIds(view, release), release, ifUnchanged: view.firstRun ?? null };
+  return firstRunNeedsClosing(view, release) && { firstRun: "close", ids: firstRunIds(view, release), release, ifUnchanged: view.firstRun ?? null };
+}
+
+/** A guide begun again after it ended starts over; one stopped half-way goes on where it was. Null when `ids` names a guide there is not. */
+function startedGuides(view: SetupView, ids: string[]): StartedGuides | null {
+  const guides = ids.flatMap((id) => setupGuide(id) ?? []);
+  if (guides.length !== ids.length) return null;
+  const ended = guides.map((guide) => guideItems(view, guide)).filter((items) => !hasOpenStep(items));
+  return { start: ids, reopen: ended.flat().map((item) => item.id) };
+}
+
+/** The pop-up's answer: what it listed is seen, and the guides picked in it start. */
+async function answeredChange(start: string | undefined, user: string, proxyHost: string | undefined, release: string, options: CreateJobOptions): Promise<SetupChange | null> {
+  const view = await setupAsSeen(user, proxyHost, options);
+  const started = startedGuides(view, start === undefined ? [] : start.split(","));
+  return started && { firstRun: "seen", ids: firstRunIds(view, release), release, ...started };
+}
+
+/** Forgets the guides the web server saw finished, checked again here. */
+async function finishingChange(user: string, proxyHost: string | undefined, options: CreateJobOptions): Promise<SetupChange | false> {
+  const view = await setupAsSeen(user, proxyHost, options);
+  const finished = finishedGuides(view);
+  return finished.length > 0 && { finished, given: view };
 }
 
 /**
@@ -673,20 +696,30 @@ export async function runManagerAction(
         if (verb === "setup-pref") {
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
+          const manual = flags.mark ?? flags.unmark;
+          if (manual !== undefined && !manualStepIds().includes(manual)) return failReply(`no Setup step to mark '${manual}'`, undefined, options.emitReply !== false);
           const firstRun = flags["first-run"];
+          if (flags.share !== undefined && (firstRun !== "seen" || !/^(true|false)$/.test(flags.share))) return failReply("'--share=true|false' goes with --first-run=seen", undefined, options.emitReply !== false);
+          // Else the pop-up's answer would be left out, and usage sharing saved without it.
+          if (firstRun !== undefined && (step ?? manual) !== undefined) return failReply("'--first-run' goes without --skip, --unskip, --mark and --unmark", undefined, options.emitReply !== false);
           const release = options.version ?? CLI_VERSION;
           // Off, Setup lists nothing, and "seen" would forget what it listed before.
           if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
           const change: SetupChange | false | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
-            : flags.hidden === "true" || flags.hidden === "false" ? { hidden: flags.hidden === "true" }
+            : flags.mark !== undefined ? { mark: flags.mark }
+            : flags.unmark !== undefined ? { unmark: flags.unmark }
+            : firstRun === "seen" ? await answeredChange(flags.start, user, flags["proxy-host"], release, options)
+            : flags.start !== undefined ? startedGuides(await setupAsSeen(user, flags["proxy-host"], options), [flags.start])
+            : flags.stop !== undefined ? setupGuide(flags.stop) ? { stop: flags.stop } : null
+            : flags.finished === "1" ? await finishingChange(user, flags["proxy-host"], options)
             : firstRun === "reset" ? { firstRun }
-            : firstRun === "seen" || firstRun === "later"
-              ? { firstRun, ids: firstRun === "seen" ? firstRunIds(await setupAsSeen(user, flags["proxy-host"], options), release) : [], release }
             : firstRun === "close" ? await closingChange(user, flags["proxy-host"], release, options)
             : null;
-          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --hidden=true|false or --first-run=seen|later|close|reset", undefined, options.emitReply !== false);
+          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --mark, --unmark, --start=<guide>, --stop=<guide>, --finished=1 or --first-run=seen|close|reset", undefined, options.emitReply !== false);
           if (change) changeSetupPrefs(user, change, options.setupFile);
+          // Last, since it is what ends the first pop-up: if anything before it failed, both steps are asked again.
+          if (flags.share !== undefined) saveUsageSharing(flags.share === "true", {}, true);
         }
         return reply({ ok: true, data: await setupWithNews(user, options, flags.fresh === "1") }, options.emitReply !== false);
       }

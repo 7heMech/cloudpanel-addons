@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ADDON_SITE_TABS, siteInfoHtml, siteTabs } from "../lib/site-context";
-import { renderLayout } from "../lib/app-ui";
+import { renderFragment, renderLayout, renderToolWindow } from "../lib/app-ui";
+import { accessInUse } from "../lib/request-user";
+import APP_UI_CSS from "../lib/assets/app-ui.css" with { type: "text" };
 import { siteLayoutTarget } from "../lib/panel-nav";
 import { TEMPLATES } from "../lib/panel-anchors";
 import { DNS_TARGETS } from "../addons/dns/inject/nameservers";
@@ -83,10 +85,63 @@ test("site information omits the instance address when the panel has none", () =
   expect(html).not.toContain("IP Address");
 });
 
-test("an addon page without site context draws no tab strip and highlights Addons", () => {
-  const html = renderLayout("Fleet", "<p>content</p>", { base: "/addons/maintenance", script: "" });
-  expect(html).not.toContain('<nav class="clp-addon-tabs"');
+/** Our own strip as a page draws it: its tabs in order, a hidden one in brackets, the current one starred. */
+const strip = (html: string): string | null => {
+  const nav = /<nav class="clp-addon-tabs addons-tabs[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1];
+  if (nav === undefined) return null;
+  return [...nav.matchAll(/<a ([^>]*)>([^<]*)<\/a>/g)].map(([, attributes, label]) =>
+    `${/ hidden/.test(attributes!) ? `(${label})` : label}${attributes!.includes('aria-current="page"') ? "*" : ""}`).join(" ");
+};
+const page = (chrome: Partial<Parameters<typeof renderLayout>[2]> = {}) =>
+  renderLayout("Fleet", "<p>content</p>", { base: "/addons/maintenance", script: "", ...chrome });
+
+test("every administrator page of ours opens with our pages as tabs, an addon's under Addons", () => {
+  const html = page();
+  expect(strip(html)).toBe("Addons* (Access) Setup Updates");
+  expect(html).not.toContain('aria-label="Site navigation"');
   expect(html).toContain('href="/addons/" aria-current="page"');
+  const hrefs = [.../<nav class="clp-addon-tabs[\s\S]*?<\/nav>/.exec(html)![0].matchAll(/href="([^"]*)"/g)].map((match) => match[1]);
+  expect(hrefs).toEqual(["/addons/", "/addons/access", "/addons/setup", "/addons/update"]);
+  // Outside the part a page repaints, so a repaint neither moves it nor loses its badge.
+  expect(html.indexOf("addons-tabs")).toBeLessThan(html.indexOf('<div id="clp-content">'));
+  expect(strip(page({ base: "/addons" }))).toBe("Addons* (Access) Setup Updates");
+  expect(strip(page({ base: "/addons", tab: "setup" }))).toBe("Addons (Access) Setup* Updates");
+  expect(strip(page({ base: "/addons", tab: "updates" }))).toBe("Addons (Access) Setup Updates*");
+});
+
+test("Access is among them while an addon others can be let into is on, and on its own page always", () => {
+  expect(strip(accessInUse.run(() => true, page))).toBe("Addons* Access Setup Updates");
+  expect(strip(accessInUse.run(() => false, page))).toBe("Addons* (Access) Setup Updates");
+  expect(strip(accessInUse.run(() => false, () => page({ base: "/addons", tab: "access" })))).toBe("Addons Access* Setup Updates");
+});
+
+test("nobody but an administrator gets them, nor does a page that is part of something else", () => {
+  accessInUse.run(() => true, () => {
+    for (const [name, html] of Object.entries({
+      "a site manager's page": page({ base: "/addons/instatic", admin: false }),
+      "a site's page": page({ site: { ...php, activeSlug: "maintenance" } }),
+      "a site's page for its site manager": page({ admin: false, site: { ...php, activeSlug: "maintenance" } }),
+      "a fragment in CloudPanel's page": renderFragment("Fleet", "<p>content</p>", { base: "/addons/maintenance", script: "" }).html,
+      "a tool window": renderToolWindow("Terminal", "<p>content</p>", { base: "/addons/terminal", script: "" }),
+    })) {
+      expect(strip(html), name).toBeNull();
+      expect(html, name).not.toMatch(/href="\/addons\/(access|setup|update)"|id="clp-(access|setup)-tab"/);
+    }
+  });
+});
+
+test("the tabs keep one place and width on every page, and on a phone or tablet leave an addon's page to its own", () => {
+  const css = APP_UI_CSS.replace(/\s+/g, " ");
+  // A page with a menu of sections, or a short one, would otherwise move them.
+  expect(css).not.toMatch(/main:has/);
+  expect(css.match(/(?:^|[} ])main \{[^}]*max-width: ([^;]+);/)?.[1]).toBe("1200px");
+  expect(css).toMatch(/html:has\(\.addons-tabs\) \{ overflow-y: scroll; \}/);
+  // Not drawn at all there, which also keeps it from the keyboard and from screen readers.
+  const rule = ".addons-tabs.is-addon { display: none; }";
+  expect(css.split(rule)).toHaveLength(2);
+  expect(css.slice(0, css.indexOf(rule)).match(/@media [^{]*/g)!.at(-1)!.trim()).toBe("@media (width <= 940px)");
+  expect(page()).toContain('class="clp-addon-tabs addons-tabs is-addon"');
+  for (const tab of [undefined, "access", "setup", "updates"] as const) expect(page({ base: "/addons", tab })).toContain('class="clp-addon-tabs addons-tabs"');
 });
 
 test("the shell ships one confirmation dialog and one notice holder for every addon", () => {

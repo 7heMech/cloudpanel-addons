@@ -42,7 +42,7 @@ export async function handle(
   const { admin, canWrite } = authContext(auth ?? null);
   // Creating or deleting an Instatic site creates or removes a CloudPanel site.
   const canCreate = canWrite && (admin || Boolean(auth?.roles.includes("ROLE_SITE_MANAGER")));
-  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate, admin };
+  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate };
   const page = (title: string, content: string) => layout(title, content, { notice: updateNotice, admin });
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS). It

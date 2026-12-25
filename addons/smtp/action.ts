@@ -11,7 +11,7 @@
  * `sendmail_path` in each PHP version's conf.d, which only rewrites the From
  * header. Postfix cannot fix a From on another domain without a milter.
  */
-import { LOCK_DIR, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
 import { compareAscii } from "../../lib/compare";
 import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
@@ -27,6 +27,7 @@ import { withFileLock } from "../../lib/file-lock";
 import { withPanelDb, withoutStandIns } from "../../lib/panel-db";
 import { log } from "../../lib/log";
 import { writeFileAtomic } from "../../lib/atomic-write";
+import { MAIL_HOLDS_FILE, MAIL_LOCK_FILE, readCopyHolds, writeCopyHolds, type CopyHold, type MailHoldStore } from "../../lib/mail-hold";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { readUnixAccounts, siteAccountProblem, splitSharedUids, TRUSTED_LOGINS } from "../../lib/site-accounts";
 import {
@@ -123,7 +124,7 @@ export interface SmtpTestResult {
   delivery: SmtpDelivery | null;
 }
 
-interface SmtpPaths {
+export interface SmtpPaths {
   panelDb: string;
   passwd: string;
   phpRoot: string;
@@ -132,6 +133,8 @@ interface SmtpPaths {
   stateFile: string;
   originalFile: string;
   lockFile: string;
+  /** The staging copies Stager holds the mail of. */
+  holdsFile: string;
   ruleDir: string;
   postfixDir: string;
   sendmailLink: string;
@@ -156,7 +159,8 @@ export const DEFAULT_SMTP_PATHS: SmtpPaths = {
   phpBinDir: "/usr/bin",
   stateFile: `${addonStateDir("smtp")}/config.json`,
   originalFile: `${addonStateDir("smtp")}/postfix-original.json`,
-  lockFile: `${LOCK_DIR}/smtp.lock`,
+  lockFile: MAIL_LOCK_FILE,
+  holdsFile: MAIL_HOLDS_FILE,
   ruleDir: RULE_DIR,
   postfixDir: "/etc/postfix",
   sendmailLink: "/usr/local/bin/sendmail",
@@ -793,8 +797,8 @@ function applyConfiguration(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSit
   return applyPostfix(paths, routes, run) + syncRuleFiles(paths, routes) + syncPhpIni(paths, true, run) + syncSendmailLink(paths, true);
 }
 
-/** Saves a policy only once the box runs it, and puts the old one back if it could not. */
-function commit(paths: SmtpPaths, before: SmtpPolicy, next: SmtpPolicy, sites: SmtpSiteRow[], run: Run): number {
+/** Saves a policy only once the box runs it, and puts the `saved` one back if it could not. */
+function commit(paths: SmtpPaths, before: SmtpPolicy, next: SmtpPolicy, sites: SmtpSiteRow[], run: Run, saved: SmtpPolicy): number {
   // A site blocked already, say by a site created after a grant, does not stop unrelated changes.
   const blocked = newBlock(before, next, sites);
   if (blocked) failAction(blocked);
@@ -804,12 +808,72 @@ function commit(paths: SmtpPaths, before: SmtpPolicy, next: SmtpPolicy, sites: S
     return written;
   } catch (error) {
     try {
-      applyConfiguration(paths, before, sites, run);
+      applyConfiguration(paths, saved, sites, run);
     } catch (rollbackError) {
       failAction(`SMTP update failed (${errorMessage(error)}); restoring the previous settings also failed: ${errorMessage(rollbackError)}`);
     }
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Staging copies: Postfix refuses their logins while this addon is off, and
+// Don't send discards their mail while it is on
+// ---------------------------------------------------------------------------
+
+const holdStore = (paths: SmtpPaths, run: Run): MailHoldStore => ({ file: paths.holdsFile, rootUid: paths.rootUid, run });
+const refusedSites = (copies: CopyHold[], sites: SmtpSiteRow[]): SmtpSiteRow[] =>
+  sites.filter((site) => copies.some((copy) => copy.refused && copy.id === site.id && copy.user === site.user));
+
+/** The sites whose mail is discarded, for Stager's list of staging copies: a blocked one's is not, wherever it is assigned. */
+export function discardedSites(options: Partial<SmtpPaths> = {}): Set<string> {
+  const paths = { ...DEFAULT_SMTP_PATHS, ...options };
+  return new Set(routesFor(readPolicy(paths), panelSites(paths).sites)
+    .filter(({ profile }) => profile?.id === DONT_SEND.id).map(({ site }) => site.domain));
+}
+
+/** The policy with every copy Postfix refuses in Don't send, before the default for new sites or a request is applied. */
+function withRefusedCopies(policy: SmtpPolicy, copies: CopyHold[], sites: SmtpSiteRow[]): SmtpPolicy {
+  const refused = refusedSites(copies, sites);
+  if (!refused.length) return policy;
+  const next = structuredClone(policy);
+  for (const site of refused) {
+    next.assignments[site.domain] = DONT_SEND.id;
+    next.knownSiteIds.push(site.id);
+  }
+  return stablePolicy(next);
+}
+
+/** Lifts Postfix's refusal of each copy the saved policy now decides for. One that is blocked keeps it. */
+function takeOverCopies(paths: SmtpPaths, copies: CopyHold[], sites: SmtpSiteRow[], run: Run): void {
+  const refused = new Set(refusedSites(copies, sites).map((site) => site.id));
+  if (!refused.size) return;
+  const policy = readPolicy(paths);
+  const taken = new Set(routesFor(policy, sites)
+    .filter(({ site, profile }) => refused.has(site.id) && (profile || policy.assignments[site.domain] !== DONT_SEND.id))
+    .map(({ site }) => site.id));
+  writeCopyHolds(holdStore(paths, run), copies.map((copy) => taken.has(copy.id) ? { ...copy, refused: false } : copy));
+}
+
+/**
+ * Has Postfix refuse the recorded copies that are in Don't send, all of them if
+ * the policy cannot be read. Their assignment goes with that, so one let go
+ * while this addon is off stays so; `withRefusedCopies` puts the others back.
+ */
+function handBackCopies(paths: SmtpPaths, fixture: SmtpSiteRow[] | undefined, run: Run): void {
+  const store = holdStore(paths, run);
+  if (!readCopyHolds(store).length) return;
+  const { sites, skipped } = panelSites(paths, fixture);
+  const live = new Set([...sites, ...skipped].map((site) => site.id));
+  let policy: SmtpPolicy | null = null;
+  try { policy = readPolicy(paths); } catch { /* unreadable */ }
+  const copies = readCopyHolds(store).filter((copy) => !live.size || live.has(copy.id))
+    .map((copy) => ({ ...copy, refused: copy.refused || !policy || policy.assignments[copy.domain] === DONT_SEND.id }));
+  writeCopyHolds(store, copies);
+  if (!policy) return;
+  const next = structuredClone(policy);
+  for (const copy of copies) if (next.assignments[copy.domain] === DONT_SEND.id) delete next.assignments[copy.domain];
+  if (policyText(next) !== policyText(policy)) writePolicy(paths, next);
 }
 
 // ---------------------------------------------------------------------------
@@ -988,9 +1052,10 @@ function sendTest(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], bo
 
 /**
  * New sites join the default profile, and sites CloudPanel no longer has drop
- * out. With `repair`, an unchanged policy is applied again to undo drift.
+ * out. With `repair`, an unchanged policy is applied again to undo drift;
+ * one that is not the `saved` one, as it took over staging copies, is always written.
  */
-function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteSet, run: Run, repair: boolean): { repaired: number; joined: number } {
+function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteSet, run: Run, repair: boolean, saved: SmtpPolicy): { repaired: number; joined: number } {
   let next = structuredClone(policy);
   const live = new Set([...sites, ...skipped].map((site) => site.domain));
   for (const domain of Object.keys(next.assignments)) if (!live.has(domain)) delete next.assignments[domain];
@@ -1016,8 +1081,8 @@ function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: Sit
   // A site skipped for now keeps the choice already made for it once it is back.
   next.knownSiteIds = [...sites, ...skipped.filter((site) => known.has(site.id))].map((site) => site.id);
   // Only drift on an unchanged policy counts as repaired; a new site joining is reported as such.
-  if (JSON.stringify(stablePolicy(next)) !== JSON.stringify(stablePolicy(policy)) || policyFileStale(paths, policy)) {
-    commit(paths, policy, next, sites, run);
+  if (policy !== saved || JSON.stringify(stablePolicy(next)) !== JSON.stringify(stablePolicy(policy)) || policyFileStale(paths, policy)) {
+    commit(paths, policy, next, sites, run, saved);
     return { repaired: 0, joined };
   }
   return { repaired: repair ? applyConfiguration(paths, next, sites, run) : 0, joined };
@@ -1044,16 +1109,23 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   if (verb === "test") { smtpDomain(body.domain); smtpAddress(body.recipient); if (body.from) smtpAddress(body.from); }
   return withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
     if (verb === "deactivate") {
+      // First, so a copy's mail is held at every moment.
+      handBackCopies(paths, options.sites, run);
       withdrawAll(paths, run);
       return reply.result("deactivate", { deactivated: true });
     }
-    const policy = readPolicy(paths);
+    const saved = readPolicy(paths);
     const siteSet = panelSites(paths, options.sites);
     const { sites } = siteSet;
+    const copies = readCopyHolds(holdStore(paths, run));
+    const policy = withRefusedCopies(saved, copies, sites);
     if (verb === "list") return reply.result("list", stateOf(paths, policy, siteSet));
     if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, options.deliveryWaitMs ?? DELIVERY_WAIT_MS));
-    if (verb === "reconcile") return reply.result("reconcile", reconcile(paths, policy, siteSet, run, true));
-    if (verb === "sync-sites") return reply.result("sync-sites", reconcile(paths, policy, siteSet, run, false));
+    if (verb === "reconcile" || verb === "sync-sites") {
+      const result = reconcile(paths, policy, siteSet, run, verb === "reconcile", saved);
+      takeOverCopies(paths, copies, sites, run);
+      return reply.result(verb, result);
+    }
     let next = structuredClone(policy);
     if (profile) next = saveProfile(policy, profile);
     if (verb === "delete-profile") {
@@ -1083,7 +1155,8 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       requireSite(sites, grants.domain);
       next.grants[grants.domain] = grants.domains;
     }
-    commit(paths, policy, next, sites, run);
+    commit(paths, policy, next, sites, run, saved);
+    takeOverCopies(paths, copies, sites, run);
     return reply.result(verb, stateOf(paths, stablePolicy(next), siteSet));
   });
 }

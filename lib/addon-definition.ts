@@ -86,14 +86,6 @@ interface PanelBlock {
   inspect: () => { ok: boolean; text: string; hold?: PanelHold };
 }
 
-/** The Setup checklist's goal-oriented paths, in the order its tabs show them. */
-export const SETUP_LEVELS = {
-  secure: "Secure this server",
-  domain: "Panel domain & sign-in",
-  sites: "Automate & run sites",
-} as const;
-export type SetupLevel = keyof typeof SETUP_LEVELS;
-
 export interface SetupCheck {
   state: "done" | "todo" | "na";
   /** One line: what was found, or what is missing. */
@@ -104,11 +96,10 @@ export interface SetupCheck {
   href?: string;
 }
 
-/** A step the Setup checklist suggests; an administrator may skip any. */
+/** A step Setup checks; `manager/setup-guides.ts` names the guides that list it, and an administrator may skip any. */
 export interface SetupStep {
   /** Unique across addons; a skip is remembered by it. */
   id: string;
-  level: SetupLevel;
   title: string;
   /** The page, and card, that sets it up. */
   href: string;
@@ -141,8 +132,8 @@ export interface ActionNeeded {
 }
 
 /**
- * A check that raises Action needed in Setup: never skipped, shown even while
- * an administrator hid Setup, and gone once fixed.
+ * A check that raises Action needed in Setup: never skipped, shown whether or
+ * not the administrator started a guide, and gone once fixed.
  */
 export interface ActionNeededCheck {
   /** Unique across addons. */
@@ -290,14 +281,14 @@ export interface AddonDefinition {
    */
   panelBlock?: PanelBlock;
   /**
-   * Root-evaluated Setup checklist items shown on `/addons/setup`.
+   * Root-evaluated steps of the guides on `/addons/setup`.
    * Checks run as root when an administrator opens addon pages, so every `check`
    * must read local state only and never make network calls.
    */
   setup?: SetupStep[];
   /**
    * Root-evaluated urgent findings shown as Action needed in Setup.
-   * Never skippable, shown even when Setup is hidden, and cleared once fixed.
+   * Never skippable, shown whether or not a guide was started, and cleared once fixed.
    * Must read local state only.
    */
   actionNeeded?: ActionNeededCheck[];

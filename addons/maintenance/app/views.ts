@@ -205,7 +205,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
       </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
       ${FLEET_NONE_HTML}`
     : '<div class="empty">No CloudPanel sites were found.</div>';
-  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1><p>Switch sites to a 503 maintenance page without reloading Nginx.</p></div><a class="btn" href="/addons/access">Access</a></div>
+  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1><p>Switch sites to a 503 maintenance page without reloading Nginx.</p></div></div>
   ${banner}
   ${globalCard(globalEnabled, sites.length === 0, fleet.global.bypasses, currentIp, fleet.defaultPage)}
   <div class="card card-table">

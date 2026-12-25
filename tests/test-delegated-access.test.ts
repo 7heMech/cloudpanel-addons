@@ -521,7 +521,7 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');
     expect(html).toContain("Always administrator-only");
     expect(html).toContain("Firewall (including per-site Cloudflare switches)");
-    for (const area of ["API credentials", "Shared DNS profiles", "Panel hostname", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
+    for (const area of ["API credentials", "Shared DNS profiles", "CloudPanel&#x27;s domain", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
       expect(html).toContain(`<li>${area}</li>`);
     }
     expect(html).toContain("/addons/instatic/");

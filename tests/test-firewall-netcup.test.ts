@@ -12,6 +12,7 @@ import {
 } from "../addons/firewall/netcup";
 import { NetcupApi, NetcupAuth, NetcupError, type NetcupRule } from "../addons/firewall/netcup-api";
 import { netcupActions } from "../addons/firewall/setup";
+import { providerReply } from "../addons/firewall/app/views";
 import { FakeNetcup } from "./fixtures/netcup-api";
 
 const uid = process.getuid!();
@@ -132,11 +133,11 @@ describe("signing in", () => {
     const fake = new FakeNetcup();
     const server = box(fake);
     const started = await connectNetcup(server.options);
-    expect(started).toEqual({ userCode: "BQMU-KITQ", verificationUri: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ", enterCode: false, interval: 5, expiresIn: 600 });
+    expect(started).toEqual({ userCode: "BQMU-KITQ", verificationUri: "https://www.servercontrolpanel.de/realms/scp/device?user_code=BQMU-KITQ", interval: 5, expiresIn: 600 });
     expect(JSON.stringify(started)).not.toContain("device-code");
     const bare = new FakeNetcup();
     bare.noCompleteLink = true;
-    expect(await connectNetcup(box(bare).options)).toMatchObject({ verificationUri: "https://www.servercontrolpanel.de/realms/scp/device", enterCode: true });
+    expect(await connectNetcup(box(bare).options)).toMatchObject({ userCode: "BQMU-KITQ", verificationUri: "https://www.servercontrolpanel.de/realms/scp/device" });
     expect(await pollNetcup(server.options)).toEqual({ pending: true, interval: 5 });
     fake.granted = true;
     expect(await pollNetcup(server.options)).toEqual({ notice: "Connected to netcup; this server is cp-nue-1 there." });
@@ -439,8 +440,8 @@ describe("safeguards", () => {
     expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", "clp-addons-rules-512345"]);
     expect(fake.writes().filter((call) => call.method === "PUT" && call.path.endsWith("/firewall"))).toHaveLength(1);
     const mirror = fake.named("clp-addons-rules-512345")[0]!;
-    expect(mirror.description).toBe("Managed by clp-addons; CloudPanel's Firewall rules of this server");
-    expect(mirror.rules).toEqual([{ description: "CloudPanel's Firewall page, kept current by clp-addons", direction: "INGRESS", protocol: "TCP", action: "ACCEPT", destinationPorts: "22", sources: [] }]);
+    expect(mirror.description).toBe("Managed by clp-addons, the rules on the Firewall page in CloudPanel");
+    expect(mirror.rules).toEqual([{ description: "Firewall page in CloudPanel, kept current by clp-addons", direction: "INGRESS", protocol: "TCP", action: "ACCEPT", destinationPorts: "22", sources: [] }]);
     const view = await netcupView(server.options);
     expect(view.state === "connected" && view.roles.web).toEqual({ on: true, firewall: "clp-addons-cloudflare-web", open: null, current: true, stillOpen: [] });
     expect(view.state === "connected" && view.sshClosed).toEqual([2222]);
@@ -542,7 +543,7 @@ describe("safeguards", () => {
 
   test("repair keeps a policy put on in SCP while it runs, and finishes on the next pass", async () => {
     const fake = new FakeNetcup();
-    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons; Cloudflare's list of ${Math.floor(Date.now() / 1000)}`);
+    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons, Cloudflare list of ${Math.floor(Date.now() / 1000)}`);
     const server = await connected(fake);
     meanwhile(server, creates, () => fake.policy("office", [], [SERVER]));
     expect(await refusal(syncNetcup("repair", server.options))).toContain("changed in netcup meanwhile");
@@ -929,7 +930,7 @@ describe("review fixes", () => {
         { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
         (fn: () => void) => { queueMicrotask(fn); },
       ) as { startNetcupConnect: () => Promise<void>; stopNetcupConnect: () => void };
-      return { client, dialog, events, polls, reads, hold };
+      return { client, dialog, elements, events, polls, reads, hold };
     };
 
     // Case 1: operator closes run A and starts run B; run A's late grant must not close B or repaint.
@@ -937,6 +938,7 @@ describe("review fixes", () => {
     const runA = h1.client.startNetcupConnect();
     await Bun.sleep(10);
     expect(h1.polls).toHaveLength(1);
+    expect(h1.elements["nc-connect-code"]!.textContent).toBe("CODE-1");
     h1.dialog.close();
     const runB = h1.client.startNetcupConnect();
     await Bun.sleep(10);
@@ -1303,7 +1305,7 @@ describe("review fixes", () => {
       "clp-addons-cloudflare-web",
       [...netcupRules("web", RANGES), ssh("443")],
       [],
-      `Managed by clp-addons; Cloudflare's list of ${newerAt}`,
+      `Managed by clp-addons, Cloudflare list of ${newerAt}`,
     );
     expect(await turn(server, true)).toEqual({ notice: "netcup now lets only Cloudflare reach ports 80 and 443." });
     expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web"]);
@@ -1311,11 +1313,14 @@ describe("review fixes", () => {
 
     // A newer list with one fewer range, written by a later version with other rule descriptions and order, stays as it is.
     const newerRanges = RANGES.filter((range) => range !== "131.0.72.0/22");
-    tampered.description = `Managed by clp-addons; Cloudflare's list of ${newerAt}`;
     tampered.rules = netcupRules("web", newerRanges).map((rule) => ({ ...rule, description: "Cloudflare (v3)" })).reverse();
     const expectedSig = netcupSignature(tampered.rules);
-    expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy follows a newer Cloudflare list from another server");
-    expect(netcupSignature(tampered.rules)).toBe(expectedSig);
+    // The second is how 2.2.0's release candidates marked it.
+    for (const list of [", Cloudflare list", "; Cloudflare's list"]) {
+      tampered.description = `Managed by clp-addons${list} of ${newerAt}`;
+      expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy follows a newer Cloudflare list from another server");
+      expect(netcupSignature(tampered.rules)).toBe(expectedSig);
+    }
 
     // A newer policy whose every port also admits a source outside this server's list is put back.
     tampered.rules = netcupRules("web", [...newerRanges, "198.51.100.0/24"]);
@@ -1323,7 +1328,7 @@ describe("review fixes", () => {
     expect(netcupSignature(tampered.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
 
     // On this server too, a newer policy that lets in a source outside Cloudflare's list is put back.
-    tampered.description = `Managed by clp-addons; Cloudflare's list of ${newerAt}`;
+    tampered.description = `Managed by clp-addons, Cloudflare list of ${newerAt}`;
     tampered.rules = [...tampered.rules, { ...netcupRules("web", RANGES)[0]!, sources: ["1.0.0.0/8"] }];
     expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
     expect(netcupSignature(tampered.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
@@ -1338,7 +1343,7 @@ describe("review fixes", () => {
     const newerAt = Math.floor(server.now.at / 1000) + 3600;
     const newerRanges = RANGES.filter((range) => range !== "131.0.72.0/22");
     const newer = (udp: NetcupRule[]) => {
-      web.description = `Managed by clp-addons; Cloudflare's list of ${newerAt}`;
+      web.description = `Managed by clp-addons, Cloudflare list of ${newerAt}`;
       web.rules = [...netcupRules("web", newerRanges).filter((rule) => rule.protocol !== "UDP"), ...udp];
     };
     const ntp = (sources: string[]): NetcupRule => ({ direction: "INGRESS", protocol: "UDP", action: "ACCEPT", sources, sourcePorts: "123" });
@@ -1362,12 +1367,12 @@ describe("review fixes", () => {
     const web = fake.named("clp-addons-cloudflare-web")[0]!;
     const newerAt = Math.floor(server.now.at / 1000) + 3600;
     for (const without of ["ICMP", "ICMPv6"]) {
-      web.description = `Managed by clp-addons; Cloudflare's list of ${newerAt}`;
+      web.description = `Managed by clp-addons, Cloudflare list of ${newerAt}`;
       web.rules = netcupRules("web", RANGES).filter((rule) => rule.protocol !== without);
       expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
       expect(netcupSignature(web.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
     }
-    web.description = `Managed by clp-addons; Cloudflare's list of ${newerAt}`;
+    web.description = `Managed by clp-addons, Cloudflare list of ${newerAt}`;
     web.rules = netcupRules("web", RANGES).map((rule) => rule.protocol === "ICMPv6" ? { ...rule, sources: ["2001:db8::/32"] } : rule);
     expect(await syncNetcup("repair", server.options)).toBe("1 netcup policy set to Cloudflare's list");
   });
@@ -1379,7 +1384,7 @@ describe("review fixes", () => {
     await turn(server, true);
     const web = fake.named("clp-addons-cloudflare-web")[0]!;
     web.rules = [...web.rules!, ssh("443")];
-    fake.policy("clp-addons-open-web", netcupOpenRules("web"), [SERVER], "Managed by clp-addons; open to anyone");
+    fake.policy("clp-addons-open-web", netcupOpenRules("web"), [SERVER], "Managed by clp-addons, open to anyone");
     expect(await turn(server, true)).toEqual({ notice: "netcup now lets only Cloudflare reach ports 80 and 443." });
     expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web"]);
     expect(netcupSignature(web.rules)).toBe(netcupSignature(netcupRules("web", RANGES)));
@@ -1390,7 +1395,7 @@ describe("review fixes", () => {
     fake.policy("ssh", [ssh()], [SERVER]);
     const server = await connected(fake);
     await turn(server, true);
-    fake.policy("clp-addons-open-web", netcupOpenRules("web"), [SERVER], "Managed by clp-addons; open to anyone");
+    fake.policy("clp-addons-open-web", netcupOpenRules("web"), [SERVER], "Managed by clp-addons, open to anyone");
     const writesBefore = fake.writes().length;
 
     const first = await setNetcupSites(true, undefined, server.options);
@@ -1487,7 +1492,7 @@ describe("the policy for CloudPanel's rules", () => {
 
   test("repair puts it on beside a switch turned on before it existed, and takes it off once no switch is on", async () => {
     const fake = new FakeNetcup();
-    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons; Cloudflare's list of ${Math.floor(Date.now() / 1000)}`);
+    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], `Managed by clp-addons, Cloudflare list of ${Math.floor(Date.now() / 1000)}`);
     const server = await connected(fake);
     expect(await syncNetcup("repair", server.options)).toContain(`netcup policy ${MIRROR} put on this server for CloudPanel's Firewall rules`);
     expect(fake.userPolicies()).toEqual(["clp-addons-cloudflare-web", MIRROR]);
@@ -1609,7 +1614,7 @@ describe("port 8443 follows the Panel gate", () => {
   test("following the gate waits rather than take ICMP, ICMPv6 and NTP off with the last of the addon's policies", async () => {
     const fake = new FakeNetcup();
     const office = fake.policy("office", [ssh()], [SERVER]);
-    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons; open to anyone");
+    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons, open to anyone");
     const server = await connected(fake);
     gate(server, true);
     const held = "Port 8443 does not follow Panel access here yet, as that would also close ICMP, which path MTU discovery needs; "
@@ -1628,7 +1633,7 @@ describe("port 8443 follows the Panel gate", () => {
     const fake = new FakeNetcup();
     const dns: NetcupRule = { direction: "INGRESS", protocol: "UDP", action: "DROP", sources: [], destinationPorts: "53" };
     fake.policy("office", [ssh(), dns, ...netcupOpenRules("panel").slice(1, 3)], [SERVER]);
-    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons; open to anyone");
+    fake.policy("clp-addons-open-panel", netcupOpenRules("panel"), [SERVER], "Managed by clp-addons, open to anyone");
     const server = await connected(fake);
     gate(server, true);
     expect(await refusal(followGateNetcup(server.options))).toBe(
@@ -1726,8 +1731,30 @@ describe("port 8443 follows the Panel gate", () => {
   });
 });
 
+test("the sign-in dialog always shows the code, as netcup may ask for one its link carries", () => {
+  const { html } = providerReply("netcup", { state: "error", connected: true, error: "x" });
+  const line = /<p([^>]*)>If netcup asks for a code[^<]*<strong[^>]*id="nc-connect-code"/.exec(html);
+  expect(line).not.toBeNull();
+  expect(line![1]).not.toContain("hidden");
+});
+
 describe("what a release candidate of 2.2.0 left", () => {
   const MARK = "Managed by clp-addons; Cloudflare's list of 1";
+
+  test("repair rewrites a rules policy whose texts netcup now refuses, and only once", async () => {
+    const fake = new FakeNetcup();
+    const server = await connected(fake);
+    await turn(server, true);
+    const mirror = fake.named(`clp-addons-rules-${SERVER}`)[0]!;
+    mirror.description = "Managed by clp-addons; CloudPanel's Firewall rules of this server";
+    mirror.rules = mirror.rules!.map((rule) => ({ ...rule, description: "CloudPanel's Firewall page, kept current by clp-addons" }));
+    await syncNetcup("repair", server.options);
+    expect(mirror.description).not.toContain("'");
+    expect(mirror.rules!.every((rule) => !rule.description!.includes("'"))).toBe(true);
+    const writes = fake.writes().length;
+    await syncNetcup("repair", server.options);
+    expect(fake.writes()).toHaveLength(writes);
+  });
 
   test("repair takes the panel's Cloudflare policy off this server, keeps the policy as it is, and forgets its switch", async () => {
     const fake = new FakeNetcup();

@@ -218,7 +218,24 @@ describe("the site user's password", () => {
       mkdirSync(bin);
       const calls = join(root, "calls");
       const stub = (name: string, script: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-      stub("clpctl", `echo "clpctl $*" >> '${calls}'\ncase "$1" in site:delete) echo 'clpctl says' >&2; exit ${deleteExit} ;; esac`);
+      const panelDb = join(root, "panel.db");
+      writeFileSync(join(root, "panel.ts"), `
+        const db = new (require("bun:sqlite").Database)(${JSON.stringify(panelDb)});
+        const user = process.argv.find((arg) => arg.startsWith("--siteUser="))?.slice("--siteUser=".length);
+        if (user) db.query("INSERT INTO site (id, domain_name, type, user) VALUES (2, 'stg.example.test', 'static', ?)").run(user);
+        else db.run("DELETE FROM site WHERE id = 2");
+        db.close();
+      `);
+      stub("clpctl", `echo "clpctl $*" >> '${calls}'
+case "$1" in
+  site:add:*) '${process.execPath}' '${root}/panel.ts' "$@" ;;
+  site:delete) echo 'clpctl says' >&2; [ ${deleteExit} = 0 ] || exit ${deleteExit}; '${process.execPath}' '${root}/panel.ts' ;;
+esac`);
+      stub("postconf", `case "$1" in
+  -h) cat '${root}/setting' 2>/dev/null || echo static:anyone ;;
+  -e) echo "postconf $*" >> '${calls}'; printf '%s\\n' "\${2#*=}" > '${root}/setting' ;;
+  -X) echo "postconf $*" >> '${calls}'; rm -f '${root}/setting' ;;
+esac`);
       stub("chpasswd", `echo "chpasswd $*" >> '${calls}'\ncat > '${root}/stdin'\necho 'chpasswd says' >&2\nexit ${chpasswdExit}`);
       stub("getent", "exit 2");
       stub("runuser", 'shift 3\nexec "$@"');
@@ -227,7 +244,6 @@ describe("the site user's password", () => {
       // The action looks under /home, so the source's user leads back here.
       const user = `..${root}/source`;
       mkdirSync(join(root, "source", "htdocs", "app.example.test"), { recursive: true });
-      const panelDb = join(root, "panel.db");
       const db = new Database(panelDb);
       db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, root_directory TEXT, application TEXT, reverse_proxy_url TEXT, vhost_template TEXT)");
       db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
@@ -243,7 +259,7 @@ describe("the site user's password", () => {
         writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
       }
       runAction({
-        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), smtpConfigFile: join(root, "smtp") },
+        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), mail: { smtpConfigFile: join(root, "smtp"), holdsFile: join(root, "holds.json"), lockFile: join(root, "locks", "mail.lock"), phpRoot: join(root, "php"), rootUid: process.getuid!() } },
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } as Record<string, string>,
       }, ["run", "--job", "20260910T093000Z-a1b2c3"]);
       return {
@@ -282,5 +298,17 @@ describe("the site user's password", () => {
     expect(log).toContain("clpctl says");
     expect(log).toContain("CloudPanel could not delete stg.example.test");
     expect(`${error}${log}`).not.toContain("was removed");
+  });
+
+  test("the copy's mail is held before anything else happens to it, and let go with the site a failed clone removes", () => {
+    // The stand-in clpctl makes no home folder, which is what fails this clone.
+    const { calls, state } = cloneSite("static", 0);
+    expect(state).toBe("failed");
+    const user = /--siteUser=(\S+)/.exec(calls[0]!)![1]!;
+    expect(calls.slice(1)).toEqual([
+      "chpasswd ", `postconf -e authorized_submit_users=!${user}, static:anyone`,
+      "clpctl site:delete --domainName=stg.example.test --force", "postconf -X authorized_submit_users",
+    ]);
+    expect(cloneSite("static", 0, 1).calls.at(-1)).toBe("clpctl site:delete --domainName=stg.example.test --force");
   });
 });

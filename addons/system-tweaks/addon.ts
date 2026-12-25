@@ -30,7 +30,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
     { in: "2.2.0", note: "Cloudflare visitor IPs moved to Firewall." },
     { in: "2.2.0", note: "With site Nginx values checked, a site's Varnish server must be an IP address or localhost. A site that names another host is served without Varnish until you enter its IP address, and Hardening lists it." },
     { in: "2.2.0", note: "Restrict clpctl for site users now works on Debian 11, Ubuntu 22.04 and Ubuntu 26.04 too, where it stayed paused. Site users there can no longer run clpctl db:import." },
-    { in: "2.2.0", note: "System Tweaks now splits into Updates, Hardening, Failed logins, Remote backups and SSH login tabs. Setup's port 8443 certificate step is titled Port 8443 certificate." },
+    { in: "2.2.0", note: "System Tweaks now splits into Updates, Hardening, Failed logins, Remote backups and SSH login tabs. Setup's port 8443 certificate step is titled Use a unique panel certificate, as in Hardening." },
     { in: "2.2.0", note: "Automatic updates now offer a schedule choice of every hour (default), every 6 hours, or once a day." },
     { in: "2.2.0", note: "Setup shows Action needed when the sites' Nginx answers hostnames it has no site for." },
     { in: "2.2.0", note: "Failed logins through the panel's custom domain count from seconds after you save it, not up to 15 minutes later." },

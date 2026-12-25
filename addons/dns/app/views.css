@@ -24,15 +24,14 @@
 .dns-default-field label { display:block; margin:0 0 4px; }
 .dns-default-field select { width:auto; min-width:200px; }
 .dns-profile-tools .btn { white-space:nowrap; }
-.dns-site-table td select { min-width:118px; padding:7px 30px 7px 11px; background-position:right 9px center; font-size:14px; }
-.dns-site-table td.dns-mail-cell select { min-width:162px; }
+.dns-site-table td select { min-width:108px; padding:7px 30px 7px 11px; background-position:right 9px center; font-size:14px; }
+.dns-site-table td.dns-mail-cell select { min-width:142px; }
 .dns-site-card .bulk-assign { flex-wrap:wrap; }
 .dns-site-card .bulk-assign > select { min-width:140px; padding:7px 30px 7px 11px; background-position:right 9px center; font-size:14px; }
 .dns-role-select.dns-role-default { color:var(--muted); }
 .dns-mailcow-warn { display:inline-block; margin-top:6px; }
 .dns-redirected { display:table; margin-top:6px; text-decoration:none; }
 .dns-sites-title { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
-.dns-status { min-width:168px; }
 .dns-mailcow-connect h2 { margin:0 0 8px; }
 .dns-mailcow-connect p.hint { margin:0 0 20px; max-width:68ch; }
 .dns-mailcow-warn-card { border-color:var(--warn); }
@@ -47,20 +46,15 @@
 .dns-settings-table td:first-child { width:220px; }
 .dns-settings-table .mono { color:var(--muted); font-size:13px; }
 .dns-profile-table .switch-state { font-weight:400; color:var(--muted); min-width:84px; }
-@media (max-width:1200px) {
-  .dns-site-table td select { min-width:108px; }
-  .dns-site-table td.dns-mail-cell select { min-width:142px; }
-  .dns-status { min-width:0; }
-  .fleet-table.dns-site-table td.type-cell { white-space:normal; }
-}
-@media (max-width:1100px) {
+/* The page's own width leaves the table less only where the menu of sections is beside it. */
+@media (max-width:1100px), (min-width:1240px) {
   .fleet-table.dns-site-table td.site-cell { max-width:220px; }
 }
 @media (min-width:941px) {
   .dns-site-table .site-cell, .dns-profile-table .site-cell { overflow-wrap:break-word; }
   :is(.dns-site-table,.dns-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
   :is(.dns-site-table,.dns-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
-  .dns-site-table .type-cell { white-space:nowrap; color:var(--muted); }
+  .dns-site-table .type-cell { color:var(--muted); }
   :is(.dns-profile-table,.dns-orphan-table,.dns-settings-table) .action-cell .actions { justify-content:flex-end; }
 }
 

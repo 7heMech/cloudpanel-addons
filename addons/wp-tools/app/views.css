@@ -12,6 +12,12 @@
   .wp-site-table td.site-cell { min-width: 200px; }
   .wp-status { flex-wrap: nowrap; }
 }
+/* Beside the menu of sections: a status too long for its column wraps. */
+@media (min-width: 1240px) {
+  .wp-status { flex-wrap: wrap; }
+  .wp-site-table th:not(:first-child), .wp-site-table td:not(:first-child) { padding-left: 12px; }
+  .wp-site-table th:not(:last-child), .wp-site-table td:not(:last-child) { padding-right: 12px; }
+}
 .wp-helper { margin: -18px 0 30px; }
 .wp-batch { display: flex; gap: 12px; }
 .wp-link { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }

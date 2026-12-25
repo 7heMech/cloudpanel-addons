@@ -9,24 +9,25 @@ import type { ManagerJobView } from "./action";
 import type { CliUpdateInfo } from "../lib/update-check";
 import { accessGet, accessSave, managerAction, setupAction } from "./service";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
-import { setupPanelHtml, setupShows } from "./setup-view";
+import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
-import { applyRequestOrigin, CACHE_MS, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, updateEntries, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
+import { applyRequestOrigin, asksUsageSharing, CACHE_MS, firstRunNeedsClosing, firstRunPending, proxyHostFromRequest, viewerBadge, type SetupView, type ViewerBadge } from "./setup";
+import { finishedGuides } from "./setup-guides";
 import { firstRunHtml, returnBarHtml } from "./first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import { CLI_VERSION } from "../lib/version";
 import { CLOUDFLARE_ACTION_MS } from "../lib/cloudflare/store";
 
-interface HeaderState { show: boolean; attention: boolean; badge: ViewerBadge }
+interface KeptState { badge: ViewerBadge; due?: SetupView }
 
 /**
- * What each administrator's headers showed, with the view behind a pop-up that
+ * Each administrator's badge, with the view behind a pop-up that
  * is due, so every page can ask on every load without a root call each time.
  * Kept as long as root keeps its checks, and renewed by every answer from root.
- * Per proxy hostname too, which decides whether Panel hostname is done. A new
+ * Per proxy hostname too, which decides whether CloudPanel's domain is done. A new
  * release restarts this server.
  */
-const quiet = new Map<string, HeaderState & { until: number; due?: SetupView }>();
+const quiet = new Map<string, KeptState & { until: number }>();
 const QUIET_MS = CACHE_MS;
 let quietEpoch = 0;
 
@@ -45,12 +46,6 @@ function clearQuiet(user?: string): void {
   else for (const key of quiet.keys()) if (key.startsWith(`${user}\0`)) quiet.delete(key);
 }
 
-/** Drops the pop-ups kept as due once root has recorded one as seen, and stops older answers from being kept. */
-function clearDue(user: string): void {
-  quietEpoch++;
-  for (const [key, kept] of quiet) if (kept.due && key.startsWith(`${user}\0`)) quiet.delete(key);
-}
-
 /** Root's answers still on their way, which another page asking meanwhile shares unless a change came in between. */
 const asking = new Map<string, { epoch: number; answer: ReturnType<typeof setupAction> }>();
 
@@ -64,11 +59,7 @@ function askSetup(user: string): ReturnType<typeof setupAction> {
   return entry.answer;
 }
 
-function headerState(user: string, view: SetupView): HeaderState {
-  return { show: setupShows(view), attention: view.actions.length > 0, badge: viewerBadge(view, CLI_VERSION, user) };
-}
-
-function quietState(user: string, req: Request, now = Date.now()): (HeaderState & { due?: SetupView }) | null {
+function quietState(user: string, req: Request, now = Date.now()): KeptState | null {
   const key = quietKey(user, req);
   const kept = quiet.get(key);
   if (!kept) return null;
@@ -79,7 +70,13 @@ function quietState(user: string, req: Request, now = Date.now()): (HeaderState 
   return kept;
 }
 
-function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now(), due = false): void {
+/** The badge as far as it is known without asking root, so the Addons page can open with it. */
+export function keptBadge(user: string, req: Request): ViewerBadge | null {
+  return quietState(user, req)?.badge ?? null;
+}
+
+function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, due = false): void {
+  const now = Date.now();
   if (epoch !== undefined && epoch !== quietEpoch) return;
   const key = quietKey(user, req);
   const until = typeof view.checkedAt === "number" ? Math.min(now + QUIET_MS, view.checkedAt + CACHE_MS) : now + QUIET_MS;
@@ -87,40 +84,53 @@ function keepQuiet(user: string, view: SetupView, req: Request, epoch?: number, 
     quiet.delete(key);
     return;
   }
-  quiet.set(key, { until, ...headerState(user, view), ...due ? { due: view } : {} });
+  quiet.set(key, { until, badge: viewerBadge(view, CLI_VERSION, user), ...due ? { due: view } : {} });
 }
 
 /** Root records what was seen through the same tunnel or proxy, which changes what Setup lists. */
-function firstRunArgs(outcome: "seen" | "later" | "close" | "reset", req: Request): string[] {
+function asSeen(change: string, req: Request): string[] {
   const host = proxyHostFromRequest(req);
-  return [`--first-run=${outcome}`, ...host ? [`--proxy-host=${host}`] : []];
+  return [change, ...host ? [`--proxy-host=${host}`] : []];
 }
 
+/** Root's answer as this request sees it; a guide found finished in it is forgotten, so it cannot start again by itself. */
+export function seenSetup(user: string, data: SetupView, req: Request): SetupView {
+  const view = applyRequestOrigin(data, proxyHostFromRequest(req));
+  if (finishedGuides(view).length) void setupAction(user, asSeen("--finished=1", req)).catch(() => {});
+  return view;
+}
+
+/** What Setup's buttons post, each with the step or guide it is about. */
+const SETUP_CHANGES = ["skip", "unskip", "mark", "unmark", "start", "stop"] as const;
+
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
-function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number, now = Date.now()): boolean {
-  const due = firstRunPending(view, CLI_VERSION, now);
-  keepQuiet(user, view, req, epoch, now, due);
-  if (firstRunNeedsClosing(view, CLI_VERSION, now)) void setupAction(user, firstRunArgs("close", req)).catch(() => {});
+function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number): boolean {
+  const due = firstRunPending(view, CLI_VERSION);
+  keepQuiet(user, view, req, epoch, due);
+  if (firstRunNeedsClosing(view, CLI_VERSION)) void setupAction(user, asSeen("--first-run=close", req)).catch(() => {});
   return due;
 }
 
 /**
- * Opening Setup, or showing its suggestions there, deals with the release's
- * pop-up, which never shows while they are hidden. Setup asks about usage
- * sharing itself but does not list what an update changed, so an update
- * summary stays due.
+ * Setup lists the guides and asks about usage sharing itself, so an answer there
+ * ends the first pop-up. Until then it stays due, and so does an update summary,
+ * which Setup does not show.
  */
-export function setupOpened(user: string, view: SetupView, req: Request, epoch?: number): void {
-  if (!view.off && !view.hidden && updateEntries(view, CLI_VERSION).length) {
-    clearQuiet(user);
-    return;
-  }
+export function setupOpened(user: string, view: SetupView, req: Request, epoch: number): void {
   // The answer Setup opened with is newer than any begun before it, which no page may keep or share from here on.
   if (epoch === quietEpoch) epoch = ++quietEpoch;
-  keepQuiet(user, view, req, epoch);
-  if (!view.off && !view.hidden && !(view.firstRun?.release === CLI_VERSION && view.firstRun.closed)) {
-    void setupAction(user, firstRunArgs("seen", req)).catch(() => {}).finally(() => clearDue(user));
-  }
+  firstRunDue(user, view, req, epoch);
+}
+
+/** The pop-up's answer as root takes it: usage sharing and the guides picked, saved together. Null when it is not one. */
+function popupAnswer({ share, start }: Record<string, unknown>, req: Request): string[] | null {
+  if (share !== undefined && typeof share !== "boolean") return null;
+  if (start !== undefined && !(Array.isArray(start) && start.every((id) => typeof id === "string" && /^[a-z-]{1,40}$/.test(id)))) return null;
+  return [
+    ...asSeen("--first-run=seen", req),
+    ...typeof share === "boolean" ? [`--share=${share}`] : [],
+    ...Array.isArray(start) && start.length ? [`--start=${start.join(",")}`] : [],
+  ];
 }
 
 /** An answer from the pop-up names the release and administrator it was shown for; one from before an update or a sign-in as someone else is refused. */
@@ -151,58 +161,55 @@ export async function handleManagerRoute(
     const user = auth?.user ?? "";
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
     let change: string[] = [];
+    const shares = body?.firstRun === "seen" && typeof body.share === "boolean";
     if (body) {
-      change = typeof body.skip === "string" ? [`--skip=${body.skip}`]
-        : typeof body.unskip === "string" ? [`--unskip=${body.unskip}`]
-        : typeof body.hidden === "boolean" ? [`--hidden=${body.hidden}`]
-        : body.firstRun === "seen" || body.firstRun === "later" || body.firstRun === "reset" ? firstRunArgs(body.firstRun, req)
+      const named = SETUP_CHANGES.find((name) => typeof body[name] === "string");
+      change = body.firstRun === "seen" ? popupAnswer(body, req) ?? []
+        : body.firstRun === "reset" ? asSeen("--first-run=reset", req)
+        : named === "start" ? asSeen(`--start=${String(body.start)}`, req)
+        : named ? [`--${named}=${String(body[named])}`]
         : [];
-      if (!change.length) return jsonResponse({ ok: false, error: "expected skip, unskip, hidden or firstRun" }, 400);
-      const stale = body.firstRun && body.firstRun !== "reset" ? staleGuide(body, user) : null;
+      if (!change.length) return jsonResponse({ ok: false, error: `expected ${SETUP_CHANGES.join(", ")} or firstRun` }, 400);
+      const stale = body.firstRun === "seen" ? staleGuide(body, user) : null;
       if (stale) return stale;
     }
     const url = new URL(req.url);
-    const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
     const fresh = req.method === "GET" && url.searchParams.get("fresh") === "1";
-    const kept = headerOnly && !fresh ? quietState(user, req) : null;
-    if (kept) return jsonResponse({ ok: true, data: { show: kept.show, attention: kept.attention, badge: kept.badge, firstRun: kept.due !== undefined } });
     const epoch = currentQuietEpoch();
     const result = change.length || fresh ? await setupAction(user, change, fresh) : await askSetup(user);
     if (!result.ok || !result.data) {
       // Root may have saved the change before it failed.
-      if (change.length) clearQuiet(user);
+      if (change.length) clearQuiet(shares ? undefined : user);
       return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
     }
-    const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    const view = seenSetup(user, result.data, req);
     const before = quietState(user, req);
     let current = epoch;
     if (change.length) {
       // A change outdates every answer root began before it, this one too when another change got in first.
       const superseded = epoch !== quietEpoch;
-      clearQuiet(user);
+      // Answered usage sharing ends every administrator's first pop-up.
+      clearQuiet(shares ? undefined : user);
       if (!superseded) current = quietEpoch;
     }
-    if (change[0] === "--hidden=false") setupOpened(user, view, req, current);
-    else if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
+    if (change[0] === "--first-run=reset" || firstRunPending(view, CLI_VERSION)) quiet.delete(quietKey(user, req));
     else if (before || change[0]?.startsWith("--first-run=")) keepQuiet(user, view, req, current);
-    return jsonResponse({
-      ok: true,
-      data: {
-        ...headerState(user, view),
-        ...(headerOnly ? { firstRun: firstRunDue(user, view, req, epoch) } : { html: setupPanelHtml(view, CLI_VERSION, user) }),
-      },
-    });
+    // Root keeps an answer another administrator gave first, which the pop-up then says.
+    const sharing = shares ? { sharing: view.usageSharing?.enabled } : {};
+    return jsonResponse({ ok: true, data: { badge: viewerBadge(view, CLI_VERSION, user), html: setupPanelHtml(view, CLI_VERSION, user), ...sharing } });
   }
 
   // The Setup guide for any page, CloudPanel's own included: the release's
   // pop-up when it is due, the bar back to Setup when `bar` names the step a
-  // Setup link came from, and always the header badge. The guide's buttons
+  // Setup link came from, and always the header badge. An addon page says so
+  // with `addons`, since only there usage sharing is asked. The guide's buttons
   // post with the CSRF cookie this sets, which an administrator who has opened
   // only CloudPanel's pages lacks.
   if (path === "/api/setup/guide" && req.method === "GET") {
     const user = auth?.user ?? "";
     if (!PANEL_USER_NAME_RE.test(user)) return jsonResponse({ ok: false, error: "no panel user for this session" }, 400);
-    const asked = new URL(req.url).searchParams.get("bar") ?? "";
+    const query = new URL(req.url).searchParams;
+    const asked = query.get("bar") ?? "";
     const bar = RETURN_ID_RE.test(asked) ? asked : "";
     const kept = bar ? null : quietState(user, req);
     if (kept && !kept.due) return jsonResponse({ ok: true, badge: kept.badge });
@@ -212,10 +219,10 @@ export async function handleManagerRoute(
       const epoch = currentQuietEpoch();
       const result = await askSetup(user);
       if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.ok ? "no answer" : result.error }, 502);
-      view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+      view = seenSetup(user, result.data, req);
       due = firstRunDue(user, view, req, epoch);
     }
-    const popup = due ? firstRunHtml(view, CLI_VERSION, user) : "";
+    const popup = due && (query.get("addons") === "1" || !asksUsageSharing(view)) ? firstRunHtml(view, CLI_VERSION, user) : "";
     const back = bar && !view.off ? returnBarHtml(view, bar) : "";
     const badge = viewerBadge(view, CLI_VERSION, user);
     if (!popup && !back) return jsonResponse({ ok: true, badge });
@@ -276,8 +283,6 @@ export async function handleManagerRoute(
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
     if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "expected enabled" }, 400);
-    const stale = "release" in body ? staleGuide(body, auth?.user ?? "") : null;
-    if (stale) return stale;
     const result = await managerAction("usage-sharing", [`--enabled=${body.enabled}`, ...(body.first === true ? ["--first=true"] : [])]);
     clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
@@ -306,8 +311,10 @@ export async function handleManagerRoute(
     if (denied) return denied;
     const name = newsRoute[1] === undefined ? "" : safeDecodePathSegment(newsRoute[1]);
     if (name !== "" && (!name || !ADDON_NAMES.includes(name))) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
+    // Read for every administrator, so nobody's kept badge still counts it. Dropped
+    // before root answers too: the addon's page that opens meanwhile asks for the badge.
+    clearQuiet();
     const result = await managerAction("mark-news-seen", name ? [`--addon=${name}`] : []);
-    // Read for every administrator, so nobody's kept badge still counts it.
     clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }

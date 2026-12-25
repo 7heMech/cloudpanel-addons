@@ -13,6 +13,8 @@ import {
 import { fatal, log, requireRoot } from "../lib/log";
 import { MANAGER_UNIT, SYSTEMD_DIR } from "../lib/paths";
 import { existsSync, rmSync } from "node:fs";
+import { markNewsSeen } from "../manager/action";
+
 /**
  * Accounts and directories before files, files before units, units before
  * anything is started. A toggle on a provisioned box does not run this:
@@ -68,6 +70,15 @@ export function sayEnabling(spec: AddonSpec): void {
   for (const line of enableNotice(spec).lines) log.step(line);
 }
 
+/** What changed before an addon was used here is no news to whoever enables it. An update that enables one leaves its notes unread, since they say why. */
+export function readEarlierNotes(spec: AddonSpec): void {
+  try {
+    markNewsSeen([spec.name]);
+  } catch (error) {
+    log.warn(`${spec.name}: could not mark its earlier release notes as read: ${errorMessage(error)}`);
+  }
+}
+
 async function enableAddon(spec: AddonSpec): Promise<void> {
   const installed = enabledAddons();
   const wasEnabled = installed.some((item) => item.name === spec.name);
@@ -85,6 +96,8 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   }
   // An addon whose activation fails stays enabled: what it already changed on
   // the server is then still shown, repaired and withdrawn by a disable.
+  // Its notes come first, as a retry finds it enabled already and leaves them.
+  if (!wasEnabled) readEarlierNotes(spec);
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} enabled`);
 }

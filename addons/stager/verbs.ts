@@ -5,6 +5,8 @@ export const STAGER_VERBS = {
   promote: { web: "delegated-write" },
   describe: { web: "delegated-read" },
   jobs: { web: "delegated-read" },
+  mail: { web: "admin" },
+  "set-mail": { web: "admin" },
   prune: { web: "admin" },
   job: { web: "delegated-read" },
   "watch-job": { web: "delegated-read", stream: "one-way" },

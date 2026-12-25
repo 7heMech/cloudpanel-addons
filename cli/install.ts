@@ -1,7 +1,7 @@
 import { dashboardUrl, migrateOldAddonNames, resolveAddon, revertAddonRenames } from "./addons";
 import { enabledAddons } from "../addons/catalog";
 import { artifactNames, installArtifacts, installedTag } from "./artifacts";
-import { bootstrapProvision, applyEnable, sayEnabling } from "./toggle";
+import { bootstrapProvision, applyEnable, readEarlierNotes, sayEnabling } from "./toggle";
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
@@ -127,6 +127,7 @@ function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () =
   bootstrapProvision(specs);
   prepareStepUp(log.warn, from);
   if (!spec) return log.ok("clp-addons installed");
+  if (!wasEnabled) readEarlierNotes(spec);
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} installed`);
 }

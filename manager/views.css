@@ -3,13 +3,15 @@
 .addon-list { padding: 0; }
 .addon-list > h2 { margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 16px; }
 .addon-list > h2 .hint { margin-left: 4px; font-weight: 400; }
+.card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
 .addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
   padding: 16px 24px; border-top: 1px solid var(--row-border); }
 .addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
 .addon-row.is-flashed { outline-offset: -2px; }
 .addon-row:target { background: rgb(38 125 221 / 7%); scroll-margin-top: 20px; }
-.addon-find { margin: 0 0 20px; }
-.addon-find input { max-width: 320px; }
+.addon-find { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 20px; }
+.addon-find > input { max-width: 320px; }
+.addon-find > .btn { flex-shrink: 0; }
 .addon-about h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .addon-about h3 a { color: inherit; text-decoration: none; }
 .addon-about h3 a:hover { color: var(--link); }
@@ -23,7 +25,7 @@
 html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .addon-row .manager-job-status { grid-column: 1 / -1; margin-top: 8px; }
 @media (max-width: 575px) {
-  .addon-find input { max-width: none; }
+  .addon-find > input { max-width: none; }
   .addon-list > h2, .addon-row { padding-left: 16px; padding-right: 16px; }
   .addon-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
@@ -33,7 +35,6 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 .job-log-details { margin-top: 10px; }
 .job-log-details summary { color: var(--muted); font-size: 14px; cursor: pointer; }
 .job-log-details pre { max-height: 240px; margin: 10px 0 0; }
-.update-page { max-width: 800px; margin: 0 auto; }
 .update-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 0 0 25px; }
 .update-versions dt { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
 .update-versions dd { margin: 0; font-family: var(--mono); font-size: 22px; overflow-wrap: anywhere; }

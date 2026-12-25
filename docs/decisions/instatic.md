@@ -155,7 +155,8 @@ connection does not carry, so the addon bridges the two
   From, one SMTP Relay does not relay, loses an envelope sender outside its
   domains. With no rule, as with SMTP Relay off, the sender is passed as given
   and the mail is ordinary local Postfix mail. Sendmail's temporary failure (75) answers
-  451; any other failure 554.
+  451; any other failure 554, and so does a login Postfix refuses, as a held
+  staging copy's, though sendmail exits 75 for it (see [Stager](stager.md#mail)).
 - ufw drops container traffic to the host, and CloudPanel's Firewall page
   rebuilds ufw, so the `firewall` hook adds
   `allow in on clp-instatic to <gateway> port 2525 proto tcp` again after each
