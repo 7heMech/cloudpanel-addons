@@ -119,7 +119,7 @@ function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () =
   bootstrapProvision(specs);
   prepareStepUp(log.warn, from);
   if (!spec) return log.ok("clp-addons installed");
-  spec.activate?.(wasEnabled);
   if (!wasEnabled) readEarlierNotes(spec);
+  spec.activate?.(wasEnabled);
   log.ok(`${spec.name} installed`);
 }

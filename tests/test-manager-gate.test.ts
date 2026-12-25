@@ -958,6 +958,7 @@ let now = 1_000_000;
 Date.now = () => now;
 let setupCalls = 0;
 let setupImpl = async () => ({ ok: true, data: baseView() });
+let managerImpl = async () => ({ ok: true, data: [] });
 const baseView = (over = {}) => ({
   off: false, guides: ["secure"], actions: [], steps: [],
   usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} },
@@ -969,7 +970,7 @@ const baseView = (over = {}) => ({
 mock.module("./manager/service.ts", () => ({
   accessGet: async () => ({ ok: true, data: {} }),
   accessSave: async () => ({ ok: true, data: {} }),
-  managerAction: async () => ({ ok: true, data: [] }),
+  managerAction: (...args) => managerImpl(...args),
   // Forgetting a finished guide answers no page, so it is not counted.
   setupAction: async (...args) => {
     if (String(args[1]).startsWith("--finished")) return { ok: true };
@@ -1005,6 +1006,21 @@ console.log("QUIET_OK");
   expect(run.status).toBe(0);
   expect(run.stdout.trim()).toBe("QUIET_OK");
 }
+
+test("an addon's page that opens while root still marks its notes read gets no badge kept from before", () => {
+  quietProbe(`
+setupImpl = async () => answer({ enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } });
+same((await header()).badge.news, true, "before");
+setupImpl = async () => answer({ enabledAddons: ["dns"] });
+const marking = Promise.withResolvers();
+managerImpl = () => marking.promise;
+const marked = call("/api/addons/dns/news-seen", { method: "POST", headers: csrf });
+await Bun.sleep(1);
+same((await header()).badge.news, false, "while root marks them");
+marking.resolve({ ok: true, data: [] });
+same((await marked).status, 200, "the mark itself");
+`, "2.2.0");
+});
 
 test("quiet cache caps TTL to root's checkedAt, evicts expired entries, and rejects stale in-flight replies", () => {
   quietProbe(`

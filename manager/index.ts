@@ -311,8 +311,10 @@ export async function handleManagerRoute(
     if (denied) return denied;
     const name = newsRoute[1] === undefined ? "" : safeDecodePathSegment(newsRoute[1]);
     if (name !== "" && (!name || !ADDON_NAMES.includes(name))) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
+    // Read for every administrator, so nobody's kept badge still counts it. Dropped
+    // before root answers too: the addon's page that opens meanwhile asks for the badge.
+    clearQuiet();
     const result = await managerAction("mark-news-seen", name ? [`--addon=${name}`] : []);
-    // Read for every administrator, so nobody's kept badge still counts it.
     clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }

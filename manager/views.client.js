@@ -91,6 +91,8 @@ async function managerJobFinished(job) {
   const shown = await repaintPage();
   findAddons();
   showBadge();
+  // What needs action or is left to do can depend on the addon too, which only the server knows.
+  clpGuide.refresh();
   if (shown && job && job.state === 'done') {
     notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
   } else if (shown && job) {

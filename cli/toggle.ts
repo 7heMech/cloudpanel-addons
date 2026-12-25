@@ -89,8 +89,9 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   }
   // An addon whose activation fails stays enabled: what it already changed on
   // the server is then still shown, repaired and withdrawn by a disable.
-  spec.activate?.(wasEnabled);
+  // Its notes come first, as a retry finds it enabled already and leaves them.
   if (!wasEnabled) readEarlierNotes(spec);
+  spec.activate?.(wasEnabled);
   log.ok(`${spec.name} enabled`);
 }
 

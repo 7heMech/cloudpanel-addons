@@ -203,6 +203,18 @@ describe("the badge without a reload", () => {
     expect(tab.state().label).toBe("Addons: open Setup steps");
   });
 
+  test("drops what needed action in an addon that was switched off, once the server says so", async () => {
+    const before = badge({ actions: 1 });
+    const tab = await open(index({}), { kept: before, answer: reply(before), script: MANAGER_INDEX_JS });
+    await tab.repaint(index({}, ["git"]));
+    tab.answer(reply(badge()));
+    await tab.api.managerJobFinished!({ kind: "disable", addon: "dns", state: "done" });
+    await settle();
+    expect(tab.state()).toMatchObject({ link: null, setup: "Setup", mark: null });
+    // Only the badge: the pop-up and the bar are asked for as a page opens.
+    expect(tab.requests).toEqual(["/addons/api/setup/guide?addons=1", "/addons/api/setup/guide"]);
+  });
+
   test("stays for unread notes when a job ends on a page without the addons' rows", async () => {
     const news = badge({ news: true });
     const tab = await open(updatePage(null, "2.2.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
