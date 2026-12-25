@@ -6,13 +6,13 @@ import type { SanitizedSite } from "../../../lib/snapshot-reader";
 import { esc } from "../../../lib/app-http";
 import { compareAscii } from "../../../lib/compare";
 import {
-  createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
-  whenText,
+  badgeHtml, createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  sectionShellHtml, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 
 const BASE = mountPath("stager");
-import { expandTarget, promoteBlocked, type JobResult, type JobView, type PromoteResult, type SiteSummary } from "./service";
+import { expandTarget, promoteBlocked, type CopyMailView, type JobResult, type JobView, type PromoteResult, type SiteSummary } from "./service";
 
 import STYLE from "./views.css" with { type: "text" };
 
@@ -63,7 +63,8 @@ export function jobsView(
   jobs: JobView[],
   snapshotAge = Infinity,
   panelSites: SanitizedSite[] = [],
-  snapshotTakenAt = ""
+  snapshotTakenAt = "",
+  mail: CopyMailView[] | null = [],
 ): string {
   const rows = jobs
     .map((j) => {
@@ -87,8 +88,9 @@ export function jobsView(
     })
     .join("");
 
-  return `
-    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn" href="/addons/access">Access</a><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>
+  const heading = `
+    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn" href="/addons/access">Access</a><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>`;
+  const list = `
     <div class="card card-table">
       ${
         jobs.length === 0
@@ -98,6 +100,33 @@ export function jobsView(
         <tbody>${rows}</tbody>
       </table></div>`
       }
+    </div>`;
+  if (!mail) return `${heading}<div class="alert" role="alert">Which staging copies can send mail could not be read.</div>${list}`;
+  if (!mail.length) return heading + list;
+  return heading + sectionShellHtml("stager", "Stager sections", [
+    { id: "sites", label: "Clones", count: jobs.length, content: list },
+    { id: "mail", label: "Mail", count: mail.length, content: `<div id="stager-mail">${mailCard(mail)}</div>` },
+  ]);
+}
+
+/** Which copies can write to the live site's customers, for administrators only. */
+export function mailCard(copies: CopyMailView[]): string {
+  const rows = copies.map(({ domain, held, by }) => `
+        <tr>
+          <td class="site-cell">${esc(domain)}</td>
+          <td data-label="Mail">${held ? badgeHtml("Held", "ok") : badgeHtml("Can send", "warn")}</td>
+          <td class="action-cell">${by === "smtp"
+            ? `<a class="btn" href="${mountPath("smtp")}/">Change in SMTP Relay</a>`
+            : `<button class="btn" type="button" id="stager-mail-${esc(domain)}" data-domain="${esc(domain)}" data-hold="${held ? "no" : "yes"}" onclick="setCopyMail(this)">${held ? "Let it send" : "Hold mail"}</button>`}</td>
+        </tr>`).join("");
+  return `
+    <div class="card card-table">
+      <div class="card-header"><div><h2>Mail from staging copies</h2>
+        <p class="hint">A held copy's PHP <code>mail()</code> and sendmail deliver nothing. Mail a plugin sends over SMTP or through an API still goes out.</p></div></div>
+      <div class="table-scroll"><table class="fleet-table">
+        <thead><tr><th scope="col">Staging site</th><th scope="col">Mail</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
     </div>`;
 }
 
@@ -294,6 +323,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       <input id="target" required autocomplete="off" value="stg" oninput="previewTarget()" aria-describedby="target-preview">
       <div class="hint" id="target-preview" aria-live="polite">Will create ${esc(expandTarget("stg", source.domain))}</div>
       ${instaticFields}
+      <p class="hint clone-mail">Mail the copy sends with PHP's <code>mail()</code> or sendmail is held, but mail a plugin sends over SMTP or through an API still goes out.</p>
 
       <div class="check-field">
       <label for="tls" class="check-label">

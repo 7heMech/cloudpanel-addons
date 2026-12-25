@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import {
-  applicationOk, dotenvProblem, holdCloneMail, newRunContext, panelUpdateSite, rewriteDotenvContent,
+  applicationOk, dotenvProblem, newRunContext, panelUpdateSite, rewriteDotenvContent,
   chooseDatabase, configuredDatabase, repointClone, rewriteWpConfig, rollbackRun, runTarCopy, runWpSearchReplace, urlReplacements, vhostTemplateExists, type StagerActionPaths,
 } from "../addons/stager/action";
 import { evaluatedDatabase } from "../addons/stager/clone-database";
@@ -126,7 +126,6 @@ function testPaths(root: string, overrides: Partial<StagerActionPaths> = {}): St
     actionBinary: join(root, "missing-clp-addons"),
     tempDir: root,
     sqlite3: "sqlite3",
-    smtpConfigFile: join(root, "smtp.conf"),
     ...overrides,
   };
 }
@@ -149,6 +148,79 @@ test("manual stager prune keeps its exact JSON stdout reply", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The rules are in test-copy-mail; this is that the action reaches them.
+describe("a staging copy's mail through the action", () => {
+  const COPY = { id: 2, domain: "stg.example.test", user: "addon-stg", refused: true };
+
+  function box(copies: object[]) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-mail-"));
+    const setting = join(root, "setting");
+    writeFileSync(join(root, "postconf"), `#!/bin/sh
+case "$1" in
+  -h) if [ -e '${setting}' ]; then cat '${setting}'; else echo static:anyone; fi ;;
+  -e) printf '%s\\n' "\${2#*=}" > '${setting}' ;;
+  -X) rm -f '${setting}' ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(root, "holds.json"), JSON.stringify({ copies }), { mode: 0o600 });
+    mkdirSync(join(root, "vhosts"));
+    const db = new Database(join(root, "panel.db"));
+    db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT)");
+    db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
+    db.run("INSERT INTO site VALUES (1, 'example.test', 'php', 'live'), (2, 'stg.example.test', 'php', 'addon-stg')");
+    db.close();
+    writeJob(join(root, "jobs", "20260910T093000Z-a1b2c3"), {
+      source: "example.test", target: "stg.example.test", state: "done", "result.json": JSON.stringify({ siteUser: "addon-stg" }),
+    });
+    const paths = testPaths(root, {
+      mail: { smtpConfigFile: join(root, "smtp.conf"), holdsFile: join(root, "holds.json"), lockFile: join(root, "mail.lock"), phpRoot: join(root, "php"), rootUid: process.getuid!() },
+    });
+    const run = (...argv: string[]) => {
+      try {
+        return runAction(paths, argv, `${IDENTITY_STUB}\nprocess.env.PATH = ${JSON.stringify(root)} + ":" + process.env.PATH;`);
+      } catch (error) {
+        return String((error as { stdout?: string }).stdout).trim();
+      }
+    };
+    return {
+      root, run, setting: () => existsSync(setting) ? readFileSync(setting, "utf8").trim() : null,
+      holds: () => JSON.parse(readFileSync(join(root, "holds.json"), "utf8")).copies,
+    };
+  }
+
+  test("--hold yes holds it, --hold no lets it send, and a delegated caller may do neither", () => {
+    const b = box([]);
+    try {
+      expect(JSON.parse(b.run("set-mail", "--domain=stg.example.test", "--hold=yes"))).toEqual({ ok: true, data: { copies: [{ domain: "stg.example.test", held: true, by: "stager" }] } });
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      for (const argv of [["set-mail", "--domain=stg.example.test", "--hold=no"], ["mail"]]) {
+        expect(JSON.parse(b.run(...argv, "--as-user=someone"))).toEqual({ ok: false, error: `${argv[0]} does not accept --as-user` });
+      }
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      expect(JSON.parse(b.run("set-mail", "--domain=stg.example.test", "--hold=no"))).toEqual({ ok: true, data: { copies: [{ domain: "stg.example.test", held: false, by: "stager" }] } });
+      expect(b.setting()).toBeNull();
+    } finally {
+      rmSync(b.root, { recursive: true, force: true });
+    }
+  });
+
+  test("prune puts a refusal back, forgets a deleted copy, and records a clone while SMTP Relay is on", () => {
+    const b = box([COPY, { id: 9, domain: "gone.example.test", user: "addon-gone", refused: true }]);
+    const on = box([]);
+    writeFileSync(join(on.root, "smtp.conf"), "");
+    try {
+      b.run("prune");
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      expect(b.holds()).toEqual([COPY]);
+      on.run("prune");
+      expect(on.setting()).toBeNull();
+      expect(on.holds()).toEqual([{ ...COPY, refused: false }]);
+    } finally {
+      for (const { root } of [b, on]) rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // The bare-label shorthand the original wrapper script accepted. It is
@@ -204,38 +276,6 @@ describe("the target shorthand", () => {
         expect(expand(input, source)).toBe(expandTarget(input, source));
       }
     }
-  });
-});
-
-describe("a clone's mail while SMTP Relay is enabled", () => {
-  test("goes to the Don't send profile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const sent: string[] = [];
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async (input) => { sent.push(input); });
-    expect(sent.map((input) => JSON.parse(input))).toEqual([{ domains: ["stg.example.com"], profileId: "dont-send" }]);
-    expect(notes.join(" ")).toContain("discards stg.example.com's mail");
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("is left alone when SMTP Relay is not enabled", async () => {
-    let calls = 0;
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: "/nonexistent/smtp.conf" }, "stg.example.com", notes, async () => { calls++; });
-    expect(calls).toBe(0);
-    expect(notes).toEqual([]);
-  });
-
-  test("becomes a note, not a failed clone, when the assignment fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async () => {
-      throw new Error("no such profile: dont-send");
-    });
-    expect(notes.join(" ")).toContain("could not be put in SMTP Relay's Don't send profile");
-    rmSync(dir, { recursive: true, force: true });
   });
 });
 

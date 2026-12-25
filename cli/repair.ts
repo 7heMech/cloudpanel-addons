@@ -9,7 +9,7 @@ import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, runAnchorWork, 
 import { panelVersion } from "../lib/cloudpanel-version";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { observeFactors } from "../manager/step-up";
-import { runAddonRepairs } from "./addon-hooks";
+import { runAddonRepairs, tendDisabledStager } from "./addon-hooks";
 import { dailyCheck, pruneManagerJobs } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
 import { conffilesReleased } from "./conffiles";
@@ -139,6 +139,7 @@ async function repairAll(
   // while the master vhost might still be broken would leave a just-restored
   // site vhost on disk but unloaded until the next 15-minute cycle.
   await runAddonRepairs(repairTargets(specs, migrationFailed));
+  await tendDisabledStager(all);
   await runManagerRepair();
   if (!quiet) log.ok(`repair complete (${specs.map((spec) => spec.name).join(", ") || "no addon enabled"})`);
 }

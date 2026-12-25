@@ -77,6 +77,33 @@ async function startPromote(form) {
   return false;
 }
 
+async function setCopyMail(button) {
+  const domain = button.dataset.domain;
+  const held = button.dataset.hold === 'yes';
+  if (!held) {
+    const agreed = await confirmAction({
+      title: 'Let ' + domain + ' send mail?',
+      text: 'Its database holds the live site\'s customers, so orders, reminders and newsletters it sends can reach them.',
+      confirmLabel: 'Let it send',
+      danger: true,
+    });
+    if (!agreed) return;
+  }
+  busy(true);
+  try {
+    const reply = await sendJson('/api/mail', { domain: domain, held: held });
+    const card = CLP_ROOT.getElementById('stager-mail');
+    repaintView(card, reply.html);
+    // Without a button, SMTP Relay decides for it now, and may discard it still.
+    const now = Array.prototype.find.call(card.querySelectorAll('[data-hold]'), function (each) { return each.dataset.domain === domain; });
+    notify(held ? domain + '\'s mail is held' : now ? domain + ' can send mail' : 'Stager no longer holds ' + domain + '\'s mail; SMTP Relay decides where it goes', 'ok');
+  } catch (e) {
+    notify('Could not change ' + domain + '\'s mail: ' + e.message, 'error');
+  } finally {
+    busy(false);
+  }
+}
+
 // The shell puts this script after <main>, so an inline call in the markup
 // would run before these functions exist.
 function initStager() {

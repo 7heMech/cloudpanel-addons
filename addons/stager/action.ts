@@ -1,5 +1,5 @@
 import { errorMessage } from "../../lib/errors";
-import { LOCK_DIR, PANEL_DB, addonConfigFile, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
+import { LOCK_DIR, PANEL_DB, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { hasSite, readPanelSiteDomains, withPanelDb, withoutStandIns } from "../../lib/panel-db";
 import { connectedDatabase, databaseProblem, evaluatedDatabase, runForSite } from "./clone-database";
 import { STAGER_VERBS } from "./verbs";
@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isCompleteZip } from "./complete-zip";
-import { executeSmtpAction } from "../smtp/action";
+import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths, type FinishedClone } from "./mail";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
@@ -71,8 +71,7 @@ export interface StagerActionPaths {
   tempDir: string;
   sqlite3: string;
   mysqlDir: string;
-  /** Present while SMTP Relay is enabled. */
-  smtpConfigFile?: string;
+  mail?: Partial<CopyMailPaths>;
   accessFile?: string;
   emitReply?: boolean;
 }
@@ -90,7 +89,6 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
-  smtpConfigFile: addonConfigFile("smtp"),
 };
 
 interface ParsedStagerAction {
@@ -103,6 +101,8 @@ interface ParsedStagerAction {
   port: string;
   email: string;
   targetEmail: string;
+  /** Whether `set-mail` holds the copy's mail. */
+  hold: string;
   asUser: string;
   accessLevel: "" | "read" | "write";
   previewUser: string;
@@ -169,17 +169,19 @@ function pathsFor(options?: StagerActionOptions): StagerActionPaths {
   };
 }
 
+const mailPaths = (paths: StagerActionPaths): Partial<CopyMailPaths> => ({ panelDb: paths.panelDb, ...paths.mail });
+
 function emitStagerOk(paths: StagerActionPaths, data: unknown): void {
   if (paths.emitReply !== false) emitActionOk(data);
 }
 
 function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerAction {
   if (argv.length === 0) {
-    failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|prune} [options]");
+    failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|mail|set-mail|prune} [options]");
   }
   const verb = argv[0] as string;
   const { values } = parseActionFlags(argv.slice(1), {
-    values: ["--source", "--target", "--domain", "--job", "--tls", "--port", "--email", "--target-email", ...DELEGATED_FLAG_NAMES],
+    values: ["--source", "--target", "--domain", "--job", "--tls", "--port", "--email", "--target-email", "--hold", ...DELEGATED_FLAG_NAMES],
   });
   let source = values["--source"] ?? "";
   let target = values["--target"] ?? "";
@@ -189,15 +191,21 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
   const port = values["--port"] ?? "";
   const email = values["--email"] ?? "";
   const targetEmail = values["--target-email"] ?? "";
+  const hold = values["--hold"] ?? "";
   const delegated = parseDelegatedFlags(values);
 
   switch (verb) {
     case "sites":
     case "jobs":
+    case "mail":
     case "prune":
       break;
     case "describe":
       domain = validateDomain(domain, paths.panelIdentityFile, "domain");
+      break;
+    case "set-mail":
+      domain = validateDomain(domain, paths.panelIdentityFile, "domain");
+      validateFlag(hold, "hold");
       break;
     case "clone":
       source = validateDomain(source, paths.panelIdentityFile, "source");
@@ -221,6 +229,7 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       failAction(`unknown verb: '${verb}'`);
   }
 
+  if (hold && verb !== "set-mail") failAction(`${verb} does not take --hold`);
   switch (verb) {
     case "clone":
       if (domain || job || targetEmail) {
@@ -235,6 +244,9 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
     case "describe":
       if (source || target || job || tls !== "no" || port || email || targetEmail) failAction("describe takes only --domain");
       break;
+    case "set-mail":
+      if (source || target || job || tls !== "no" || port || email || targetEmail) failAction("set-mail takes only --domain and --hold");
+      break;
     case "run":
     case "job":
     case "watch-job":
@@ -242,6 +254,7 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
     case "sites":
     case "jobs":
+    case "mail":
     case "prune":
       if (source || target || domain || job || tls !== "no" || port || email || targetEmail) {
         failAction(`${verb} takes no arguments`);
@@ -249,12 +262,12 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
   }
 
-  if (delegated.asUser && (verb === "prune" || verb === "run")) failAction(`${verb} does not accept --as-user`);
+  if (delegated.asUser && ["prune", "run", "mail", "set-mail"].includes(verb)) failAction(`${verb} does not accept --as-user`);
   if (delegated.previewUser && verb !== "sites" && verb !== "jobs" && verb !== "job") {
     failAction(`${verb} does not accept --preview-user`);
   }
 
-  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, ...delegated };
+  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, hold, ...delegated };
 }
 
 /**
@@ -416,33 +429,6 @@ export function writeSecretFile(path: string, value: string): void {
 
 function jsonField(path: string, field: string): string {
   return readFlatJsonField(path, field);
-}
-
-/** SMTP Relay's seeded profile that discards mail (DONT_SEND in addons/smtp/action.ts). */
-const SMTP_DONT_SEND = "dont-send";
-
-/**
- * A staging copy runs the live site's code against a copy of its customers, so
- * while SMTP Relay is enabled it starts in the Don't send profile. `assign`
- * marks the site as decided, so SMTP's new-site pass leaves it there. A failure
- * here never fails the clone; it becomes a note.
- */
-export async function holdCloneMail(
-  paths: Pick<StagerActionPaths, "smtpConfigFile">,
-  domain: string,
-  notes: string[],
-  assign: (input: string) => Promise<unknown> = (input) => executeSmtpAction(["assign"], { input }),
-): Promise<void> {
-  if (!existsSync(paths.smtpConfigFile ?? DEFAULT_STAGER_ACTION_PATHS.smtpConfigFile!)) return;
-  try {
-    await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
-    logLine(`SMTP Relay: ${domain} is in the Don't send profile`);
-    notes.push(`SMTP Relay discards ${domain}'s mail (Don't send profile); move it to another profile there to let it send`);
-  } catch (error) {
-    const reason = errorMessage(error);
-    warnLine(`SMTP Relay could not hold ${domain}'s mail: ${reason}`);
-    notes.push(`${domain} could not be put in SMTP Relay's Don't send profile, so it may send mail to real customers: ${reason}. Assign it there in SMTP Relay`);
-  }
 }
 
 function logLine(value: string): void {
@@ -2217,7 +2203,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     // Before anything is copied in: from here on the clone is a site that serves
     // the live site's code, and the new-site watcher would otherwise give it the
     // default profile's relay.
-    await holdCloneMail(paths, ctx.target, ctx.notes);
+    await holdCloneMail(mailPaths(paths), ctx.target, ctx.notes);
 
     if (ctx.templateName) {
       const removed = runCommand(paths.clpctl, ["vhost-template:delete", `--name=${ctx.templateName}`]);
@@ -2377,7 +2363,10 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       recordJobFailure("stager", dir, message, { finishedAt: false });
     }
     // After the reason is on record, which it adds to when it leaves something behind.
-    if (ctx.rollbackActive) rollbackRun(ctx);
+    if (ctx.rollbackActive) {
+      rollbackRun(ctx);
+      await syncCopyMail(mailPaths(paths)).catch((reason) => warnLine(`the removed copy's mail hold is left for repair: ${errorMessage(reason)}`));
+    }
     if (error instanceof JobFailure) throw error;
     throw new JobFailure(error instanceof Error ? error.message : "clone failed");
   } finally {
@@ -3160,6 +3149,16 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
   emitStagerOk(paths, { jobs });
 }
 
+function finishedClones(paths: StagerActionPaths): FinishedClone[] {
+  return listJobIds(paths.jobsDir).map((id) => jobDir(paths.jobsDir, id))
+    .filter((dir) => jobGet(dir, "kind") !== "promote" && jobGet(dir, "state") === "done")
+    .map((dir) => ({ domain: jobGet(dir, "target"), user: readJobResult<JobResult>(dir)?.siteUser ?? "" }));
+}
+
+function cmdMail(paths: StagerActionPaths): void {
+  emitStagerOk(paths, { copies: copyMail(mailPaths(paths), finishedClones(paths)) });
+}
+
 const siteVhostPaths = (paths: StagerActionPaths) =>
   ({ panelDb: paths.panelDb, sqlite3: paths.sqlite3, nginxVhostDir: paths.nginxVhostDir, tempDir: paths.tempDir });
 
@@ -3337,7 +3336,19 @@ async function dispatch(
   switch (action.verb) {
     case "sites": cmdSites(paths); return;
     case "jobs": cmdJobs(paths, redactSecrets()); return;
-    case "prune": cmdPrune(paths); return;
+    case "mail": cmdMail(paths); return;
+    case "set-mail":
+      await setCopyMail(mailPaths(paths), finishedClones(paths), action.domain, action.hold === "yes");
+      cmdMail(paths);
+      return;
+    case "prune":
+      try {
+        await syncCopyMail(mailPaths(paths), finishedClones(paths));
+      } catch (error) {
+        warnLine(`the mail of staging copies could not be checked: ${errorMessage(error)}`);
+      }
+      cmdPrune(paths);
+      return;
     case "describe": cmdDescribe(paths, action.domain); return;
     case "clone": cmdClone(action, paths, releaseLock, instaticWrite); return;
     case "promote": cmdPromote(action, paths, releaseLock, instaticWrite); return;

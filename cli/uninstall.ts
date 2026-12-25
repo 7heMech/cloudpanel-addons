@@ -8,6 +8,7 @@ import { reconcilePanelIdentity, stopUnits } from "./provision";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { errorMessage } from "../lib/errors";
 import { fatal, log, requireRoot } from "../lib/log";
+import { refusedLogins } from "../lib/mail-hold";
 import { parseFlags } from "./flags";
 import { existsSync, rmSync } from "node:fs";
 
@@ -49,6 +50,8 @@ export function cmdSelfUninstall(argv: string[]): void {
     stopUnits();
     if (unsupervised.length) log.warn(`nothing starts these Instatic sites again after a crash or a reboot now: ${unsupervised.join(", ")}`);
     if (tunnelKept) log.warn(`${PANEL_TUNNEL_UNIT} was left running because the panel may still be reached through it`);
+    const refused = refusedLogins();
+    if (refused.length) log.warn(`Postfix still refuses mail from these staging copies' logins, through authorized_submit_users in main.cf: ${refused.join(", ")}`);
     reconcilePanelIdentity(true, []);
     reconcilePhpGuard(false, true);
     rmSync(CLI_BIN, { force: true });
