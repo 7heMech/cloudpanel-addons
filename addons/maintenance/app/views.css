@@ -49,6 +49,16 @@ html.dark #template-ace .ace_constant,
 html.dark #template-ace .ace_numeric,
 html.dark #template-ace .ace_entity { color:#d9a9ff; }
 html.dark #template-ace .ace_comment { color:#93a1ad; }
+/* A card has the site and its notes, then its status and switch on one line. */
+@media (max-width:940px) {
+  .fleet-table.maintenance-fleet-table tr { gap:10px 12px; }
+  .fleet-table.maintenance-fleet-table td[data-label] { align-self:center; }
+  .fleet-table.maintenance-fleet-table td.site-cell { flex-basis:calc(100% - 120px); }
+  .fleet-table.maintenance-fleet-table td[data-label="Status"] { flex-basis:calc(100% - 160px); }
+  .fleet-table.maintenance-fleet-table td[data-label="Status"]::before { position:absolute; width:1px; height:1px; margin:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  .fleet-table.maintenance-fleet-table td.action-cell { display:flex; flex:0 0 auto; align-items:center; }
+  .fleet-table.maintenance-fleet-table td.action-cell::before { margin:0 10px 0 0; }
+}
 /* Where the text and the tabs do not fit on one line, the text always takes its own. */
 @media (max-width:900px) {
   .editor-toolbar > .hint { flex-basis:100%; }
@@ -60,4 +70,7 @@ html.dark #template-ace .ace_comment { color:#93a1ad; }
   .heading-controls .btn { margin-left:auto; padding-left:12px; padding-right:12px; }
   .bulk-actions { flex:1 1 100%; margin-left:0; flex-wrap:nowrap; }
   .bulk-actions .btn { flex:1 1 0; padding-left:10px; padding-right:10px; }
+  .disclosure .form-actions { gap:12px; }
+  .disclosure .form-actions .btn { padding-left:12px; padding-right:12px; white-space:normal; overflow-wrap:anywhere; }
+  .disclosure .form-actions .btn-primary { margin-left:auto; white-space:nowrap; }
 }
