@@ -8,6 +8,7 @@
 .sk-checklist > li.done::before { content: "✓"; color: var(--ok); border-color: currentColor; }
 .sk-checklist > li > div { min-width: 0; }
 .sk-checklist strong { display: block; font-weight: 600; }
+.sk-checklist a { text-decoration: underline; text-underline-offset: 2px; }
 
 .settings-card h3 { margin: 0 0 6px; font-size: 16px; }
 .settings-card p.hint { margin: 0; }
