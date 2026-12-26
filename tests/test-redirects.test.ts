@@ -15,6 +15,7 @@ import {
   CREATE_SITE_TARGETS, NATIVE_SITE_TYPES, createSiteRedirectSnippet,
 } from "../addons/redirects/inject/create-site";
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
+import { FLEET_ROW_SELECTION_JS } from "../lib/app-ui";
 import { readEdgeSources } from "../lib/redirect-domains";
 import { upgradeSavedPolicy } from "../addons/dns/model";
 import { parsePolicy, parseRedirect, type Redirect } from "../addons/redirects/model";
@@ -1973,7 +1974,7 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
 });
 
 describe("UI layout and setup actions", () => {
-  test("shows first-run card when unconfigured, section-shell when configured, phone cut past 10 rows, and permission actions only when needed", async () => {
+  test("shows first-run card when unconfigured, section-shell when configured, search in a long list, and permission actions only when needed", async () => {
     const env = setup();
     const unconfigured = await env.act("list");
     const firstRunHtml = dashboardContent(unconfigured);
@@ -1987,15 +1988,15 @@ describe("UI layout and setup actions", () => {
     expect(askHtml).toContain("Redirects asks first");
     expect(askHtml).not.toContain("Find in Cloudflare");
 
-    // Phone cut past 10 redirects.
+    // Search, over domains and targets, once the list is long.
     const many = Array.from({ length: 11 }, (_, i) => ({
       source: `old-${i}.example`, target: "https://example.com/new", status: 301 as const,
       keepPath: true, keepQuery: true, mode: "local" as const, standIn: true, plan: null,
     }));
     const manyHtml = dashboardContent({ ...configured, redirects: many });
-    expect(manyHtml).toContain('data-phone-cut="redir-list"');
-    expect(manyHtml).toContain("Show all 11 redirects");
-    expect(dashboardContent({ ...configured, redirects: many.slice(0, 10) })).not.toContain("data-phone-more");
+    expect(manyHtml).toContain('id="fleet-find"');
+    expect(manyHtml).toContain('data-find="old-3.example example.com/new" data-sort-target="example.com/new" data-sort-status="4"');
+    expect(dashboardContent({ ...configured, redirects: many.slice(0, 5) })).not.toContain('id="fleet-find"');
 
     // Setup permissionActions: quiet for local-only redirects, flags missing permissions when auto-mode redirects exist with active CF.
     const missingToken = {
@@ -2034,6 +2035,38 @@ describe("UI layout and setup actions", () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]!.reason).toContain("Single Redirect: Edit");
     expect(actions[0]!.reason).toContain("DNS: Edit");
+  });
+
+  test("sorts by the target alone, whatever the line below it says", async () => {
+    const state = await setup().act("list");
+    const entry = (source: string, target: string, extra: { status?: 302; keepPath?: boolean } = {}) => ({
+      source, target, status: 301 as const, keepPath: true, keepQuery: true, mode: "local" as const, standIn: true, plan: null, ...extra,
+    });
+    const html = dashboardContent({ ...state, redirects: [
+      entry("c.example", "https://example.com"), entry("a.example", "https://example.com/offer"),
+      entry("b.example", "https://example.com", { status: 302, keepPath: false }), entry("d.example", "https://blog.example"),
+    ] });
+    let order: string[] = [];
+    const rows = [...html.matchAll(/<tr (data-domain="[^>]*)>(.*?)<\/tr>/gs)].map(([, attributes, cells]) => {
+      const attribute = (name: string) => attributes!.match(new RegExp(`${name}="([^"]*)"`))?.[1] ?? null;
+      const row = {
+        hidden: false, dataset: { domain: attribute("data-domain")! },
+        cells: [...cells!.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((cell) => ({ textContent: cell[1]!.replace(/<[^>]*>/g, "") })),
+        parentNode: { appendChild: (moved: { dataset: { domain: string } }) => order.push(moved.dataset.domain) },
+        getAttribute: attribute, hasAttribute: (name: string) => attribute(name) !== null,
+        setAttribute: () => {}, removeAttribute: () => {}, toggleAttribute: () => {}, querySelector: () => null,
+      };
+      return row;
+    });
+    const root = {
+      getElementById: () => null, querySelector: () => null,
+      querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows
+        : sel.includes("th[data-sort]") ? [{ dataset: { sort: "target" }, cellIndex: 1, setAttribute: () => {} }] : [],
+    };
+    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
+    order = [];
+    sortFleetBy("target");
+    expect(order).toEqual(["d.example", "b.example", "c.example", "a.example"]);
   });
 
   test("requires its permissions only of a connection a redirect goes through", async () => {
