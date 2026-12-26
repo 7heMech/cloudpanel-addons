@@ -28,8 +28,7 @@ body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { bo
 }
 /* Longer languages need the label's room up to here. */
 @media (min-width: 1200px) and (max-width: 1319px) {
-  html:not(:lang(en)) .clp-root-shell-label { display: none; }
-  html:not(:lang(en)) .header .navbar-right > ul > li.clp-root-shell > a > .clp-root-shell-mark { margin: 0; }
+  html:not(:lang(en)) body .header .clp-root-shell-label { display: none; }
 }
 @media (min-width: 761px) and (max-width: 945px) {
   body .header.header .nav-link-container > a { margin-left: 4px; padding: 0 8px; }
