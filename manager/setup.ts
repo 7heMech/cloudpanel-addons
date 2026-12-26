@@ -55,10 +55,8 @@ export interface SetupItem {
 export interface ActionItem extends ActionNeeded {
   id: string;
   addon: { name: string; title: string } | null;
-  /** The administrator a notice is about, who reads it as `own` instead. */
+  /** The administrator a notice is about, who does not get it. */
   account?: string;
-  private?: true;
-  own?: ActionNeeded;
   /** Nothing is broken: the Setup page lists it, but nothing leads there because of it. */
   quiet?: true;
 }
@@ -240,13 +238,11 @@ export async function actionItems(source: SetupSource = catalogSource(), options
   const found = await Promise.all(checks.map(async ({ action, addon }) => {
     const result = await within(() => action.check(options), limitMs);
     if ("error" in result) return [];
-    let shared = 0;
-    return result.value.map((found): ActionItem => ({
+    return result.value.map((found, index): ActionItem => ({
       ...typeof found === "string"
         ? { title: action.title ?? "Action needed", reason: found, href: action.href ?? (addon ? `/addons/${addon.name}/` : "/addons/") }
         : found,
-      // Numbered without the private ones, which come and go unseen by the others.
-      id: typeof found !== "string" && "private" in found ? `${action.id}-own` : shared++ ? `${action.id}-${shared - 1}` : action.id, addon: addon && { name: addon.name, title: addon.title },
+      id: index ? `${action.id}-${index}` : action.id, addon: addon && { name: addon.name, title: addon.title },
     }));
   }));
   return found.flat();
@@ -548,11 +544,9 @@ export function viewerBadge(view: SetupView, release: string, user: string): Vie
   return { ...headerBadge(view, release), user };
 }
 
-/** A notice about the viewer's own account in their words; anyone else's without them, or not at all when it is private. */
-function forViewer(item: ActionItem, user: string): ActionItem[] {
-  const { account, own, private: mine, ...shared } = item;
-  if (mine && account !== user) return [];
-  return [account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared];
+/** Without a notice about the viewer's own account. */
+function forViewer({ account, ...item }: ActionItem, user: string): ActionItem[] {
+  return account === user ? [] : [item];
 }
 
 /** This administrator's own: 2FA to set up before step-up can be confirmed, which the step-up prompt also says when it matters. Outside the shared cache, since it is theirs. */

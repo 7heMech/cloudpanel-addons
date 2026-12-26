@@ -274,9 +274,8 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
   expect(refused?.error).toContain(`${USER}'s 2FA changed less than 24 hours ago`);
   expect(refused?.error).toContain(`clp-addons step-up trust ${USER}`);
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("2FA changed less than 24 hours ago");
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New 2FA was added to your account"]);
+  expect(stepUpNotices(paths, now)).toEqual([]);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + NEW_FACTOR_MS)?.data).toEqual({ stepUp: true });
-  expect(stepUpNotices(paths, now + NEW_FACTOR_MS)).toEqual([]);
   trustStepUp(USER, paths, now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
@@ -304,7 +303,7 @@ test("a passkey added less than a day ago is not offered, and counts only while 
   expect(offered()).toEqual([]);
   writeFileSync(paths.factors.securityKeys, "");
   expect(offered()).toEqual(["old"]);
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New 2FA was added to your account"]);
+  expect(stepUpNotices(paths, now)).toEqual([]);
 });
 
 test("the listing names each passkey and when it was registered, and says one does not count while Security Keys is off", () => {
@@ -593,25 +592,11 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
 });
 
-test("Setup tells only the administrator whose 2FA is new, and says to do something only if it was not them", async () => {
-  const now = Date.now();
-  stepUpRefusal(USER, hold("live"), "x", paths, now);
-  change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
-  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
+test("Setup tells the other administrators of a new one, and not the new one about itself", async () => {
+  stepUpRefusal(USER, hold("live"), "x", paths);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "eve", "ROLE_ADMIN", 1, 1, SECRET);
+  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] };
   const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
-  expect(await seenBy(USER)).toEqual([{ id: "step-up-own", addon: null, title: "New 2FA was added to your account",
-    reason: expect.stringMatching(/^If it was not you, remove it in Account → Security\. If it was, there is nothing to do: this goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/), href: "/security", label: "Open Account → Security" }]);
-  expect(await seenBy("someone-else")).toEqual([]);
-});
-
-test("two administrators with new 2FA each see their own notice, under an id the other's does not change", async () => {
-  const notice = (account: string) => ({ title: `New for ${account}`, reason: "", href: "/security", label: "Open", account, private: true as const });
-  let found = [notice("alice"), { title: "New admin eve", reason: "", href: "/admin/users", label: "Open" }, notice("bob")];
-  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => found }] };
-  const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions.map(({ id, title }) => `${id} ${title}`);
-  expect(await seenBy("alice")).toEqual(["step-up-own New for alice", "step-up New admin eve"]);
-  expect(await seenBy("bob")).toEqual(["step-up New admin eve", "step-up-own New for bob"]);
-  expect(await seenBy("carol")).toEqual(["step-up New admin eve"]);
-  found = found.slice(1);
-  expect(await seenBy("bob")).toEqual(["step-up New admin eve", "step-up-own New for bob"]);
+  expect(await seenBy(USER)).toEqual([{ id: "step-up", addon: null, title: "New admin eve", reason: expect.stringContaining("if not, remove it."), href: "/admin/users", label: "Open Users" }]);
+  expect(await seenBy("eve")).toEqual([]);
 });

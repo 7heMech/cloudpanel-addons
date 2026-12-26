@@ -706,12 +706,12 @@ describe("Action needed", () => {
     });
   });
 
-  test("a private notice in the list administrators share is shown only to the one it is about", async () => {
+  test("the list administrators share leaves out a notice about the one who reads it", async () => {
     const checks = join(dir, "checks.json");
-    const actions = ["alice", "bob"].map((account) => ({ id: "step-up-own", title: `New for ${account}`, reason: "", href: "/security", addon: null, account, private: true }));
+    const actions = [{ id: "step-up", title: "New admin eve", reason: "", href: "/admin/users", addon: null, account: "eve" }];
     privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: [] });
     const seenBy = async (viewer: string) => (await setupView(viewer, join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks })).actions.map(({ title }) => title);
-    expect([await seenBy("alice"), await seenBy("bob"), await seenBy("carol")]).toEqual([["New for alice"], ["New for bob"], []]);
+    expect([await seenBy("alice"), await seenBy("eve")]).toEqual([["New admin eve"], []]);
   });
 
   test("the suggestion to set up 2FA is on the Setup page, and leads nobody there", async () => {
@@ -734,7 +734,7 @@ describe("Action needed", () => {
         expect(popup).toContain("What&#x27;s new");
         expect(popup).not.toContain("Set up 2FA");
         expect(popup).not.toContain("Open Setup");
-        // Notices about a new administrator or changed 2FA still do.
+        // A notice about a new administrator still does.
         const both = await see([shared]);
         expect(both.actions.map((action) => action.id)).toEqual(["step-up-2fa", "step-up"]);
         expect(setupShows(both)).toBe(true);

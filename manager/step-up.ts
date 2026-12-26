@@ -453,21 +453,15 @@ export function rootCommandFor(addon: string, verb: string, args: readonly strin
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;
 }
 
-/** A Setup notice about one administrator's account, which that administrator reads in their own words. */
-export interface StepUpNotice extends ActionNeeded {
-  account?: string;
-  /** Only that administrator gets it. */
-  private?: true;
-  /** The same notice as the account's own administrator reads it. */
-  own?: ActionNeeded;
-}
+/** A Setup notice about one administrator's account, which that administrator does not get. */
+export interface StepUpNotice extends ActionNeeded { account?: string }
 
 const WHAT_2FA_CONFIRMS = "switching a protection off or raising delegated access";
 
 /**
- * Setup's notices: to every administrator of an account under a day old, to an
- * account's own of 2FA that new, so either sees what they did not add, and to
- * all while nothing counts until root acts.
+ * Setup's notices: of an administrator under a day old, to the others, so they
+ * see one they did not add, and to all while nothing counts until root acts.
+ * New 2FA raises none: it confirms nothing for a day, and the refusal says so.
  */
 export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpNotice[] {
   let ledger: Ledger;
@@ -481,32 +475,13 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     return [{ title: "Turning protections off is blocked", reason: `${error.message}, so the panel cannot confirm ${WHAT_2FA_CONFIRMS}. ${fix}.` }];
   }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
-  const users = { href: "/admin/users", label: "Open Users" };
-  const security = { href: "/security", label: "Open Account → Security" };
-  return Object.entries(ledger).flatMap(([user, seen]): StepUpNotice[] => {
-    if (recent(seen.since)) {
-      const from = time(seen.since + NEW_FACTOR_MS);
-      return [{
-        account: user,
-        title: `New admin ${user}`,
-        reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
-        ...users,
-        own: {
-          title: `Your 2FA counts from ${from}`,
-          reason: `Your account became an administrator less than a day ago, so until then your 2FA cannot confirm ${WHAT_2FA_CONFIRMS}. Root can check your 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}.`,
-        },
-      }];
-    }
-    const changed = [seen.totp?.since ?? 0, ...Object.values(seen.keys)].filter(recent);
-    if (!changed.length) return [];
-    return [{
-      account: user,
-      private: true,
-      title: "New 2FA was added to your account",
-      reason: `If it was not you, remove it in Account → Security. If it was, there is nothing to do: this goes away at ${time(Math.max(...changed) + NEW_FACTOR_MS)}.`,
-      ...security,
-    }];
-  });
+  return Object.entries(ledger).filter(([, seen]) => recent(seen.since)).map(([user, seen]): StepUpNotice => ({
+    account: user,
+    title: `New admin ${user}`,
+    reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${time(seen.since + NEW_FACTOR_MS)}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
+    href: "/admin/users",
+    label: "Open Users",
+  }));
 }
 
 /** Setup's notice to an administrator with no 2FA that counts: none at all, or only passkeys while Security Keys is off. */
