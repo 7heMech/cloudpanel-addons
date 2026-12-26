@@ -352,7 +352,7 @@ const answer = (query: Buffer, flags: number, record = "") => {
   reply.writeUInt16BE(record ? 1 : 0, 6);
   return reply;
 };
-const dns = await Bun.udpSocket({
+const udpServer = () => Bun.udpSocket({
   hostname: "127.0.0.1",
   socket: {
     data(socket, query, port, address) {
@@ -362,9 +362,9 @@ const dns = await Bun.udpSocket({
     },
   },
 });
-const dnsTcp = Bun.listen({
+const tcpServer = (port: number) => Bun.listen({
   hostname: "127.0.0.1",
-  port: dns.port,
+  port,
   socket: {
     data(socket, framed) {
       asked.push("tcp");
@@ -373,6 +373,14 @@ const dnsTcp = Bun.listen({
     },
   },
 });
+// The port UDP was given may be taken over TCP by another process.
+const bothServers = async () => {
+  for (let tries = 1; ; tries++) {
+    const udp = await udpServer();
+    try { return [udp, tcpServer(udp.port)] as const; } catch (error) { udp.close(); if (tries === 10) throw error; }
+  }
+};
+const [dns, dnsTcp] = await bothServers();
 const addresses = await resolveAddresses("www.example.test", { servers: ["127.0.0.1"], port: dns.port });
 dns.close();
 dnsTcp.stop(true);
