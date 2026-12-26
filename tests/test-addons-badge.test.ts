@@ -40,6 +40,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
     csrf: () => "tok", notify() {}, clearNotice() {}, flashTarget() {},
     repaintView: (holder: El, markup: string) => { holder.innerHTML = markup; },
     repaintPage: async () => { document.getElementById("clp-content")!.innerHTML = repainted; return true; },
+    MutationObserver: class { observe() {} disconnect() {} }, announce() {},
     IntersectionObserver: class { observe() {} disconnect() {} },
     fetch: async (url: string, init: { body?: string; headers?: Record<string, string> } = {}) => {
       requests.push(url);

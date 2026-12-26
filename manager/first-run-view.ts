@@ -73,12 +73,12 @@ function guidesPage(view: SetupView): Page {
   };
 }
 
-/** Opens the addon's row on the Addons page, which has every note and keeps them until the addon is opened. */
+/** Leads to the addon on the Addons page, with its notes open there when it is on and has any. */
 function entryRow(entry: UpdateEntry): string {
   const title = `<strong>${esc(entry.title)}</strong>`;
   const count = entry.notes.length;
   const mark = entry.kind === "new" ? '<span class="badge tone-info">New</span>' : count > 1 ? `<span class="guide-count">${count} changes</span>` : "";
-  return `<li><a class="guide-row" href="/addons/#addon-${esc(entry.name)}">
+  return `<li><a class="guide-row" href="/addons/#addon-${entry.enabled && count ? "notes-" : ""}${esc(entry.name)}">
       <span class="guide-row-text"><span class="guide-row-head">${title}${mark}</span><small>${esc(entry.kind === "new" ? entry.description : entry.notes[0]!)}</small></span>${GO_ICON}
     </a></li>`;
 }

@@ -22,6 +22,7 @@ import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
 import { diagnostic, listJobIds } from "../lib/job-store";
 import { log } from "../lib/log";
+import { OperationBusy } from "../lib/operation-lock";
 import { stdio } from "../lib/stdio";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
 
@@ -447,6 +448,34 @@ describe("one job for several addons", () => {
     }
   });
 
+  test("asks root's lock again under the operation lock, and stops when another operation keeps that", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "manager-locks-"));
+    const printed = [spyOn(stdio, "err").mockImplementation(() => {}), spyOn(console, "error").mockImplementation(() => {})];
+    try {
+      const locks = { file: join(dir, "locks.json"), rootUid: process.getuid?.() ?? 0 };
+      const jobsDir = join(dir, "jobs");
+      queued(jobsDir, "disable", ["dns", "system-tweaks"]);
+      const disabled: string[] = [];
+      await runManagerJob(ID, { ...NOOP_OPS, disable: (name, check) => {
+        // Locked while this one waited for its turn.
+        if (name === "system-tweaks") writeFileSync(locks.file, JSON.stringify({ addons: ["system-tweaks"] }));
+        check();
+        disabled.push(name);
+      } }, jobsDir, locks);
+      expect(disabled).toEqual(["dns"]);
+      expect(readManagerJob(ID, jobsDir)!.job.addons![1]!.error).toContain("root has locked system-tweaks");
+
+      queued(jobsDir, "enable", ["dns", "git", "stager"]);
+      const tried: string[] = [];
+      expect(await runManagerJob(ID, { ...NOOP_OPS, enable: (name) => { tried.push(name); if (name === "git") throw new OperationBusy("clp-addons repair has been running"); } }, jobsDir)).toBe(1);
+      expect(tried).toEqual(["dns", "git"]);
+      expect(readManagerJob(ID, jobsDir)!.job).toMatchObject({ state: "partial", error: "Git Deploy: clp-addons repair has been running", addons: [{ state: "done" }, { state: "failed" }, { state: "queued" }] });
+    } finally {
+      for (const spy of printed) spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("failed when every one did", async () => {
     const jobsDir = makeJobsDir();
     const printed = spyOn(stdio, "err").mockImplementation(() => {});
@@ -858,7 +887,7 @@ describe("the manager index", () => {
     expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
 
     // Under a failure's reason too.
-    const failed = await render(["instatic"], null, { job: { ...job, state: "failed", error: "Nginx refused it",
+    const failed = await render(["instatic", "firewall"], null, { job: { ...job, state: "failed", error: "Nginx refused it",
       addons: [progress("firewall", "failed", { error: "Nginx refused it", enabled: true })], warnings: ["Port 8443 may still be closed"] } });
     expect(failed).toMatch(/Firewall<\/a> was not disabled\.<\/strong> Nginx refused it<\/p>\s*<ul><li>Port 8443 may still be closed<\/li><\/ul>/);
   });
@@ -869,7 +898,7 @@ describe("the manager index", () => {
       addons: [progress("git", "done"), progress("dns", "done"), progress("redirects", "done"), progress("stager", "failed", { error: "<docker> is not active", enabled: false }),
         progress("smtp", "failed", { error: "postfix did not reload", enabled: true })],
     };
-    const html = await render(["git", "dns", "smtp"], null, { available: ["stager"], job });
+    const html = await render(["git", "dns", "redirects", "smtp"], null, { available: ["stager"], job });
     expect(html).toContain('<a href="#addon-stager">Stager</a> was not enabled.</strong> &lt;docker&gt; is not active');
     expect(html).toContain('<a href="#addon-smtp">SMTP Relay</a> is on, but its last step failed.</strong> postfix did not reload');
     expect(html).toContain("<p>Git Deploy, DNS, and Redirects are on.</p>");
@@ -879,13 +908,49 @@ describe("the manager index", () => {
     expect(html).not.toContain("watchJob('");
   });
 
-  test("a runner that never came back is a failed job, with its own reason", async () => {
-    const html = await render([], null, { available: ["git", "dns"], job: {
-      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "", state: "failed", step: "", error: "the job stopped unexpectedly", createdAt: "", startedAt: "", finishedAt: "",
-      addons: [progress("git", "running"), progress("dns", "queued")],
-    } });
-    expect(html).toContain("<strong>Enabling 2 addons failed.</strong> the job stopped unexpectedly");
-    expect(html).not.toContain('class="badge addon-state');
+  test("a job that was killed says why, what did not run and what is on", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "", state: "failed", step: "", error: "the job's runner is gone", createdAt: "", startedAt: "", finishedAt: "",
+      addons: [progress("git", "done"), progress("redirects", "failed", { error: "no space", enabled: false }), progress("dns", "running"), progress("stager", "queued"), progress("smtp", "queued")],
+    };
+    const html = await render(["git"], null, { available: ["dns", "redirects", "stager", "smtp"], job });
+    expect(html).toContain("<strong>Enabling 5 addons stopped early.</strong> the job&#x27;s runner is gone");
+    expect(html).toContain('Redirects</a> was not enabled.</strong> no space');
+    expect(html).toContain("<p>DNS did not finish.</p><p>Stager and SMTP Relay did not run.</p><p>Git Deploy is on.</p>");
+    expect(html.match(/class="badge addon-state/g)).toHaveLength(1);
+    // One addon needs no list.
+    const one = await render([], null, { available: ["git"], job: { ...job, addon: "git", addons: [progress("git", "running")] } });
+    expect(one).toContain("<strong>Enabling git stopped early.</strong> the job&#x27;s runner is gone</p>");
+    expect(one).not.toContain("did not finish");
+    // When the failed one is the reason the rest did not run, it is said once.
+    const busy = await render([], null, { available: ["git", "dns"], job: { ...job, error: "Git Deploy: another operation is running",
+      addons: [progress("git", "failed", { error: "another operation is running", enabled: false }), progress("dns", "queued")] } });
+    expect(busy.match(/another operation is running/g)).toHaveLength(1);
+    expect(busy).toContain("<p>DNS did not run.</p>");
+  });
+
+  test("a failure since put right is no longer reported, and the Updates page links to where the addon is", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "stager", state: "failed", step: "", error: "no space", createdAt: "", startedAt: "", finishedAt: "",
+      addons: [progress("stager", "failed", { error: "no space", enabled: false })],
+    };
+    const fixed = await render(["stager"], null, { job });
+    expect(fixed).not.toContain('id="job-failure"');
+    expect(fixed).not.toContain('class="badge addon-state');
+    const updates = (enabled: string[]) => updatePage(null, "2.5.0", { job, enabled }).text();
+    expect(await updates([])).toContain('<a href="/addons/#addon-stager">Stager</a> was not enabled.');
+    expect(await updates(["stager"])).not.toContain('id="job-failure"');
+  });
+
+  test("does not say that none is enabled while the last ones are being disabled, or the first enabled", async () => {
+    const job = (kind: string, addons: AddonProgress[]): ManagerJobView => ({
+      id: "20260908T120000Z-aaaaaa", kind, addon: "", state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "", addons,
+    });
+    const disabling = await render([], null, { available: ["git", "dns"], job: job("disable", [progress("git", "done"), progress("dns", "done")]) });
+    expect(disabling).toContain('<h2>Enabled <span class="hint">2</span></h2>');
+    expect(disabling).not.toContain("No addons are enabled");
+    const enabling = await render(["git"], null, { available: ["dns"], job: job("enable", [progress("git", "done"), progress("dns", "running")]) });
+    expect(enabling).not.toContain("No addons are enabled");
   });
 
   // Serving nothing is a legitimate state now, so the page has to read as an

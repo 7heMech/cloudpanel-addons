@@ -8,7 +8,6 @@ const JOB_WORDS = {
 
 const addonGroup = (kind) => CLP_ROOT.querySelector('[data-group="' + kind + '"]');
 const pickedIn = (group) => group ? Array.from(group.querySelectorAll('.addon-pick:checked')) : [];
-const countAddons = (count) => count + (count === 1 ? ' addon' : ' addons');
 
 function paintPicked(group) {
   if (!group) return;
@@ -28,6 +27,7 @@ function clearPicked(group) {
   const first = pickedIn(group)[0];
   pickedIn(group).forEach((box) => { box.checked = false; });
   paintPicked(group);
+  findAddons();
   if (first && !first.hidden) first.focus({ preventScroll: true });
 }
 
@@ -35,18 +35,26 @@ function disableMode(on) {
   const group = addonGroup('disable');
   group.classList.toggle('is-disabling', on);
   group.querySelectorAll('.addon-pick, .addon-lock').forEach((control) => { control.hidden = !on; });
-  // Under its checkbox nothing else in the row is there to press.
-  group.querySelectorAll('.addon-name a, [data-notes], .addon-notes').forEach((part) => { part.inert = on; });
+  // Under its checkbox nothing else in the row is there to press. The name stays to be read, without its link.
+  group.querySelectorAll('[data-notes], .addon-notes').forEach((part) => { part.inert = on; });
+  group.querySelectorAll('.addon-name a').forEach((name) => {
+    if (on) {
+      name.dataset.href = name.getAttribute('href');
+      name.removeAttribute('href');
+    } else if (name.dataset.href) name.setAttribute('href', name.dataset.href);
+  });
   group.querySelector('[data-disable-mode]').hidden = on;
   pickedIn(group).forEach((box) => { box.checked = false; });
   paintPicked(group);
-  group.querySelector(on ? '.addon-pick' : '[data-disable-mode]').focus({ preventScroll: true });
+  if (!on) findAddons();
+  group.querySelector(on ? '.addon-pick, .addon-lock' : '[data-disable-mode]').focus({ preventScroll: true });
 }
 
 /** One question for all of them, about only those that change something at once. */
 function askAbout(kind, boxes) {
   const picked = boxes.map((box) => Object.assign({ title: box.dataset.title, lines: [], installs: '' }, JSON.parse(box.dataset.asks)));
-  const name = picked.length > 3 ? countAddons(picked.length) : listNames(picked.map((addon) => addon.title));
+  const titles = picked.map((addon) => addon.title);
+  const name = listNames(titles.length > 3 ? titles.slice(0, 2).concat((titles.length - 2) + ' more') : titles);
   const line = (addon) => (text) => picked.length > 1 ? addon.title + ': ' + text : text;
   if (kind === 'disable') {
     const several = picked.length > 1;
@@ -131,11 +139,34 @@ function addonsRepainted(job) {
     stillPicked = null;
     const group = addonGroup(kind);
     if (group && kind === 'disable') disableMode(true);
-    if (group) group.querySelectorAll('.addon-pick').forEach((box) => { if (names.includes(box.value)) box.checked = true; });
-    paintPicked(group);
+    // Not those another tab's job failed for, which the page brings picked.
+    CLP_ROOT.querySelectorAll('.addon-pick').forEach((box) => { box.checked = names.includes(box.value); });
+    CLP_ROOT.querySelectorAll('.addon-group').forEach(paintPicked);
   }
   findAddons();
   (job && job.addons || []).filter((addon) => addon.state === 'done').forEach((addon) => ringAddon(addon.name));
+}
+
+/** The job ended but the page could not be drawn anew, so it goes on as it is, without what the job already switched. */
+function addonsNotRepainted(job) {
+  if (!job || !job.addons) return;
+  paintAddonJob(job);
+  CLP_ROOT.querySelectorAll('.addon-progress').forEach((progress) => {
+    progress.removeAttribute('data-manager-job-status');
+    progress.hidden = true;
+  });
+  const enabled = addonGroup('disable');
+  if (enabled && enabled.classList.contains('is-disabling')) disableMode(false);
+  job.addons.forEach((addon) => {
+    const row = CLP_ROOT.getElementById('addon-' + addon.name);
+    if (!row) return;
+    if (addon.state === 'queued' || addon.state === 'running') row.querySelector('.addon-state').remove();
+    if (addon.state !== 'done') return;
+    const box = row.querySelector('.addon-pick');
+    if (box) box.disabled = true;
+    row.querySelectorAll('.addon-name a').forEach((link) => link.removeAttribute('href'));
+  });
+  CLP_ROOT.querySelectorAll('.addon-group').forEach(paintPicked);
 }
 
 function ringAddon(name) {
@@ -145,8 +176,17 @@ function ringAddon(name) {
   setTimeout(() => row.classList.remove('is-flashed'), 2400);
 }
 
-/** A link to an addon that is off brings it here picked, one click from enabled. */
+/** A link to an addon that is off brings it here picked, one click from enabled, and one to its notes opens them. */
 function pickLinked() {
+  const noted = /^#addon-notes-(.+)$/.exec(location.hash);
+  if (noted) {
+    const item = CLP_ROOT.getElementById('addon-' + noted[1]);
+    const badge = item && item.querySelector('[data-notes]');
+    if (badge && badge.getAttribute('aria-expanded') !== 'true') badge.click();
+    if (item) item.scrollIntoView();
+    ringAddon(noted[1]);
+    return;
+  }
   const row = /^#addon-/.test(location.hash) && CLP_ROOT.getElementById(location.hash.slice(1));
   const box = row && row.classList.contains('is-off') && row.querySelector('.addon-pick');
   if (!box || box.disabled) return;
@@ -157,12 +197,13 @@ function pickLinked() {
 // The group's heading follows the page only while the group is on screen; past
 // it, its buttons go to the bottom of the screen, above the bar back to Setup.
 const awayWatcher = new IntersectionObserver((entries) => {
-  entries.forEach((entry) => {
-    // The room the page keeps for that bar, which is in a tree of its own.
-    entry.target.style.setProperty('--addons-bottom', document.body.style.paddingBottom || '0px');
-    entry.target.classList.toggle('is-away', !entry.isIntersecting);
-  });
+  entries.forEach((entry) => entry.target.classList.toggle('is-away', !entry.isIntersecting));
 }, { rootMargin: '0px 0px -60px 0px' });
+
+// The page keeps room for that bar while it is there; the bar itself is in a tree of its own.
+const keepAboveBar = () => CLP_ROOT.getElementById('clp-content').style.setProperty('--addons-bottom', document.body.style.paddingBottom || '0px');
+new MutationObserver(keepAboveBar).observe(document.body, { attributes: true, attributeFilter: ['style'] });
+keepAboveBar();
 
 function startAddonGroups() {
   awayWatcher.disconnect();
@@ -234,6 +275,11 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && group) {
     if (group.classList.contains('is-disabling')) disableMode(false);
     else if (pickedIn(group).length) clearPicked(group);
+  }
+  // Else it would start the job for the others picked.
+  if (event.key === 'Enter' && event.target.matches('.addon-pick:not(:checked)')) {
+    event.preventDefault();
+    event.target.click();
   }
   if (event.key === 'Enter' && event.target.id === 'addon-find' && event.target.value.trim()) {
     const link = CLP_ROOT.querySelector('.addon-item:not([hidden]) .addon-name a');

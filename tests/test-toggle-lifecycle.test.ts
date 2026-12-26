@@ -166,7 +166,7 @@ let job;
 try {
   for (const step of JSON.parse(process.env.CLP_TEST_STEPS)) {
     if (step.verb === "enable") await cli.applyEnable(step.addon);
-    else if (step.verb === "disable") await cli.applyDisable(step.addon);
+    else if (step.verb === "disable") await cli.applyDisable(step.addon, step.refuse && (() => { throw new Error(step.refuse); }));
     else if (step.verb === "job") {
       const { readManagerJob, runManagerJob } = await import("./manager/action.ts");
       const id = "20261224T090000Z-aaaaaa";
@@ -234,7 +234,7 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
 const enabledUnits = (run: Run) => run.systemd.filter((call) => call.startsWith("enable ")).flatMap((call) => call.split(" ").slice(1));
 
 type Step =
-  | { verb: "enable" | "disable"; addon: string }
+  | { verb: "enable" | "disable"; addon: string; refuse?: string }
   | { verb: "job"; kind: "enable" | "disable"; addons: string[] }
   | { verb: "uninstall" }
   | { verb: "start" }
@@ -595,6 +595,13 @@ test("a first enable that fails part-way leaves the addon disabled, whatever its
   expect(block.inject).toContain("maintenance:false");
 });
 
+test("a disable refused under the operation lock changes nothing", () => {
+  const run = toggle([{ verb: "disable", addon: "dns", refuse: "locked since" }], { enabled: ["dns"] });
+  expect(run.error).toBe("locked since");
+  expect(run.systemd).toEqual([]);
+  expect(existsSync(join(run.root, "etc", "dns.conf"))).toBe(true);
+});
+
 test("one job for several undoes only the one that failed, and one whose last step failed stays on", () => {
   const { job, root, error } = toggle([{ verb: "job", kind: "enable", addons: ["maintenance", "dns", "git"] }], { failing: ["maintenance:true", "activate:dns"] });
   expect(error).toBeUndefined();
@@ -603,6 +610,8 @@ test("one job for several undoes only the one that failed, and one whose last st
     ["maintenance", "failed", false, "global_settings is not writable"], ["dns", "failed", true, "dns did not activate"], ["git", "done", undefined, ""],
   ]);
   expect(["maintenance", "dns", "git"].map((name) => existsSync(join(root, "etc", `${name}.conf`)))).toEqual([false, true, true]);
+  // DNS is on, so two of the three are.
+  expect(job!.step).toBe("enabled 2 of 3 addons");
 }, 30_000);
 
 test("a first enable that fails stops the watchers it added", () => {

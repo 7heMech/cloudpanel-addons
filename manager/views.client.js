@@ -98,7 +98,7 @@ async function managerJobFinished(job) {
       return true;
     }, function (error) { notify(error.message, 'error'); return false; })
     : repaintPage());
-  if (typeof addonsRepainted === 'function') addonsRepainted(job);
+  if (typeof addonsRepainted === 'function') (shown ? addonsRepainted : addonsNotRepainted)(job);
   showBadge();
   // What needs action or is left to do can depend on the addon too, which only the server knows.
   clpGuide.refresh();
@@ -108,12 +108,16 @@ async function managerJobFinished(job) {
 const listNames = (names) => new Intl.ListFormat('en').format(names);
 
 // The Addons page's own notice has the reasons and what to check, so a message
-// there only sends the eye to it, and only while it is out of view.
+// there only sends the eye to it, and only while it is out of view. In view it
+// is read out, as it comes with the rest of the page.
 function reportManagerJob(job, elsewhere) {
   const names = listNames((job.addons || []).filter((addon) => addon.state === 'done').map((addon) => addon.title));
   const notice = CLP_ROOT.getElementById('job-failure');
   if (job.state !== 'done') {
-    if (notice && notice.getBoundingClientRect().bottom > 0) return;
+    if (notice && notice.getBoundingClientRect().bottom > 0) {
+      announce(Array.from(notice.querySelectorAll('p, li, strong')).filter((part) => !part.parentNode.closest('p, li')).map((part) => part.textContent.trim()).join(' '), true);
+      return;
+    }
     notify(describeManagerJob(job) + ' failed' + (job.state === 'partial' ? ' in part. ' : '. ')
       + (elsewhere || !notice ? job.error || job.step : 'See why at the top of the page.'), 'error');
     return;
@@ -171,13 +175,13 @@ function readNews(event) {
 }
 
 // The badge after the list changed: notes light it only while an enabled
-// addon, the only kind with a link here, has unread ones. Our other pages
+// addon has unread ones. Our other pages
 // have no addons listed, which says nothing about the notes.
 function showBadge() {
   if (!CLP_ROOT.querySelector('.addon-item')) return;
   let saved = null;
   try { saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null'); } catch (e) {}
-  if (saved && !CLP_ROOT.querySelector('[data-news] a[href]')) clpGuide.badge(Object.assign({}, saved, { news: false }));
+  if (saved && !CLP_ROOT.querySelector('.is-on[data-news]')) clpGuide.badge(Object.assign({}, saved, { news: false }));
   else clpGuide.badge();
 }
 document.addEventListener('click', readNews);

@@ -49,6 +49,7 @@ import {
 } from "../lib/job-store";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
+import { OperationBusy } from "../lib/operation-lock";
 import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../lib/log";
 import { enableNotice } from "../lib/addon-changes";
 import type { PanelHold } from "../lib/panel-holds";
@@ -78,7 +79,8 @@ type ManagerJobKind = "enable" | "disable" | "update";
  */
 export interface ManagerOps {
   enable(addon: string): Promise<void> | void;
-  disable(addon: string): Promise<void> | void;
+  /** `check` throws to refuse, under the operation lock. */
+  disable(addon: string, check: () => void): Promise<void> | void;
   update(
     beforeManagerRestart?: () => void,
     onStep?: (step: string) => void,
@@ -330,9 +332,7 @@ function jobWarnings(dir: string): string[] {
 const MAX_ADDON_ERROR = 1000;
 const MAX_ADDONS_BYTES = 128 * 1024;
 
-function saveAddons(dir: string, addons: Omit<AddonProgress, "title">[]): void {
-  jobSet(dir, "addons", JSON.stringify(addons));
-}
+const storedAddons = (addons: AddonProgress[]): string => JSON.stringify(addons.map(({ title: _title, ...item }) => item));
 
 /** Without a list, as in a record an earlier release queued, the job is for its one addon. */
 function readAddons(dir: string): AddonProgress[] {
@@ -611,10 +611,12 @@ export async function createJob(
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
       const { id, dir } = recordQueuedJob(
         jobsDir,
-        { kind, addon: names.length === 1 ? names[0]! : "" },
+        {
+          ...(names.length ? { addons: storedAddons(names.map((name) => ({ name, title: "", state: "queued", error: "" }))) } : {}),
+          kind, addon: names.length === 1 ? names[0]! : "",
+        },
         kind === "update" ? "queued" : `queued: ${operation}`,
       );
-      if (names.length) saveAddons(dir, names.map((name) => ({ name, state: "queued", error: "" })));
       const logPath = join(dir, "log");
 
       const started = startUnit({
@@ -637,25 +639,30 @@ export async function createJob(
 
 /**
  * One addon after another, each as `clp-addons enable` or `disable` does it and
- * under its own operation lock. One that fails does not stop the ones after it.
+ * under its own operation lock. One that fails does not stop the ones after it,
+ * unless another operation kept that lock: they would each wait as long for it.
  */
 async function switchAddons(
   dir: string, kind: "enable" | "disable", ops: ManagerOps, keepWarnings: (warnings: string[]) => void, locks?: CreateJobOptions["locks"],
 ): Promise<{ state: "done" | "partial" | "failed"; error: string; step: string }> {
   const addons = readAddons(dir);
   const several = addons.length > 1;
-  const save = () => saveAddons(dir, addons.map(({ title: _title, ...item }) => item));
+  const save = () => jobSet(dir, "addons", storedAddons(addons));
   const warnings: string[] = [];
   for (const item of addons) {
     item.state = "running";
     item.error = "";
     save();
     jobSet(dir, "step", `${kind === "enable" ? "enabling" : "disabling"} ${item.name}`);
+    let busy = false;
     try {
       // Again here: root may have locked it since the job was asked for.
-      const locked = kind === "disable" ? disableLocked(item.name, locks) : null;
-      if (locked) throw new Fatal(locked);
-      await collectWarnings(() => ops[kind](item.name), (found) => {
+      const check = () => {
+        const locked = kind === "disable" ? disableLocked(item.name, locks) : null;
+        if (locked) throw new Fatal(locked);
+      };
+      check();
+      await collectWarnings(() => kind === "enable" ? ops.enable(item.name) : ops.disable(item.name, check), (found) => {
         warnings.push(...found.map((warning) => several ? `${item.title}: ${warning}` : warning));
         keepWarnings(warnings);
       });
@@ -664,16 +671,20 @@ async function switchAddons(
       item.state = "failed";
       item.error = errorMessage(error).slice(0, MAX_ADDON_ERROR);
       item.enabled = enabled(item.name);
+      busy = error instanceof OperationBusy;
       if (several) log.err(`${item.name}: ${errorMessage(error)}`);
     }
     save();
+    if (busy) break;
   }
   const failed = addons.filter((item) => item.state === "failed");
-  const done = addons.length - failed.length;
+  const done = addons.filter((item) => item.state === "done").length;
+  // One whose last step failed is on all the same.
+  const there = done + failed.filter((item) => item.enabled === (kind === "enable")).length;
   return {
     state: !failed.length ? "done" : done ? "partial" : "failed",
     error: failed.map((item) => several ? `${item.title}: ${item.error}` : item.error).join(" "),
-    step: several ? `${kind}d ${done} of ${addons.length} addons` : failed.length ? jobGet(dir, "step") : `${kind}d ${addons[0]!.name}`,
+    step: several ? `${kind}d ${there} of ${addons.length} addons` : failed.length ? jobGet(dir, "step") : `${kind}d ${addons[0]!.name}`,
   };
 }
 

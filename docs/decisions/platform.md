@@ -62,8 +62,9 @@ or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. On the Addons page an enabled addon with unread notes has a small
 badge with their number beside its name, or New, and pressing it opens them
 under the row. That marks them read for every administrator, through a guarded
-POST that names the addon; opening the page or the addon does not, and the notes
-stay until the page is left. A new addon without notes is read by opening it.
+POST that names the addon; opening the page or the addon does not, a link to the
+notes themselves, as in an update's pop-up, does, and the notes stay until the
+page is left. A new addon without notes is read by opening it.
 Enabling an addon that was off, in the panel or with `clp-addons`, also marks
 its notices read, and only its own: what changed before it was in use here
 is no news. If that fails, the enable only warns. An addon an update enables by
@@ -262,14 +263,18 @@ once, and start one job. The names go to root as repeated `--addon=<name>`
 arguments, the form the gateway's lock and step-up checks read in full, so one
 locked addon refuses the whole list and one lockable addon among those to disable
 asks for the second factor. Root checks names, duplicates and locks again before
-it records the job, and each addon's lock again as its turn comes.
+it records the job, and each addon's lock again as its turn comes, once more
+under the operation lock, which `clp-addons lock` takes too.
 
 The job runs the same enable or disable as `clp-addons` for one addon after
 another, each under its own operation lock, in catalog order. When enabling,
 addons that must install Docker or Postfix come last, so the quick ones do not
 wait for a download. A failure does not stop the addons after it: the record
-keeps each addon's state and reason, and the job ends `done`, `failed` when every
-addon failed, or `partial`. An addon that fails before `activate` is undone
+keeps each addon's state and reason, and the job ends `done`, `partial` when some
+were switched, or `failed`. When another operation keeps the operation lock past
+its limit, the addons left do not run, since each would wait as long. The notice
+names what did not run or finish, also when the runner was killed, and leaves out
+what has been switched since. An addon that fails before `activate` is undone
 alone; one whose `activate` fails stays on, and the notice says so. The Setup
 checks are cleared once and the page is drawn anew once, when all have run.
 
@@ -499,12 +504,12 @@ Key layout patterns:
 - **Rows on the Addons page.** An enabled addon's row opens it. One that is off
   is picked by pressing its row: an unseen checkbox as large as the row keeps the
   keyboard and screen readers working, and the highlight and a bright name show
-  it. The heading says so while nothing is picked, then counts, with Clear and
-  Enable, and stays in view, or moves to the bottom of the screen when
-  its group is out of sight. **Disable addons** in the Enabled heading makes those
-  rows pickable in the same way, except one that root has locked, which says how to
-  unlock it. Nothing changes its place while a job runs: each row shows its own
-  state, and the heading how far the job is, with the output folded away. One
+  it. The heading says to select while nothing is picked, then counts, with Clear
+  and Enable, and stays in view, or its buttons move to the bottom of the screen
+  when its group is out of sight. **Disable addons** in the Enabled heading makes
+  those rows pickable in the same way, except one that root has locked, which says
+  how to unlock it. Nothing changes its place while a job runs: each row shows its
+  own state, and the heading how far the job is, with the output folded away. One
   that failed stays picked, to try again, until the notice is dismissed.
 - **A page that does not move sideways.** `app-ui.css` reserves the scrollbar's
   room on every page and draws all scrollbars thin and in the theme's colours;
@@ -553,10 +558,10 @@ Key layout patterns:
 - **Server-rendered updates and live jobs.** Mutations return `html` from the
   page renderer; `repaintView` swaps `#clp-content` while preserving scroll,
   focus, disclosures with stable IDs, ticked rows, and `data-keep` inputs.
-  Failed mutations leave the view intact. An update, or an
-  addon's job followed from another page, auto-expands its live log in a card at
-  the top. Manager jobs refresh
-  from the server on completion, and reload after an update so new assets load.
+  Failed mutations leave the view intact. An update, or an addon's job followed
+  from another page, auto-expands its live log in a card at the top. Manager jobs
+  refresh from the server on completion, and reload after an update so new assets
+  load.
 
 Site-scoped pages render in site mode using `lib/site-context.ts`. An addon's
 tab, its label and its site types come from `lib/delegated-addons.ts`, for the
@@ -726,11 +731,11 @@ administrator who has opened only CloudPanel's pages lacks.
   [release notices](#release-notices), and opens for them only when an enabled
   addon has one: any Action needed first, then the enabled addons that changed,
   then enabled new ones, then new ones that are off. Every row, new or changed,
-  leads to the addon on the Addons page and highlights it there, never to
-  the addon itself: the notes stay unread until they are opened there. A changed addon shows its newest note in one line. An addon that is off
-  and only changed is left out. Six addons fit, two rows of them kept for new
-  ones that are off, and a line links to the Updates page, which keeps every
-  note. A fresh install's notices start after its own release line, so it has
+  leads to the addon on the Addons page and highlights it there, never to the
+  addon itself, and opens the notes of one that is on. A changed addon shows its
+  newest note in one line. An addon that is off and only changed is left out. Six
+  addons fit, two rows of them kept for new ones that are off, and a line links to
+  the Updates page, which keeps every note. A fresh install's notices start after its own release line, so it has
   no summary, and neither has an update without notices, whose Action needed
   shows in the badge. Got it, the close button and Esc deal with the release
   for this administrator but leave the notices unread on the Addons page. Open

@@ -64,7 +64,8 @@ function noticeBadge(addon: AddonFacts, place: ChangesPlace): string {
 function itemHtml(addon: AddonFacts, job: ManagerJobView | null, place: ChangesPlace): string {
   const live = liveSwitch(job) !== null;
   const progress = job?.state === "done" ? undefined : job?.addons?.find((item) => item.name === addon.name);
-  const shown = progress && (live || (progress.state === "failed" && !switchedAnyway(job!, progress))) ? progress.state : null;
+  // The record is of then: one that has since been switched another way is no failure now.
+  const shown = progress && (live || (progress.state === "failed" && addon.enabled !== (job!.kind === "enable") && !switchedAnyway(job!, progress))) ? progress.state : null;
   const pick = addon.enabled && addon.locked ? "" : pickHtml(addon, shown === "failed" && !addon.enabled, live);
   const lock = addon.enabled && addon.locked
     ? `<button class="addon-lock" type="button" aria-disabled="true" hidden data-unlock="${esc(addon.unlock)}" title="${esc(addon.unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(addon.title)} is locked by root">Locked</button>` : "";
@@ -121,7 +122,7 @@ function changesHtml(on: AddonFacts[], listHtml: string): string {
 
 const byTitle = (a: AddonFacts, b: AddonFacts) => compareNatural(a.title, b.title);
 
-export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null, place: ChangesPlace, changes: string): string {
+export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null, place: ChangesPlace, changes: string, empty: string): string {
   // Nothing changes its place before the whole job has ended.
   const running = liveSwitch(job);
   const moving = new Set(running?.addons?.map((item) => item.name));
@@ -130,22 +131,41 @@ export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null
     .sort((a, b) => Number(!b.enabled && b.recommended) - Number(!a.enabled && a.recommended) || byTitle(a, b));
   const on = facts.filter((addon) => addon.enabled);
   const off = facts.filter((addon) => !addon.enabled);
-  return `${place === "b" ? changesHtml(on, changes) : ""}${groupHtml("disable", on, job, place)}${groupHtml("enable", off, job, place)}`;
+  // Addons on their way out are listed still, and those on their way in are on.
+  const none = !on.length && !addons.some((addon) => addon.enabled);
+  return `${none ? empty : ""}${place === "b" ? changesHtml(on, changes) : ""}${groupHtml("disable", on, job, place)}${groupHtml("enable", off, job, place)}`;
 }
 
 /** "A, B, and C"; the binary has no Intl. */
 export const titleList = (titles: string[]): string =>
   titles.length > 2 ? `${titles.slice(0, -1).join(", ")}, and ${titles.at(-1)}` : titles.join(" and ");
 
-/** Which failed and why, and what is on or off all the same. */
-export function switchOutcomeHtml(job: ManagerJobView): string {
-  const failed = job.addons?.filter((item) => item.state === "failed") ?? [];
-  const done = job.addons?.filter((item) => item.state === "done").map((item) => item.title) ?? [];
-  const now = job.kind === "enable" ? "on" : "off";
-  return failed.map((item) => {
-    const name = `<a href="#addon-${esc(item.name)}">${esc(item.title)}</a>`;
-    return switchedAnyway(job, item)
-      ? `<p><strong>${name} is ${now}, but its last step failed.</strong> ${esc(item.error)}</p>`
-      : `<p><strong>${name} was not ${esc(job.kind)}d.</strong> ${esc(item.error || "No reason was recorded.")}</p>`;
-  }).join("") + (failed.length && done.length ? `<p>${esc(titleList(done))} ${done.length > 1 ? "are" : "is"} ${now}.</p>` : "");
+/**
+ * Which failed and why, which never ran because the job stopped, and what is on
+ * or off all the same. `on` has the addons that are on now, where the page
+ * knows: what was switched since the job is left out. Empty when that is all.
+ */
+export function switchOutcomeHtml(job: ManagerJobView, what: string, on: ReadonlySet<string> | null, page = ""): string {
+  const wanted = job.kind === "enable";
+  const now = wanted ? "on" : "off";
+  const isNow = (item: AddonProgress, state: boolean) => !on || on.has(item.name) === state;
+  const all = job.addons ?? [];
+  const of = (state: AddonProgress["state"]) => all.filter((item) => item.state === state);
+  const failed = of("failed").filter((item) => item.enabled === undefined || isNow(item, item.enabled));
+  const running = of("running");
+  const queued = of("queued").filter((item) => isNow(item, !wanted));
+  const done = of("done").filter((item) => isNow(item, wanted));
+  if (!failed.length && !running.length && !queued.length) return "";
+  const line = (items: AddonProgress[], text: string) => items.length ? `<p>${esc(titleList(items.map((item) => item.title)))} ${text}.</p>` : "";
+  // A runner that was killed left its reason on the job alone.
+  const stopped = (running.length || queued.length) && !of("failed").some((item) => item.error && job.error.includes(item.error))
+    ? `<p><strong>${esc(what)} stopped early.</strong> ${esc(job.error || "No reason was recorded.")}</p>` : "";
+  return stopped + failed.map((item) => {
+    const name = `<a href="${page}#addon-${esc(item.name)}">${esc(item.title)}</a>`;
+    const reason = esc(item.error || "No reason was recorded.");
+    return (on ? on.has(item.name) === wanted : switchedAnyway(job, item))
+      ? `<p><strong>${name} is ${now}, but its last step failed.</strong> ${reason}</p>`
+      : `<p><strong>${name} was not ${esc(job.kind)}d.</strong> ${reason}</p>`;
+  }).join("") + (all.length > 1
+    ? line(running, "did not finish") + line(queued, "did not run") + line(done, `${done.length > 1 ? "are" : "is"} ${now}`) : "");
 }

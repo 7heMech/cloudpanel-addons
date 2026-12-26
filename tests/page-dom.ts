@@ -53,7 +53,10 @@ export class El {
   }
   get dataset() {
     const kebab = (key: string) => `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-    return new Proxy({}, { get: (_target, key: string) => this.attrs.get(kebab(key)) }) as Record<string, string | undefined>;
+    return new Proxy({}, {
+      get: (_target, key: string) => this.attrs.get(kebab(key)),
+      set: (_target, key: string, value) => { this.attrs.set(kebab(key), String(value)); return true; },
+    }) as Record<string, string | undefined>;
   }
   get classList() {
     const names = () => new Set((this.attrs.get("class") ?? "").split(" ").filter(Boolean));
@@ -112,7 +115,10 @@ export class El {
   }
   is(simple: string): boolean {
     if (simple === ":focus-visible") return this.page.active === this && !this.page.byMouse;
+    for (const [, inner] of simple.matchAll(/:not\(([^)]*)\)/g)) if (this.is(inner!)) return false;
+    simple = simple.replace(/:not\([^)]*\)/g, "");
     if (simple.includes(":checked") && !this.checked) return false;
+    if (simple.includes(":disabled") && !this.disabled) return false;
     const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
     if (tag && tag !== this.tag) return false;
     const id = /#([\w-]+)/.exec(simple.replace(/\[[^\]]*\]/g, ""))?.[1];
@@ -132,6 +138,7 @@ export class El {
   getBoundingClientRect() { return { top: 100, bottom: 200, left: 0 }; }
   focus() { if (!this.disabled && !this.closest("[hidden]")) this.page.active = this; }
   attachShadow() {}
+  click() {}
   scrollIntoView() { this.page.scrolled.push(this); }
   addEventListener(type: string, listener: (event: unknown) => unknown) { (this.listeners[type] ??= []).push(listener); }
 }

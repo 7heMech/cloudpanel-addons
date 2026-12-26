@@ -2,7 +2,7 @@
 // on a card. Disabling an addon is a decision, and it asks for one the way
 // every other addon does -- through the shared dialog the shell ships, not the
 // browser's confirm() in a box this project does not style.
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { ADDONS, releaseChanges } from "../addons/catalog";
 import { disableLines } from "../lib/addon-changes";
 import type { LockState } from "../lib/root-locks";
@@ -107,7 +107,7 @@ describe("acting on a card", () => {
   });
 
   /** The Addons page with its own scripts; `answer` is what the manager says to a click, and `next` the page after the job. */
-  const addonsPage = (html: string, options: { accept?: boolean; answer?: (names: string[]) => unknown; next?: () => string } = {}) => {
+  const addonsPage = (html: string, options: { accept?: boolean; answer?: (names: string[]) => unknown; next?: () => string | null; hash?: string } = {}) => {
     const { page: tab, document } = newPage();
     const main = (source: string) => source.slice(source.indexOf("<main>"), source.indexOf("</main>"));
     tab.body.innerHTML = main(html);
@@ -115,12 +115,14 @@ describe("acting on a card", () => {
     const posted: { path: string; addons: string[] }[] = [];
     const watched: { id: string; done: (job: ManagerJobView) => Promise<void>; update: (job: ManagerJobView) => void }[] = [];
     const notices: string[] = [];
+    const said: string[] = [];
+    const read: string[] = [];
     let guideChecks = 0;
     let repaints = 0;
     const globals: Record<string, unknown> = {
-      document, CLP_ROOT: document, CLP_BASE: "/addons", Element: El, location: { hash: "", reload() {} }, window: { addEventListener() {} },
+      document, CLP_ROOT: document, CLP_BASE: "/addons", Element: El, location: { hash: options.hash ?? "", reload() {} }, window: { addEventListener() {} },
       localStorage: { getItem: () => null, setItem() {} }, sessionStorage: { getItem: () => null },
-      IntersectionObserver: class { observe() {} disconnect() {} }, clpGuide: { badge() {}, refresh() { guideChecks++; } },
+      IntersectionObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} }, clpGuide: { badge() {}, refresh() { guideChecks++; } },
       confirmAction: async (question: typeof asked[number]) => { asked.push(question); return options.accept ?? true; },
       call: async (path: string, init: { body: string }) => {
         const { addons } = JSON.parse(init.body) as { addons: string[] };
@@ -128,16 +130,22 @@ describe("acting on a card", () => {
         return { data: options.answer?.(addons) ?? { jobId: JOB, existing: false, job: jobOf(path.split("/").at(-1)!, addons) } };
       },
       watchJob: (id: string, _card: El, done: never, update: never) => { watched.push({ id, done, update }); },
-      repaintPage: async () => { repaints++; if (options.next) tab.body.innerHTML = main(options.next()); return true; },
+      repaintPage: async () => {
+        repaints++;
+        const next = options.next?.();
+        if (next) tab.body.innerHTML = main(next);
+        return next !== null;
+      },
+      announce: (text: string) => { said.push(text); }, fetch: async (_url: string, init: { body: string }) => { read.push(...JSON.parse(init.body).addons); return { ok: true }; },
       notify: (text: string, kind: string) => { notices.push(`${kind}: ${text}`); },
       busy() {}, clearNotice() {}, flashTarget() {}, csrf: () => "", setTimeout() {},
     };
-    const api = new Function(...Object.keys(globals), `${MANAGER_INDEX_JS}\n${ADDON_GROUPS_JS}\nreturn { changePicked, disableMode };`)(...Object.values(globals)) as {
-      changePicked: (event: unknown, group: El) => Promise<void>; disableMode: (on: boolean) => void;
+    const api = new Function(...Object.keys(globals), `${MANAGER_INDEX_JS}\n${ADDON_GROUPS_JS}\nreturn { changePicked, disableMode, clearPicked };`)(...Object.values(globals)) as {
+      changePicked: (event: unknown, group: El) => Promise<void>; disableMode: (on: boolean) => void; clearPicked: (group: El) => void;
     };
     const group = (kind: string) => tab.body.querySelector(`[data-group="${kind}"]`)!;
     return {
-      asked, posted, watched, notices, group, counts: () => ({ repaints, guideChecks }),
+      ...api, tab, asked, posted, watched, notices, said, read, group, counts: () => ({ repaints, guideChecks }),
       item: (name: string) => tab.body.querySelector(`#addon-${name}`)!,
       press: async (kind: "enable" | "disable", ...names: string[]) => {
         if (kind === "disable") api.disableMode(true);
@@ -183,7 +191,7 @@ describe("acting on a card", () => {
     await tab.press("enable", "instatic", "smtp", "stager", "system-tweaks");
     expect(tab.asked).toHaveLength(1);
     const { title, details, confirmLabel } = tab.asked[0]!;
-    expect(title).toBe("Enable 4 addons?");
+    expect(title).toBe("Enable System Tweaks, Instatic CMS, and 2 more?");
     expect(confirmLabel).toBe("Install Docker and Postfix and enable");
     expect([...new Set(details.map((line) => line.split(":")[0]))].sort()).toEqual(["Instatic CMS", "SMTP Relay", "System Tweaks"]);
     expect(details.join(" ")).toContain("get.docker.com");
@@ -227,9 +235,29 @@ describe("acting on a card", () => {
     expect(tab.counts()).toEqual({ repaints: 1, guideChecks: 1 });
     expect(tab.item("maintenance").className).toContain("is-on");
     expect(tab.item("stager").querySelector(".addon-state")!.textContent).toBe("Failed");
-    // Picked still, to try again. The notice in view already says why.
+    // Picked still, to try again. The notice in view already says why, and is read out.
     expect(tab.item("stager").querySelector(".addon-pick")!.checked).toBe(true);
     expect(tab.notices).toEqual([]);
+    expect(tab.said).toEqual([`Stager was not enabled. ${error} Maintenance Mode is on.`]);
+  });
+
+  test("a job whose page cannot be drawn anew gives the buttons back, without what it already switched", async () => {
+    for (const kind of ["enable", "disable"] as const) {
+      const [first, second] = ["maintenance", "stager"] as const;
+      const tab = addonsPage(await listed(true, undefined, {}, kind === "disable" ? [first, second] : []), { next: () => null });
+      await tab.press(kind, first, second);
+      const ended = jobOf(kind, [first, second], { state: "failed", error: "gone" });
+      ended.addons![0]!.state = "done";
+      ended.addons![1]!.state = "running";
+      await tab.watched[0]!.done(ended);
+      expect(tab.group(kind).querySelector(".addon-progress")!.hidden).toBe(true);
+      expect(tab.group(kind).querySelector("[data-manager-job-status]")).toBeNull();
+      expect(tab.item(first).querySelector(".addon-state")!.textContent).toBe(kind === "enable" ? "Enabled" : "Disabled");
+      expect(tab.item(second).querySelector(".addon-state")).toBeNull();
+      expect([first, second].map((name) => tab.item(name).querySelector(".addon-pick")!.disabled)).toEqual([true, false]);
+      await tab.press(kind, second);
+      expect(tab.posted.at(-1)!.addons).toEqual([second]);
+    }
   });
 
   test("a click while another job runs shows that job, says so, and keeps what was picked", async () => {
@@ -245,6 +273,55 @@ describe("acting on a card", () => {
     expect(tab.item("stager").querySelector(".addon-pick")!.checked).toBe(true);
     expect(tab.group("enable").querySelector("[data-picked]")!.textContent).toBe("1 selected");
     expect(tab.posted).toHaveLength(1);
+  });
+
+  test("what was picked here comes back without what another tab's job failed for", async () => {
+    const other = jobOf("enable", ["smtp"], { state: "failed", error: "no" });
+    Object.assign(other.addons![0]!, { state: "failed", error: "no", enabled: false });
+    const after = await listed(true, undefined, { job: other });
+    const tab = addonsPage(await listed(true), { answer: () => ({ jobId: JOB, existing: true, job: { ...other, state: "running" } }), next: () => after });
+    await tab.press("enable", "stager");
+    await tab.watched[0]!.done(other);
+    expect(tab.group("enable").querySelectorAll(".addon-pick:checked").map((box) => box.value)).toEqual(["stager"]);
+    expect(tab.item("smtp").querySelector(".addon-state")!.textContent).toBe("Failed");
+  });
+
+  test("Disable addons keeps each name without its link, and works when root has locked them all", async () => {
+    const tab = addonsPage(await listed(true, () => "locked", {}, ["system-tweaks"]));
+    const name = tab.item("system-tweaks").querySelector(".addon-name")!.querySelector("a")!;
+    tab.disableMode(true);
+    expect([name.textContent, name.getAttribute("href")]).toEqual(["System Tweaks", null]);
+    expect(tab.tab.active.className).toBe("addon-lock");
+    expect(tab.group("disable").querySelector("[data-picked]")!.textContent).toBe("");
+    tab.disableMode(false);
+    expect(name.getAttribute("href")).toBe("/addons/system-tweaks/");
+  });
+
+  test("Enter on a row that is not picked picks it, and starts nothing", async () => {
+    const tab = addonsPage(await listed(true));
+    const box = tab.item("stager").querySelector(".addon-pick")!;
+    let prevented = 0;
+    let clicks = 0;
+    Object.assign(box, { click: () => { clicks++; } });
+    const enter = () => tab.tab.body.listeners.keydown!.forEach((listener) => listener({ key: "Enter", target: box, preventDefault: () => { prevented++; } }));
+    enter();
+    expect([prevented, clicks]).toEqual([1, 1]);
+    box.checked = true;
+    enter();
+    expect([prevented, clicks]).toEqual([1, 1]);
+  });
+
+  test("a link to an addon's notes opens them, and only those are read", async () => {
+    const html = await indexPage(["dns", "git"], null, { version: "2.5.0", since: "2.1.3" }).text();
+    const tab = addonsPage(html);
+    expect(tab.read).toEqual([]);
+    const pressed: (string | null)[] = [];
+    const click = spyOn(El.prototype, "click").mockImplementation(function (this: El) { pressed.push(this.getAttribute("aria-controls")); });
+    addonsPage(html, { hash: "#addon-git" });
+    expect(pressed).toEqual([]);
+    addonsPage(html, { hash: "#addon-notes-git" });
+    expect(pressed).toEqual(["addon-notes-git"]);
+    click.mockRestore();
   });
 
   test("a failed manager job reports in the page, not through alert()", async () => {

@@ -15,6 +15,9 @@
 .is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
   padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
 
+/* At its end the page's last line is not under them. */
+body:has(.is-away.has-picked) .clp-addon-footer { padding-bottom: 84px; }
+
 .addon-progress { display: flex; align-items: center; gap: 16px; font-size: 14px; white-space: nowrap; }
 .addon-progress summary { color: var(--muted); cursor: pointer; }
 .addon-progress pre { position: absolute; top: calc(100% + 1px); right: -1px; width: min(640px, calc(100% + 2px)); max-height: 260px; margin: 0; border-radius: 0 0 4px 4px; }
@@ -53,6 +56,9 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
 
 .is-off .addon-name, .is-disabling .addon-name { color: var(--muted); }
 .addon-item:has(.addon-pick:checked, .addon-state) .addon-name { color: var(--text); }
+/* On the tint the usual grey is too faint. */
+.addon-item:has(.addon-pick:checked) { --muted: #56606a; }
+html.dark .addon-item:has(.addon-pick:checked) { --muted: #b0b6be; }
 .addon-item:has(.addon-pick:checked) { background: rgb(38 125 221 / 14%); box-shadow: inset 0 0 0 1px var(--primary); }
 @media (hover: hover) {
   .addon-item:has(.addon-name a:hover, .addon-pick:hover):not(:has(.addon-pick:checked)) { background: rgb(127 143 153 / 9%); }
@@ -99,5 +105,10 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
   .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
 }
 @media (max-width: 350px) {
+  .addon-head { gap: 8px; }
   .addon-head .hint { display: none; }
+  .addon-basket { gap: 0; }
+  .addon-basket .btn { padding: 6px 8px; }
+  .addon-picked { margin-right: 2px; }
+  .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -9px; }
 }

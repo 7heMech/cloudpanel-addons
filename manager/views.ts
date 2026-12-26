@@ -93,16 +93,18 @@ function managerJobKey(job: ManagerJobView): string {
   return job.kind === "update" ? "update" : job.addon || "addons";
 }
 
-function managerJobOutcome(job: ManagerJobView | null): string {
+/** `on`: the addons that are on, where the page knows; `page`: where they are listed, when not here. */
+function managerJobOutcome(job: ManagerJobView | null, on: ReadonlySet<string> | null, page = ""): string {
   if (!job || liveManagerJob(job)) return "";
   const failed = job.state !== "done";
   // The job's output leaves the page once the job ends, so its warnings are shown here.
   const warnings = job.warnings ?? [];
   if (!failed && !warnings.length) return "";
   const names = titleList(job.addons?.map((addon) => addon.title) ?? []);
-  const heading = failed
-    ? switchOutcomeHtml(job) || `<strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}`
+  const heading = failed && job.addons?.length ? switchOutcomeHtml(job, describeJob(job), on, page) : failed
+    ? `<strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}`
     : `<strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}, but check this:</strong>`;
+  if (!heading && !warnings.length) return "";
   return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
   ${heading}
   ${warnings.length ? `<ul>${warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
@@ -164,20 +166,19 @@ export function indexPage(
   }).filter((addon) => addon !== null);
   const on = facts(enabled, true);
   const off = facts(available, false);
-  const empty = enabled.length ? "" : `<div class="card empty">${available.length
+  const empty = `<div class="card empty">${available.length
     ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
     : "No addons are currently available."}</div>`;
   const place = options.changes ?? "a";
-  const groups = addonGroupsHtml([...on, ...off], job, place, place === "b" ? releaseChangesList(changedAddons(on), true) : "");
+  const groups = addonGroupsHtml([...on, ...off], job, place, place === "b" ? releaseChangesList(changedAddons(on), true) : "", empty);
   const search = enabled.length + available.length > 0
     ? '<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>'
     : "";
   const content = '<h1 class="visually-hidden">Addons</h1>' +
-    managerJobOutcome(job) +
+    managerJobOutcome(job, new Set(enabled)) +
     panelHoldsNotice(options.holds ?? []) +
     (liveSwitch(job) ? "" : managerJobBlock(job, null)) +
     search +
-    empty +
     groups +
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
@@ -212,7 +213,7 @@ function releaseChangesCard(version: string): string {
 export function updatePage(
   info: CliUpdateInfo | null,
   currentVersion = CLI_VERSION,
-  options: ManagerPageOptions = {},
+  options: ManagerPageOptions & { enabled?: string[] } = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const urgent = update?.urgent === true;
@@ -220,7 +221,7 @@ export function updatePage(
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <h1 class="visually-hidden">Update CloudPanel Addons</h1>
-  ${managerJobOutcome(options.job ?? null)}
+  ${managerJobOutcome(options.job ?? null, options.enabled ? new Set(options.enabled) : null, "/addons/")}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
     <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
