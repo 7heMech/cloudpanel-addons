@@ -1,6 +1,3 @@
-.card-header p.hint {
-  margin: 5px 0 0;
-}
 .dns-site-meta {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

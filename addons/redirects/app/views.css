@@ -1,5 +1,4 @@
 @import "../../../lib/assets/cloudflare-connect.css";
-.card-header p.hint { margin: 5px 0 0; }
 .card-header > .btn { flex-shrink: 0; white-space: nowrap; }
 .fleet-table .hint { display: block; }
 .redir-status .badge:has(+ .hint) { margin-bottom: 4px; }
