@@ -55,7 +55,8 @@
   .wp-tip { position: static; }
   .wp-tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
   .wp-section .split-card > :first-child, .wp-controls { display: contents; }
-  .wp-section .split-card h3 { flex: 1 1 0; align-self: center; }
+  /* The lines stand apart enough for the "?" at the end of the second. */
+  .wp-section .split-card h3 { flex: 1 1 0; align-self: center; line-height: 1.5; }
   .wp-section .split-card .switch { flex: none; margin-bottom: 6px; }
   .wp-section .split-card p.hint, .wp-section .split-card .wp-error { flex-basis: 100%; order: 1; }
   .wp-section .split-card .btn, .wp-section .split-card select { order: 1; margin-top: 14px; }
