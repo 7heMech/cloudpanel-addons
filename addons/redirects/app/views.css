@@ -2,12 +2,17 @@
 .card-header p.hint { margin: 5px 0 0; }
 .card-header > .btn { flex-shrink: 0; white-space: nowrap; }
 .fleet-table .hint { display: block; }
-.redir-status .badge { margin-bottom: 4px; }
+.redir-status .badge:has(+ .hint) { margin-bottom: 4px; }
 
 .redir-tools { display: flex; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
-.redir-target { display: block; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.5 var(--mono); }
+.redir-target { display: block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.5 var(--mono); }
 .redir-served-cell { white-space: normal; }
 .redir-card-target { display: none; }
+@media (min-width: 1040px) {
+  .redir-target { max-width: 200px; }
+  .redir-served-cell { white-space: nowrap; }
+  .redir-served-cell .hint { white-space: normal; }
+}
 
 .redir-wide-dialog { max-width: 900px; }
 #redir-detail-dialog, #redir-cf-connection-dialog { max-width: 760px; }
@@ -27,6 +32,7 @@ h3.redir-section { margin: 24px 0 12px; }
   .redir-table .redir-card-target { display: inline; font-weight: 400; overflow-wrap: anywhere; }
   .redir-table .redir-card-target > [aria-hidden] { margin-left: 4px; }
   .fleet-table.redir-table td.redir-target-cell { flex-basis: 100%; margin-top: -10px; }
+  .fleet-table.redir-table td.redir-target-plain { display: none; }
   .fleet-table.redir-table td.redir-target-cell::before, .redir-table .redir-target { display: none; }
   .fleet-table.redir-table td.redir-status { flex-basis: 100%; }
   .fleet-table.redir-table td.redir-served-cell { flex: 1 1 0; order: 1; }

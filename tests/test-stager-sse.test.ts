@@ -251,9 +251,9 @@ describe("Stager SSE job monitoring", () => {
       called.push(path);
       return { data: { job: { state: "done", step: "" }, log: "finished" } };
     };
-    const elements: Record<string, { textContent: string; className: string }> = {
-      "#job-state": { textContent: "", className: "" },
-      "#job-step": { textContent: "", className: "" },
+    const elements: Record<string, { textContent: string; className: string; dataset: Record<string, string> }> = {
+      "#job-state": { textContent: "Deploying", className: "badge state-running", dataset: {} },
+      "#job-step": { textContent: "", className: "", dataset: {} },
     };
     const root = { querySelector: (selector: string) => elements[selector] ?? null };
     const location = { href: "https://panel.example.test/addons/stager/", reload: () => { throw new Error("reloaded"); } };
@@ -270,10 +270,14 @@ describe("Stager SSE job monitoring", () => {
 
     source!.onmessage!({ data: JSON.stringify({ job: { state: "running", step: "Copying files" }, log: "" }) });
     expect(elements["#job-step"]!.textContent).toBe("Copying files");
+    expect(elements["#job-state"]!.textContent).toBe("Deploying");
 
     source!.listeners.restarting!();
-    expect(elements["#job-state"]!.textContent).toBe("reconnecting");
+    expect(elements["#job-state"]!.textContent).toBe("Reconnecting");
     expect(fetched).toEqual([]);
+
+    source!.onmessage!({ data: JSON.stringify({ job: { state: "running", step: "Copying files" }, log: "" }) });
+    expect(elements["#job-state"]).toMatchObject({ textContent: "Deploying", className: "badge state-running" });
 
     source!.onerror!();
     expect(source!.closed).toBe(true);
@@ -281,7 +285,23 @@ describe("Stager SSE job monitoring", () => {
     expect(fetched).toEqual(["/addons/stager/health"]);
     expect(called).toEqual(["/api/jobs/20260910T093000Z-a1b2c3"]);
     expect(finished).toEqual([{ state: "done", step: "" }]);
-    expect(elements["#job-state"]!.textContent).toBe("done");
+    expect(elements["#job-state"]).toMatchObject({ textContent: "Done", className: "badge state-done" });
+  });
+
+  it("updateJobUI goes on whatever classes the badge has", () => {
+    const { updateJobUI } = new Function(`${JOB_WATCH_JS}\nreturn { updateJobUI };`)();
+    const paint = (className: string, state: string) => {
+      // As in a browser, a name with a space throws.
+      const dataset = new Proxy({} as Record<string, string>, {
+        set: (target, name, value) => { if (/\s/.test(String(name))) throw new Error(`invalid name ${String(name)}`); return Reflect.set(target, name, value); },
+      });
+      const badge = { className, textContent: "Deploying", dataset };
+      const finished = updateJobUI({ state, step: "" }, "", { querySelector: (selector: string) => (selector === "#job-state" ? badge : null) });
+      return [badge.textContent, finished];
+    };
+    expect(paint("badge state-running git-badge", "running")).toEqual(["Deploying", false]);
+    expect(paint("badge state-running git-badge", "done")).toEqual(["Done", true]);
+    expect(paint("badge", "running")).toEqual(["Running", false]);
   });
 
   it("updateJobUI auto-expands details when output arrives and respects user closure", () => {

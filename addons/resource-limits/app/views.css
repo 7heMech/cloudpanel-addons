@@ -1,6 +1,7 @@
 @import "../../../lib/assets/tweak-rows.css";
 @import "../../../lib/assets/fleet-row-selection.css";
 .name-cell { max-width:340px; }
+.name-cell .hint { white-space:normal; }
 .limit-cell { white-space:nowrap; }
 .limit-cell .hint { white-space:normal; }
 .php-sites-table .site-cell .hint { display:block; }
@@ -40,6 +41,7 @@ html.dark .mb { --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --ph
 .mb-legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .mb-s1 { background: var(--s1); } .mb-s2 { background: var(--s2); } .mb-s3 { background: var(--s3); } .mb-s4 { background: var(--s4); }
 .mb-php { background: var(--php); } .mb-free { background: var(--free); }
+.mb-preview { margin: 8px 0 0 !important; }
 .mb-verdict { margin: 10px 0 0 !important; }
 .mb-verdict .badge { margin-right: 6px; }
 .st-status .mysql-restart { margin-left: 8px; padding: 2px 12px; font-size: 13px; vertical-align: 1px; }

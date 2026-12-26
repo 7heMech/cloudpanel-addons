@@ -25,31 +25,30 @@ const REDIRECT_STATUS_LABELS: Record<number, string> = {
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
-/** What one redirect's status amounts to, in a badge label, tone, and short hint. */
-export function redirectStatus(redirect: RedirectView, automatic: boolean, singleConnection = false): { label: string; tone: string; hint: string } {
+/** What one redirect's status amounts to, in a badge label, tone, and a hint only when there is something to do; Details names the zone. */
+export function redirectStatus(redirect: RedirectView, automatic: boolean): { label: string; tone: string; hint: string } {
   const plan = redirect.plan;
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   if (plan.replacedBy) {
-    return { label: "Replaced by a site", tone: "warn", hint: automatic && !plan.held ? `${plan.replacedBy}; removed at the next check` : `${plan.replacedBy}; removed once you review it` };
+    const site = plan.replacedBy === redirect.source ? "Removed" : `${plan.replacedBy}; removed`;
+    return { label: "Replaced by a site", tone: "warn", hint: `${site} ${automatic && !plan.held ? "at the next check" : "once you review it"}` };
   }
   const waiting = plan.changes.filter((change) => change.waits).length;
   if (waiting) return { label: "Waits for review", tone: "warn", hint: "Provider changed; review before applying" };
   if (!plan.zone) {
     const pending = plan.changes.some((change) => change.action !== "note");
-    if (redirect.standIn && !pending) return { label: "On this server", tone: "ok", hint: "Served by a stand-in site" };
+    if (redirect.standIn && !pending) return { label: "On this server", tone: "ok", hint: "" };
     return {
       label: redirect.standIn ? "Stand-in to update" : "Stand-in to create",
       tone: "warn",
-      hint: automatic ? "" : "Redirects asks first",
+      hint: "",
     };
   }
-  const suffix = !singleConnection ? ` · ${plan.zone.connection}` : "";
-  const zone = `${plan.zone.name}${suffix}`;
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
-  if (pending) return { label: automatic ? `${plural(pending, "change")} to make` : plural(pending, "difference"), tone: "warn", hint: zone };
-  return { label: "In sync", tone: "ok", hint: zone };
+  if (pending) return { label: automatic ? `${plural(pending, "change")} to make` : plural(pending, "difference"), tone: "warn", hint: "" };
+  return { label: "In sync", tone: "ok", hint: "" };
 }
 
 function hintLine(text: string): string {
@@ -63,16 +62,20 @@ function servedByHtml(redirect: RedirectView, hasCloudflare: boolean): string {
   return hasCloudflare ? 'Auto<span class="hint">Cloudflare or stand-in</span>' : "Local stand-in";
 }
 
+/** How a redirect differs from the default, a 301 that keeps the path and query string; Details has all of it. */
+function targetNote(redirect: RedirectView): string {
+  const dropped = [!redirect.keepPath && "path", !redirect.keepQuery && "query"].filter(Boolean).join(" and ");
+  return [redirect.status !== 301 && String(redirect.status), dropped && `drops ${dropped}`].filter(Boolean).join(", ");
+}
+
 function redirectRow(redirect: RedirectView, state: RedirectsState): string {
-  const single = state.connections.length <= 1;
-  const status = redirectStatus(redirect, state.automatic, single);
-  const kept = [redirect.keepPath && "path", redirect.keepQuery && "query"].filter(Boolean);
+  const status = redirectStatus(redirect, state.automatic);
+  const note = targetNote(redirect);
   const domain = esc(redirect.source);
   const target = esc(redirect.target.replace(/^https?:\/\//, ""));
   return `<tr data-domain="${domain}" data-redirect="${domain}" data-find="${domain} ${target}" data-sort-target="${target}" data-sort-status="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}">
     <td class="site-cell"><strong>${domain}</strong><span class="redir-card-target"><span aria-hidden="true">→</span><span class="visually-hidden">redirects to</span> ${target}</span></td>
-    <td data-label="Redirects to" class="redir-target-cell"><span class="redir-target" title="${esc(redirect.target)}">${target}</span>
-      <span class="hint">${redirect.status}${kept.length ? ` · keeps ${kept.join(" and ")}` : ""}</span></td>
+    <td data-label="Redirects to" class="redir-target-cell${note ? "" : " redir-target-plain"}"><span class="redir-target" title="${esc(redirect.target)}">${target}</span>${note ? `<span class="hint">${note}</span>` : ""}</td>
     <td data-label="Served by" class="redir-served-cell">${servedByHtml(redirect, state.connections.length > 0)}</td>
     <td data-label="Status" class="redir-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${hintLine(status.hint)}</td>
     <td class="action-cell"><div class="actions">
@@ -122,7 +125,7 @@ function redirectsCard(state: RedirectsState, now: number): string {
     <button class="btn btn-primary" type="button" onclick="redirEdit('')">Add redirect</button></div>`;
   const footer = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
   return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
-      <p class="hint">Domains forwarded to another address. Mail for these domains is set in DNS.</p></div>${tools}</div>
+      <p class="hint">Mail for these domains is set in DNS.</p></div>${tools}</div>
     ${state.redirects.length
       ? `${fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" })}
         <div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
@@ -181,8 +184,7 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
     return `${heading}${waiting}${setupCard()}`;
   }
 
-  const single = state.connections.length <= 1;
-  const tones = state.redirects.map((redirect) => redirectStatus(redirect, state.automatic, single).tone);
+  const tones = state.redirects.map((redirect) => redirectStatus(redirect, state.automatic).tone);
   const redirectsAttention: "bad" | "warn" | undefined = tones.includes("bad") ? "bad" : tones.includes("warn") ? "warn" : undefined;
 
   const redirectsPanel = `${waiting}${modeBar(state)}${redirectsCard(state, now)}`;

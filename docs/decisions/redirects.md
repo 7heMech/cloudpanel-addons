@@ -135,6 +135,11 @@ Redirects, Settings, and Activity sections. From six redirects on, the list has
 a search over domains and targets, and its columns sort, Status by what needs
 attention first. It ends its page, so phones show it whole.
 
+A row shows only what differs or needs something. Under the target it names a
+status other than 301, or a path or query string that is dropped; under the
+status, what to do about it. Details has the rest: the status code, what is kept,
+the zone and its connection.
+
 In Automatic mode, any change that alters what Redirects writes (turning on
 Automatic, saving or taking over redirects, choosing a zone, or releasing a held
 transition) builds a live plan, stores a root-only pending review with a random
