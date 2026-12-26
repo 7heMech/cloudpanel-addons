@@ -167,6 +167,9 @@ test("the remote, branch, directory and command validators refuse what they shou
     .toContain("deploy key");
   expect(refused(() => validateRemote("ssh://git:token@github.com/owner/repo.git")))
     .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://git%3Atoken@github.com/owner/repo.git")))
+    .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://@github.com/owner/repo.git"))).toBeTruthy();
   expect(refused(() => validateRemote("--upload-pack=touch /tmp/x"))).toBeTruthy();
   expect(refused(() => validateRemote("https://github.com/owner/../../etc"))).toBeTruthy();
 
@@ -212,6 +215,14 @@ test("configure stores one site's settings and status reads them back", async ()
     expect(cleaned.data.site.config.remote).toBe("ssh://git@github.com:22/owner/repo.git");
     expect(validateRemote(cleaned.data.site.config.remote)).toBe(cleaned.data.site.config.remote);
     expect(JSON.stringify((await action(fx, ["sites"])).data)).not.toContain("token@");
+    // Nor in the log of a deployment from back then.
+    const logged = queueJob(fx, "20260918T110000Z-cccccc");
+    writeFileSync(join(logged, "log"), "deploying ssh://git:token@github.com/o/r.git (main)\nssh://git%3atoken@h/x ssh://:token@h/y ssh://git@h/z\n");
+    writeFileSync(join(logged, "state"), "done");
+    for (const verb of ["job", "watch-job"]) {
+      expect((await action(fx, [verb, "--job=20260918T110000Z-cccccc"])).data.log)
+        .toBe("deploying ssh://git@github.com/o/r.git (main)\nssh://git@h/x ssh://h/y ssh://git@h/z");
+    }
 
     const forgotten = await action(fx, ["forget", `--domain=${DOMAIN}`]);
     expect(forgotten.ok).toBe(true);

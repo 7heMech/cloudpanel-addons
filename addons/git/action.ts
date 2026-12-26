@@ -325,9 +325,19 @@ export function validateRemote(value: unknown): string {
   return remote;
 }
 
-/** SSH never uses a password from its URL, so one saved before they were refused is dropped wherever the URL is read. */
-function withoutPassword(remote: string): string {
-  return remote.replace(/^(ssh:\/\/[^/@:]*):[^/@]*@/, "$1@");
+/**
+ * Drops the password of every SSH URL in a text, `%3A` before it included, as
+ * git decodes that. SSH never uses one, so one saved or logged before they were
+ * refused leaves nothing broken by going wherever it is read.
+ */
+function withoutPassword(text: string): string {
+  return text.replace(/(ssh:\/\/)([^\s/@:]*?)(?:(?::|%3a)[^\s/@]*)?@/gi, (_, scheme: string, user: string) => user ? `${scheme}${user}@` : scheme);
+}
+
+/** A job as it leaves root: logs written before passwords were refused name the URL too. */
+function emitCleanJob(paths: GitActionPaths, data: unknown): void {
+  const reply = data as { log?: unknown };
+  emitOk(paths, typeof reply.log === "string" ? { ...reply, log: withoutPassword(reply.log) } : data);
 }
 
 export function validateBranch(value: unknown): string {
@@ -1291,9 +1301,9 @@ async function dispatch(
     case "hook": await cmdHook(paths, action.domain, options, lockSite, releaseLock); return;
     case "deploy": cmdDeploy(paths, action.domain, releaseLock); return;
     case "run": await cmdRun(paths, action.job, options, releaseLock); return;
-    case "job": emitJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
+    case "job": emitJob(paths.jobsDir, action.job, jobJson, (data) => emitCleanJob(paths, data)); return;
     case "jobs": cmdJobs(paths); return;
-    case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
+    case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson, (data) => emitCleanJob(paths, data)); return;
     case "prune": await cmdPrune(paths); return;
   }
 }

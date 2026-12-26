@@ -70,8 +70,8 @@ stored in this addon's record and printed back into the page, and the site's
 own deploy key is what a private repository is for. The stored record is
 validated again when the job runs, so a record written by an older release
 cannot reach a command line unchecked. An SSH password saved before that is
-dropped when the record is read, so it is never shown and the site still
-deploys.
+dropped wherever the record or a deployment's log is read, so it is never shown
+and the site still deploys.
 
 Host keys are accepted on first use (`StrictHostKeyChecking=accept-new`) and
 `BatchMode` and `GIT_TERMINAL_PROMPT=0` are set, because nobody is at a
