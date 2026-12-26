@@ -7,9 +7,6 @@ import type { AddonNews } from "../lib/addon-definition";
 import type { EnableNotice } from "../lib/addon-changes";
 import type { AddonProgress, ManagerJobView } from "./action";
 
-/** Where unread notes open: under their row, or with `?changes=b` in the preview in a card above the list. */
-export type ChangesPlace = "a" | "b";
-
 export type AddonFacts = {
   name: string;
   title: string;
@@ -52,15 +49,14 @@ function pickHtml(addon: AddonFacts, checked: boolean, busy: boolean): string {
 
 const notesOf = (addon: AddonFacts): string[] => (addon.enabled && addon.notice?.notes) || [];
 
-function noticeBadge(addon: AddonFacts, place: ChangesPlace): string {
+function noticeBadge(addon: AddonFacts): string {
   const isNew = addon.notice?.kind === "new";
   const count = plural(notesOf(addon).length, "change");
   if (!notesOf(addon).length) return isNew ? '<span class="addon-badge addon-news">New</span>' : "";
-  const does = place === "a" ? `aria-expanded="false" aria-controls="notes-of-${esc(addon.name)}" onclick="toggleNotes(this)"` : 'onclick="openChanges(this)"';
-  return `<button class="addon-badge" type="button" data-notes aria-label="${isNew ? "New: " : ""}${count} in ${esc(addon.title)}" ${does}>${isNew ? "New" : count}</button>`;
+  return `<button class="addon-badge" type="button" data-notes aria-label="${isNew ? "New: " : ""}${count} in ${esc(addon.title)}" aria-expanded="false" aria-controls="notes-of-${esc(addon.name)}" onclick="toggleNotes(this)">${isNew ? "New" : count}</button>`;
 }
 
-function itemHtml(addon: AddonFacts, job: ManagerJobView | null, place: ChangesPlace): string {
+function itemHtml(addon: AddonFacts, job: ManagerJobView | null): string {
   const live = liveSwitch(job) !== null;
   const progress = job?.state === "done" ? undefined : job?.addons?.find((item) => item.name === addon.name);
   // The record is of then: one that has since been switched another way is no failure now.
@@ -71,15 +67,15 @@ function itemHtml(addon: AddonFacts, job: ManagerJobView | null, place: ChangesP
   return `<article class="addon-item ${addon.enabled ? "is-on" : "is-off"}"${addon.itemAttrs}>
     ${pick}
     <h3 class="addon-name">${addon.href ? `<a href="${esc(addon.href)}">${esc(addon.title)}</a>` : esc(addon.title)}${
-      noticeBadge(addon, place)}${!addon.enabled && addon.recommended ? '<span class="addon-badge tone-info">Recommended</span>' : ""}</h3>
+      noticeBadge(addon)}${!addon.enabled && addon.recommended ? '<span class="addon-badge tone-info">Recommended</span>' : ""}</h3>
     <div class="addon-slot">${shown ? `<span class="badge addon-state state-${shown}">${STATES[job!.kind]![shown]}</span>` : ""}${addon.href ? CHEVRON : ""}${lock}</div>
-    <p class="addon-text" id="addon-about-${esc(addon.name)}">${esc(addon.description)}</p>${place === "a" && notesOf(addon).length ? `
+    <p class="addon-text" id="addon-about-${esc(addon.name)}">${esc(addon.description)}</p>${notesOf(addon).length ? `
     <ul class="release-notes addon-notes" id="notes-of-${esc(addon.name)}" hidden>${notesOf(addon).map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
   </article>`;
 }
 
 /** Beside a group's name: what is picked, or how far its job is. */
-function groupHtml(kind: "enable" | "disable", addons: AddonFacts[], job: ManagerJobView | null, place: ChangesPlace): string {
+function groupHtml(kind: "enable" | "disable", addons: AddonFacts[], job: ManagerJobView | null): string {
   if (!addons.length) return "";
   const running = liveSwitch(job);
   const live = running?.kind === kind ? running.addons ?? [] : null;
@@ -101,27 +97,13 @@ function groupHtml(kind: "enable" | "disable", addons: AddonFacts[], job: Manage
         <details data-user-closed="true"><summary>Output</summary><pre${live ? ' id="job-log"' : ""}>(no output yet)</pre></details>
       </div>
     </header>
-    <div class="addon-items">${addons.map((addon) => itemHtml(addon, job, place)).join("")}</div>
+    <div class="addon-items">${addons.map((addon) => itemHtml(addon, job)).join("")}</div>
   </form>`;
-}
-
-/** The addons with unread notes, for the Updates page's own list of changes. */
-export const changedAddons = (addons: AddonFacts[]) => addons
-  .filter((addon) => notesOf(addon).length)
-  .sort(byTitle)
-  .map((addon) => ({ name: addon.name, isNew: addon.notice!.kind === "new", notes: addon.notice!.notes }));
-
-/** Folded to one line, since the page is for opening addons; inside is the Updates page's list. */
-function changesHtml(on: AddonFacts[], listHtml: string): string {
-  const changed = on.filter((addon) => notesOf(addon).length);
-  if (!changed.length) return "";
-  return `<section class="card release-changes addon-changes" id="addon-changes"><details id="addon-changes-open"><summary onclick="readChanges(this)"><strong>What changed</strong> <span class="addon-changes-names">${changed
-    .map((addon) => `<span data-changed="${esc(addon.name)}">${esc(addon.title)}</span>`).join("")}</span></summary>${listHtml}</details></section>`;
 }
 
 const byTitle = (a: AddonFacts, b: AddonFacts) => compareNatural(a.title, b.title);
 
-export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null, place: ChangesPlace, changes: string, empty: string): string {
+export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null, empty: string): string {
   // Nothing changes its place before the whole job has ended.
   const running = liveSwitch(job);
   const moving = new Set(running?.addons?.map((item) => item.name));
@@ -132,7 +114,7 @@ export function addonGroupsHtml(addons: AddonFacts[], job: ManagerJobView | null
   const off = facts.filter((addon) => !addon.enabled);
   // Addons on their way out are listed still, and those on their way in are on.
   const none = !on.length && !addons.some((addon) => addon.enabled);
-  return `${none ? empty : ""}${place === "b" ? changesHtml(on, changes) : ""}${groupHtml("disable", on, job, place)}${groupHtml("enable", off, job, place)}`;
+  return `${none ? empty : ""}${groupHtml("disable", on, job)}${groupHtml("enable", off, job)}`;
 }
 
 /** "A, B, and C"; the binary has no Intl. */

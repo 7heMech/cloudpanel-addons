@@ -1,7 +1,5 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import CHANGES_CARD_CSS from "../manager/changes-card.css" with { type: "text" };
-import CHANGES_CARD_JS from "../manager/changes-card.client.js" with { type: "text" };
 import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView, AddonProgress, ManagerJobView } from "../manager/action";
@@ -3396,7 +3394,6 @@ const server = Bun.serve({
       }
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: stillJob ?? previewManagerJob, csrf: "preview-csrf-token",
-        changesCard: url.searchParams.get("changes") === "b" ? { css: CHANGES_CARD_CSS, script: CHANGES_CARD_JS } : undefined,
         // ?news=2.5.0 has new addons too.
         version: url.searchParams.has("news") ? url.searchParams.get("news") || "2.1.0-rc.4" : "2.0.0",
         since: url.searchParams.get("news") ? "2.1.3" : url.searchParams.has("news") ? "2.0.0" : undefined,

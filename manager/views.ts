@@ -15,7 +15,7 @@ import type { AccessAdminView, ManagerJobView } from "./action";
 import { setupOff, type SetupView, type ViewerBadge } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
-import { type AddonFacts, type ChangesPlace, addonGroupsHtml, changedAddons, liveSwitch, switchOutcomeHtml, titleList } from "./addon-groups";
+import { type AddonFacts, addonGroupsHtml, liveSwitch, switchOutcomeHtml, titleList } from "./addon-groups";
 import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -149,7 +149,7 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; changesCard?: { css: string; script: string } } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -169,8 +169,7 @@ export function indexPage(
   const empty = `<div class="card empty">${available.length
     ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
     : "No addons are currently available."}</div>`;
-  const place: ChangesPlace = options.changesCard ? "b" : "a";
-  const groups = addonGroupsHtml([...on, ...off], job, place, place === "b" ? releaseChangesList(changedAddons(on), true) : "", empty);
+  const groups = addonGroupsHtml([...on, ...off], job, empty);
   const search = enabled.length + available.length > 0
     ? '<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>'
     : "";
@@ -183,29 +182,25 @@ export function indexPage(
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
   return managerPage("CloudPanel Addons", content, update, {
-    ...options, extraCss: ADDON_GROUPS_CSS + (options.changesCard?.css ?? ""), extraScript: ADDON_GROUPS_JS + (options.changesCard?.script ?? ""), onJobUpdate: "paintAddonJob",
+    ...options, extraCss: ADDON_GROUPS_CSS, extraScript: ADDON_GROUPS_JS, onJobUpdate: "paintAddonJob",
   });
-}
-
-/** Each addon with its notes behind its name, or shown at once. */
-function releaseChangesList(addons: { name: string; isNew: boolean; notes: string[] }[], open = false): string {
-  return `<ul class="release-changes-list">${addons.map(({ name, isNew, notes }) => {
-    const { title, description } = ADDONS[name]!;
-    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
-    return `<li><details id="release-changes-${esc(name)}"${open ? " open" : ""}>
-      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
-      ${notes.length ? `<ul class="release-notes">${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
-    </details></li>`;
-  }).join("")}</ul>`;
 }
 
 /** What the installed release changed, read or not, so a note opened once can be found again. */
 function releaseChangesCard(version: string): string {
   const changes = releaseChanges(version);
   if (!changes) return "";
+  const rows = changes.addons.map(({ name, isNew, notes }) => {
+    const { title, description } = ADDONS[name]!;
+    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
+    return `<li><details id="release-changes-${esc(name)}">
+      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
+      ${notes.length ? `<ul class="release-notes">${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
+    </details></li>`;
+  }).join("");
   return `<section class="card release-changes" id="release-changes">
     <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2></div>
-    ${releaseChangesList(changes.addons)}
+    <ul class="release-changes-list">${rows}</ul>
   </section>`;
 }
 

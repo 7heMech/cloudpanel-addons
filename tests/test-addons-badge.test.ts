@@ -7,7 +7,6 @@ import { renderLayout } from "../lib/app-ui";
 import type { ManagerJobView } from "../manager/action";
 import type { SetupItem, SetupView, ViewerBadge } from "../manager/setup";
 import ADDON_GROUPS_JS from "../manager/addon-groups.client.js" with { type: "text" };
-import CHANGES_CARD_JS from "../manager/changes-card.client.js" with { type: "text" };
 import MANAGER_INDEX_JS from "../manager/views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
 import { setupPanelHtml } from "../manager/setup-view";
@@ -63,7 +62,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${badgeCall}${loaderCall}\nduring();\n${options.script ?? ""}
-    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes", options.script?.includes(CHANGES_CARD_JS) && "readChanges, openChanges", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
+    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
     ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
   readyState = "complete";
   const first = during[0]!;
@@ -183,7 +182,7 @@ describe("Setup in the menu", () => {
 
 describe("the badge without a reload", () => {
   const unread = { since: "2.1.3" };
-  const openAddons = (changes: "a" | "b" = "a") => open(index({ ...unread, changesCard: changes === "b" ? { css: "", script: "" } : undefined }), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS + ADDON_GROUPS_JS + CHANGES_CARD_JS });
+  const openAddons = () => open(index(unread), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS + ADDON_GROUPS_JS });
   const press = async (tab: Awaited<ReturnType<typeof open>>, addon: string) => {
     const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-name a`)!;
     for (const listener of tab.page.body.listeners.click!) listener({ target });
@@ -213,19 +212,6 @@ describe("the badge without a reload", () => {
     expect(marked(tab)).toEqual([["dns"], ["git"]]);
     expect(tab.sent.at(-1)!.headers["X-CLP-Addons-CSRF"]).toBe("tok");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
-  });
-
-  test("goes with the card above the list once it is opened, by itself or from a row", async () => {
-    for (const from of ["card", "row"]) {
-      const tab = await openAddons("b");
-      const summary = tab.page.body.querySelector("#addon-changes-open")!.querySelector("summary")!;
-      if (from === "card") tab.api.readChanges!(summary);
-      else tab.api.openChanges!(tab.page.body.querySelector("#addon-git")!.querySelector("[data-notes]")!);
-      await settle();
-      expect(marked(tab)).toEqual([["dns", "git"]]);
-      expect(tab.state().link).toBeNull();
-      expect(tab.page.body.querySelector("#addon-changes")).not.toBeNull();
-    }
   });
 
   test("stays when the server did not take it", async () => {

@@ -765,13 +765,6 @@ describe("the manager index", () => {
       expect(html).toContain('<span class="addon-badge addon-news">New</span>');
       expect(html).toContain('aria-label="1 change in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">1 change</button>');
       expect(html).toMatch(new RegExp(`<ul class="release-notes addon-notes" id="notes-of-stager" hidden><li>${STAGER_NOTE}</li></ul>`));
-      expect(html).not.toContain('id="addon-changes"');
-
-      const card = await render(["dns", "stager"], null, { version, since: "1.5.2", changesCard: { css: "", script: "" } });
-      expect(card).toContain('<section class="card release-changes addon-changes" id="addon-changes">');
-      expect(card).toContain('<span data-changed="stager">Stager</span>');
-      expect(card).toContain('aria-label="1 change in Stager" onclick="openChanges(this)">1 change</button>');
-      expect(card).not.toContain('id="notes-of-stager"');
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
@@ -783,13 +776,11 @@ describe("the manager index", () => {
   });
 
   test("an addon that is off shows that it is new, and nothing about what changed", async () => {
-    for (const changesCard of [undefined, { css: "", script: "" }]) {
-      const options = { version: "2.0.0", since: "1.5.2", changesCard };
-      const changed = await render(["git"], null, { available: ["stager"], ...options });
-      for (const gone of [" data-notes ", 'data-changed="stager"', 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
-      const added = await render([], null, { available: ["dns"], ...options });
-      expect(added).toContain('<span class="addon-badge addon-news">New</span>');
-    }
+    const options = { version: "2.0.0", since: "1.5.2" };
+    const changed = await render(["git"], null, { available: ["stager"], ...options });
+    for (const gone of [" data-notes ", 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
+    const added = await render([], null, { available: ["dns"], ...options });
+    expect(added).toContain('<span class="addon-badge addon-news">New</span>');
   });
 
   test("New on an addon that is off ends with the next minor release, and on one that is on when it is read", async () => {
