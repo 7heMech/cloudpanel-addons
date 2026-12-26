@@ -214,35 +214,28 @@ async function toggleGlobalMaintenance(targetEnabled) {
   const rows = Array.from(CLP_ROOT.querySelectorAll('.maintenance-fleet-table tr[data-domain]'));
   const covered = rows.filter(function (row) { return row.dataset.show.split(' ').indexOf('uncovered') === -1; });
   const inputs = covered.map(function (row) { return row.querySelector('input[data-toggle-domain]'); });
-  const known = inputs.filter(function (input) { return !input.disabled; });
-  const savedOff = known.filter(function (input) { return !input.checked; }).length;
-  const savedOn = known.length - savedOff;
-  const unknown = inputs.length - known.length;
   const uncovered = rows.length - covered.length;
   const alone = rows.length === 1;
   const details = [];
-  const say = function (count, one, many) { if (count) details.push(count === 1 ? one : many.replace('#', count)); };
   let text;
   if (!covered.length) {
     text = 'Nothing changes for visitors now, because Nginx ' + (alone ? 'does not cover the site.' : 'covers none of the sites.');
     if (targetEnabled) details.push((alone ? 'It' : 'A site') + ' goes into maintenance once Nginx covers it.');
   } else if (targetEnabled) {
-    const only = covered.length === 1;
-    text = 'Visitors to ' + (uncovered || only ? '' : 'all ') + plural(covered.length, 'site') + ' get the 503 maintenance page until it is turned off.';
-    say(savedOff, only ? 'It is live now.' : '1 of them is live now.', savedOff === covered.length ? 'All of them are live now.' : '# of them are live now.');
-    say(unknown, only ? 'It is included although its own setting could not be read.' : '1 of them is included although its own setting could not be read.',
-      '# of them are included although their own settings could not be read.');
-    say(uncovered, '1 other site stays live until Nginx covers it.', '# other sites stay live until Nginx covers them.');
-    details.push('Each site keeps its own setting and its own maintenance page.');
+    text = 'Visitors to ' + (alone ? 'the site' : (uncovered ? '' : 'all ') + plural(covered.length, 'site')) + ' see the maintenance page until you turn it off.';
+    if (uncovered) details.push(uncovered === 1 ? '1 other site stays live until Nginx covers it.' : uncovered + ' other sites stay live until Nginx covers them.');
   } else {
-    text = !uncovered ? (alone ? 'The site goes back to its own setting.' : 'Each site goes back to its own setting.')
-      : covered.length === 1 ? 'The 1 site Nginx covers goes back to its own setting.'
-      : 'The ' + covered.length + ' sites Nginx covers go back to their own settings.';
-    say(savedOff, '1 site goes live again.', '# sites go live again.');
-    say(savedOn, '1 site stays in maintenance.', '# sites stay in maintenance.');
-    say(unknown, '1 site may go live or stay in maintenance, because its setting could not be read.',
-      '# sites may go live or stay in maintenance, because their settings could not be read.');
-    say(uncovered, '1 site is live already, because Nginx does not cover it.', '# sites are live already, because Nginx does not cover them.');
+    const unread = inputs.filter(function (input) { return input.disabled; }).length;
+    const staying = covered.filter(function (row, i) { return !inputs[i].disabled && inputs[i].checked; }).map(function (row) { return row.dataset.domain; });
+    const live = covered.length - unread - staying.length;
+    if (live) text = (alone ? 'The site' : (live === rows.length ? 'All ' : '') + plural(live, 'site')) + (live === 1 ? ' goes' : ' go') + ' live again.';
+    else text = unread ? (alone ? 'The site goes' : 'Sites go') + ' back to ' + (alone ? 'its' : 'their') + ' own setting.' : 'Nothing changes for visitors.';
+    if (staying.length) {
+      const names = staying.length > 3 ? staying.length + ' sites' : staying.join(', ').replace(/, ([^,]*)$/, ' and $1');
+      details.push(names + (staying.length === 1 ? ' stays in maintenance because its own setting is on.' : ' stay in maintenance because their own setting is on.'));
+    }
+    if (unread) details.push(unread === 1 ? '1 site may stay in maintenance, because its setting could not be read.'
+      : unread + ' sites may stay in maintenance, because their settings could not be read.');
   }
   const accepted = await confirmAction({
     title: targetEnabled ? 'Turn on global maintenance?' : 'Turn off global maintenance?',

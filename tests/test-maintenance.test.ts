@@ -573,9 +573,9 @@ test("fleet overview renders the global override in a card of its own", () => {
   expect(fleetView(fleetOf([site({ error: "unavailable" })]))).not.toContain('id="global-toggle"  disabled');
 });
 
-test("the global confirmation counts the sites it changes", async () => {
-  const row = (checked: boolean, extra: { show?: string; disabled?: boolean } = {}) => ({
-    dataset: { show: extra.show ?? "live type-php" }, querySelector: () => ({ checked, disabled: extra.disabled === true }),
+test("the global confirmation says what visitors get, and names only the exceptions", async () => {
+  const row = (checked: boolean, extra: { show?: string; disabled?: boolean; domain?: string } = {}) => ({
+    dataset: { show: extra.show ?? "live type-php", domain: extra.domain ?? "" }, querySelector: () => ({ checked, disabled: extra.disabled === true }),
   });
   const ask = async (rows: ReturnType<typeof row>[], enabled: boolean): Promise<{ text: string; details: string[] }> => {
     let asked: any;
@@ -588,46 +588,38 @@ test("the global confirmation counts the sites it changes", async () => {
     return asked;
   };
   const fleet = (live: number, on: number, unread: number, uncovered: number) => [
-    ...Array.from({ length: live }, () => row(false)), ...Array.from({ length: on }, () => row(true)),
+    ...Array.from({ length: live }, () => row(false)), ...Array.from({ length: on }, (_, i) => row(true, { domain: `on${i + 1}.test` })),
     ...Array.from({ length: unread }, () => row(false, { disabled: true })),
     ...Array.from({ length: uncovered }, (_, i) => row(i === 0, { show: "live uncovered type-php" })),
   ];
-  const keeps = "Each site keeps its own setting and its own maintenance page.";
-  const until = "get the 503 maintenance page until it is turned off.";
+  const until = "see the maintenance page until you turn it off.";
   const turnOn: [ReturnType<typeof fleet>, string, string[]][] = [
-    [fleet(1, 0, 0, 0), `Visitors to 1 site ${until}`, ["It is live now.", keeps]],
-    [fleet(0, 0, 1, 0), `Visitors to 1 site ${until}`, ["It is included although its own setting could not be read.", keeps]],
-    [fleet(3, 0, 0, 0), `Visitors to all 3 sites ${until}`, ["All of them are live now.", keeps]],
-    [fleet(0, 2, 0, 0), `Visitors to all 2 sites ${until}`, [keeps]],
-    [fleet(1, 1, 1, 1), `Visitors to 3 sites ${until}`, [
-      "1 of them is live now.", "1 of them is included although its own setting could not be read.", "1 other site stays live until Nginx covers it.", keeps,
-    ]],
-    [fleet(4, 1, 2, 2), `Visitors to 7 sites ${until}`, [
-      "4 of them are live now.", "2 of them are included although their own settings could not be read.", "2 other sites stay live until Nginx covers them.", keeps,
-    ]],
+    [fleet(1, 0, 0, 0), `Visitors to the site ${until}`, []],
+    [fleet(3, 2, 2, 0), `Visitors to all 7 sites ${until}`, []],
+    [fleet(1, 0, 0, 1), `Visitors to 1 site ${until}`, ["1 other site stays live until Nginx covers it."]],
+    [fleet(4, 1, 2, 2), `Visitors to 7 sites ${until}`, ["2 other sites stay live until Nginx covers them."]],
     [fleet(0, 0, 0, 1), "Nothing changes for visitors now, because Nginx does not cover the site.", ["It goes into maintenance once Nginx covers it."]],
     [fleet(0, 0, 0, 3), "Nothing changes for visitors now, because Nginx covers none of the sites.", ["A site goes into maintenance once Nginx covers it."]],
   ];
   for (const [rows, text, details] of turnOn) expect(await ask(rows, true)).toMatchObject({ text, details });
 
   const turnOff: [ReturnType<typeof fleet>, string, string[]][] = [
-    [fleet(1, 0, 0, 0), "The site goes back to its own setting.", ["1 site goes live again."]],
-    [fleet(2, 3, 0, 0), "Each site goes back to its own setting.", ["2 sites go live again.", "3 sites stay in maintenance."]],
-    [fleet(1, 0, 0, 1), "The 1 site Nginx covers goes back to its own setting.", ["1 site goes live again.", "1 site is live already, because Nginx does not cover it."]],
-    [fleet(4, 1, 1, 1), "The 6 sites Nginx covers go back to their own settings.", [
-      "4 sites go live again.", "1 site stays in maintenance.", "1 site may go live or stay in maintenance, because its setting could not be read.",
-      "1 site is live already, because Nginx does not cover it.",
+    [fleet(1, 0, 0, 0), "The site goes live again.", []],
+    [fleet(7, 0, 0, 0), "All 7 sites go live again.", []],
+    [fleet(1, 0, 0, 1), "1 site goes live again.", []],
+    [fleet(2, 1, 0, 0), "2 sites go live again.", ["on1.test stays in maintenance because its own setting is on."]],
+    [fleet(4, 3, 1, 1), "4 sites go live again.", [
+      "on1.test, on2.test and on3.test stay in maintenance because their own setting is on.",
+      "1 site may stay in maintenance, because its setting could not be read.",
     ]],
-    [fleet(0, 0, 2, 2), "The 2 sites Nginx covers go back to their own settings.", [
-      "2 sites may go live or stay in maintenance, because their settings could not be read.", "2 sites are live already, because Nginx does not cover them.",
-    ]],
+    [fleet(2, 4, 0, 0), "2 sites go live again.", ["4 sites stay in maintenance because their own setting is on."]],
+    [fleet(0, 1, 0, 0), "Nothing changes for visitors.", ["on1.test stays in maintenance because its own setting is on."]],
+    [fleet(0, 0, 1, 0), "The site goes back to its own setting.", ["1 site may stay in maintenance, because its setting could not be read."]],
+    [fleet(0, 0, 2, 2), "Sites go back to their own setting.", ["2 sites may stay in maintenance, because their settings could not be read."]],
     [fleet(0, 0, 0, 1), "Nothing changes for visitors now, because Nginx does not cover the site.", []],
     [fleet(0, 0, 0, 3), "Nothing changes for visitors now, because Nginx covers none of the sites.", []],
   ];
-  for (const [rows, text, details] of turnOff) {
-    expect(await ask(rows, false)).toMatchObject({ text, details });
-    if (details.length) expect(details.reduce((sum, line) => sum + Number.parseInt(line, 10), 0)).toBe(rows.length);
-  }
+  for (const [rows, text, details] of turnOff) expect(await ask(rows, false)).toMatchObject({ text, details });
 });
 
 test("both bypass lists offer the operator's IP and hold Save until the list changes", () => {
