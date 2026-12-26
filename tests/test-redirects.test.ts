@@ -10,7 +10,7 @@ import {
   executeRedirectsAction, type CreateSiteHelper, type PanelSiteInfo, type RedirectsReply,
 } from "../addons/redirects/action";
 import { REDIRECTS_ADDON } from "../addons/redirects/addon";
-import { dashboardContent } from "../addons/redirects/app/views";
+import { dashboardContent, redirectStatus } from "../addons/redirects/app/views";
 import {
   CREATE_SITE_TARGETS, NATIVE_SITE_TYPES, createSiteRedirectSnippet,
 } from "../addons/redirects/inject/create-site";
@@ -958,6 +958,15 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(env.standIns.current["later.example"]).toBeDefined();
     expect(env.redirectRules("later.example")).toEqual([]);
     expect((await env.act("list")).redirects[0]!.plan!.held).toBe(true);
+  });
+
+  test("a redirect held with only a note to read never looks in sync", () => {
+    const redirect = parseRedirect({ source: "old.example", target: "https://new.example" });
+    const plan = { domain: "old.example", mode: "auto", zone: null, problems: [], zoneChoices: [], held: true, changes: [{ action: "note", subject: "Cloudflare redirect rule", detail: "No connection lists it" }] };
+    const zone = { name: "old.example", status: "active", connection: "main", account: "acme" };
+    for (const view of [{ ...redirect, standIn: true, plan }, { ...redirect, standIn: false, plan: { ...plan, zone } }]) {
+      expect(redirectStatus(view as unknown as Parameters<typeof redirectStatus>[0], true)).toMatchObject({ label: "Waits for review", tone: "warn" });
+    }
   });
 
   test("turning on Automatic counts only the changes it applies, not those held for their own review", async () => {

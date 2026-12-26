@@ -68,6 +68,8 @@ export interface BackupCompressionStatus extends BackupCompressionSettings {
   supported: boolean;
   installed: boolean;
   problem: string;
+  /** The compressed command is in place, though not as the settings ask. */
+  leftover?: true;
 }
 
 function context(options: BackupCompressionOptions) {
@@ -147,9 +149,10 @@ export function backupCompressionStatus(settings: BackupCompressionSettings, opt
   try {
     const ctx = inspect(options);
     const problem = supportProblem(ctx);
+    const active = !!ctx.applied && !problem && installed && ctx.applied.level === settings.level && ctx.applied.threads === settings.threads;
     return {
-      ...settings, installed, supported: !problem,
-      active: !!ctx.applied && !problem && installed && ctx.applied.level === settings.level && ctx.applied.threads === settings.threads,
+      ...settings, installed, supported: !problem, active,
+      ...(ctx.applied && !active && { leftover: true as const }),
       problem: problem || (installed ? "" : "Install zstd on the server to enable compression"),
     };
   } catch (error) {

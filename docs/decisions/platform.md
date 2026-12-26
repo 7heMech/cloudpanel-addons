@@ -429,11 +429,12 @@ staleness comparisons never mistake corrupt data for fresh data.
 The shell in `lib/app-ui.ts` mirrors CloudPanel's header, navigation, theme
 toggle, Admin Area link, and account menu. Its logo and icons are inline SVGs
 so navigation never blinks while loading an image; the avatar is generic
-because the manager never receives the panel user's gravatar. Below 940px the
-header matches Panel Tweaks' two-row phone layout. From 941 to 1199px, or to
-1279px with the root terminal shown, the tools drop their labels so the root
-terminal fits on one row; the update notice takes a row of its own below
-1440px, or 1600px with the root terminal.
+because the manager never receives the panel user's gravatar. Up to 760px the
+header matches Panel Tweaks' two-row phone layout. From 761 to 1199px, or to
+1279px with the root terminal shown, the tools drop their labels so everything
+fits on one row, and Panel Tweaks does the same to CloudPanel's own header; the
+update notice takes a row of its own below 1440px, or 1600px with the root
+terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
@@ -474,6 +475,11 @@ Key layout patterns:
   command inside a sentence as a chip a click copies, and `commandsHtml` does so
   for those named in root's own plain-text messages. What an unchosen option
   still needs is plain text, since nothing is wrong.
+- **Something to copy.** A command, path, key, address or log in a block of its
+  own comes from `copyBlock` in `lib/notices.ts`, or `jobLogBlock` for a job's
+  log: Copy is in the block's top right corner, stays there while the text
+  scrolls, says what it copied, and is hidden while the block is empty. A value
+  in a sentence or a list of details is a `copyChip`.
 - **Multi-concern sections.** Pages use `sectionShellHtml` with `.section-shell`
   instead of stacking unrelated tools in one scroll. Their entries are tinted,
   never underlined like CloudPanel's site tabs. From 1240px, where
@@ -555,8 +561,12 @@ refusal, because they keep certificate renewals working, and Block forged
 visitor IPs, because a forged address gets around the refusal.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
-  nothing: a step whose addon is off has its own Enable button. Several can be
-  started.
+  nothing. Several can be started.
+- **A step whose addon is off** has Enable in Addons, a link to the addon's
+  highlighted row on the Addons page. Enabling turns on the whole addon, not
+  only that step, so it is asked in one place, with what it changes. The bar
+  there leads back to the step, and Setup shows a job that is still running
+  above the guides.
 - **A guide ends** when no step in it is open, which includes locked steps
   behind a skipped one, or on Stop guide. The web server sees the first and
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
@@ -571,7 +581,7 @@ visitor IPs, because a forged address gets around the refusal.
   switched to the mail service: a site on Don't handle is stored like one nobody
   has decided on. They have Mark as done, kept in `marked` for that
   administrator, once their addon is on. While it is off the mark is kept but
-  does not count, and the bar back from such a step says to mark it.
+  does not count. The bar back from the step's own page says to mark it.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip or Mark as done the guide's next open
@@ -619,8 +629,8 @@ notice about the viewer's own account is shown in their own words.
 Every check re-runs from local state, so a done step can go back to `todo`
 without undoing skips. `setup.json` in the manager's state directory keeps each
 administrator's `guides`, `skipped`, `marked` and `firstRun`; reading it drops
-anything else. Disabled addons offer inline Enable buttons unless marked
-`whileOff`; with `whileOff: "na"`, only not applying counts while off.
+anything else. A step whose addon is off is open with a link to enable it,
+unless marked `whileOff`; with `whileOff: "na"`, only not applying counts while off.
 `/addons/setup` also provides inline flows for one-click hardening toggles,
 panel hostname setup, and origin-aware passkey checks. When accessed through an
 external HTTPS reverse proxy or tunnel without a CloudPanel custom domain,
@@ -687,7 +697,8 @@ administrator who has opened only CloudPanel's pages lacks.
   steps, the summary is the second in place of the guides, with a line that
   links to them in Setup, and both open only on addon pages. A later summary
   opens on CloudPanel's pages too.
-- **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
+- **A link out of Setup** carries `clp-setup=<step>`, or `enable:<step>` when it
+  leads to the addon the step needs. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. It also
   stays on CloudPanel's pages below that path, such as a backup provider's form. On

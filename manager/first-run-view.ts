@@ -4,7 +4,7 @@
 // the bar on a page Setup sent them to, with the way back.
 import { esc } from "../lib/app-http";
 import { SETUP_PATH } from "../lib/app-ui";
-import { actionKey, asksUsageSharing, pressingActions, updateEntries, type SetupView, type UpdateEntry } from "./setup";
+import { actionKey, asksUsageSharing, enableKey, pressingActions, updateEntries, type SetupView, type UpdateEntry } from "./setup";
 import { guideItems, hasOpenStep, SETUP_GUIDES } from "./setup-guides";
 import { setupShows, USAGE_ASK_HTML, USAGE_PRIVACY, WARN_ICON, usagePayloadHtml } from "./setup-view";
 
@@ -128,13 +128,15 @@ export function firstRunHtml(view: SetupView, release: string, user = ""): strin
 
 /** The bar on the page a Setup link opened, naming the step it came from. */
 export function returnBarHtml(view: SetupView, id: string): string {
-  const step = SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((item) => item.id === id);
+  const step = SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((item) => item.id === id || enableKey(item.id) === id);
   const title = id.startsWith("action:") ? view.actions.find((item) => actionKey(item.id) === id)?.title : step?.title;
+  const note = step?.addon && id !== step.id ? step.addon.enabled ? `${step.addon.title} is on. Go back to finish this step.` : `Once ${step.addon.title} is on, go back to this step.`
+    : step?.manual ? "Mark it as done when you go back." : "Setup checks it again when you go back.";
   return `<div class="guide-bar" role="region" aria-label="Back to Setup">
     <div class="guide-bar-inner">
       <p class="guide-bar-text"><span class="guide-bar-kicker">Setup</span>${title ? ` <strong>${esc(title)}</strong>` : ""}
-        <span class="guide-bar-note">${step?.manual ? "Mark it as done when you go back." : "Setup checks it again when you go back."}</span></p>
-      <a class="btn btn-primary" href="/addons/setup#${esc(encodeURIComponent(id))}" data-guide-back>Back to Setup</a>
+        <span class="guide-bar-note">${esc(note)}</span></p>
+      <a class="btn btn-primary" href="/addons/setup#${esc(encodeURIComponent(step?.id ?? id))}" data-guide-back>Back to Setup</a>
       <button class="guide-x" type="button" data-guide-close aria-label="Close">${CLOSE_ICON}</button>
     </div>
   </div>`;

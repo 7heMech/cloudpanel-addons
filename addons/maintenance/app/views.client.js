@@ -209,28 +209,38 @@ async function toggleSelected(enabled) {
 // get without touching what each site has saved. Say so before it is used.
 async function toggleGlobalMaintenance(targetEnabled) {
   const toggle = CLP_ROOT.getElementById('global-toggle');
-  // One Nginx flag covers every CloudPanel site, including any whose own
-  // status could not be read, so the scope is the whole inventory.
-  const all = Array.from(CLP_ROOT.querySelectorAll('input[data-toggle-domain]'));
-  const known = all.filter(function (input) { return !input.disabled; });
-  const count = all.length;
-  const savedOff = known.filter(function (input) { return !input.checked; }).length;
-  const unknown = all.length - known.length;
-  const details = targetEnabled
-    ? ['Every site serves the 503 maintenance page, including the ' + savedOff + ' with maintenance saved off.',
-       'Each site keeps its own saved setting and its own maintenance page.']
-    : ['Sites with maintenance saved on stay in maintenance.',
-       'The other sites go live again.'];
-  if (unknown) {
-    details.push(unknown === 1
-      ? 'The saved setting for 1 site could not be read and is not counted above.'
-      : 'The saved settings for ' + unknown + ' sites could not be read and are not counted above.');
+  // One Nginx flag covers every site Nginx runs the check for, including any
+  // whose own setting could not be read.
+  const rows = Array.from(CLP_ROOT.querySelectorAll('.maintenance-fleet-table tr[data-domain]'));
+  const covered = rows.filter(function (row) { return !row.dataset.uncovered; });
+  const inputs = covered.map(function (row) { return row.querySelector('input[data-toggle-domain]'); });
+  const uncovered = rows.filter(function (row) { return row.dataset.uncovered; });
+  const alone = rows.length === 1;
+  const details = [];
+  let text;
+  if (!covered.length) {
+    text = 'Nothing changes for visitors now, because Nginx ' + (alone ? 'does not cover the site.' : 'covers none of the sites.');
+  } else if (targetEnabled) {
+    text = 'Visitors to ' + (alone ? 'the site' : uncovered.length ? covered.length + ' of ' + rows.length + ' sites' : 'all ' + rows.length + ' sites') + ' see the maintenance page until you turn it off.';
+  } else {
+    const unread = inputs.filter(function (input) { return input.disabled; }).length;
+    const staying = covered.filter(function (row, i) { return !inputs[i].disabled && inputs[i].checked; }).map(function (row) { return row.dataset.domain; });
+    const live = covered.length - unread - staying.length;
+    if (live) text = (alone ? 'The site' : (live === rows.length ? 'All ' : '') + plural(live, 'site')) + (live === 1 ? ' goes' : ' go') + ' live again.';
+    else text = unread ? (alone ? 'The site goes back to its' : unread === 1 ? '1 site goes back to its' : unread + ' sites go back to their') + ' own setting.' : 'Nothing changes for visitors.';
+    if (staying.length) {
+      const names = staying.length > 3 ? staying.length + ' sites' : staying.join(', ').replace(/, ([^,]*)$/, ' and $1');
+      details.push(names + (staying.length === 1 ? ' stays in maintenance because its own setting is on.' : ' stay in maintenance because their own setting is on.'));
+    }
+    if (unread) details.push(unread === 1 ? '1 site may stay in maintenance, because its setting could not be read.'
+      : unread + ' sites may stay in maintenance, because their settings could not be read.');
   }
+  // Global means every site, so one it cannot reach is named, with why.
+  if (targetEnabled && uncovered.length > 3) details.push(uncovered.length + ' sites stay live until Nginx covers them. The list marks them Not covered.');
+  else if (targetEnabled) uncovered.forEach(function (row) { details.push(row.dataset.domain + ' stays live until Nginx covers it: ' + row.dataset.uncovered + '.'); });
   const accepted = await confirmAction({
     title: targetEnabled ? 'Turn on global maintenance?' : 'Turn off global maintenance?',
-    text: targetEnabled
-      ? 'Global maintenance covers all ' + plural(count, 'site') + ' on this panel.'
-      : 'Global maintenance stops covering all ' + plural(count, 'site') + ' on this panel.',
+    text: text,
     details: details,
     confirmLabel: targetEnabled ? 'Turn on' : 'Turn off',
     danger: targetEnabled,
@@ -319,7 +329,7 @@ async function saveTemplate() {
     paintTemplateKind(true);
     updateTemplatePreview();
     notify(reply.data.removed ? 'Saved; some tags were removed.' : templateCopy('saved'), reply.data.removed ? 'warn' : 'ok');
-  } catch (error) { notify('Could not save the template: ' + error.message, 'error'); }
+  } catch (error) { notify('Could not save the page: ' + error.message, 'error'); }
   finally { busy(false); setTemplateEditable(true); }
 }
 
@@ -342,7 +352,7 @@ async function resetTemplate() {
     paintTemplateKind(false);
     notify(templateCopy('reset-done'), 'ok');
   } catch (error) {
-    notify('Could not reset the template: ' + error.message, 'error');
+    notify('Could not reset the page: ' + error.message, 'error');
   } finally {
     busy(false);
     const toggle = templateToggle();

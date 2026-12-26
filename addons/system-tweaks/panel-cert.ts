@@ -21,7 +21,7 @@ import { panelUserUid } from "../../lib/sso-auth";
 import { panelCustomDomain, PANEL_CUSTOM_DOMAIN_FILE, PANEL_CUSTOM_DOMAIN_VHOST } from "../../lib/panel-custom-domain";
 import { COMMAND_MS, PANEL_CERT_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { badge, fold, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { RUN_REPAIR } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
@@ -233,21 +233,30 @@ export function replacePanelCert(options: PanelCertOptions = {}): string | null 
 
 type PanelCertState = PanelCertStatus & { replace: boolean };
 
-/** Which certificate the panel serves on 8443, and the custom domain's, which the sites' Nginx serves. */
-export function panelCertLine(state: PanelCertState): string {
-  const until = state.expires ? ` It expires on ${state.expires.slice(0, 10)}.` : "";
-  const line = {
-    shared: `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel uses CloudPanel's default certificate.${
-      state.replace ? ` ${RUN_REPAIR}` : ""}</span>`,
-    generated: `${badge("Generated", "ok")} <span>The panel uses a certificate made on this server for ${esc((state.names ?? []).join(", "))}.${until}</span>`,
-    own: `${badge("Own", "ok")} <span>The panel uses its own certificate${state.subject ? `, ${esc(state.subject)}` : ""}.${until}</span>`,
-    unknown: `${badge("Unknown", "warn")} <span>${esc(state.problem ?? "")}</span>`,
-  }[state.kind];
-  const fingerprint = state.kind === "generated" && state.fingerprint
-    ? `<br><span class="hint">SHA-256 ${esc(state.fingerprint)}: check it against the one your browser shows before you accept it.</span>` : "";
-  const domain = state.customDomain
-    ? `<br><span>Your custom domain ${esc(state.customDomain)} serves its own certificate on port 443 and is not changed.</span>` : "";
-  return line + fingerprint + domain;
+/** Only a panel left on CloudPanel's certificate, or one that cannot be read, needs a look. */
+export function panelCertLine(state: PanelCertState): Status {
+  if (state.kind === "unknown") return unknown(state.problem ?? "", "Could not check which certificate the panel uses.");
+  if (state.kind !== "shared") return "";
+  return `${badge("Shared", state.replace ? "bad" : "warn")} <span>The panel still uses CloudPanel's default certificate. ${
+    state.replace ? RUN_REPAIR : "Switch this on to replace it."}</span>`;
+}
+
+export function panelCertDetails(state: PanelCertState): string {
+  const expires = state.expires?.slice(0, 10) ?? "";
+  const facts: [string, string][] = [];
+  if (state.kind === "generated") facts.push(["Made for", esc((state.names ?? []).join(", "))]);
+  if (state.kind === "own" && state.subject) facts.push(["Name", esc(state.subject)]);
+  if (state.kind !== "shared" && expires) facts.push(["Expires", `${expires}${state.kind === "generated" && state.replace ? ", replaced by itself before then" : ""}`]);
+  if (state.kind === "generated" && state.fingerprint) facts.push(["Fingerprint", `SHA-256 ${esc(state.fingerprint)}`]);
+  const intro = state.kind === "generated"
+    ? `This server made the certificate itself, so a browser warns the first time it opens the panel on port 8443. Compare the fingerprint in that warning with this one: if they match, you are on your own server and can accept it. ${state.replace
+      ? "After that there is nothing to do until this certificate is replaced."
+      : "It stays while this switch is off, but is no longer replaced before it expires."}`
+    : state.kind === "own" ? "You installed this certificate yourself, so it is left alone." : "";
+  const domain = state.customDomain ? `Your custom domain ${esc(state.customDomain)} has its own certificate on port 443, which this does not change.` : "";
+  if (!facts.length && !intro && !domain) return "";
+  return fold("certificate", "Certificate details", `${[intro, domain].filter(Boolean).map((line) => `<p class="hint">${line}</p>`).join("")}${facts.length ? `
+            <dl class="kv st-kv">${facts.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl>` : ""}`);
 }
 
 /** Replace CloudPanel's shared panel certificate with one generated here. */
@@ -276,11 +285,8 @@ export const PANEL_CERT_TWEAK = tweak<{ replacePanelCert: boolean }, { panelCert
   row: ({ panelCert }, locked) => switchRow("set-panel-cert", {
     key: "replacePanelCert",
     title: "Use a unique panel certificate",
-    description: [
-      "Replaces the default port 8443 certificate with one generated for this server.",
-      "Leaves any certificate you installed yourself alone. Turning this off keeps the current certificate.",
-    ],
+    description: "Gives the panel on port 8443 a certificate of its own. CloudPanel's default one is the same on every server, and its private key is public.",
     checked: panelCert.replace,
-    extra: statusLine(panelCertLine(panelCert)),
+    extra: `${statusLine(panelCertLine(panelCert))}${panelCertDetails(panelCert)}`,
   }, locked),
 });

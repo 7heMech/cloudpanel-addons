@@ -458,6 +458,8 @@ export async function setupView(
 
 /** An Action needed item's id where it sits beside step ids, which some share. */
 export const actionKey = (id: string): string => `action:${id}`;
+/** Names a step whose addon is enabled first, on the Addons page. */
+export const enableKey = (id: string): string => `enable:${id}`;
 
 /** One addon in the update summary: what changed in it, or that it is new. */
 export interface UpdateEntry { name: string; title: string; description: string; enabled: boolean; kind: "new" | "changed"; notes: string[]; keys: string[] }
