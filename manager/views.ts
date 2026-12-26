@@ -249,7 +249,8 @@ export function updatePage(
   </article>
   ${releaseChangesCard(info?.current ?? currentVersion)}
 </div>`;
-  return managerPage("Update CloudPanel Addons", content, update, { ...options, tab: "updates" });
+  // No update notice in the header: its Update button leads here.
+  return managerPage("Update CloudPanel Addons", content, null, { ...options, tab: "updates" });
 }
 
 export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {

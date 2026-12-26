@@ -61,8 +61,7 @@ function brandingSwitch(key: "customLogo" | "customCss" | "showFooter", title: s
 
 function editor(id: string, name: "css" | "footerHtml", label: string, value: string, rows: number, placeholder: string): string {
   return `
-          <label class="branding-label" for="${id}">${esc(label)}</label>
-          <textarea id="${id}" name="${name}" class="branding-code" rows="${rows}" spellcheck="false"
+          <textarea id="${id}" name="${name}" aria-label="${esc(label)}" class="branding-code" rows="${rows}" spellcheck="false"
             placeholder="${esc(placeholder)}" oninput="this.closest('.tweak-body').querySelector('.branding-save').disabled = false">${esc(value)}</textarea>`;
 }
 
@@ -73,7 +72,7 @@ export function brandingCard(branding: Branding, on: boolean): string {
       <div class="tweak-list">
       <div class="tweak-row${branding.customLogo ? " is-enabled" : ""}">
         <div class="tweak-body">${brandingSwitch("customLogo", "Custom logo", branding)}
-          <div class="tweak-note" id="branding-note-customLogo"><p>SVG, PNG or JPG up to 512 KB, used on every CloudPanel page and the login page. An empty slot keeps CloudPanel's own.</p></div>
+          <div class="tweak-note" id="branding-note-customLogo"><p>SVG, PNG or JPG up to 512 KB. An empty slot keeps CloudPanel's own.</p></div>
           <div class="branding-tiles is-wide">${HEADER_TILES.map((t) => tile(t, branding)).join("")}
           </div>
           <div class="branding-tiles">${SQUARE_TILES.map((t) => tile(t, branding)).join("")}
@@ -82,20 +81,21 @@ export function brandingCard(branding: Branding, on: boolean): string {
       </div>
       <div class="tweak-row${branding.customCss ? " is-enabled" : ""}">
         <div class="tweak-body">${brandingSwitch("customCss", "Custom CSS", branding)}
-          <div class="tweak-note" id="branding-note-customCss"><p>Loaded after CloudPanel's own styles on every page, the login page included.</p></div>
+          <div class="tweak-note" id="branding-note-customCss"><p>Loaded after CloudPanel's own styles.</p></div>
           ${editor("branding-css", "css", "Custom CSS", branding.css, 10, "/* Enter your custom CSS here */\nbody {\n  /* Your styles */\n}")}
           <div class="form-actions"><button class="btn btn-primary branding-save" type="button" data-target="branding-css"
-            onclick="saveBrandingText(this)" disabled>Save</button></div>
+            onclick="saveBrandingText(this)" disabled>Save CSS</button></div>
         </div>
       </div>
       <div class="tweak-row${branding.showFooter ? " is-enabled" : ""}">
         <div class="tweak-body">${brandingSwitch("showFooter", "Show footer", branding)}
-          <div class="tweak-note" id="branding-note-showFooter"><p>Display the footer on every page. Your own items replace CloudPanel's links; the language selector stays.</p></div>
+          <div class="tweak-note" id="branding-note-showFooter"><p>Off hides CloudPanel's footer on every page. Your own items replace its links; the language selector stays.</p></div>
+          <label class="branding-label" for="branding-footer">Footer content (HTML)</label>
           ${editor("branding-footer", "footerHtml", "Footer content (HTML)", branding.footerHtml, 6,
     '<li><a href="https://example.com/support">Support</a></li>\n<li>© Example Hosting</li>')}
           <p class="hint">Use <code>&lt;li&gt;</code> items to match the footer's design. Leave empty to keep CloudPanel's own links.</p>
           <div class="form-actions"><button class="btn btn-primary branding-save" type="button" data-target="branding-footer"
-            onclick="saveBrandingText(this)" disabled>Save</button></div>
+            onclick="saveBrandingText(this)" disabled>Save footer</button></div>
         </div>
       </div>
       </div>
