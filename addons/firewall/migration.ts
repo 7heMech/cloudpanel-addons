@@ -3,7 +3,7 @@ import { errorMessage } from "../../lib/errors";
 import { addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import {
   edgeDefaultsDigest, hasActiveEdgeDefaults, MAX_SKIP_IPS, SSL_LABELS, SSL_MODES, type EdgeDefaults, type SslMode,
@@ -12,10 +12,11 @@ import { readCloudflareConnections } from "../../lib/cloudflare/store";
 import { withFileLockSync } from "../../lib/file-lock";
 import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../../lib/migration";
 import { log } from "../../lib/log";
+import { readState } from "../../lib/root-state";
 import { ROOT_LOCKS_FILE, ROOT_LOCKS_LOCK, UntrustedLockFile, lockedAddons, writeLockedAddons } from "../../lib/root-locks";
 import { DEFAULT_CLOUDFLARE_ACTION_PATHS } from "./action";
 import { parseCidr } from "./cloud-firewall";
-import { DEFAULT_EDGE_PATHS, serverDomains } from "./edge";
+import { DEFAULT_EDGE_PATHS, serverDomains, type ServerDomains } from "./edge";
 import { DEFAULT_FIREWALL_PATHS } from "./protocols";
 import { DEFAULT_VISITOR_IP_PATHS, MAPS_MARKER } from "./visitor-ip";
 
@@ -259,7 +260,7 @@ export interface CloudflareEdgeMigrationPaths {
   edgeConfig: string;
   visitorIpState: string;
   /** The domains Firewall will keep the zones of. */
-  domains: () => string[];
+  domains: () => ServerDomains;
   rootUid: number;
   /** Whether Firewall was already enabled before earlier migrations in this pass created firewall.conf. */
   firewallWasEnabled?: boolean;
@@ -284,18 +285,27 @@ function legacyProfilesWithZone(policy: Record<string, unknown> | null): Record<
     Boolean(entry) && typeof entry === "object" && !Array.isArray(entry) && Object.hasOwn(entry, "zone"));
 }
 
-/** The `domains` DNS did not write for: without a profile, or waiting for a review. Null when they cannot be read. */
-function notKeptByDns(policy: Record<string, unknown>, domains: () => string[]): string[] | null {
-  const held = new Set(Array.isArray(policy.held) ? policy.held : []);
-  const assignments = Object.entries(policy.assignments && typeof policy.assignments === "object" ? policy.assignments : {});
-  const redirects = (Array.isArray(policy.redirects) ? policy.redirects : [])
-    .map((entry): [string, unknown] => [String(entry?.source), entry?.profileId]);
-  const kept = new Set([...assignments, ...redirects].filter(([domain, profile]) => profile && !held.has(domain)).map(([domain]) => domain));
+/** This server's domains whose zones DNS did not write at its last check, by its own status file. Null when CloudPanel lists no site or cannot be read. */
+function notKeptByDns(policy: Record<string, unknown>, p: CloudflareEdgeMigrationPaths): string[] | null {
   try {
-    return [...new Set([...domains(), ...redirects.map(([source]) => source)])].filter((domain) => !kept.has(domain));
+    const { sites, others } = p.domains();
+    if (!sites.length) return null;
+    const redirects = (Array.isArray(policy.redirects) ? policy.redirects : []).map((entry) => String(entry?.source));
+    const status = readState<{ plans?: Record<string, { mode?: unknown; zone?: unknown; held?: unknown; problems?: unknown[] } | null> }>(
+      join(dirname(p.dnsPolicy), "status.json"), p.rootUid, () => ({}));
+    return [...new Set([...sites, ...others, ...redirects])].filter((domain) => {
+      const plan = status.plans?.[domain];
+      return !(plan?.mode === "enforce" && plan.zone && !plan.held && plan.problems?.length === 0);
+    });
   } catch {
     return null;
   }
+}
+
+/** Which connection and zone an administrator chose where two hold the same name. */
+function chosenZones(policy: Record<string, unknown>): Record<string, unknown> {
+  const choices = policy.zoneChoices;
+  return choices && typeof choices === "object" && !Array.isArray(choices) ? choices as Record<string, unknown> : {};
 }
 
 /** Whether `migrateCloudflareEdgeFromDns` has legacy profile zone options to move. */
@@ -320,8 +330,8 @@ export function cloudflareEdgeMigrationPending(paths: Partial<CloudflareEdgeMigr
  * - If relevant profiles disagree on SSL/TLS mode or Always Use HTTPS, leaves
  *   the disagreeing setting unset (`null`) and says so in
  *   the migration note. Different WAF skip lists keep their union, with a note.
- * - Approved where DNS was on and Automatic with one set of options. A zone
- *   that holds only domains DNS did not write for is noted to ask first.
+ * - Approved where DNS was on and Automatic with one set of options. The
+ *   domains DNS did not write for are noted, and a zone with only those asks first.
  *   Otherwise an administrator approves them.
  * - Where DNS was applying them and Firewall was disabled, enables Firewall so
  *   the note is seen, with `autoEnableNewSites: false` and visitor IPs off
@@ -406,6 +416,9 @@ export function migrateCloudflareEdgeFromDns(
   const panelHostSet = typeof parsed.panelHost === "string" && parsed.panelHost.trim().length > 0;
   const acmeFullSsl = zoneObjects.some((zone) => zone.acmeFullSsl === true) || panelHostSet;
   const webmailFullSsl = zoneObjects.some((zone) => zone.webmailFullSsl === true);
+  for (const [key, on, rule] of [["acmeFullSsl", acmeFullSsl, "Let's Encrypt checks"], ["webmailFullSsl", webmailFullSsl, "webmail hosts"]] as const) {
+    if (on && zoneObjects.some((zone) => zone[key] !== true)) notes.push(`Full SSL for ${rule} was not on in every DNS profile, and is on for all here.`);
+  }
   const skipLists = zoneObjects.map((zone) => [...new Set(Array.isArray(zone.skipFirewallIps)
     ? zone.skipFirewallIps.filter((ip): ip is string => typeof ip === "string" && isIP(ip.trim()) !== 0)
       .map((ip) => parseCidr(ip)?.text.split("/")[0] ?? ip.trim().toLowerCase())
@@ -432,11 +445,10 @@ export function migrateCloudflareEdgeFromDns(
   } catch { /* ignore unreadable store */ }
   const hasCloudflare = sharedConnections > 0 || (Array.isArray(parsed.connections) && parsed.connections.length > 0);
   const applying = parsed.automatic === true && existsSync(p.dnsConfig) && hasCloudflare && inUse;
-  const askFirst = notKeptByDns(parsed, p.domains);
-  const approved = applying && askFirst !== null && !notes.length && parsed.version === 1
-    && zoneObjects.every((zone) => Boolean(zone.acmeFullSsl) === acmeFullSsl && Boolean(zone.webmailFullSsl) === webmailFullSsl);
+  const askFirst = notKeptByDns(parsed, p);
+  const approved = applying && askFirst !== null && !notes.length && parsed.version === 1;
   const migrationNote = inUse && !approved
-    ? [...notes, "DNS applied these only to sites with a profile. Firewall applies them to the zones of all your sites, so it changes nothing until you approve them."].join(" ")
+    ? [...notes, "Firewall applies these to the zones of all your sites, so it changes nothing until you approve them."].join(" ")
     : null;
 
   const { keep, undo } = createFileRollback(p.rootUid, p.firewallStateDir);
@@ -472,7 +484,7 @@ export function migrateCloudflareEdgeFromDns(
         approvedAt: approved ? new Date().toISOString() : null,
         approvedDigest: approved ? edgeDefaultsDigest(defaults) : null,
         knownZones: [],
-        zoneChoices: {},
+        zoneChoices: chosenZones(parsed),
         migrationNote,
         ...(approved && askFirst.length ? { askFirst } : {}),
       }, null, 2)}\n`, { mode: 0o600, owner: { uid: p.rootUid, gid: process.getgid?.() ?? 0 }, createParent: true });

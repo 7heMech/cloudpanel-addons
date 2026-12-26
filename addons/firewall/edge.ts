@@ -24,9 +24,10 @@ import {
 } from "../../lib/cloudflare/edge";
 import {
   INACTIVE_ZONES, jsonHash, listCloudflareSecrets, readCloudflareStatus, readCloudflareStore, recordCloudflareReports, sharedBackoff,
-  verifyCloudflareToken, zoneMapKey,
+  tokenHoldsPermissions, verifyCloudflareToken, zoneMapKey,
   type CloudflareConnectionReport, type CloudflareConnectionSecret, type CloudflareStorePaths,
 } from "../../lib/cloudflare/store";
+import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { connectionId, cloudflareId, dnsName, hostname } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
@@ -65,7 +66,7 @@ export interface EdgeOptions {
   fetch?: ApiFetch;
   now?: () => number;
   /** The domains whose zones this server may change. */
-  domains?: () => string[];
+  domains?: () => ServerDomains;
   /** Where the gateway says whether the session passed step-up. */
   env?: Record<string, string | undefined>;
 }
@@ -108,6 +109,7 @@ export interface EdgeZoneStatus {
   connectionId: string;
   connectionLabel: string;
   accountName: string;
+  accountId?: string;
   current: ZoneCurrentSummary;
   changes: EdgeChangeView[];
   conflicts: string[];
@@ -213,33 +215,27 @@ function resolvePaths(options?: EdgeOptions): EdgePaths {
   return { ...DEFAULT_EDGE_PATHS, ...options?.paths };
 }
 
-/** CloudPanel's sites and own domain, whose certificate needs the Let's Encrypt rule, and the domains Redirects forwards. */
+/** CloudPanel's sites, and beside them its own domain, whose certificate needs the Let's Encrypt rule, and those Redirects forwards. */
+export interface ServerDomains { sites: string[]; others: string[] }
+
 export function serverDomains(
   panelDb = PANEL_DB,
   redirects: Parameters<typeof readRedirectDomains>[0] = { rootUid: ROOT_UID },
   panelDomain = panelCustomDomain([ROOT_UID, panelUserUid() ?? ROOT_UID]),
-): string[] {
-  return [...new Set([
-    ...readPanelSites(panelDb, (raw) => hostname(raw, "a site")).map(({ domain }) => domain),
-    ...readRedirectDomains(redirects).map(({ source }) => source),
-    ...panelDomain ? [panelDomain] : [],
-  ])];
+): ServerDomains {
+  return {
+    sites: readPanelSites(panelDb, (raw) => hostname(raw, "a site")).map(({ domain }) => domain),
+    others: [...readRedirectDomains(redirects).map(({ source }) => source), ...panelDomain ? [panelDomain] : []],
+  };
 }
 
-/**
- * The zones that hold any of `domains`, with those they hold: the longest that
- * fits each, and the longest active one while that is still pending. `unread`
- * are zones last seen through a connection that cannot be read now, which keep
- * their domains from falling to the zone above.
- */
-function zonesHolding(domains: readonly string[], zones: ReadonlyMap<string, readonly DiscoveredZone[]>, unread: readonly string[]): Map<string, string[]> {
-  const all = [...new Set([...zones.keys(), ...unread])].sort((a, b) => b.length - a.length);
-  const active = all.filter((name) => unread.includes(name) || zones.get(name)!.some(({ zone }) => zone.status === "active"));
+/** The longest of `zones` that fits each of `domains`, with the domains it holds. */
+function zonesHolding(domains: readonly string[], zones: Iterable<string>): Map<string, string[]> {
+  const longestFirst = [...new Set(zones)].sort((a, b) => b.length - a.length);
   const held = new Map<string, string[]>();
   for (const domain of domains) {
-    for (const name of new Set([all, active].map((names) => names.find((zone) => domain === zone || domain.endsWith(`.${zone}`))))) {
-      if (name !== undefined) held.set(name, [...held.get(name) ?? [], domain]);
-    }
+    const zone = longestFirst.find((name) => domain === name || domain.endsWith(`.${name}`));
+    if (zone !== undefined) held.set(zone, [...held.get(zone) ?? [], domain]);
   }
   return held;
 }
@@ -568,10 +564,10 @@ interface DiscoveryResult {
   ambiguous: AmbiguousZone[];
   /** Reachable zones that hold none of this server's domains, names by ID. */
   others: Map<string, string>;
-  /** Names of zones that hold only `askFirst` domains. */
-  asks: Set<string>;
-  /** Neither CloudPanel nor Redirects has any domain, as while a panel is restored. */
-  noDomains: boolean;
+  /** This server's domains by the name of the zone that holds them. */
+  own: Map<string, string[]>;
+  /** CloudPanel lists no site, as while it is being restored, so no zone counts as left. */
+  noSites: boolean;
   connectionErrors: string[];
   reports: CloudflareConnectionReport[];
   checkedTokens: Record<string, string>;
@@ -592,6 +588,7 @@ async function discoverZones(
   defaults: EdgeDefaults,
   status: EdgeStatusFile,
 ): Promise<DiscoveryResult> {
+  const { sites, others: rest } = (options.domains ?? serverDomains)();
   const secrets = listCloudflareSecrets(cfPathsOf(paths));
   const store = readCloudflareStore(cfPathsOf(paths));
   const shared = sharedBackoff(cfPathsOf(paths));
@@ -627,19 +624,17 @@ async function discoverZones(
     }
   }
 
-  const domains = (options.domains ?? serverDomains)();
+  // A zone last seen through a connection that cannot be read now keeps its domains from falling to the zone above.
   const failed = new Set(reports.filter((report) => !report.active).map(({ id }) => id));
   const unread = status.zones
     .filter((zone) => failed.has(zone.connectionId) || zone.zoneChoices?.some((choice) => failed.has(choice.connectionId)))
     .map((zone) => zone.zoneName);
-  const own = zonesHolding(domains, candidatesByName, unread);
-  const asks = new Set([...own].filter(([, held]) => held.every((domain) => config.askFirst?.includes(domain))).map(([name]) => name));
+  const own = zonesHolding([...sites, ...rest], [...candidatesByName.keys(), ...unread]);
   const others = new Map<string, string>();
   for (const [name, list] of [...candidatesByName]) {
     if (own.has(name)) continue;
     candidatesByName.delete(name);
-    // No domain at all may be a panel being restored, so nothing is forgotten then.
-    if (domains.length) for (const { zone } of list) others.set(zone.id, name);
+    if (sites.length) for (const { zone } of list) others.set(zone.id, name);
   }
 
   // Prefer a connection whose stored token report holds the required edge permissions.
@@ -691,7 +686,7 @@ async function discoverZones(
         .sort((a, b) => b.resetAt - a.resetAt)[0];
     },
   };
-  return { zones: selected, ambiguous, others, asks, noDomains: !domains.length, connectionErrors, reports, checkedTokens, backoff };
+  return { zones: selected, ambiguous, others, own, noSites: !sites.length, connectionErrors, reports, checkedTokens, backoff };
 }
 
 /** Approving covers every zone with a site here, so it needs every connection; a change to approved defaults needs one that answers. */
@@ -915,6 +910,7 @@ function zoneStatusOf(evaluated: EvaluatedZone, approved: boolean, at: string): 
     connectionId: discovered.connection.id,
     connectionLabel: discovered.connection.label,
     accountName: discovered.zone.account.name || discovered.zone.account.id,
+    accountId: discovered.zone.account.id,
     current,
     changes: changes.map(toChangeView),
     conflicts,
@@ -958,14 +954,14 @@ function dueZones(zones: DiscoveredZone[], last: Map<string, EdgeZoneStatus>): D
   return [...new Set([...fresh, ...inTurn, ...unanswered, ...byAge])];
 }
 
-/** The last status of the zones whose connections could not be asked, or of all while there are no domains, but for the names this check settled. */
-function unaskedZones(last: EdgeZoneStatus[], { reports, noDomains }: DiscoveryResult, settled: EdgeZoneStatus[]): EdgeZoneStatus[] {
+/** The last status of the zones whose connections could not be asked, or of all while CloudPanel lists no site, but for the names this check settled. */
+function unaskedZones(last: EdgeZoneStatus[], { reports, own, noSites }: DiscoveryResult, settled: EdgeZoneStatus[]): EdgeZoneStatus[] {
   const errors = new Map(reports.filter((report) => report.transient).map((report) => [report.id, `${report.label}: ${report.error}`]));
   const names = new Set(settled.map((zone) => zone.zoneName));
   return last.flatMap((zone) => {
     const id = [zone.connectionId, ...(zone.zoneChoices ?? []).map((choice) => choice.connectionId)].find((entry) => errors.has(entry));
-    if (names.has(zone.zoneName)) return [];
-    return id ? [unaskedStatusOf(zone, errors.get(id)!)] : noDomains ? [zone] : [];
+    if (names.has(zone.zoneName) || (!noSites && !own.has(zone.zoneName))) return [];
+    return id ? [unaskedStatusOf(zone, errors.get(id)!)] : noSites ? [zone] : [];
   });
 }
 
@@ -1362,7 +1358,7 @@ export async function checkCloudflareEdge(
       const hasGuarded = entry.changes.some((change) => change.destructive || change.conflict);
       // The connection that could not be read may hold a zone of the same name, which then needs a choice.
       const unsure = isNewZone && discovery.connectionErrors.length > 0 && !config.zoneChoices[entry.discovered.zone.name];
-      const asks = isNewZone && discovery.asks.has(entry.discovered.zone.name);
+      const asks = isNewZone && discovery.own.get(entry.discovered.zone.name)!.every((domain) => config.askFirst?.includes(domain));
       if (asks && approved && !entry.error && entry.changes.length > 0) held.add(zoneKey);
       if (unsure || asks) {
         finalEvaluated.push(entry);
@@ -1852,7 +1848,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
   if (config.migrationNote) {
     items.push({
       title: "Cloudflare edge defaults need approval",
-      reason: "They moved here from your DNS profiles. Your zones keep what they have; approve the defaults so new sites get them too",
+      reason: "They moved here from your DNS profiles. Your zones keep what they have until you approve these for all your sites",
       href: "/addons/firewall/#fw-edge-card",
     });
   }
@@ -1862,11 +1858,18 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
       if (!store.tokens[connection.id]) continue;
       const report = store.reports.find((entry) => entry.id === connection.id);
       if (!report?.active && !report?.token?.readable) continue;
+      const zones = status.zones.filter((zone) => zone.connectionId === connection.id);
+      if (status.checkedAt && !zones.length) continue;
       const needs = { ...config.defaults, cleanup: pendingRuleCleanup(config.defaults, status.trackedManagedRules ?? {}, status.cleanupKeys) };
-      const { missing } = connectionPermissions(report, needs, {
+      const missing = connectionPermissions(report, needs, {
         includeDns: false,
         includeEdge: true,
         requirePanelGate: false,
+      }).missing.filter((label) => {
+        // One missing only on zones without a site here is not needed.
+        const name = (Object.keys(PERMISSIONS) as PermissionName[]).find((key) => PERMISSIONS[key].label === label);
+        return !name || !zones.length || report.refused?.includes(label)
+          || !zones.every((zone) => zone.accountId && tokenHoldsPermissions(report.token, { id: zone.zoneId, accountId: zone.accountId }, [name]));
       });
       if (!missing.length) continue;
       items.push({
