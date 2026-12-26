@@ -160,6 +160,7 @@
           }
           current.replaceWith(sslCell(rows[i].site, rows[i].domain));
         }
+        if (resort) resort();
       });
     });
 
@@ -180,7 +181,9 @@
     wanted.then(function (payload) {
       if (!payload || payload.ok !== true || !payload.data) {
         forgetPanel();
-        return shown ? undefined : noToolbar();
+        if (shown) return;
+        columnsFollow(false);
+        return noToolbar();
       }
       var fresh = cutToRows(payload.data, rows);
       storePanel(fresh);

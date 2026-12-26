@@ -14,7 +14,7 @@
   /* The panel sets these with html.dark body .table td, which outranks anything
      scoped to one table. */
   table.table-sites td { min-width: 0; padding: 0 !important; border: 0 !important; color: #5f6b75 !important;
-    font-size: 13px; line-height: 20px; text-align: left !important; overflow-wrap: anywhere; }
+    font-size: 13px; line-height: 20px; text-align: start !important; overflow-wrap: anywhere; }
   html.dark table.table-sites td { color: #9bacb6 !important; }
   table.table-sites td.clp-tweaks-domain { grid-column: 1 / -1; font-size: 15px; font-weight: 600; }
   /* The whole row opens the site. */
@@ -41,8 +41,10 @@
   .clp-tweaks-badge-timed > .clp-tweaks-badge-full { position: absolute; width: 1px; height: 1px;
     overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .clp-tweaks-badge-timed > .clp-tweaks-badge-compact { display: block; }
-  table.table-sites td.clp-tweaks-actions { position: relative; z-index: 1; grid-column: 1 / -1; order: 9; display: flex;
+  /* Links stand on the third line until the values above them arrive. */
+  table.table-sites td.clp-tweaks-actions { position: relative; z-index: 1; grid-area: 3 / 1 / auto / -1; order: 9; display: flex;
     flex-wrap: wrap; gap: 0 20px; margin: -4px 0 -8px; font-size: 14px; }
+  table.table-sites td[data-col="ssl"] ~ td.clp-tweaks-actions { grid-row: auto; }
   table.table-sites td.clp-tweaks-actions > a { min-width: 40px; margin: 0 !important; padding: 10px 0; }
   a.clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: block; }
 

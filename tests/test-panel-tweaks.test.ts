@@ -257,7 +257,9 @@ test("the phone's controls are only in the phone's sheets, so desktop mode keeps
 test("with the row menu off, the links stay in the row above the tap that opens the site", () => {
   const { narrow } = sheetsOf(sites({ sitesMobile: true, actionMenu: false }));
   expect(narrow).toContain("td.clp-tweaks-domain > a:after { content: \"\"; position: absolute; inset: 0; }");
-  expect(narrow).toMatch(/td\.clp-tweaks-actions \{ position: relative; z-index: 1; grid-column: 1 \/ -1;/);
+  expect(narrow).toMatch(/td\.clp-tweaks-actions \{ position: relative; z-index: 1; grid-area: 3 \/ 1 \/ auto \/ -1;/);
+  // The third line is held only until the values are there to push them down.
+  expect(narrow).toContain('td[data-col="ssl"] ~ td.clp-tweaks-actions { grid-row: auto; }');
   expect(narrow).not.toContain("html.clp-tweaks-menu");
   expect(sheetsOf(sites({ sitesMobile: true, actionMenu: true })).narrow).toContain("html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: absolute;");
 });
