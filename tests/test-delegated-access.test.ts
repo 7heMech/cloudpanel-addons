@@ -515,7 +515,7 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
       expect(html).toContain(`data-role-grant="ROLE_USER" data-addon="${addon}"`);
     }
     expect(html).not.toContain('data-role-grant="ROLE_USER" data-addon="stager"');
-    expect(html).toContain('<span class="badge tone-ok">Enabled</span>');
+    expect(html).not.toContain('>Enabled</span>');
     expect(html).toContain('<span class="badge">Disabled</span>');
     expect(html).toContain('onclick="toggleAllAccessDetails()"');
     expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');

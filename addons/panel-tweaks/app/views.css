@@ -20,7 +20,7 @@
 /* The frame carries the panel's own background, so the border is what says
    where the preview stops and this page starts. */
 .preview-frame { border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
-.preview-frame iframe { display: block; width: 100%; max-width: 100%; height: 320px; border: 0;
+.preview-frame iframe { display: block; width: 100%; height: 320px; border: 0; transform-origin: 0 0;
   background: var(--panel); color-scheme: normal; }
 .preview-frame.is-phone { display: flex; justify-content: center; background: var(--row-hover, transparent); }
 .preview-frame.is-phone iframe { width: 390px; max-width: 100%; }

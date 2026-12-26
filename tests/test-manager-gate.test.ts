@@ -89,10 +89,10 @@ for (const { path, method, headers, body: requestBody } of ${JSON.stringify(requ
   let body = null;
   const text = await res.text();
   try { body = JSON.parse(text); } catch (e) { /* the page is HTML */ }
-  const addons = /<a [^>]*class="[^"]*clp-addon-nav[ "][^>]*>/.exec(text)?.[0] ?? null;
-  const tabs = [.../<nav class="clp-addon-tabs[^]*?<\\/nav>/.exec(text)?.[0].matchAll(/<a ([^>]*)>([^<]*)/g) ?? []].filter((tab) => !/ hidden/.test(tab[1])).map((tab) => tab[2]).join(" ");
-  const kept = /clpGuide\\.badge\\((.*?)\\)<\\/script>/.exec(text)?.[1] ?? null;
-  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, addons, tabs, kept, html: text.startsWith("<!doctype html>"), reached: [...reached] });
+  const addons = /<(?:a|button) [^>]*class="[^"]*clp-addon-nav[ "][^>]*>/.exec(text)?.[0] ?? null;
+  const menu = [.../<div [^>]*id="clp-addons-menu"[^]*?<\\/div>/.exec(text)?.[0].matchAll(/<a ([^>]*)>([^<]*)/g) ?? []].filter((entry) => !/ hidden/.test(entry[1])).map((entry) => entry[2]).join(" ");
+  const kept = /clpGuide\\.badge\\((\\{.*?\\})\\);clpGuide/.exec(text)?.[1] ?? null;
+  out.push({ path, method: method || "GET", status: res.status, location: res.headers.get("location"), setCookie: res.headers.get("set-cookie"), body, addons, menu, kept, html: text.startsWith("<!doctype html>"), reached: [...reached] });
 }
 console.log(JSON.stringify(out));
 `;
@@ -869,20 +869,20 @@ test("every administrator page names its account on the Addons link, and no one 
   expect(addon!.addons).toInclude('data-user="ops"');
   expect(preview!.status).toBe(404);
   expect(preview!.addons).toInclude('data-user="ops"');
-  expect(await accessPreviewPage("Preview", "", "", null, { user: "ops" }).text()).toMatch(/clp-addon-nav is-active" href="\/addons\/" aria-current="page" data-user="ops"/);
+  expect(await accessPreviewPage("Preview", "", "", null, { user: "ops" }).text()).toMatch(/clp-addon-nav is-active"[^>]* data-user="ops"/);
   const [scoped] = probe({ user: "manager", roles: ["ROLE_SITE_MANAGER"] }, [{ path: "/addons/instatic/new" }], true);
   expect(scoped!.status).not.toBe(403);
   expect(scoped!.html).toBe(true);
   expect(scoped!.addons).toBeNull();
-  expect(scoped!.tabs).toBe("");
+  expect(scoped!.menu).toBe("");
 });
 
-test("every administrator page has the Access tab while an addon others can be let into is on, and nothing asks root for it", () => {
-  for (const [enabled, tabs] of [[["firewall", "git"], "Addons Access Setup Updates"], [["firewall"], "Addons Setup Updates"]] as const) {
+test("every administrator page has Access in its menu while an addon others can be let into is on, and nothing asks root for it", () => {
+  for (const [enabled, menu] of [[["firewall", "git"], "Addons Access Setup Updates"], [["firewall"], "Addons Setup Updates"]] as const) {
     // An addon's page goes through the mounts, one of our own does not.
     for (const [path, mounted] of [["/addons/instatic/new", true], ["/addons/update", false]] as const) {
       const [page] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path }], mounted, {}, undefined, [...enabled]);
-      expect(page!.tabs, path).toBe(tabs);
+      expect(page!.menu, path).toBe(menu);
       expect(page!.reached, path).not.toContain("gateway manager access-get");
     }
   }
@@ -892,7 +892,7 @@ test("the Addons page opens with the badge a page before it asked root for, and 
   const step = (id: string) => ({ id, title: id, href: "/x/", addon: null, state: "todo", reason: "r" });
   const gateway = { "manager:setup": { ok: true, data: { off: false, guides: ["secure"], actions: [], steps: [step("login-jails"), step("updates")] } }, "manager:news-seen": { ok: true, data: { since: "2.1.3", seen: [] } } };
   const [unknown, , known] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [{ path: "/addons/" }, { path: "/addons/api/setup/guide" }, { path: "/addons/" }], false, gateway);
-  expect(unknown!.kept).toBe("");
+  expect(unknown!.kept).toBeNull();
   expect(JSON.parse(known!.kept as string)).toEqual({ actions: 0, steps: 2, news: false, user: "ops" });
   for (const page of [unknown!, known!]) expect((page.reached as string[]).filter((call) => call.startsWith("gateway manager setup"))).toEqual([]);
 });

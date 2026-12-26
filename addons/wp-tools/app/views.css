@@ -81,6 +81,7 @@
   .wp-job.is-new { animation: none; }
 }
 .wp-status.is-working .badge::after { content: " · working…"; }
+@media (min-width: 941px) { .wp-status.is-working .btn { display: none; } }
 .wp-defaults-note { margin: 0 0 14px; }
 .wp-defaults-alert { margin: 0 0 14px; }
 .wp-defaults-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }

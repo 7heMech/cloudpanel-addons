@@ -9,11 +9,17 @@ site using a lossless encoding of its lowercase domain, so a second click
 focuses the shell already open without confusing dots with hyphens; Shift-click
 opens another. On a phone it is a tab.
 
-Addons → Terminal lists each site with its user under the domain, and counts
+Addons → Terminal lists each site with its user under the domain, never cutting
+a long domain short, since it says whose shell opens. It counts
 them beside the title the way Panel Tweaks counts the Sites page. From six
 sites a search appears, focused on a desktop, and Enter opens the only match.
 A worker refusal (see below) shows as "Couldn't open a terminal" with Try
 again, not as a session that ended.
+
+The window's bar has a badge only while Connecting or Reconnecting. Connected is
+the normal state, told to screen readers alone, and the card over an ended,
+moved or refused session says so itself. On a phone this leaves the room to the
+domain and to "as root", which is never cut.
 
 The text-size buttons stay together on every screen, with a gap before reset
 beside the theme switch to reduce accidental resets.
