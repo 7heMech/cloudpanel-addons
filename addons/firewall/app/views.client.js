@@ -587,7 +587,8 @@ async function setCloudSsh(input, provider) {
     confirmLabel: 'Open SSH',
   } : {
     title: 'Close SSH?',
-    text: 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
+    text: input.hasAttribute('data-spare') ? 'Your own firewall still opens ' + port + ', so SSH stays open as that allows it.'
+      : 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
     confirmLabel: 'Close SSH', danger: true,
   });
   if (!accepted) return;

@@ -22,7 +22,7 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
   changePending, formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshNotice, sshPlan, sshPorts, sshPortsOr22, staleGateClosed, switchNotice, withoutPanelSwitch,
+  rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPlan, sshPorts, sshPortsToOpen, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -42,8 +42,8 @@ const OWNER_MARK = "Managed by clp-addons";
  */
 const LIST_AT = /(?:, Cloudflare list|; Cloudflare's list) of (\d{1,12})$/;
 const RULES_POLICY_DESCRIPTION = `${OWNER_MARK}, the rules on the Firewall page in CloudPanel`;
-/** On a rules policy the SSH switch put on, which holds SSH's ports alone. */
-const SSH_POLICY_DESCRIPTION = `${OWNER_MARK}, SSH as the Firewall page in CloudPanel allows it`;
+/** On a rules policy the SSH switch put on, with the only ports it holds. */
+const SSH_POLICY = /^Managed by clp-addons, SSH on (\d{1,5}(?: \d{1,5})*) as the Firewall page in CloudPanel allows it$/;
 const RULES_DESCRIPTION = "Firewall page in CloudPanel, kept current by clp-addons";
 
 const WORDS: ProviderWords = {
@@ -261,8 +261,9 @@ function isRulesPolicy(policy: NetcupPolicy, serverId: number): boolean {
   return policy.name === rulesName(serverId) && (policy.description ?? "").startsWith(OWNER_MARK);
 }
 
-const holdsSshOnly = (policy: NetcupPolicy | null | undefined) => policy?.description === SSH_POLICY_DESCRIPTION;
-const rulesDescription = (sshOnly: boolean) => sshOnly ? SSH_POLICY_DESCRIPTION : RULES_POLICY_DESCRIPTION;
+const sshOnlyOf = (policy: NetcupPolicy | null | undefined) => SSH_POLICY.exec(policy?.description ?? "")?.[1]!.split(" ").map(Number) ?? null;
+const rulesDescription = (sshOnly: number[] | null) =>
+  sshOnly ? `${OWNER_MARK}, SSH on ${sshOnly.join(" ")} as the Firewall page in CloudPanel allows it` : RULES_POLICY_DESCRIPTION;
 
 function owned(policies: NetcupPolicy[], role: CloudRole, access: Access = "cloudflare"): NetcupPolicy[] {
   return policies.filter((policy) => ownerOf(policy)?.role === role && ownerOf(policy)?.access === access).sort((a, b) => a.id - b.id);
@@ -707,7 +708,7 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
       rules: mirror ? {
         name: mirror.name,
         current: !panel || netcupSignature(mirror.rules) === netcupSignature(planning.rulesStandIn(web.on)!.rules),
-        ...(planning.sshOnly ? { ssh: sshPortsOr22(options.run) } : {}),
+        ...(planning.sshOnly ? { ssh: { ports: planning.sshOnly, spare: !sshMissing(planning.sshOnly, otherGuards).length } } : {}),
       } : null,
       terminal: existsSync(paths.terminalConfig),
       sshClosed: user.some((policy) => ownerOf(policy)) ? sshMissing(sshPorts(options.run), [...otherGuards, ...(mirror ? [scene.guard(mirror)] : [])]) : [],
@@ -995,10 +996,10 @@ async function context(options: NetcupOptions, deadline: number, requireActive =
 }
 
 /** This server's policy for CloudPanel's own rules as it will be. */
-function rulesStandIn(ctx: Scene, panel: PanelRules, webCloudflare: boolean, sshOnly: boolean, options: NetcupOptions): NetcupPolicy {
+function rulesStandIn(ctx: Scene, panel: PanelRules, webCloudflare: boolean, sshOnly: number[] | null): NetcupPolicy {
   return {
     id: ctx.rules?.id ?? 0, name: rulesName(ctx.serverId), description: rulesDescription(sshOnly),
-    rules: netcupServerRules(serverRules(panel.rows, webCloudflare, sshOnly ? sshPortsOr22(options.run) : undefined)),
+    rules: netcupServerRules(serverRules(panel.rows, webCloudflare, sshOnly)),
   };
 }
 
@@ -1008,7 +1009,7 @@ function rulesStandIn(ctx: Scene, panel: PanelRules, webCloudflare: boolean, ssh
  * now is what they keep doing.
  */
 function planContext(ctx: Scene, ranges: string[], panel: PanelRules | null, options: NetcupOptions): PlanContext<Attached> {
-  const sshOnly = holdsSshOnly(ctx.rules) && !fallsOpenWith(ctx.dropsAnyway, ctx.others);
+  const sshOnly = fallsOpenWith(ctx.dropsAnyway, ctx.others) ? null : sshOnlyOf(ctx.rules);
   return {
     ...ctx,
     fallsOpenAfter: (after) => fallsOpenWith(ctx.dropsAnyway, after),
@@ -1016,7 +1017,7 @@ function planContext(ctx: Scene, ranges: string[], panel: PanelRules | null, opt
       id: 0, name: access === "open" ? CLOUD_ROLES[role].open : CLOUD_ROLES[role].name,
       description: descriptionFor(access, 0), rules: access === "open" ? netcupOpenRules(role) : netcupRules(role, ranges),
     }),
-    rulesStandIn: (webCloudflare) => panel ? rulesStandIn(ctx, panel, webCloudflare, sshOnly, options) : null,
+    rulesStandIn: (webCloudflare) => panel ? rulesStandIn(ctx, panel, webCloudflare, sshOnly) : null,
     sshOnly, gateOn: panelGateOn(options.gate),
     keeps: KEPT,
   };
@@ -1117,14 +1118,13 @@ function ensurePolicy(ctx: Context, role: CloudRole, access: Access, list: Cloud
 }
 
 /** This server's policy for CloudPanel's rules with these rules, creating it if the account has none; returns its id. */
-function ensureRulesPolicy(api: NetcupApi, userId: number, serverId: number, policies: NetcupPolicy[], rules: NetcupRule[], sshOnly = false): Promise<number> {
-  const description = rulesDescription(sshOnly);
+function ensureRulesPolicy(api: NetcupApi, userId: number, serverId: number, policies: NetcupPolicy[], rules: NetcupRule[], description = RULES_POLICY_DESCRIPTION): Promise<number> {
   const name = rulesName(serverId);
   return ensureOwnedPolicy(
     api, userId, policies, name, policies.filter((policy) => isRulesPolicy(policy, serverId)).sort((a, b) => a.id - b.id)[0],
     () => api.createPolicy(userId, name, description, rules),
     async (full) => {
-      if (netcupSignature(full.rules) !== netcupSignature(rules) || holdsSshOnly(full) !== sshOnly) await rewrite(api, userId, full, description, rules);
+      if (netcupSignature(full.rules) !== netcupSignature(rules) || String(sshOnlyOf(full)) !== String(sshOnlyOf({ ...full, description }))) await rewrite(api, userId, full, description, rules);
     },
   );
 }
@@ -1155,7 +1155,7 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   const mirror = ctx.rules;
   if (plan.rules && !mirror) {
     try {
-      ids.set(plan.rules.name, await ensureRulesPolicy(ctx.api, ctx.target.userId, ctx.target.serverId, ctx.policies, plan.rules.rules ?? [], holdsSshOnly(plan.rules)));
+      ids.set(plan.rules.name, await ensureRulesPolicy(ctx.api, ctx.target.userId, ctx.target.serverId, ctx.policies, plan.rules.rules ?? [], plan.rules.description ?? undefined));
     } catch (error) {
       failAction(`${failureText(ctx.clean, error, `prepare ${plan.rules.name}`)}. Nothing on this server was changed.`);
     }
@@ -1256,15 +1256,16 @@ export async function setNetcupSsh(enabled: boolean, options: NetcupOptions = {}
     const ctx = await context(options, deadline);
     const { panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, false);
     const planning = planContext(ctx, [], panel, options);
-    const standIn = enabled && panel ? rulesStandIn(ctx, panel, ctx.cloudflare.web !== null, !fallsOpenWith(ctx.dropsAnyway, ctx.others), options) : null;
-    const plan = sshPlan(planning, enabled, sshPortsOr22(options.run), standIn, WORDS);
-    if ("notice" in plan) return plan;
+    const alone = fallsOpenWith(ctx.dropsAnyway, ctx.others);
+    const standInFor = (ports: number[]) => panel ? rulesStandIn(ctx, panel, ctx.cloudflare.web !== null, alone ? null : ports) : null;
+    const { plan, notice } = sshPlan(planning, enabled, sshPortsToOpen(options.run), standInFor, WORDS);
+    if (!plan) return { notice };
     const name = rulesName(ctx.serverId);
     await apply(ctx, plan, null, {
       refresh: null, doing: enabled ? `put ${name} on this server` : `take ${name} off this server`,
-      done: sshNotice(enabled, WORDS).replace(/\.$/, ""), gateClosed: planning.gateClosed,
+      done: notice.replace(/\.$/, ""), gateClosed: planning.gateClosed,
     });
-    return { notice: sshNotice(enabled, WORDS) };
+    return { notice };
   }, 60);
 }
 
@@ -1320,7 +1321,7 @@ export async function followGateNetcup(options: NetcupOptions = {}, deadline?: n
  * alone while a policy of the operator's makes netcup drop. Rules that cannot be
  * read leave it as it is.
  */
-async function keepRules(api: NetcupApi, userId: number, target: Target, firewall: NetcupFirewall, policies: NetcupPolicy[], panel: PanelRules | null, drops: boolean, options: NetcupOptions): Promise<string | null> {
+async function keepRules(api: NetcupApi, userId: number, target: Target, firewall: NetcupFirewall, policies: NetcupPolicy[], panel: PanelRules | null, drops: boolean): Promise<string | null> {
   if (!firewall.active) return null;
   const user = firewall.userPolicies ?? [];
   const copied = copiedIds(firewall);
@@ -1333,11 +1334,11 @@ async function keepRules(api: NetcupApi, userId: number, target: Target, firewal
   }
   if (!roleOn || !panel) return null;
   const fallsOpen = fallsOpenWith(drops, othersOf(attachedOf(firewall), target.serverId));
-  const sshOnly = holdsSshOnly(mirror) && !fallsOpen;
-  const rules = netcupServerRules(serverRules(panel.rows, owned(user, "web").length > 0, sshOnly ? sshPortsOr22(options.run) : undefined));
+  const sshOnly = fallsOpen ? null : sshOnlyOf(mirror);
+  const rules = netcupServerRules(serverRules(panel.rows, owned(user, "web").length > 0, sshOnly));
   if (mirror) {
     const full = await api.policy(userId, mirror.id);
-    if (netcupSignature(full.rules) === netcupSignature(rules) && holdsSshOnly(full) === sshOnly) return null;
+    if (netcupSignature(full.rules) === netcupSignature(rules) && String(sshOnlyOf(full)) === String(sshOnly)) return null;
     await rewrite(api, userId, full, rulesDescription(sshOnly), rules);
     return `netcup policy ${mirror.name} set to CloudPanel's Firewall rules`;
   }
@@ -1364,7 +1365,7 @@ async function syncNetcupRules(paths: NetcupPaths, options: NetcupOptions): Prom
     const userId = await userIdOf(paths, api, auth, access, stored.serverId);
     const read = await readFirewall(paths, options, api, true);
     if ("missing" in read || !read.firewall.active) return null;
-    line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel, dropsAnyway(read.firewall, read.target.serverId, stored.dropsAnyway), options);
+    line = await keepRules(api, userId, read.target, read.firewall, await api.policies(userId), panel, dropsAnyway(read.firewall, read.target.serverId, stored.dropsAnyway));
   } catch (error) {
     throw new Error(signInRefused(error) ? "netcup policies: netcup no longer accepts the saved sign-in; connect again" : `netcup policies: ${clean(errorMessage(error))}`);
   }
@@ -1443,7 +1444,7 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
         const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };
         const drops = dropsAnyway(current, target.serverId, stored.dropsAnyway);
         if (!addonOn(current, target.serverId) && drops !== stored.dropsAnyway) writeSync(paths, { dropsAnyway: drops });
-        rulesLine = await keepRules(api, userId, target, current, policies, panel, drops, options);
+        rulesLine = await keepRules(api, userId, target, current, policies, panel, drops);
         if (panel && firewall.active) writeSync(paths, { rulesHash: panel.hash });
         if (firewall.active) {
           try {

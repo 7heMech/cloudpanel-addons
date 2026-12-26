@@ -648,14 +648,16 @@ queries Hetzner only when `rulesHash` in `hetzner.json` changes; repair checks
 every 15 minutes.
 
 Beside operator firewalls, which may close CloudPanel's other ports on purpose,
-only SSH is offered: when nothing attached admits sshd's ports, the provider's
-card shows an SSH switch, and `sshPlan` attaches the same firewall holding those
-ports alone, for the sources CloudPanel's page allows. A
-`clp-addons-ports=ssh` label, or the policy's description at netcup, marks it.
-Once no operator firewall is left, repair gives it the rest of CloudPanel's
-rules and drops the mark. Turning it on is refused where CloudPanel's page does
-not open SSH either, or a netcup policy drops it first. It takes no typed name:
-the same switch, which the panel still reaches, opens SSH again.
+only SSH is offered: when nothing attached admits one of sshd's ports, the
+provider's card shows an SSH switch, and `sshPlan` attaches the same firewall
+holding that port alone, for the sources CloudPanel's page allows. It opens only
+ports sshd's configuration names, since one a user forwards with `ssh -R` looks
+like sshd's in `ss`. A `clp-addons-ports` label, or the policy's description at
+netcup, keeps which ports, so repair never works them out again. Once no operator
+firewall is left, repair gives it the rest of CloudPanel's rules and drops the
+mark. Turning it on is refused where CloudPanel's page does not open SSH either,
+or a netcup policy drops it first. Turning it off takes no typed name: the same
+switch, which the panel still reaches, opens SSH again.
 
 ### Attaching and keeping current
 

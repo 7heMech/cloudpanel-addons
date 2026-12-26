@@ -214,7 +214,7 @@ function cutPorts(from: number, to: number, holes: number[]): [number, number][]
  * rule whose source is not an address or a range is left out; the review
  * names its port if that closes. With `only`, just those TCP ports.
  */
-export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean, only?: number[]): ServerRule[] {
+export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean, only: number[] | null = null): ServerRule[] {
   const groups = new Map<string, { protocol: "tcp" | "udp"; from: number; to: number; sources: Cidr[] }>();
   const add = (protocol: "tcp" | "udp", from: number, to: number, source: Cidr) => {
     const holes = protocol === "tcp" ? ROLE_PORTS : webCloudflare && source.prefix === 0 ? [443] : [];
@@ -466,26 +466,41 @@ export function sshMissing(ports: number[], others: Guard[]): number[] {
 
 // --- This server ------------------------------------------------------------
 
-/** The TCP ports sshd listens on: from `ss`, else from sshd's own configuration. */
+/** The ports in sshd's own configuration; none when it cannot be read. */
+function configuredSshPorts(run: (command: string, args: string[]) => CommandResult): number[] {
+  const config = run("sshd", ["-T"]);
+  return config.ok ? [...new Set([...config.stdout.matchAll(/^port (\d{1,5})$/gm)].map((match) => Number(match[1])))] : [];
+}
+
+/**
+ * The TCP ports sshd listens on: the configured ones `ss` shows, whoever owns
+ * them, as systemd does for a socket-activated sshd; else what `ss` shows as
+ * sshd's, for one not restarted since its configuration changed; else the
+ * configured ones. A port a user forwards with `ssh -R` is sshd's in `ss` too.
+ */
 export function sshPorts(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
-  const ports = new Set<number>();
+  const listening = new Set<number>();
+  const own = new Set<number>();
   const ss = run("ss", ["-Htlnp"]);
-  if (ss.ok) {
-    for (const line of ss.stdout.split("\n")) {
-      if (!/\("sshd",pid=/.test(line)) continue;
-      const port = Number(/:(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1]);
-      if (port > 0 && port < 65536) ports.add(port);
-    }
+  for (const line of ss.ok ? ss.stdout.split("\n") : []) {
+    const port = Number(/:(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1]);
+    if (!(port > 0 && port < 65536)) continue;
+    listening.add(port);
+    if (/\("sshd",pid=/.test(line)) own.add(port);
   }
-  if (!ports.size) {
-    const config = run("sshd", ["-T"]);
-    if (config.ok) for (const match of config.stdout.matchAll(/^port (\d{1,5})$/gm)) ports.add(Number(match[1]));
-  }
-  return [...ports].sort((a, b) => a - b);
+  const configured = configuredSshPorts(run);
+  const both = configured.filter((port) => listening.has(port));
+  return (both.length ? both : own.size ? [...own] : configured).sort((a, b) => a - b);
+}
+
+/** The ports the SSH switch may open, only ever ones sshd's configuration names. */
+export function sshPortsToOpen(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
+  const configured = configuredSshPorts(run);
+  return sshPorts(run).filter((port) => configured.includes(port));
 }
 
 /** sshd's ports, or 22 when neither ss nor its configuration names one, so a closing SSH is never missed. */
-export function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult): number[] {
+function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult): number[] {
   const ports = sshPorts(run);
   return ports.length ? ports : [22];
 }
@@ -708,8 +723,8 @@ export interface PlanContext<F> {
   rules: F | null;
   /** It as it will be, by whether the sites answer only Cloudflare; null while CloudPanel's rules cannot be read. */
   rulesStandIn: (webCloudflare: boolean) => F | null;
-  /** `rules` holds only SSH's ports, beside firewalls of the operator's that close the rest on purpose. */
-  sshOnly: boolean;
+  /** The only ports `rules` holds, as the SSH switch opened them beside firewalls of the operator's that close the rest on purpose. */
+  sshOnly: number[] | null;
   /** The Panel gate is on, so no firewall of the addon's admits 8443. */
   gateOn: boolean;
   /** Only the gate, or a change that stopped half way, keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
@@ -779,27 +794,35 @@ const PANEL_FIREWALL_PAGE = "Admin → Security → Firewall";
 /**
  * The SSH switch: beside firewalls of the operator's that keep SSH closed, the
  * firewall for CloudPanel's own rules goes on with SSH's ports alone, open to
- * the sources those rules allow. Refuses where that would not open SSH.
+ * the sources those rules allow. A port a firewall of the operator's
+ * already opens to someone is left to it. Refuses where that would not open SSH.
  */
-export function sshPlan<F>(ctx: PlanContext<F>, enabled: boolean, ports: number[], standIn: F | null, words: ProviderWords): Plan<F> | { notice: string } {
+export function sshPlan<F>(
+  ctx: PlanContext<F>, enabled: boolean, ports: number[], standInFor: (ports: number[]) => F | null, words: ProviderWords,
+): { plan: Plan<F>; notice: string } | { plan: null; notice: string } {
   const onHere = (firewalls: Record<CloudRole, F | null>) => new Set(ROLES.filter((role) => firewalls[role]));
   const kept = ctx.attached.filter((firewall) => firewall !== ctx.rules);
   const plan = (rules: F | null): Plan<F> => ({ cloudflare: onHere(ctx.cloudflare), open: onHere(ctx.open), rules, after: [...kept, ...(rules ? [rules] : [])] });
-  if (!enabled) return ctx.rules && ctx.sshOnly ? plan(null) : { notice: `${words.provider} has no SSH rule of the addon's on this server.` };
-  if (!sshMissing(ports, ctx.attached.map(ctx.guard)).length) return { notice: "SSH is already open." };
-  const named = `port${ports.length === 1 ? "" : "s"} ${ports.join(" and ")}`;
-  if (!addonAttached(ctx)) failAction(`Turn on ${SITES_SWITCH} first`);
-  if (!standIn) failAction(`Refused: CloudPanel's Firewall rules could not be read. Check ${PANEL_FIREWALL_PAGE}, then try again.`);
-  if (sshMissing(ports, [ctx.guard(standIn)]).length || (ctx.rules && !ctx.sshOnly)) {
-    failAction(`CloudPanel's own firewall does not open SSH on ${named} either. Add a rule for it under ${PANEL_FIREWALL_PAGE} first.`);
+  const named = (list: number[]) => `port${list.length === 1 ? "" : "s"} ${list.join(" and ")}`;
+  if (!enabled) {
+    if (!ctx.rules || !ctx.sshOnly) return { plan: null, notice: `${words.provider} has no SSH rule of the addon's on this server.` };
+    const closes = sshMissing(ctx.sshOnly, kept.map(ctx.guard)).length > 0;
+    return { plan: plan(null), notice: closes ? `${words.provider} no longer lets SSH in.` : `The addon's SSH rule is off; a ${words.noun} of yours still lets SSH in.` };
   }
+  if (!ports.length) failAction("The port sshd listens on could not be read from its configuration");
+  if (!sshMissing(ports, ctx.attached.map(ctx.guard)).length) return { plan: null, notice: "SSH is already open." };
+  if (!addonAttached(ctx)) failAction(`Turn on ${SITES_SWITCH} first`);
+  const needed = sshMissing(ports, ctx.others.map(ctx.guard));
+  const standIn = standInFor(needed);
+  if (!standIn) failAction(`Refused: CloudPanel's Firewall rules could not be read. Check ${PANEL_FIREWALL_PAGE}, then try again.`);
+  const unlisted = sshMissing(needed, [ctx.guard(standIn)]);
+  if (unlisted.length) failAction(`CloudPanel's own firewall does not open SSH on ${named(unlisted)} either. Add a rule for it under ${PANEL_FIREWALL_PAGE} first.`);
   const after = plan(standIn);
-  if (sshMissing(ports, after.after.map(ctx.guard)).length) failAction(`Another ${words.noun} on this server blocks SSH on ${named} before the addon's could open it; change it at ${words.provider}.`);
-  return after;
+  if ((ctx.rules && !ctx.sshOnly) || sshMissing(needed, after.after.map(ctx.guard)).length) {
+    failAction(`Another ${words.noun} on this server blocks SSH on ${named(needed)} before the addon's could open it; change it at ${words.provider}.`);
+  }
+  return { plan: after, notice: `${words.provider} lets SSH in again.` };
 }
-
-export const sshNotice = (enabled: boolean, words: ProviderWords) =>
-  enabled ? `${words.provider} lets SSH in again.` : `${words.provider} no longer lets SSH in.`;
 
 // --- The review -------------------------------------------------------------
 
@@ -1024,7 +1047,7 @@ export interface CloudConnectedView {
   /** The other firewalls attached to this server. */
   others: string[];
   /** The addon's firewall for CloudPanel's own rules while it is on this server, and whether its rules match those. */
-  rules: { name: string; current: boolean; /** The ports, while it holds SSH's alone. */ ssh?: number[] } | null;
+  rules: { name: string; current: boolean; /** The ports, while it holds SSH's alone, and whether another firewall opens them too. */ ssh?: { ports: number[]; spare: boolean } } | null;
   /** The Terminal addon is enabled, so the page offers it for a shell. */
   terminal: boolean;
   /** While one of the addon's firewalls is attached: the ports sshd listens on that no other firewall allows. */

@@ -897,7 +897,7 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
     state: "connected", serverId: 166224552, serverName: "cp-fra-1",
     others: alone ? [] : ["ssh-from-office"], terminal: true,
     rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" }
-      : mode === "ssh-open" ? { name: "clp-addons-rules-166224552", current: true, ssh: [22] } : null,
+      : mode === "ssh-open" ? { name: "clp-addons-rules-166224552", current: true, ssh: { ports: [22], spare: false } } : null,
     roles: {
       web: {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,

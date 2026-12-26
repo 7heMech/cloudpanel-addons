@@ -72,7 +72,7 @@ describe("planning the firewall for CloudPanel's rules", () => {
       standIn: (role, access) => guard(access === "open" ? `clp-addons-open-${role}` : `clp-addons-cloudflare-${role}`, role === "web" ? ["80", "443"] : ["8443"]),
       rules,
       rulesStandIn: (web) => guard("clp-addons-rules-1", web ? ["22"] : ["22", "443"]),
-      sshOnly: false, gateOn: gate.gateOn ?? false, gateClosed: gate.gateClosed ?? false,
+      sshOnly: null, gateOn: gate.gateOn ?? false, gateClosed: gate.gateClosed ?? false,
     };
   }
   const names = (plan: { after: Guard[] }) => plan.after.map((each) => each.name);
@@ -116,7 +116,7 @@ describe("port 8443 at the provider follows the Panel gate", () => {
       standIn: (role, access) => guard(access === "open" ? `clp-addons-open-${role}` : `clp-addons-cloudflare-${role}`, role === "web" ? ["80", "443"] : ["8443"]),
       rules: named("clp-addons-rules-1"),
       rulesStandIn: () => mirror,
-      sshOnly: false, gateOn, gateClosed,
+      sshOnly: null, gateOn, gateClosed,
     };
   }
   const names = (plan: { after: Guard[] }) => plan.after.map((each) => each.name);

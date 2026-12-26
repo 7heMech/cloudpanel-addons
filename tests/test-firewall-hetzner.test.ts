@@ -102,6 +102,7 @@ function box(fake: FakeHetzner, serverId: number | null = SERVER, sites: string[
       resolve: async (host) => dns.get(host) ?? [],
       run: (command) => command === "ss"
         ? { ok: true, stdout: `LISTEN 0 128 0.0.0.0:${state.sshdPort} 0.0.0.0:* users:(("sshd",pid=1003,fd=3))\nLISTEN 0 511 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=1,fd=4))\n`, stderr: "" }
+        : command === "sshd" ? { ok: true, stdout: `port ${state.sshdPort}\n`, stderr: "" }
         : { ok: false, stdout: "", stderr: "" },
     },
   };
@@ -492,7 +493,12 @@ describe("safeguards", () => {
     expect(sshPorts(() => ({ ok: true, stdout: `LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=9,fd=3))\nLISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=9,fd=4))\n`, stderr: "" }))).toEqual([2222]);
     expect(sshPorts((command) => command === "ss"
       ? { ok: true, stdout: `LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("systemd",pid=1,fd=50))\n`, stderr: "" }
-      : { ok: true, stdout: "port 22\nport 2200\naddressfamily any\n", stderr: "" })).toEqual([22, 2200]);
+      : { ok: true, stdout: "port 22\nport 2200\naddressfamily any\n", stderr: "" })).toEqual([22]);
+    expect(sshPorts((command) => command === "ss" ? { ok: false, stdout: "", stderr: "" } : { ok: true, stdout: "port 22\nport 2200\n", stderr: "" })).toEqual([22, 2200]);
+    const forwarded = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
+    });
+    expect(sshPorts(forwarded)).toEqual([22]);
   });
 
   test("the sites switch names every hostname that reaches this server outside Cloudflare, aliases and the panel's included", async () => {
@@ -797,7 +803,7 @@ describe("the firewall for CloudPanel's rules", () => {
     expect(await setHetznerSsh(true, server.options)).toEqual({ notice: "Hetzner lets SSH in again." });
     expect(attachedNames(fake)).toEqual(["Allow Cloudflare", "clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
     expect(mirrorOf(fake)!.rules.map((rule) => [rule.port, rule.source_ips])).toEqual([["22", ["0.0.0.0/0"]]]);
-    expect(await view()).toEqual({ closed: [], rules: { name: `clp-addons-rules-${SERVER}`, current: true, ssh: [22] } });
+    expect(await view()).toEqual({ closed: [], rules: { name: `clp-addons-rules-${SERVER}`, current: true, ssh: { ports: [22], spare: false } } });
     expect(await setHetznerSsh(true, server.options)).toEqual({ notice: "SSH is already open." });
     expect(await syncHetzner("repair", server.options)).toBeNull();
 
@@ -824,6 +830,34 @@ describe("the firewall for CloudPanel's rules", () => {
     db.close();
     await syncHetzner("repair", server.options);
     expect(await refusal(setHetznerSsh(true, server.options))).toContain("CloudPanel's own firewall does not open SSH on port 22 either. Add a rule for it under Admin → Security → Firewall first");
+  });
+
+  test("the SSH switch opens only the port that is closed, never one a user forwards, and keeps it while sshd cannot be read", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const office = fake.firewall("office", [ssh(["203.0.113.7/32"])], [SERVER]);
+    const server = await connected(fake);
+    const db = new Database(join(server.dir, "panel.db"));
+    for (const port of ["2222", "8000-9000"]) db.query("INSERT INTO firewall_rule (port_range, source) VALUES (?, '0.0.0.0/0')").run(port);
+    db.close();
+    const listens = (ports: number[]) => (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss" ? ports.map((port) => `LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\nport 2222\n",
+    });
+    server.options.run = listens([22, 2222, 8080]);
+    await turn(server, true);
+    const view = async () => { const seen = await hetznerView(server.options); return seen.state === "connected" ? { closed: seen.sshClosed, ssh: seen.rules?.ssh } : seen; };
+    expect(await view()).toEqual({ closed: [2222], ssh: undefined });
+    await setHetznerSsh(true, server.options);
+    expect(mirrorOf(fake)!.rules.map((rule) => rule.port)).toEqual(["2222"]);
+    expect(mirrorOf(fake)!.labels["clp-addons-ports"]).toBe("2222");
+    server.options.run = () => ({ ok: false, stdout: "", stderr: "" });
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("could not be read from its configuration");
+
+    // The operator's firewall opening it too is said, and turning the switch off then closes nothing.
+    server.options.run = listens([22, 2222]);
+    office.rules = [...office.rules, anyone("2222")];
+    expect(await view()).toEqual({ closed: [], ssh: { ports: [2222], spare: true } });
+    expect(await setHetznerSsh(false, server.options)).toEqual({ notice: "The addon's SSH rule is off; a firewall of yours still lets SSH in." });
   });
 
   test("turning the sites switch off names SSH among what closes with the firewall the SSH switch put on", async () => {

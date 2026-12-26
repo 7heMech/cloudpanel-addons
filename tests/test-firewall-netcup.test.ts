@@ -97,6 +97,7 @@ function box(fake: FakeNetcup, address: string | string[] = ADDRESS, vendor = "n
       resolve: async (host) => host === "shop.example.com" ? ["104.16.1.1", "2606:4700::1"] : [],
       run: (command) => command === "ss"
         ? { ok: true, stdout: `LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=1003,fd=3))\n`, stderr: "" }
+        : command === "sshd" ? { ok: true, stdout: "port 22\n", stderr: "" }
         : { ok: false, stdout: "", stderr: "" },
     },
   };
@@ -1491,7 +1492,7 @@ describe("the policy for CloudPanel's rules", () => {
     expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "netcup lets SSH in again." });
     expect(fake.userPolicies()).toEqual(["office", "clp-addons-cloudflare-web", "clp-addons-rules-512345"]);
     expect(mirrorOf(fake)!.rules!.map((rule) => [rule.protocol, rule.destinationPorts, rule.sources])).toEqual([["TCP", "22", []]]);
-    expect(await view()).toEqual({ closed: [], rules: { name: "clp-addons-rules-512345", current: true, ssh: [22] } });
+    expect(await view()).toEqual({ closed: [], rules: { name: "clp-addons-rules-512345", current: true, ssh: { ports: [22], spare: false } } });
     expect(await syncNetcup("repair", server.options)).toBeNull();
     expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "SSH is already open." });
 

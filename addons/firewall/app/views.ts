@@ -208,16 +208,16 @@ type Provider = "hetzner" | "netcup";
 type ProviderView = FirewallPageState[Provider];
 
 /** How a provider's card speaks, where the two differ. */
-const CARD: Record<Provider, { name: string; title: string; intro: string; noun: string; on: string }> = {
+const CARD: Record<Provider, { name: string; title: string; intro: string; noun: string; on: string; sshFix: string }> = {
   hetzner: {
     name: "Hetzner", title: "Hetzner Cloud Firewall",
     intro: "Hetzner drops what these firewalls do not allow before it reaches this server.",
-    noun: "firewall", on: "is attached too",
+    noun: "firewall", on: "is attached too", sshFix: "",
   },
   netcup: {
     name: "netcup", title: "netcup firewall",
     intro: "netcup drops what these policies do not allow before it reaches this server.",
-    noun: "policy", on: "is on this server too",
+    noun: "policy", on: "is on this server too", sshFix: ", and check that no policy of yours blocks it",
   },
 };
 
@@ -301,13 +301,14 @@ const sshSwitch = (view: ConnectedView) => view.rules ? Boolean(view.rules.ssh) 
 function sshRow(provider: Provider, view: ConnectedView): string {
   if (!sshSwitch(view)) return "";
   const open = !view.sshClosed.length;
-  const ports = (open ? view.rules!.ssh! : view.sshClosed).join(", ");
+  const ports = (open ? view.rules!.ssh!.ports : view.sshClosed).join(", ");
+  const spare = open && view.rules!.ssh!.spare;
   return `
       <div class="pv-row">
         <div><h3>SSH on port ${esc(ports)}</h3>${open
-          ? `<p class="hint">Open to the addresses CloudPanel's <a href="/admin/firewall">Firewall</a> page allows.</p>`
+          ? `<p class="hint">Open to the addresses CloudPanel's <a href="/admin/firewall">Firewall</a> page allows.${spare ? ` A ${CARD[provider].noun} of yours opens it too.` : ""}</p>`
           : `<p class="hint tone-warn">Closed at ${CARD[provider].name}, so site users cannot connect over SFTP.${terminalStill(view)}</p>`}</div>
-        <label class="switch"><input type="checkbox" aria-label="SSH on port ${esc(ports)}" data-ports="${esc(ports)}" ${open ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloudSsh(this, '${provider}')"><span></span></label>
+        <label class="switch"><input type="checkbox" aria-label="SSH on port ${esc(ports)}" data-ports="${esc(ports)}"${spare ? " data-spare" : ""} ${open ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloudSsh(this, '${provider}')"><span></span></label>
       </div>`;
 }
 
@@ -318,7 +319,7 @@ function problems(provider: Provider, view: ConnectedView): string {
   const ssh = ports.length
     ? taskNotice({
       title: `SSH is closed on port ${esc(ports.join(", "))}`,
-      text: `Site users cannot connect over SFTP. Allow the port on CloudPanel's <a href="/admin/firewall">Firewall</a> page.${terminalStill(view)}`,
+      text: `Site users cannot connect over SFTP. Allow the port on CloudPanel's <a href="/admin/firewall">Firewall</a> page${CARD[provider].sshFix}.${terminalStill(view)}`,
     })
     : "";
   const all = blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
