@@ -40,8 +40,9 @@ as in [System Tweaks](system-tweaks.md#locking-the-protections).
 
 ## Cloudflare edge defaults
 
-The **Cloudflare edge** tab manages zone-wide Cloudflare defaults shared across
-all reachable Cloudflare zones, using the shared Cloudflare connection store:
+The **Cloudflare edge** tab manages zone-wide Cloudflare defaults for the zones
+that hold your sites, CloudPanel's own domain or your redirect domains. Other
+zones your token reaches are left alone:
 
 - **SSL/TLS mode** (defaults to Full (strict))
 - **Always Use HTTPS** (defaults to On)
@@ -53,10 +54,9 @@ all reachable Cloudflare zones, using the shared Cloudflare connection store:
   Bot Fight Mode)
 
 Connect Cloudflare first, configure the defaults you want, and choose **Review
-and approve defaults**. Firewall previews every change across your reachable
-zones and writes nothing until you confirm. Once approved, new or newly
-discovered Cloudflare zones inherit those defaults automatically without
-per-site review holds.
+and approve defaults**. Firewall previews every change across those zones and
+writes nothing until you confirm. Once approved, the zones of new sites get
+those defaults automatically without per-site review holds.
 
 With many zones, Cloudflare's API limit keeps one review from reading them all
 (about 75 with every option set). The review says how many are left; the checks
