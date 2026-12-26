@@ -9,6 +9,7 @@ import {
   CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
+import { compareAscii } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { commandHtml, commandsHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import { waitClock } from "../../../lib/provider-http";
@@ -482,9 +483,11 @@ function zoneCurrentSummary(zone: EdgeZoneStatus): string {
     zone.current.webmailRule && "webmail",
     zone.current.skipIps && zone.current.skipIps.length > 0 && `WAF skip (${zone.current.skipIps.length})`,
   ].filter(Boolean);
-  const top = parts.length ? esc(parts.join(" · ")) : '<span class="tone-muted">—</span>';
   const sub = rules.length ? `<span class="hint">${esc(`Rules: ${rules.join(", ")}`)}</span>` : "";
-  return `${top}${sub}`;
+  if (parts.length || sub) return `${esc(parts.join(" · "))}${sub}`;
+  // Settings left as they are in Cloudflare are not read, so a zone in sync can have none to show.
+  const read = Object.keys(zone.current).length > 0 || (zone.checkedAt && !zone.error);
+  return `<span class="tone-muted">${read ? "No rules from these defaults" : "Not read"}</span>`;
 }
 
 function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
@@ -522,8 +525,11 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (approved && (zone.status === "needs_review" || zone.status === "pending")) {
     return `<button class="btn" type="button" onclick="fwReviewEdgeZone('${esc(zone.zoneKey)}')">Review</button>`;
   }
-  return '<span class="tone-muted">—</span>';
+  return "";
 }
+
+/** Zones that wait for the operator come first, so a long list does not hide them; each group is by name. */
+const ZONE_ORDER: Record<EdgeZoneStatus["status"], number> = { conflict: 0, needs_review: 0, error: 1, pending: 2, synced: 3 };
 
 function edgeLogRow(entry: EdgeLogEntry): string {
   const before = entry.before ? `<span class="hint">Was: ${esc(entry.before)}</span>` : "";
@@ -634,7 +640,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 
   const earlier = edge.zones.filter((zone) => zone.checkedAt && edge.checkedAt && zone.checkedAt < edge.checkedAt).length;
   const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}${earlier ? `, ${earlier} of them earlier` : ""}` : "Not checked yet";
-  const zoneRows = edge.zones.map((zone) => `
+  const zoneRows = [...edge.zones].sort((a, b) => ZONE_ORDER[a.status] - ZONE_ORDER[b.status] || compareAscii(a.zoneName, b.zoneName)).map((zone) => `
     <tr data-zone-key="${esc(zone.zoneKey)}">
       <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>
       <td data-label="Current edge">${zoneCurrentSummary(zone)}</td>
