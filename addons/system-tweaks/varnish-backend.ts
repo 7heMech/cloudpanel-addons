@@ -9,6 +9,7 @@
  * becomes a symlink to `/var/log/clp-addons-nginx/<user>` so CloudPanel's Logs
  * viewer, SFTP and logrotate keep working.
  */
+import { randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import {
   chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, lchownSync,
@@ -343,7 +344,7 @@ function linkHomeLogs(site: Site, paths: VarnishBackendPaths, siteLogDir: string
       } catch {
         // Another run may have moved it and made the link meanwhile.
         if (linked()) return;
-        try { renameSync(entry, at(logsFd, `nginx.before-clp-addons-${Date.now()}`)); } catch { return; }
+        try { renameSync(entry, at(logsFd, `nginx.before-clp-addons-${Date.now()}-${randomBytes(3).toString("hex")}`)); } catch { return; }
       }
     } else if (info) {
       try { unlinkSync(entry); } catch { return; }
