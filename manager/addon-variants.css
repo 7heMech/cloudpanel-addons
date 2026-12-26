@@ -1,4 +1,6 @@
 /* Shared by both */
+#clp-content > .addon-find, [class^="addons-"] > .card, #clp-content > :is(.alert, .notice, .card) { margin-bottom: 20px; }
+
 .addon-group [hidden] { display: none; }
 .addon-list-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   height: 56px; padding: 0 24px; border-bottom: 1px solid var(--border); border-radius: 4px 4px 0 0; background: var(--panel); }
@@ -7,8 +9,9 @@
 .addon-group:is(.has-picked, .is-disabling, :has([data-manager-job-status])) > .addon-list-head { position: sticky; top: 0; z-index: 5; }
 .addon-basket { display: flex; align-items: center; gap: 4px; }
 .addon-basket .btn { padding: 6px 16px; white-space: nowrap; }
+.addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .addon-basket .addon-quiet:not(:hover, :focus-visible), html.dark .addon-basket .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
-.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -16px; }
+.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -17px; }
 .addon-group:has([data-manager-job-status]) .addon-basket { display: none; }
 .is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
   padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
@@ -27,7 +30,7 @@
 /* The link or the checkbox lies over the whole item. */
 .addon-item .addon-name a::after { content: ""; position: absolute; inset: 0; }
 .addon-item .addon-pick { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.addon-item :is(.addon-changed, .addon-lock) { position: relative; z-index: 2; }
+.addon-item .addon-lock { position: relative; z-index: 2; }
 
 .addon-slot { display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
 .addon-go { flex: none; margin-right: -4px; color: var(--muted); }
@@ -59,11 +62,15 @@
   .addon-item:has(.addon-pick:checked) { outline: 3px solid Highlight; outline-offset: -3px; }
 }
 
-.addon-item .addon-changed { width: fit-content; margin: 4px 0 0; padding: 0; font-size: 14px; }
-.addon-item .addon-text p.addon-changed { color: var(--text); }
-.addon-changed summary { cursor: pointer; }
-.addon-changed summary:hover { color: var(--accent); }
-.addon-item .addon-changed ul { margin: 4px 0 2px; padding-left: 18px; }
+.addon-changes { position: relative; padding: 0; }
+.addon-changes > .btn { position: absolute; top: 9px; right: 24px; padding: 5px 14px; }
+.addon-changes > details > summary { padding: 14px 170px 14px 24px; font-size: 14px; }
+.addon-changes-names { margin-left: 8px; color: var(--muted); }
+.addon-changes-names > span + span::before { content: ", "; }
+/* Open, the list has the names. */
+.addon-changes > details[open] .addon-changes-names { display: none; }
+.addon-changes details > .release-changes-list { margin: 0; padding: 0 24px; border-top: 1px solid var(--border); color: var(--text); font-size: 16px; list-style: none; }
+.addon-changes details > .release-changes-list > li { margin: 0; }
 #job-failure p { margin: 0 0 8px; }
 #job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
@@ -80,18 +87,6 @@
 .addons-tiles .addon-item { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; gap: 4px 12px; padding: 14px 24px 16px;
   border: solid var(--row-border); border-width: 0 1px 1px 0; }
 .addons-tiles .addon-text { grid-column: 1 / -1; }
-.addon-digest { position: relative; padding: 0; }
-.addon-digest > .btn { position: absolute; top: 9px; right: 24px; padding: 5px 14px; }
-.addon-digest summary { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; padding: 14px 170px 14px 24px; font-size: 14px; cursor: pointer; }
-.addon-digest summary::before { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.8px 1.8px 0; transform: rotate(-45deg); }
-.addon-digest details[open] summary::before { transform: translateY(-2px) rotate(45deg); }
-.addon-digest summary:hover strong { color: var(--accent); }
-.addon-digest-names { color: var(--muted); }
-.addon-digest-names > span + span::before { content: ", "; }
-.addon-digest details > div { padding: 12px 24px 14px; border-top: 1px solid var(--row-border); }
-.addon-digest h3 { margin: 0; font-size: 14px; }
-.addon-digest ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
-
 @media (max-width: 900px) {
   .addons-tiles .addon-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .addons-list .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
@@ -100,17 +95,18 @@
 }
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
 @media (max-width: 575px) {
-  .addon-list-head, .addons-list .addon-item, .addon-digest details > div { padding-left: 16px; padding-right: 16px; }
-  .is-on .addon-text p:not(.addon-changed) { display: none; }
+  .addon-list-head, .addons-list .addon-item { padding-left: 16px; padding-right: 16px; }
+  .is-on .addon-text { display: none; }
   .addon-basket .btn { padding: 6px 12px; }
-  .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -12px; }
+  .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -13px; }
   .addons-list .addon-text { grid-column: 1 / -1; }
   .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
   .addons-tiles .addon-item { padding: 12px 12px 14px 16px; }
   .addons-tiles [data-group="enable"] .addon-items { grid-template-columns: minmax(0, 1fr); }
   .addons-tiles [data-group="enable"] .addon-item { padding-right: 16px; }
   .addons-tiles .is-on { gap: 0 6px; }
-  .addon-digest summary { padding: 14px 150px 14px 16px; }
-  .addon-digest > .btn { right: 16px; }
-  .addon-digest-names { flex: 0 0 calc(100% + 134px); margin-right: -134px; padding-top: 8px; }
+  .addon-changes > details > summary { padding: 14px 16px; }
+  .addon-changes > .btn { right: 16px; }
+  .addon-changes-names { display: block; margin: 8px 0 0; }
+  .addon-changes details > .release-changes-list { padding: 0 16px; }
 }

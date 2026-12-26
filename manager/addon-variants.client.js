@@ -16,9 +16,8 @@ function paintPicked(group) {
   const apply = group.querySelector('[data-apply]');
   group.classList.toggle('has-picked', count > 0);
   apply.hidden = count === 0;
-  apply.textContent = (disabling ? 'Disable ' : 'Enable ') + countAddons(count);
   group.querySelector('[data-clear]').hidden = disabling ? !mode : count === 0;
-  group.querySelector('[data-picked]').textContent = count ? countAddons(count) + ' selected' : '';
+  group.querySelector('[data-picked]').textContent = count ? count + ' selected' : '';
 }
 
 function clearPicked(group) {
@@ -214,14 +213,17 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-// What changed names each addon until its page was opened.
+// What changed has each addon until its page was opened.
 const showAnyNewsRead = showNewsRead;
 showNewsRead = function (rows) {
   rows.filter(Boolean).forEach((row) => {
-    CLP_ROOT.querySelectorAll('[data-digest="' + row.dataset.managerJobCard + '"]').forEach((node) => node.remove());
+    const name = row.dataset.managerJobCard;
+    const notes = CLP_ROOT.getElementById('release-changes-' + name);
+    if (notes) notes.closest('li').remove();
+    CLP_ROOT.querySelectorAll('[data-changed="' + name + '"]').forEach((node) => node.remove());
   });
-  const digest = CLP_ROOT.getElementById('addon-digest');
-  if (digest && !digest.querySelector('[data-digest]')) digest.remove();
+  const changes = CLP_ROOT.getElementById('addon-changes');
+  if (changes && !changes.querySelector('[data-changed]')) changes.remove();
   showAnyNewsRead(rows);
 };
 

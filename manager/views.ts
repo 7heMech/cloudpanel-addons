@@ -15,7 +15,7 @@ import type { AccessAdminView, ManagerJobView } from "./action";
 import { setupOff, type SetupView, type ViewerBadge } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
-import { type AddonFacts, type AddonsVariant, addonsVariantCss, addonsVariantHtml, addonsVariantJs, readAllBesideChanges, severalOutcomeHtml } from "./addon-variants";
+import { type AddonFacts, type AddonsVariant, addonsVariantCss, addonsVariantHtml, addonsVariantJs, changedAddons, severalOutcomeHtml } from "./addon-variants";
 import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -196,11 +196,12 @@ export function indexPage(
     : `<div class="card empty">${available.length
       ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
       : "No addons are currently available."}</div>`;
+  const changed = options.variant ? changedAddons(on) : [];
   const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
-  const availableHtml = options.variant ? addonsVariantHtml(options.variant, [...on, ...off], readAll, options.job ?? null)
+  const availableHtml = options.variant ? addonsVariantHtml(options.variant, [...on, ...off], { job: options.job ?? null, changes: releaseChangesList(changed, true), readAll })
     : available.length ? list("Available", off) : "";
   const search = enabled.length + available.length > 0
-    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${readAllBesideChanges(options.variant, on) ? "" : readAll}</div>`
+    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${options.variant && changed.length ? "" : readAll}</div>`
     : "";
   const content = '<h1 class="visually-hidden">Addons</h1>' +
     ((options.variant && severalOutcomeHtml(options.job ?? null)) ?? managerJobOutcome(options.job ?? null)) +
@@ -215,21 +216,25 @@ export function indexPage(
     ? { ...options, extraCss: addonsVariantCss, extraScript: addonsVariantJs } : options);
 }
 
+/** Each addon with its notes behind its name, or shown at once. */
+function releaseChangesList(addons: { name: string; isNew: boolean; notes: string[] }[], open = false): string {
+  return `<ul class="release-changes-list">${addons.map(({ name, isNew, notes }) => {
+    const { title, description } = ADDONS[name]!;
+    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
+    return `<li><details id="release-changes-${esc(name)}"${open ? " open" : ""}>
+      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
+      ${notes.length ? `<ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
+    </details></li>`;
+  }).join("")}</ul>`;
+}
+
 /** What the installed release changed, read or not, so a note opened once can be found again. */
 function releaseChangesCard(version: string): string {
   const changes = releaseChanges(version);
   if (!changes) return "";
-  const rows = changes.addons.map(({ name, isNew, notes }) => {
-    const { title, description } = ADDONS[name]!;
-    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
-    return `<li><details id="release-changes-${esc(name)}">
-      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
-      ${notes.length ? `<ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
-    </details></li>`;
-  }).join("");
   return `<section class="card release-changes" id="release-changes">
     <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2></div>
-    <ul class="release-changes-list">${rows}</ul>
+    ${releaseChangesList(changes.addons)}
   </section>`;
 }
 
