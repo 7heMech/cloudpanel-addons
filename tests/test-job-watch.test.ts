@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -132,6 +132,27 @@ test("watchJobRecord still sends output that no later change follows", async () 
     expect(seen).toHaveLength(2);
     expect(seen[1]!.log).toContain("waiting for the network");
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("watchJobRecord looks more often in its first two seconds", async () => {
+  const { root, dir } = makeJob();
+  let now = 0;
+  const slept: number[] = [];
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const sleep = spyOn(Bun, "sleep").mockImplementation(async (ms) => {
+    slept.push(Number(ms));
+    now += Number(ms);
+    if (now > 2_500) jobSet(dir, "state", "done");
+  });
+  try {
+    await watchJobRecord({ dir, read: () => null, emit: () => {} });
+    expect(slept.slice(0, 40)).toEqual(Array(40).fill(50));
+    expect(new Set(slept.slice(40))).toEqual(new Set([150]));
+  } finally {
+    clock.mockRestore();
+    sleep.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
 });

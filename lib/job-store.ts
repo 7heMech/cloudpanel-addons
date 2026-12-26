@@ -295,6 +295,9 @@ export function readJobLog(dir: string, lines = JOB_LOG_TAIL_LINES): string {
   }
 }
 
+/** Many jobs end within two seconds, so a change is looked for more often at first. */
+const watchIntervalMs = (watchedMs: number) => watchedMs < 2_000 ? 50 : 150;
+
 export async function watchJobRecord(options: {
   dir: string;
   read: () => unknown;
@@ -303,7 +306,7 @@ export async function watchJobRecord(options: {
   intervalMs?: number;
   logIntervalMs?: number;
 }): Promise<void> {
-  const intervalMs = options.intervalMs ?? 150;
+  const startedAt = performance.now();
   const logIntervalMs = options.logIntervalMs ?? JOB_LOG_EMIT_INTERVAL_MS;
   let previousState = jobGet(options.dir, "state");
   let previousStep = jobGet(options.dir, "step");
@@ -317,7 +320,7 @@ export async function watchJobRecord(options: {
 
   // Bun.sleep is not abortable; an aborted watch stops within one interval.
   while (!options.signal?.aborted) {
-    await Bun.sleep(intervalMs);
+    await Bun.sleep(options.intervalMs ?? watchIntervalMs(performance.now() - startedAt));
     if (options.signal?.aborted) return;
 
     const directory = statSync(options.dir, { throwIfNoEntry: false });
