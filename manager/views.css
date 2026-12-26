@@ -26,6 +26,7 @@
 .addon-changed { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
 .addon-changed li + li { margin-top: 2px; }
 .addon-actions { display: flex; gap: 8px; }
+.addon-actions .addon-quiet { min-width: 90px; }
 .addon-actions .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
 .addon-actions .addon-locked { opacity: 0.65; cursor: not-allowed; }
 .addon-actions .addon-locked:hover { background: none; border-color: transparent; }
