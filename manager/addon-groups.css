@@ -76,7 +76,7 @@ button.addon-badge:hover { border-color: var(--muted); color: var(--text); }
 .addon-item:has(.addon-name a:focus-visible, .addon-pick:focus-visible) { outline: 2px solid var(--accent); }
 .addon-pick:disabled { cursor: default; }
 @media (forced-colors: active) {
-  .addon-item:has(.addon-pick:checked) { outline: 3px solid Highlight; outline-offset: -3px; }
+  .addon-item:has(.addon-pick:checked) { border-left: 6px solid Highlight; }
 }
 
 

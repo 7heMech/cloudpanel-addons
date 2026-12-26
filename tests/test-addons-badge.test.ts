@@ -199,10 +199,12 @@ describe("the badge without a reload", () => {
     // Its notes were not seen, so opening the addon leaves them unread.
     await press(tab, "git");
     expect(marked(tab)).toEqual([]);
+    // As a search leaves it.
+    (card as unknown as { hidden: boolean }).hidden = true;
     for (let time = 0; time < 2; time++) {
       tab.api.openNotes!("git");
       await settle();
-      expect(card.open).toBe(true);
+      expect([card.open, (card as unknown as { hidden: boolean }).hidden]).toEqual([true, false]);
       expect(tab.state().link).toBe(null);
     }
     expect(marked(tab)).toEqual([["dns", "git"]]);

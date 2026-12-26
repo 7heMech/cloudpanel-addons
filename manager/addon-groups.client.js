@@ -227,7 +227,10 @@ function readChanges() {
 function openNotes(name) {
   const notes = CLP_ROOT.getElementById('notes-of-' + name);
   if (!notes) return false;
-  CLP_ROOT.getElementById('addon-changes').open = true;
+  const changes = CLP_ROOT.getElementById('addon-changes');
+  // A search hides it.
+  changes.hidden = false;
+  changes.open = true;
   readChanges();
   notes.scrollIntoView();
   notes.focus({ preventScroll: true });
