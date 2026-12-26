@@ -494,14 +494,15 @@ Each CloudPanel site mounts a **DNS** tab at `/addons/dns/?domain=<domain>` via
 `lib/shadow-embed.ts`. Administrators always see it; Site Managers and Users
 need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
 
-- **`Read` via `site-detail`.** Shows assigned role names, zone status,
-  provider kind, nameservers, live records versus assigned roles, safe
-  verification TXT records, SSL state, and sanitized diagnostics hiding
-  connection labels, account names, tokens, sibling domains, wildcard blockers,
-  and upstream error text. Records under other CloudPanel sites, stand-ins,
-  DNS-only domains, or the panel hostname are excluded. Live reads cache 60
-  seconds per viewer and drop on writes; during provider backoff `site-detail`
-  falls back to stored plans and records 429s under `dns.lock`.
+- **`Read` via `site-detail`.** Shows assigned role names, zone status, provider
+  kind, nameservers, live records versus assigned roles, safe verification TXT
+  records, SSL state, and sanitized diagnostics hiding connection labels,
+  account names, tokens, sibling domains, wildcard blockers, and upstream error
+  text. Records under other CloudPanel sites, stand-ins, DNS-only domains, or
+  the panel hostname are excluded. An administrator's live reads are cached for
+  60 seconds and dropped on writes; a non-admin's never are, since CloudPanel
+  can change who owns a site unseen. During provider backoff `site-detail` falls
+  back to stored plans and records 429s under `dns.lock`.
 - **`Site Write`.** Adds `site-sync` for already-assigned roles under Automatic,
   `site-retry-ssl` on ready self-signed sites, and verification TXT create and
   delete via `site-txt-add` and `site-txt-delete`. No panel user's own call
