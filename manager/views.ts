@@ -3,7 +3,7 @@
 import { ADDONS, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
@@ -77,7 +77,7 @@ function managerJobStatus(job: ManagerJobView): string {
   return `<div class="manager-job-status" data-manager-job-status aria-live="polite">
   <div class="job-summary">
     <strong id="job-title">${esc(describeJob(job))}</strong>
-    <span class="badge state-${esc(job.state)}" id="job-state">${esc(job.state)}</span>
+    <span class="badge state-${esc(job.state)}" id="job-state">${esc(jobStateLabel(job.state))}</span>
   </div>
   <p class="step" id="job-step">${esc(job.step)}</p>
   ${JOB_LOG_DETAILS}
@@ -249,7 +249,8 @@ export function updatePage(
   </article>
   ${releaseChangesCard(info?.current ?? currentVersion)}
 </div>`;
-  return managerPage("Update CloudPanel Addons", content, update, { ...options, tab: "updates" });
+  // No update notice in the header: its Update button leads here.
+  return managerPage("Update CloudPanel Addons", content, null, { ...options, tab: "updates" });
 }
 
 export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {

@@ -8,6 +8,7 @@ body.clp-tool-window { position: fixed; left: 0; right: 0; top: var(--term-visib
 .term-logo { flex: 0 0 auto; width: auto; height: 20px; }
 .term-domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--heading); }
 .term-user { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.term-user.is-root { flex-shrink: 0; }
 .term-bar .badge { flex: 0 0 auto; }
 .term-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }
 .term-tool { display: flex; align-items: center; justify-content: center; min-width: 32px; height: 32px; padding: 0 6px;

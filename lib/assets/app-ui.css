@@ -11,7 +11,7 @@
   --header-bg: #fff; --header-link: #aaa; --header-icon: #aaa; --tab-link: #666;
   --input-bg: #fff; --input-border: #ced4da; --readonly-bg: #e9ecef;
   --button-bg: #fff; --button-text: #777; --button-border: #d3d3d3; --button-hover: #e4e5e6;
-  --ok: #23774b; --warn: #936319; --bad: #bc3636;
+  --ok: #23774b; --info: #0078d4; --warn: #936319; --bad: #bc3636;
   --shadow: 0 2px 4px rgb(157 161 164 / 19%);
   --header-shadow: 0 2px 2px rgb(237 237 237 / 50%);
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -21,10 +21,10 @@ html.dark {
   --bg: #0e1217; --panel: #1c1f26; --surface: #25282f;
   --border: #a8b3cf33; --card-border: #a8b3cf33; --row-border: #a8b3cf33;
   --text: #fff; --heading: #fff; --muted: #9b9b9b; --table-heading: #9bacb6;
-  --link: #fff; --header-bg: #25282f; --header-link: #fff; --header-icon: #aaa; --tab-link: #9b9b9b;
+  --link: #fff; --header-bg: #25282f; --header-link: #9b9b9b; --header-icon: #aaa; --tab-link: #9b9b9b;
   --input-bg: #20242c; --input-border: #a8b3cf33; --readonly-bg: #0e1217;
   --button-bg: #21262d; --button-text: #c9d1d9; --button-border: #a8b3cf33; --button-hover: #1c1f26;
-  --ok: #81c9a0; --warn: #e5bc76; --bad: #ef9999;
+  --ok: #81c9a0; --info: #7ab8f0; --warn: #e5bc76; --bad: #ef9999;
   --shadow: none; --header-shadow: none;
 }
 * { box-sizing: border-box; }
@@ -40,7 +40,7 @@ h1 { font-size: 30px; }
 h2, h3 { font-size: 18px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 [hidden] { display: none !important; }
-.clp-addon-header { width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
+.clp-addon-header { position: relative; width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
   box-shadow: var(--header-shadow); }
 .clp-addon-header-inner { display: flex; flex-wrap: wrap; align-items: stretch; min-height: 75px; }
 /* CloudPanel top-aligns its logo (.header .logo { padding: 20px 0 0 20px }) rather than
@@ -66,9 +66,17 @@ html.dark .clp-addon-logo-dark { display: block; }
 .clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14.45px; }
 .clp-addon-primary-link { display: flex; align-items: center; padding: 0 15px; margin-left: 0;
   color: var(--header-link); font-size: 16px; font-weight: 700; white-space: nowrap; }
-.clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 10px; }
+.clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 10px; }
 .clp-addon-primary-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-primary-link.is-active { color: var(--text); }
+/* Addons is a button there on our own pages, and opens a menu of them. */
+.addons-menu { display: flex; }
+#clp-addons-button { gap: 8px; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; }
+#clp-addons-button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg); }
+#clp-addons-button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+#clp-addons-menu { left: min(var(--clp-menu-x), 100% - 198px); width: 190px; border-top: 0; border-radius: 0 0 6px 6px; }
+#clp-addons-menu > a { position: relative; padding: 11px 18px; font-size: 16px; }
 .clp-addon-header-tools { display: flex; margin-left: auto; }
 .clp-addon-header-inner > #clp-addons-update-notice { margin: 0 20px 0 auto; }
 .clp-addon-header-inner > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: 0; }
@@ -110,10 +118,13 @@ html.dark #theme-switch .moon { display: none; }
 #clp-account-button::after { content: ""; display: inline-block; border-top: 4px solid;
   border-right: 4px solid transparent; border-left: 4px solid transparent; margin-left: 4px; }
 #clp-account-button > .clp-addon-avatar { width: 35px; height: 35px; border-radius: 50%; }
-.clp-addon-account-menu { position: absolute; top: 100%; right: 6px; z-index: 30; min-width: 160px;
+.clp-addon-menu { position: absolute; z-index: 30;
   padding: 6px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
   box-shadow: 0 8px 28px rgb(0 0 0 / 16%); text-align: left; }
-.clp-addon-account-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+#clp-account-menu { top: 100%; right: 6px; min-width: 160px; }
+.clp-addon-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+.clp-addon-menu > a[aria-current="page"] { background: rgb(38 125 221 / 12%); }
+.clp-addon-menu > a:focus-visible { outline-offset: -2px; }
 /* A phone has the root shell control at the end of the navigation row instead
    of in the header row, which has no room for a fourth tool beside the logo. */
 .clp-addon-primary-nav > .clp-root-shell-nav { display: none; }
@@ -126,7 +137,12 @@ html.dark #theme-switch .moon { display: none; }
     position: sticky; right: 0; padding: 0 16px; border-left: 1px solid var(--border);
     background: var(--header-bg); font-size: 15px; font-weight: 400; }
 }
-.clp-addon-account-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
+/* No room for its name beside the Addons menu and the badge. */
+@media (max-width: 400px) {
+  .clp-root-shell-word { display: none; }
+  .clp-addon-primary-nav > .clp-root-shell-nav:not([hidden]) { padding: 0 8px; }
+}
+.clp-addon-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
 main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; flex: 1; min-width: 0; }
 /* The strip scrolls when the tabs outgrow it, but never shows a bar: overflow-x
    alone also turns overflow-y into auto, and a 16px overflow at desktop width
@@ -140,14 +156,7 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; 
   border-bottom: 3px solid transparent; white-space: nowrap; }
 .clp-addon-nav-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-nav-link[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
-/* The same strip for our own pages, over each of them, so it is lower than the
-   panel's. It clips what leaves it, so the outline goes inside. A page too
-   short to scroll keeps the scrollbar's room, or the strip would move. */
-html:has(.addons-tabs) { overflow-y: scroll; }
-.addons-tabs { margin-bottom: 20px; }
-.addons-tabs > .clp-addon-nav-link { position: relative; padding: 14px 15px 11px; }
-.addons-tabs > .clp-addon-nav-link:focus-visible { outline-offset: -3px; }
-/* Where the tab names the page, its line says the rest. */
+/* Where the header names the page, its line says the rest. */
 .page-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 20px; }
 .page-lead > p { flex: 1 1 220px; margin: 0; color: var(--muted); }
 .page-lead > .btn { flex-shrink: 0; }
@@ -211,10 +220,18 @@ td a:hover { color: var(--accent); }
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   background: color-mix(in srgb, currentColor 10%, transparent); }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
-.tone-info, .state-running { color: var(--accent); }
+.tone-info, .state-running { color: var(--info); }
 .tone-warn, .state-uncovered { color: var(--warn); }
-.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance, .state-deleted { color: var(--bad); }
+.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
+/* A site table's column repeats its normal state on every row, so there it is
+   plain text, as tall as the box, and the boxes left are the rows to look at. */
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .tone-muted, .state-done, .state-live, [class="badge"], [class="badge "]) {
+  padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
+  font-size: 14px; font-weight: 400; line-height: 1.2; }
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* Every row has a Delete; it turns red only when the pointer or focus is on it. */
@@ -281,6 +298,9 @@ input:focus, select:focus, textarea:focus { border-color: #86b7fe; box-shadow: 0
 input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 4px 0 0; accent-color: var(--primary); }
 .hint { color: var(--muted); font-size: 14px; font-weight: 400; margin-top: 5px; overflow-wrap: anywhere; }
 p.hint { margin: 0 0 20px; }
+.hint.tone-warn { color: var(--warn); }
+.hint.tone-bad { color: var(--bad); }
+.card-header p.hint { margin: 5px 0 0; }
 .alert, .notice { border: 1px solid currentColor; border-radius: 4px; padding: 15px 20px; margin-bottom: 20px; font-size: 14px; }
 .alert { color: var(--bad); background: rgba(248,113,113,0.08); }
 .notice { color: var(--warn); background: rgba(251,191,36,0.08); }
@@ -530,6 +550,10 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 @media (max-width: 1200px) {
   th, td { padding: 18px 20px; }
 }
+@media (min-width: 1020px) and (max-width: 1200px) {
+  :is(th, td):where(:first-child) { padding-left: 32px; }
+  :is(th, td):where(:last-child) { padding-right: 32px; }
+}
 /* Beside the menu of sections a table has 200px less, so only the card's edges
    keep that padding. No more specific than th and td, as an addon may set its own. */
 @media (min-width: 1240px) {
@@ -541,11 +565,11 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 @media (max-width: 760px) {
   .form-grid, .addon-grid { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 575px) {
+  .card-header:has(> .btn, > .actions) { flex-wrap: wrap; }
+}
 @media (max-width: 940px) {
   .clp-addon-header-inner { flex-wrap: wrap; }
-  /* The header's links have a row of their own here, with Addons and its badge
-     in it, so an addon's page goes from there straight to its sections. */
-  .addons-tabs.is-addon { display: none; }
   /* Measured from zero rather than from the logo, so the tools keep their place
      on this row instead of being wrapped onto one of their own by the last
      pixel of it; the logo then takes whatever is left, and gives way rather
@@ -569,16 +593,15 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   #clp-account-button > .clp-addon-avatar { width: 26px; height: 26px; }
   .clp-addon-primary-nav { order: 2; width: 100%; overflow-x: auto; border-top: 1px solid var(--border); padding: 0 5px; gap: 0; }
   /* The first link starts where the logo does, as the panel's own row does. */
-  .clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 0; }
+  .clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 0; }
   .clp-addon-primary-link { min-height: 48px; }
   /* Starts where the logo and the first navigation link start, rather than in
      the middle of a row of its own. */
   .clp-addon-header-inner > #clp-addons-update-notice { justify-content: flex-start; padding: 10px 20px; }
   main { padding: 20px 12px 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
-  .addons-tabs { margin-bottom: 20px; }
   /* To the edge of the screen, so an entry cut off there says the row goes on. */
-  .section-nav { margin-right: -12px; }
+  .section-nav { margin-right: -12px; padding-right: 12px; }
   .section-link { padding: 9px 12px; }
   .page-heading { flex-wrap: wrap; }
   .page-heading h1 { font-size: 26px; }

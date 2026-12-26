@@ -39,7 +39,7 @@ function showJob(title, card) {
     status.setAttribute('aria-live', 'polite');
     status.innerHTML = '<div class="job-summary">' +
       '<strong id="job-title"></strong>' +
-      '<span class="badge state-queued" id="job-state">queued</span>' +
+      '<span class="badge state-queued" id="job-state">Queued</span>' +
       '</div>' +
       '<p class="step" id="job-step">Starting…</p>' +
       '<details class="job-log-details"><summary>Output</summary><pre id="job-log">(no output yet)</pre></details>';
@@ -50,7 +50,7 @@ function showJob(title, card) {
   if (heading && title) heading.textContent = title;
   const state = status.querySelector('#job-state');
   if (state) {
-    state.textContent = 'queued';
+    state.textContent = 'Queued';
     state.className = 'badge state-queued';
   }
   const step = status.querySelector('#job-step');

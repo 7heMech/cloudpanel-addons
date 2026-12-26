@@ -10,7 +10,7 @@ import {
   type SetTweaksResult,
 } from "../addons/panel-tweaks/action";
 import {
-  PANEL_TWEAKS_TARGETS, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
+  PANEL_TWEAKS_TARGETS, currentPageSnippet, currentPageStyle, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
 } from "../addons/panel-tweaks/inject/targets";
 import type { PanelTweaks } from "../addons/panel-tweaks/action";
 import { previewPage } from "../addons/panel-tweaks/app/preview";
@@ -437,7 +437,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(page.indexOf("<h2>Sites</h2>")).toBeLessThan(page.indexOf('id="preview-frame"'));
   expect(page.indexOf('id="preview-frame"')).toBeLessThan(page.indexOf("<h2>Whole panel</h2>"));
   expect(page.indexOf("<h2>Whole panel</h2>")).toBeLessThan(page.indexOf("CloudPanel mobile layout"));
-  expect(page).toContain("cards on narrow screens");
+  expect(page).toContain("Shows each site as a card in windows up to 1100px wide,");
   // Measured sizes is unreachable while the table enhancement it belongs to is off.
   expect(page).toContain('data-tweak-parent="sitesTable" aria-label');
   const tableOff = panelTweaksDashboardView({
@@ -446,9 +446,8 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
   const html = panelTweaksLayout("Panel Tweaks", page, { admin: true });
   expect(html).toContain("key === 'diskUsage' && wanted");
-  expect(page).toContain("Enabling starts a low-priority scan now");
+  expect(page).toContain("files and databases, measured about every 6 hours.");
   expect(page).toContain('</div>\n          <div class="tweak-scan"><span class="tweak-scan-summary">Nothing measured yet.</span>');
-  expect(page).not.toContain('<p>Enabling starts a low-priority scan now. It refreshes about every 6 hours, or whenever you choose Measure now. Each refresh walks the disk.</p><div class="tweak-scan">');
   expect(html).toContain("parts.summary.textContent = result.measured + ' of ' + total");
   expect(html).toContain("sitesTable && sitesTable.checked && frame");
   expect(html).not.toContain("location.reload()");
@@ -484,6 +483,17 @@ test("the narrow-screen table, the row menu and the header are each in or out of
 
   expect(panelMobileSnippet(false)).toBe("");
   expect(panelMobileSnippet(true)).toContain("@media (width <= 760px)");
+});
+
+test("the header marks Dashboard or Sites by CloudPanel's own route, without the mobile layout", () => {
+  expect(currentPageSnippet(false)).toBe("");
+  const snippet = currentPageSnippet(true);
+  expect(snippet).toContain("clp_addons_route == 'clp_dashboard' ? path('clp_dashboard')");
+  expect(snippet).toContain("clp_addons_route starts with 'clp_site' ? path('clp_sites') : ''");
+  expect(snippet).toContain('a[href="{{ clp_addons_page }}"]:not(:hover) { color: #212529; }');
+  // Hover and Terminal's own link in that row keep their colours.
+  for (const rule of currentPageStyle("/").match(/[^{}<>]+\{ color/g)!) expect(rule).toContain(":not(:hover)");
+  expect(currentPageStyle("/").match(/html\.dark[^{]+/g)!.every((selector) => selector.includes(":not(.clp-root-shell-nav)"))).toBe(true);
 });
 
 // A site's own tabs -- certificates, databases, users, cron jobs, security --
@@ -619,7 +629,7 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
   try {
     for (const on of [true, false]) {
       await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false,
-        input: JSON.stringify({ panelMobile: on }) });
+        input: JSON.stringify({ panelMobile: on, currentPage: false }) });
       const frontendSnippet = frontend.snippet("/addons/panel-tweaks");
       const adminSnippet = admin.snippet("/addons/panel-tweaks");
       if (on) {
@@ -632,6 +642,10 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
         expect(adminSnippet).toBe("");
       }
     }
+    // The current page's switch works without the mobile layout, and not in the Admin Area.
+    await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false, input: JSON.stringify({ currentPage: true }) });
+    expect(frontend.snippet("/addons/panel-tweaks")).toBe(currentPageSnippet(true));
+    expect(admin.snippet("/addons/panel-tweaks")).toBe("");
   } finally {
     Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, originalPaths);
     rmSync(directory, { recursive: true, force: true });

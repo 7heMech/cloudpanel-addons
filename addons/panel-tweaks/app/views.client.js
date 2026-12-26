@@ -131,7 +131,26 @@ function syncPreviewGutter() {
   inner.documentElement.classList.toggle('clp-preview-framed-phone', !!framedPhone);
 }
 
-previewMobileScreen.addEventListener('change', syncPreviewGutter);
+// The card is narrower than the window, and a frame of its width would draw a
+// desktop's Sites page as the phone cards. So This screen lays the frame out at
+// the window's width, up to the panel's own limit, and shrinks it to fit.
+const PREVIEW_MAX_WIDTH = 1240;
+let previewScale = 1;
+
+function scalePreview(frame) {
+  const wrap = frame.parentElement;
+  if (!wrap.clientWidth) return;
+  const fits = previewMobileScreen.matches || wrap.classList.contains('is-phone');
+  const width = fits ? 0 : Math.min(window.innerWidth, PREVIEW_MAX_WIDTH);
+  previewScale = width > wrap.clientWidth ? wrap.clientWidth / width : 1;
+  frame.style.width = previewScale === 1 ? '' : width + 'px';
+  frame.style.transform = previewScale === 1 ? '' : 'scale(' + previewScale + ')';
+  fitPreviewWrap(frame);
+}
+
+function fitPreviewWrap(frame) {
+  frame.parentElement.style.height = previewScale === 1 ? '' : Math.ceil(frame.offsetHeight * previewScale) + 2 + 'px';
+}
 
 let previewObserver = null;
 let previewObservedDoc = null;
@@ -142,6 +161,7 @@ let previewObservedDoc = null;
 function fitPreview() {
   const frame = document.getElementById('preview-frame');
   if (!frame) return;
+  scalePreview(frame);
   const inner = frame.contentDocument;
   const content = inner && inner.getElementById('clp-preview');
   if (!content) return;
@@ -151,6 +171,7 @@ function fitPreview() {
   // height, so measuring either would only ever grow it.
   const measure = () => {
     frame.style.height = Math.max(160, Math.ceil(content.getBoundingClientRect().height)) + 'px';
+    fitPreviewWrap(frame);
   };
   measure();
   if (window.ResizeObserver && previewObservedDoc !== inner) {
@@ -168,8 +189,12 @@ function setPreviewWidth(button) {
   fitPreview();
 }
 
+// Before the frame loads, so its first paint is already at the right width.
+fitPreview();
+
 // Re-measure the preview iframe when the Sites section becomes visible.
 if (document.addEventListener) {
+  window.addEventListener('resize', fitPreview);
   document.addEventListener('clp:section-change', function (event) {
     if (event.detail && event.detail.section === 'sites') fitPreview();
   });

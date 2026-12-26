@@ -25,15 +25,15 @@ disable, update, and reconcile commands to it.
 
 The Addons page splits into Enabled and Available lists in catalog order,
 placing server and panel addons before site tools, with word-matching search.
-Our own pages are [tabs](#shared-interface) above it. **Access**, at
+The header's [Addons menu](#shared-interface) leads to our own pages. **Access**, at
 `/addons/access`, is where administrators manage role defaults, per-user
 overrides, effective-access inspection, and read-only site previews at
-`/addons/access/preview` for the five delegatable site addons. Its tab shows
+`/addons/access/preview` for the five delegatable site addons. The menu has it
 only while one of the five is on, since grants have no effect otherwise, and on
 the Access pages themselves; the page keeps its address and every grant. The
-manager looks for the five config files as it draws the tabs, through
+manager looks for the five config files as it draws the menu, through
 `accessInUse` in `lib/request-user.ts`, with no root call. A repaint after an
-enable or disable, and Setup's answers, show or hide the tab without a reload.
+enable or disable, and Setup's answers, show or hide it there without a reload.
 Non-administrators never get an `Addons` link in the panel header. DNS, Git,
 Maintenance, and Staging appear as site tabs inside CloudPanel's
 `/site/<domain>/...` pages; Instatic CMS opens its owned-sites list at
@@ -445,19 +445,29 @@ mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
 
+A badge is a coloured box, with one exception. In the status cells of a fleet
+table, and the phone cards its rows become, a normal state (`ok`, `plain` and
+`muted`: In sync, Deployed, a version, Not checked) is plain text as tall as the
+box, so in a list of dozens of sites the boxes left are the rows to look at.
+Problems and work in progress, queued jobs included, keep their box there, and
+so do Create, Update and Delete, wherever they stand.
+
 Key layout patterns:
 
-- **Our own pages as tabs.** `renderLayout` puts Addons, Access, Setup and
-  Updates in a strip like CloudPanel's site tabs above every administrator page
-  under `/addons/`, outside what a repaint swaps. An addon's page belongs to
-  Addons. Non-administrators, site-scoped pages, fragments and tool windows
-  never get it. The tab names the page, so the four pages keep their `h1` for
-  screen readers only; an addon's page and Page not found show theirs. The strip
-  has the same place and size on every page: `main` is 1200px wide on all of
-  them, and a page too short to scroll keeps the scrollbar's room. At 940px and
-  below an addon's own pages leave it out, with `display: none` so neither the
-  keyboard nor a screen reader meets it: the header's links have a row of their
-  own there, and its Addons link, with the badge, leads to the strip.
+- **Our own pages in the header.** On every administrator page under `/addons/`
+  the header's Addons link is a button that opens a menu of Addons, Access,
+  Setup and Updates, at every width, so the header is as tall as CloudPanel's
+  and an addon's page leads to all four. On Access, Setup and Updates the button
+  says that page's name, so the four pages keep their `h1` for screen readers
+  only; an addon's page and Page not found show theirs. CloudPanel's own pages
+  and site-scoped ones have the plain link; non-administrators, fragments and
+  tool windows have neither. A click, a tap or a key opens the menu, and so does
+  a mouse resting on the button, which keeps every page one click away. A mouse
+  that was already there when the page opened does not, since that is where
+  CloudPanel's own Addons link was clicked. `headerMenu` in `app-ui.client.js`
+  runs this menu and the account's, and `busy` leaves both usable while a job
+  has the page's other buttons switched off. At 400px and below the Root link in
+  that row is its mark alone, which leaves the badge room from 345px up.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
@@ -465,8 +475,8 @@ Key layout patterns:
   for those named in root's own plain-text messages. What an unchosen option
   still needs is plain text, since nothing is wrong.
 - **Multi-concern sections.** Pages use `sectionShellHtml` with `.section-shell`
-  instead of stacking unrelated tools in one scroll. They are a level below the
-  tabs above and look it: tinted entries, never underlined. From 1240px, where
+  instead of stacking unrelated tools in one scroll. Their entries are tinted,
+  never underlined like CloudPanel's site tabs. From 1240px, where
   `main` has its full width beside a scrollbar, they are a sticky 176px menu
   left of the content; below that, where the fleet tables need the room, a row
   that scrolls. Tables beside the menu have 200px less, so their inner cells are
@@ -572,13 +582,12 @@ stands in the control's place: after Skip or Mark as done the guide's next open
 step, after undoing either that step, and once a guide ended its row in the
 list.
 
-The header has no Setup link, so it never gains or loses an item: the badge on
-its Addons link leads to the Addons page, whose Setup tab, below that link, has
-the same badge while there is a reason for it in Setup. So has the tab on every
-other page with [the tabs](#shared-interface). It says why in its tooltip and
-accessible name: what needs action, else the steps left, counted as the guides'
-own progress counts them and once where several started guides list a step.
-Unread release notices leave the tab plain, since the addon's row shows them.
+The header has no Setup link of its own, so it never gains or loses an item.
+Setup in the [Addons menu](#shared-interface) has the badge of the header's
+Addons link while there is a reason for it in Setup. It says why in its tooltip
+and accessible name: what needs action, else the steps left, counted as the
+guides' own progress counts them and once where several started guides list a
+step. Unread release notices leave it plain, since the addon's row shows them.
 The page also names Setup when no addon is on.
 
 Steps are declared on `AddonDefinition.setup` with `id`, `title`, optional
@@ -604,7 +613,7 @@ answering unknown hostnames. Only enabled addons and the manager raise them.
 They cannot be skipped, turn the badge amber, and need no started guide. One is
 only listed there: the suggestion to set up 2FA to an administrator without any
 that counts, as nothing is broken and the refusal that needs it says so. It is
-`quiet`, which leaves it out of the badge, the Setup tab and the pop-up.
+`quiet`, which leaves it out of the badges and the pop-up.
 Failed or timed-out checks never raise Action needed items. Each names the
 addon that raised it, or Addons for the manager's own, and links the page and
 card that fixes it as Fix, or under its own `label` when the link is a guide or
@@ -629,7 +638,7 @@ read local files, SQLite, and local services only, never external networks or
 DNS, with a 10-second limit per check and a one-minute pre-skip server cache;
 opening `/addons/setup` checks fresh. `clp-addons setup off` writes
 `/etc/clp-addons/setup-off`, which ends the checks, the guides and the pop-up
-for everyone; `setup on` removes it. The Setup tab stays and then opens a page
+for everyone; `setup on` removes it. Setup stays in the menu and then opens a page
 saying how to turn Setup on, and unread release notices still light the badge.
 
 The pop-up and the bar back to Setup are a shadow root mounted on addon pages
@@ -724,15 +733,16 @@ header, with the same script and stylesheet on CloudPanel's pages, inside the
 same `ROLE_ADMIN` block, and on administrators' addon pages: amber while Action
 needed has items, else a dot while a guide this administrator started has an
 open step or an enabled addon has an unread release notice. Nothing else lights
-it, and opening the Addons page does not clear it. Its title and accessible name
-say which, and so do those of the Setup tab. It is absolutely placed in the
-link's or the tab's own side padding, so neither row changes width or wraps for
-it. The Admin Area's header has no Addons link, so it shows none.
+it, and opening the Addons page does not clear it. The link's accessible name
+says which, as does its tooltip where it opens no menu, and so do those of Setup
+in the menu. It is absolutely placed in the link's own side padding, so the row
+does not change width or wrap for it. The Admin Area's header has no Addons
+link, so it shows none.
 
 Each guide reply carries the badge state, as do Setup's own replies, and the
 tab keeps the last one in `sessionStorage`, drawn as the header is parsed. The
 Addons page also carries the state the web server remembers, so a new tab draws
-its badge and Setup tab right at once, and takes the notices out of it when
+its badge and the menu right at once, and takes the notices out of it when
 the last unread ones of an enabled addon are read there or their addon is
 switched off. The state names its administrator, and the link carries in
 `data-user` the account the page was drawn for: CloudPanel's own

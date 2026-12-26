@@ -1,6 +1,5 @@
 @import "../../../lib/assets/fleet-row-selection.css";
 @import "../../../lib/assets/cloudflare-connect.css";
-.card-header p.hint { margin:5px 0 0; }
 .card-header > .btn { flex-shrink:0; white-space:nowrap; }
 .fleet-table .hint { display:block; }
 .dns-status .badge { margin-bottom:4px; }
@@ -37,7 +36,6 @@
 .dns-mailcow-warn-card { border-color:var(--warn); }
 .dns-mailcow-head { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 6px; }
 .dns-mailcow-head h2 { margin:0; }
-.dns-mailcow-alert { margin:12px 0 16px; color:var(--text); border-color:var(--warn); }
 .dns-mailcow-value { text-align:right; }
 .dns-mailcow-http { white-space:nowrap; }
 @media (max-width: 940px) { .dns-mailcow-http { white-space:normal; overflow-wrap:anywhere; } }
@@ -122,7 +120,6 @@ p.dns-dialog-note { margin:20px 0 0; }
 .dns-adopt-bar .btn { flex-shrink:0; white-space:nowrap; }
 .dns-setting-main .mono { color:var(--muted); font-size:13px; }
 .dns-setting-control { flex:0 0 auto; }
-.dns-disclosure-row { padding:0; border-top:0; align-items:center; }
 #dns-mailcow .btn-danger:not(:hover):not(:focus-visible),
 .dns-panel-host-form .btn-danger:not(:hover):not(:focus-visible) { color:var(--button-text); border-color:var(--button-border); }
 @media (min-width:941px) {
@@ -138,7 +135,6 @@ p.dns-dialog-note { margin:20px 0 0; }
   .fleet-table.dns-profile-table .dns-card-sites { display:inline; color:var(--muted); font-weight:400; }
   .fleet-table.dns-profile-table td.action-cell { flex:0 0 auto; order:-1; }
   .fleet-table.dns-profile-table td.action-cell::before { display:none; }
-  .fleet-table.dns-profile-table td.wide-cell { order:2; }
   .fleet-table.dns-profile-table td.dns-sites-cell { display:none; }
   .dns-site-table td select, .dns-site-table td.dns-mail-cell select { min-width:0; width:100%; }
   .dns-site-card .card-header.toolbar > .fleet-selection ~ .bulk-assign { flex-wrap:wrap; }

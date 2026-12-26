@@ -39,26 +39,26 @@ const COPY: TweakCopy[] = [
     key: "autoSsl",
     category: "Sites",
     title: "SSL for new sites",
-    description: "Adds a checked Let's Encrypt option to the new-site forms. Once the site is created, its domain gets a certificate while the page is open.",
+    description: "Adds a ticked Let's Encrypt option to the new-site forms. The page must stay open until the certificate is issued.",
   },
   {
     key: "sitesTable",
     category: "Sites",
     title: "Search, sort and extra columns",
-    description: "Adds a site count, search, application filter and sortable extra columns. Column choices are saved per browser.",
+    description: "Adds a search, an application filter and sortable extra columns. Each browser remembers its own columns.",
   },
   {
     key: "diskUsage",
     category: "Sites",
     title: "Measured site sizes",
-    description: "Enabling starts a low-priority scan now. It refreshes about every 6 hours, or whenever you choose Measure now. Each refresh walks the disk.",
+    description: "Adds a Disk column with the size of each site's files and databases, measured about every 6 hours.",
     parent: "sitesTable",
   },
   {
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    description: "Turns the Sites table into readable cards on narrow screens: windows under 1100px wide, phones included. Switch it off to keep CloudPanel's sideways-scrolling table.",
+    description: "Shows each site as a card in windows up to 1100px wide, instead of a table that scrolls sideways.",
   },
   {
     key: "actionMenu",
@@ -70,19 +70,25 @@ const COPY: TweakCopy[] = [
     key: "panelMobile",
     category: "Panel",
     title: "CloudPanel mobile layout",
-    description: "Fits CloudPanel's header, Dashboard charts, new-site pages, site tabs' tables and Admin Area to phone screens.",
+    description: "Fits CloudPanel's header, Dashboard, site pages and Admin Area to phone screens.",
+  },
+  {
+    key: "currentPage",
+    category: "Panel",
+    title: "Current page in the header",
+    description: "Highlights Dashboard or Sites in CloudPanel's header while you are on it.",
   },
   {
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",
-    description: "Uses the device's theme on the first visit. Afterward, CloudPanel's theme switch takes over.",
+    description: "Uses the device's theme on the first visit. After that, CloudPanel's theme switch decides.",
   },
   {
     key: "branding",
     category: "Branding",
     title: "Theme & Branding",
-    description: "Your own logos, favicon, CSS and footer on every CloudPanel page, the login page included. Switching it off keeps the settings.",
+    description: "Puts your own logos, favicon, CSS and footer on every CloudPanel page, login included. Off keeps what you set.",
   },
 ];
 
@@ -130,20 +136,16 @@ function tweakList(state: PanelTweaksState, category: TweakCopy["category"]): st
     .join("");
 }
 
-function previewCard(state: PanelTweaksState): string {
-  const sites = state.sites.length;
+function previewCard(): string {
   return `
     <div class="card preview-card">
       <div class="card-header">
-        <h2>Preview</h2>
+        <h2>Sites page preview</h2>
         <div class="preview-widths" role="group" aria-label="Preview width">
           <button class="btn is-active" type="button" data-width="0" onclick="setPreviewWidth(this)">This screen</button>
           <button class="btn" type="button" data-width="390" onclick="setPreviewWidth(this)">Phone</button>
         </div>
       </div>
-      <p class="hint">CloudPanel's own Sites page, as the switches above leave it.${sites === 0
-    ? " There are no sites on this box yet, so there is little to see."
-    : ""}</p>
       <div class="preview-frame">
         <iframe id="preview-frame" src="${esc(BASE)}/preview" title="Preview of the Sites page"
           onload="fitPreview()"></iframe>
@@ -157,7 +159,7 @@ export function dashboardView(state: PanelTweaksState, branding: Branding = DEFA
       <div class="card-header"><h2>Sites</h2></div>
       <div class="tweak-list">${tweakList(state, "Sites")}
       </div>
-    </div>${previewCard(state)}`;
+    </div>${previewCard()}`;
   const panelPanel = `
     <div class="card">
       <div class="card-header"><h2>Whole panel</h2></div>
