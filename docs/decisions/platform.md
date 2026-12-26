@@ -445,6 +445,13 @@ mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
 
+A badge is a coloured box, with one exception. In the status cells of a fleet
+table, and the phone cards its rows become, a normal state (`ok`, `plain` and
+`muted`: In sync, Deployed, a version, Not checked) is plain text as tall as the
+box, so in a list of dozens of sites the boxes left are the rows to look at.
+Problems and work in progress, queued jobs included, keep their box there, and
+so do Create, Update and Delete, wherever they stand.
+
 Key layout patterns:
 
 - **Our own pages as tabs.** `renderLayout` puts Addons, Access, Setup and
