@@ -13,14 +13,15 @@ and their code are in [Shared interface](platform.md#shared-interface).
   is, such as Creating, not Running.
 - A setting has one line of text. A sentence that only some people need goes
   behind a "?" beside the title, on hover, focus and tap. One nobody needs goes.
-- Something to click looks it: a link has the link colour.
+- Something to click looks it: a link inside text is underlined and has the link
+  colour.
 - Text must stay true in the rare states too: nothing listed, a check that
   failed, a count of one.
 
 ## States
 
-- In a list, a normal state is plain text. A coloured box is for a row to look
-  at, work in progress, or a job in the queue.
+- A normal state is plain text, in a list and beside a title. A box is for one
+  that needs a look, work in progress, or a job in the queue.
 - Certificates in the Sites list are the exception: every one has a box, and
   only the ones to look at have a colour.
 - A setting gets a status line only when the server disagrees with the switch,
@@ -37,7 +38,8 @@ and their code are in [Shared interface](platform.md#shared-interface).
 - A dialog says the effect in one sentence, then at most three short lines, for
   exceptions only. Past three, it gives their number.
 - Something to copy, such as a command, path or log, has Copy inside its block,
-  at the top right.
+  at the top right. An action on that value, such as Rotate URL, is an icon
+  beside it.
 - An addon is enabled on the Addons page, which says what changes first. Other
   pages link there.
 
