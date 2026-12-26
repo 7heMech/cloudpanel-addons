@@ -176,6 +176,8 @@ export function rollbackUpdate(previousVersion: string, target: string, reason: 
       `Run clp-addons repair on the server and check systemctl status ${MANAGER_UNIT}`,
     );
   }
+  // A new version that kept crashing used up the starts systemd allows in ten seconds.
+  tryRun("systemctl", ["reset-failed", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
   const restart = tryRun("systemctl", ["restart", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
   fatal(
     `${failed} v${previousVersion} is back${restart.ok ? "" : `, but its services did not restart (${restart.out})`}. ` +

@@ -131,7 +131,7 @@ function handOff(argv: string[], started: number): void {
     try { return JSON.parse(readFileSync(file, "utf-8")) as HandoffReport; } catch { return { warnings: [] }; }
   };
   try {
-    run(CLI_BIN, argv, { inherit: true, env: { ...operationLockEnv(), [REPORT_ENV]: file, [STARTED_ENV]: String(started) } });
+    run(CLI_BIN, argv, { inherit: true, timeoutMs: 15 * 60_000, env: { ...operationLockEnv(), [REPORT_ENV]: file, [STARTED_ENV]: String(started) } });
     report().warnings.forEach(noteWarning);
   } catch (error) {
     const { warnings, error: reason } = report();

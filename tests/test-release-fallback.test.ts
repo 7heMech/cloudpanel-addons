@@ -1,11 +1,12 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { fetchRelease, fetchVerified, resolveRelease } from "../cli/release";
+import { CLI_ARTIFACT } from "../lib/paths";
 
 const API = "https://api.github.com/repos/7heMech/cloudpanel-addons";
 const GITHUB = "https://github.com/7heMech/cloudpanel-addons/releases/download";
 const WORKER = "https://clp.7he.dev/releases";
 const binary = Buffer.from("binary");
-const SUMS = `${Bun.CryptoHasher.hash("sha256", binary, "hex")}  clp-addons-linux-x64\n${"0".repeat(64)}  cloudpanel.json\n`;
+const SUMS = `${Bun.CryptoHasher.hash("sha256", binary, "hex")}  ${CLI_ARTIFACT}\n${"0".repeat(64)}  cloudpanel.json\n`;
 
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
@@ -45,7 +46,7 @@ test("GitHub unreachable or rate limited: the Worker names the release, in one r
     const requests = serve((url) => url.startsWith(API) ? github() : worker(url));
     const release = await resolveRelease();
     expect(release.tag).toBe("v2.2.0");
-    expect(release.assets.get("clp-addons-linux-x64")).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
+    expect(release.assets.get(CLI_ARTIFACT)).toBe(`${WORKER}/v2.2.0/${CLI_ARTIFACT}`);
     expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`]);
   }
 });
@@ -69,13 +70,13 @@ test("GitHub's 404 for a tag is an answer, not a reason to ask the Worker", asyn
 
 test("a GitHub download that fails comes from the Worker, checked against the same SHA256SUMS", async () => {
   const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : worker(url));
-  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
-  const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"]);
+  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], [CLI_ARTIFACT, `${GITHUB}/v2.2.0/${CLI_ARTIFACT}`]]) };
+  const [artifact] = await fetchVerified(release, [CLI_ARTIFACT]);
   expect(artifact!.bytes.equals(binary)).toBe(true);
-  expect(requests).toEqual([`${GITHUB}/v2.2.0/SHA256SUMS`, `${GITHUB}/v2.2.0/clp-addons-linux-x64`, `${WORKER}/v2.2.0/clp-addons-linux-x64`]);
+  expect(requests).toEqual([`${GITHUB}/v2.2.0/SHA256SUMS`, `${GITHUB}/v2.2.0/${CLI_ARTIFACT}`, `${WORKER}/v2.2.0/${CLI_ARTIFACT}`]);
 
   serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : new Response("tampered"));
-  await expect(fetchVerified({ tag: release.tag, assets: release.assets }, ["clp-addons-linux-x64"])).rejects.toThrow("checksum mismatch");
+  await expect(fetchVerified({ tag: release.tag, assets: release.assets }, [CLI_ARTIFACT])).rejects.toThrow("checksum mismatch");
 });
 
 const broken = (): Response => new Response(new ReadableStream({
@@ -84,11 +85,11 @@ const broken = (): Response => new Response(new ReadableStream({
 }));
 
 test("a body that fails after HTTP 200 falls back, dropping the partial data", async () => {
-  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
+  const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], [CLI_ARTIFACT, `${GITHUB}/v2.2.0/${CLI_ARTIFACT}`]]) };
   const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : broken()) : worker(url));
-  const { artifacts: [artifact] } = await fetchRelease(release, ["clp-addons-linux-x64"], { skipAttestation: true, onProgress: () => {} });
+  const { artifacts: [artifact] } = await fetchRelease(release, [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} });
   expect(artifact!.bytes.equals(binary)).toBe(true);
-  expect(requests.at(-1)).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
+  expect(requests.at(-1)).toBe(`${WORKER}/v2.2.0/${CLI_ARTIFACT}`);
 });
 
 test("a release list GitHub cannot finish sending falls back to the Worker", async () => {
@@ -97,9 +98,9 @@ test("a release list GitHub cannot finish sending falls back to the Worker", asy
   expect(requests).toEqual([`${API}/releases/latest`, `${WORKER}/latest`]);
 });
 
-const githubRelease = () => ({ tag: "v2.2.0", assets: new Map(["SHA256SUMS", "cloudpanel.json", "clp-addons-linux-x64"].map((name) => [name, `${GITHUB}/v2.2.0/${name}`])) });
+const githubRelease = () => ({ tag: "v2.2.0", assets: new Map(["SHA256SUMS", "cloudpanel.json", CLI_ARTIFACT].map((name) => [name, `${GITHUB}/v2.2.0/${name}`])) });
 const RANGE = '{"min":"2.5.4","max":"2.5.4"}';
-const RANGE_SUMS = `${Bun.CryptoHasher.hash("sha256", binary, "hex")}  clp-addons-linux-x64\n${Bun.CryptoHasher.hash("sha256", RANGE, "hex")}  cloudpanel.json\n`;
+const RANGE_SUMS = `${Bun.CryptoHasher.hash("sha256", binary, "hex")}  ${CLI_ARTIFACT}\n${Bun.CryptoHasher.hash("sha256", RANGE, "hex")}  cloudpanel.json\n`;
 const file = (url: string) => new Response(url.endsWith("SHA256SUMS") ? RANGE_SUMS : url.endsWith("cloudpanel.json") ? RANGE : binary);
 
 test("the files of a release download side by side, each once", async () => {
@@ -112,10 +113,10 @@ test("the files of a release download side by side, each once", async () => {
     await allAsked;
     return file(url);
   }) as unknown as typeof fetch;
-  const { artifacts, range } = await fetchRelease(githubRelease(), ["clp-addons-linux-x64"], { skipAttestation: true, onProgress: () => {} });
+  const { artifacts, range } = await fetchRelease(githubRelease(), [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} });
   expect(artifacts[0]!.bytes.equals(binary)).toBe(true);
   expect(range).toBe(RANGE);
-  expect(requests.sort()).toEqual(["SHA256SUMS", "cloudpanel.json", "clp-addons-linux-x64"]);
+  expect(requests.sort()).toEqual(["SHA256SUMS", "cloudpanel.json", CLI_ARTIFACT]);
 });
 
 test("once GitHub did not answer, no later file asks it again, and that is said once and not as a warning", async () => {
@@ -124,7 +125,7 @@ test("once GitHub did not answer, no later file asks it again, and that is said 
   try {
     const requests = serve((url) => url.startsWith(GITHUB) ? unreachable() : file(url));
     const release = githubRelease();
-    await fetchVerified(release, ["clp-addons-linux-x64"]);
+    await fetchVerified(release, [CLI_ARTIFACT]);
     requests.length = 0;
     await fetchVerified(release, ["cloudpanel.json"]);
     expect(requests).toEqual([`${WORKER}/v2.2.0/cloudpanel.json`]);
@@ -136,13 +137,25 @@ test("once GitHub did not answer, no later file asks it again, and that is said 
   }
 });
 
+test("without attestations on the Worker, the release signature decides", async () => {
+  serve((url) => url.startsWith(API) ? unreachable()
+    : url.endsWith("/attestations.jsonl") ? new Response("", { status: 404 })
+    : url.endsWith("/SHA256SUMS.sig") ? new Response("not a signature")
+    : url.endsWith("/latest") ? new Response("v2.2.0") : url.endsWith(".gz") ? new Response("", { status: 404 }) : file(url));
+  const load = async (skipAttestation: boolean) => fetchRelease(await resolveRelease(), [CLI_ARTIFACT], {
+    skipAttestation, onProgress: () => {}, trustedRoot: () => Promise.reject(new Error("unused")),
+  });
+  await expect(load(false)).rejects.toThrow("SHA256SUMS.sig does not verify");
+  expect((await load(true)).artifacts[0]!.bytes.equals(binary)).toBe(true);
+});
+
 test("a GitHub that never begins to answer is given up on after five seconds", async () => {
   jest.useFakeTimers();
   try {
     globalThis.fetch = ((url: string, init: RequestInit) => url.startsWith(GITHUB)
       ? new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
       : Promise.resolve(file(url))) as unknown as typeof fetch;
-    const fetched = fetchVerified(githubRelease(), ["clp-addons-linux-x64"]);
+    const fetched = fetchVerified(githubRelease(), [CLI_ARTIFACT]);
     jest.advanceTimersByTime(5_000);
     expect((await fetched)[0]!.bytes.equals(binary)).toBe(true);
   } finally {
@@ -153,12 +166,12 @@ test("a GitHub that never begins to answer is given up on after five seconds", a
 test("from the Worker, a release without the packed binary or a range still installs, and an unknown tag is named", async () => {
   const only = SUMS.split("\n")[0]!;
   const requests = serve((url) => url.startsWith(API) ? unreachable() : url.endsWith("SHA256SUMS") ? new Response(only) : /x64$/.test(url) ? new Response(binary) : new Response("", { status: 404 }));
-  const { artifacts, range } = await fetchRelease(await resolveRelease("v2.0.0"), ["clp-addons-linux-x64"], { skipAttestation: true, onProgress: () => {} });
+  const { artifacts, range } = await fetchRelease(await resolveRelease("v2.0.0"), [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} });
   expect(artifacts[0]!.bytes.equals(binary)).toBe(true);
   expect(range).toBeNull();
-  expect(requests).toContain(`${WORKER}/v2.0.0/clp-addons-linux-x64`);
+  expect(requests).toContain(`${WORKER}/v2.0.0/${CLI_ARTIFACT}`);
 
   serve((url) => url.startsWith(API) ? unreachable() : new Response("", { status: 404 }));
-  await expect(fetchRelease(await resolveRelease("v9.9.9"), ["clp-addons-linux-x64"], { skipAttestation: true, onProgress: () => {} }))
+  await expect(fetchRelease(await resolveRelease("v9.9.9"), [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} }))
     .rejects.toThrow("release v9.9.9 was not found on clp.7he.dev");
 });

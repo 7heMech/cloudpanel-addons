@@ -237,7 +237,7 @@ async function readSums(rel: ResolvedRelease): Promise<Map<string, string>> {
 
 /** `names` of the release, each matching its SHA256SUMS line. */
 export async function fetchVerified(rel: ResolvedRelease, names: string[]): Promise<FetchedArtifact[]> {
-  for (const name of names) if (!rel.assets.has(name)) fatal(`release ${rel.tag} has no asset named ${name}`);
+  for (const name of [SUMS_ASSET, ...names]) if (!rel.assets.has(name)) fatal(`release ${rel.tag} has no asset named ${name}`);
   for (const name of [SUMS_ASSET, ...names]) void start(rel, name);
   const sums = await readSums(rel);
   const artifacts: FetchedArtifact[] = [];
@@ -268,18 +268,24 @@ export async function fetchRelease(
   const label = `Downloading ${rel.tag}`;
   onProgress(label, false);
   const smallest = (name: string) => rel.assets.has(packedName(name)) ? packedName(name) : name;
-  for (const name of names) if (rel.assets.has(smallest(name))) void start(rel, smallest(name), (progress) => onProgress(`${label}: ${progress}`, false));
-  for (const name of [SUMS_ASSET, CLOUDPANEL_RANGE_ASSET, BUNDLES_ASSET]) if (rel.assets.has(name)) void start(rel, name);
+  const startBinaries = () => {
+    for (const name of names) if (rel.assets.has(smallest(name))) void start(rel, smallest(name), (progress) => onProgress(`${label}: ${progress}`, false));
+  };
+  startBinaries();
+  for (const name of [SUMS_ASSET, CLOUDPANEL_RANGE_ASSET, ...skipAttestation ? [] : [BUNDLES_ASSET]]) if (rel.assets.has(name)) void start(rel, name);
   const keys = skipAttestation ? null : trustedRoot();
   keys?.catch(() => {});
 
   const sums = await readSums(rel);
   // A release older than the packed binary or the range does not list them.
   for (const name of [CLOUDPANEL_RANGE_ASSET, ...names.map(packedName)]) if (!sums.has(name)) rel.assets.delete(name);
+  startBinaries();
   const range = rel.assets.has(CLOUDPANEL_RANGE_ASSET) ? [CLOUDPANEL_RANGE_ASSET] : [];
   const fetched = await fetchVerified(rel, [...range, ...names.map(smallest)]);
   onProgress(`Downloaded ${rel.tag} (${formatBytes(fetched.reduce((total, { bytes }) => total + bytes.length, 0))})`, true);
   await verifyAttestation(rel, fetched, skipAttestation, () => keys!);
+  // Tens of MB nothing reads again.
+  rel.files = undefined;
   return {
     artifacts: unpackArtifacts(rel, fetched, names, sums),
     range: range.length ? fetched[0]!.bytes.toString("utf-8") : null,
@@ -420,7 +426,8 @@ export function unpackArtifacts(rel: ResolvedRelease, artifacts: FetchedArtifact
     if (!packed) fatal(`release ${rel.tag} did not contain ${name}`);
     let bytes: Buffer;
     try {
-      bytes = Buffer.from(Bun.gunzipSync(new Uint8Array(packed.bytes)));
+      const plain = Bun.gunzipSync(packed.bytes as Uint8Array<ArrayBuffer>);
+      bytes = Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength);
     } catch (error) {
       fatal(`could not unpack ${packed.name}: ${errorMessage(error)}`);
     }

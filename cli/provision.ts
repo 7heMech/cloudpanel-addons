@@ -937,13 +937,14 @@ export function startUnits(options: StartUnitsOptions = {}): void {
   // In one call, which systemd orders by the units' own After=: the socket
   // comes before the manager, whose requests all fail closed without it.
   const { changes } = options;
-  if (!changes) run("systemctl", ["restart", ...units]);
-  else {
-    run("systemctl", ["restart", ...changes.auth ? [AUTH_SOCKET_UNIT] : [], AUTH_SERVICE_UNIT, MANAGER_UNIT,
-      ...changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : [], ...addedWatchers(changes)]);
-    // Leaves what runs alone.
-    run("systemctl", ["start", ...units]);
-  }
+  const restarts = !changes ? units : [
+    ...changes.auth ? [AUTH_SOCKET_UNIT] : [], AUTH_SERVICE_UNIT, MANAGER_UNIT,
+    ...changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : [], ...addedWatchers(changes),
+  ];
+  run("systemctl", ["restart", ...restarts]);
+  // Leaves what runs alone.
+  const rest = units.filter((unit) => !restarts.includes(unit));
+  if (rest.length) run("systemctl", ["start", ...rest]);
   ensureTimerArmed(RECONCILE_TIMER);
 }
 

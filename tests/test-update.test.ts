@@ -20,6 +20,7 @@ let artifactsAvailable = false;
 let artifactTampered = false;
 let resolvedReleaseTag = "v1.2.3";
 let handoffFailure = false;
+let handoffExit = 0;
 let manifestWriteFailure = false;
 let previousIsSecure = true;
 let keepAsideFailure = false;
@@ -59,6 +60,7 @@ function resetState(): void {
   artifactsAvailable = false;
   artifactTampered = false;
   resolvedReleaseTag = "v1.2.3";
+  handoffExit = 0;
   handoffFailure = false;
   resolveFailure = "";
   verificationFailure = "";
@@ -286,6 +288,7 @@ mock.module("../lib/command", () => ({
   run: (cmd: string, args: string[], options?: { env?: Record<string, string> }) => {
     calls.push(`run:${cmd} ${args.join(" ")}`);
     if (handoffReport) nodeFs.writeFileSync(options!.env!.CLP_ADDONS_UPDATE_REPORT!, JSON.stringify(handoffReport));
+    if (handoffExit && cmd === CLI_BIN && args[0] === "update") throw new __realCommand.CommandError(`Command failed: ${cmd}`, handoffExit, "", "");
     if (handoffFailure && cmd === CLI_BIN && args[0] === "update") throw new Error("target handoff failed");
     return "";
   },
@@ -446,7 +449,8 @@ test("a failed target-binary handoff rolls back without outgoing-process provisi
   // other leaves the box claiming a version it is not running.
   expect(calls).toContain(`rename:${CLI_BIN}.rollback->${CLI_BIN}`);
   expect(calls).toContain(`rename:${ARTIFACT_MANIFEST_PATH}.rollback->${ARTIFACT_MANIFEST_PATH}`);
-  expect(calls).toContain("tryRun:systemctl restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
+  const restart = calls.indexOf("tryRun:systemctl restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
+  expect(calls[restart - 1]).toBe("tryRun:systemctl reset-failed clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
   expect(present.has(CLI_BIN)).toBe(true);
   expect(present.has(ARTIFACT_MANIFEST_PATH)).toBe(true);
 });
@@ -836,6 +840,12 @@ test("a failed handoff says what stopped the new release, and hands its warnings
   expect(warnings).toEqual(["stager: not ready"]);
   restartFails = true;
   await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back, but its services did not restart (unit not found).");
+});
+
+test("a release from before the report only says that its setup failed", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  handoffExit = 1;
+  await expect(cmdUpdate([])).rejects.toThrow("v1.3.0 could not be installed: its own setup failed. v1.2.3 is back.");
 });
 
 test("a successful update says from what to what and how long it took, and keeps the new release's warnings", async () => {

@@ -924,7 +924,7 @@ exit 0
     };
     const none = { manager: false, reconcile: false, newSites: null, certificates: null, firewall: null, auth: false, cron: false, systemd: false };
     expect(restarted(none)[0]).toBe("restart clp-addons-auth.service clp-addons.service");
-    expect(restarted(none)[1]).toStartWith("start clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer");
+    expect(restarted(none)[1]).toStartWith("start clp-addons-auth.socket clp-addons-reconcile.timer clp-addons-anchor.path");
     expect(restarted({ ...none, auth: true, reconcile: true, firewall: "added" })[0])
       .toBe("restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer clp-addons-anchor.path clp-addons-firewall.path");
   } finally {
