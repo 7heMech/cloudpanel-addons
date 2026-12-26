@@ -22,6 +22,9 @@ body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { bo
   body .header .clp-root-shell-label { display: none; }
   body .header .navbar-right > ul > li.clp-root-shell > a > .clp-root-shell-mark { margin: 0; }
 }
+@media (min-width: 761px) and (max-width: 900px) {
+  body .header.header .nav-link-container > a { margin-left: 4px; padding: 0 8px; }
+}
 @media (min-width: 761px) and (max-width: 860px) {
   body .header:has(.nav-link-container) .logo { min-width: 195px; margin-right: 0; }
   body .header .navbar-right > ul > li > a { padding: 0 12px; }
