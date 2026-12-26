@@ -40,7 +40,7 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const blocks = [...parts, php].filter((part) => part.mb > 0).map((part) => `<span class="mb-part mb-${part.tone}${part === php && over ? " mb-over" : ""}" style="flex-grow:${part.mb / plan.ramMb}" title="${esc(`${part.name}: ${size(part === php ? phpMb : part.mb)}`)}"></span>`).join("");
   const free = over ? "" : `<span class="mb-part mb-free" style="flex-grow:${(leftMb - phpMb) / plan.ramMb}" title="${esc(`Free: ${size(leftMb - phpMb)}`)}"></span>`;
   const legend = [...parts, { ...php, mb: phpMb }].map((part) => `<li><i class="mb-${part.tone}"></i>${esc(part.name)} <b>${esc(size(part.mb))}</b></li>`).join("");
-  const stock = counted.filter((site) => site.categoryId === null || site.drifted);
+  const stock = counted.filter((site) => (site.categoryId === null || site.drifted) && site.current.maxChildren === STOCK_PROFILE.maxChildren);
   const loose = stock.filter((site) => site.categoryId === null).length;
   const stockMb = stock.reduce((sum, site) => sum + worst(site), 0);
   const fix = loose === stock.length ? "give them a category" : loose ? "give them a category, or put them back in theirs," : "put them back in their category";
@@ -60,7 +60,8 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
     ? esc("The services alone take more than RAM: choose another profile, or give Varnish or Memcached less.")
     : stock.length
     ? `${esc(`${size(stockMb)} of it is ${stock.length === 1 ? "1 site" : `${stock.length} sites`} on CloudPanel's ${STOCK_PROFILE.maxChildren} workers: ${stock.length === 1 ? fix.replace("them", "it").replace("their", "its") : fix}`)} in <a href="#sites">PHP sites</a>.`
-    : biggest ? esc(`Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.`) : "";
+    : biggest?.[0] ? esc(`Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.`)
+    : biggest ? `Give the sites without a category one in <a href="#sites">PHP sites</a>.` : "";
   const uncounted = sites.length - counted.length;
   const unknown = `${uncounted} ${uncounted === 1 ? "site has" : "sites have"} an unlimited or unreadable memory_limit and ${uncounted === 1 ? "is" : "are"} not counted.`;
   const verdict = over

@@ -214,6 +214,8 @@ describe("version awareness", () => {
     expect(dashboardView([site], live("0.0.17"))).toInclude("Can't send mail until recreated");
     expect(dashboardView([{ ...site, mail: true }], live("0.0.18"))).not.toInclude("Can't send mail");
     expect(dashboardView([{ ...site, panelSite: false }], live("0.0.18"))).not.toInclude("Can't send mail");
+    // Without an answer from Docker nothing is known about its mail.
+    expect(dashboardView([{ ...site, state: "absent" }], live("0.0.18"))).not.toInclude("Can't send mail");
   });
 
   // The offline list is one hardcoded version. Badging against it would invent

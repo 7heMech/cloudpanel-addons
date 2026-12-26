@@ -84,7 +84,8 @@ The page makes one change at a time: while one runs, its row shows **Working**
 and the other settings are disabled until it finishes.
 
 **Last run** shows the last result from
-`/var/log/unattended-upgrades/unattended-upgrades.log`. Expand **Failure details**
+`/var/log/unattended-upgrades/unattended-upgrades.log`, with the packages under
+**What was installed**. Expand **Failure details**
 for the complete error, including the package URL if recorded. HTTP 404 means
 the repository did not provide the requested package; it is not a successful
 update. **Reboot** appears when an update such as a kernel needs a restart. With
@@ -99,10 +100,10 @@ already had. If a later apt file sets another time, the page says so under the
 control. Changes affect future update runs and do not reschedule or cancel an
 already queued shutdown.
 
-If updates were already on before System Tweaks, the page says **Configured
-outside System Tweaks** and names your file. If that setup leaves out
-CloudPanel's PHP, the page suggests switching on **Install updates
-automatically**, which adds it. Switching off removes only
+If updates were already on before System Tweaks, the page says they are set up
+outside System Tweaks and names your file under **Set up in**. If that setup
+leaves out CloudPanel's PHP, switch on **Install updates automatically** to add
+it. Switching off removes only
 `/etc/apt/apt.conf.d/52clp-addons-unattended-upgrades` and System Tweaks'
 systemd timer overrides (`apt-daily.timer.d/52clp-addons.conf` and
 `apt-daily-upgrade.timer.d/52clp-addons.conf`), so your own setup and the
@@ -163,9 +164,10 @@ already stored remotely.
 ## PHP upload-progress mitigation
 
 Every installation turns off `session.upload_progress.enabled` on each PHP-FPM,
-CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open the
-summary under the switch to see each FPM's effective value and which file set
-it. Switching the mitigation
+CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open
+**PHP versions** under the switch to see each FPM's effective value and which
+file set it. The page shows **Check** when a PHP setting or a pool turns it on
+again. Switching the mitigation
 off removes only that file. It comes back if System Tweaks is disabled.
 
 ## Panel PHP
@@ -210,8 +212,10 @@ permissions and refuses files writable outside root and the panel's group.
 
 **Use a unique panel certificate** is on by default. It replaces CloudPanel's
 default port 8443 certificate with one generated on this server for its hostname
-and IP addresses. Your browser warns about the new certificate once. Compare the
-SHA-256 fingerprint shown in the row with your browser, then accept it.
+and IP addresses. The server signs it itself, so your browser warns the first
+time. Compare the SHA-256 fingerprint under **Certificate details** with the one
+in the warning, then accept it. After that there is nothing to do until the
+certificate is replaced, in the last 30 days before it expires.
 
 Any certificate you installed yourself stays untouched. A CloudPanel custom
 domain, set under **Admin → Settings**, keeps its own Let's Encrypt certificate
@@ -452,10 +456,11 @@ does the same while System Tweaks is off.
 ## MySQL access
 
 **MySQL on this server only** is off by default; **Lock settings** turns it on.
-Under **Hardening**, it shows where MySQL listens,
-whether the firewall rules loaded now let anyone reach it (**Firewalled**,
-**Open** or **Unknown**), any client connected from another address, and whether
-its `root` account still logs in with a default or empty password.
+Under **Hardening**, it says whether the firewall already keeps other machines
+out (nothing needs doing) or lets them reach MySQL (**Open**), and names any
+client connected from another address. **Where MySQL listens** has the addresses
+and ports. The page also warns when the `root` account still logs in with a
+default or empty password.
 
 Switch on **MySQL on this server only** to restrict MySQL or MariaDB to local
 connections. It writes `zz-clp-addons-loopback.cnf` into

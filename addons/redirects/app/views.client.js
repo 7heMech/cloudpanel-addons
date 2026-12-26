@@ -128,7 +128,8 @@ function redirShowDetail(source) {
         (!redirState.automatic ? 'Delete it, or turn on Automatic' + (plan.held ? ' and review it' : '') + ', to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + '</div>';
     }
     if (plan.held && !plan.replacedBy && !plan.problems.length) {
-      html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you review and confirm the changes below.</div>';
+      html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you ' +
+        (redirState.automatic ? '' : 'turn on Automatic, then ') + 'review and confirm the changes below.</div>';
     }
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="redir-section">' + (redirState.automatic ? 'To change' : 'Differences, not changed until Redirects is Automatic') + '</h3>' +
