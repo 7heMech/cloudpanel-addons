@@ -141,18 +141,48 @@ describe("Git pages", () => {
     expect(html).toMatch(/<div class="form-actions">\s*<button class="btn btn-danger"[^>]*>Stop deploying<\/button>\s*<button class="btn btn-primary" type="submit">Save changes/);
   });
 
-  test("the fleet names the sites that need attention, and says nothing when none do", () => {
-    expect(fleetView([site])).not.toContain("Needs attention");
-    const html = fleetView([
+  test("a fleet row says what is wrong with its site, and a long fleet names those sites above the table too", () => {
+    const sites = [
       { ...site, lastJob: job },
       { ...site, domain: "key.example.com", keyMissing: true },
       { ...site, domain: "push.example.com", config: { ...site.config!, webhook: { token: "", lastDeliveryAt: "x", lastDelivery: "ignored: a deployment of push.example.com is already running", lastDeliveryJob: "" } } },
       { ...site, domain: "branch.example.com", config: { ...site.config!, webhook: { token: "", lastDeliveryAt: "x", lastDelivery: "ignored: the push was for refs/heads/dev, not main", lastDeliveryJob: "" } } },
-    ]);
-    expect(html).toContain("Needs attention: www.example.com (the last deployment failed), key.example.com (its deploy key is missing), push.example.com (the last push was not deployed).");
+    ];
+    const html = fleetView(sites);
+    const row = (domain: string) => html.slice(html.indexOf(`data-domain="${domain}"`)).split("</tr>")[0]!;
+    expect(row("www.example.com")).toContain(">Failed</span>");
+    expect(row("key.example.com")).toContain(">Deploy key missing</span>");
+    expect(row("push.example.com")).toContain(">Last push not deployed</span>");
+    expect(row("branch.example.com")).not.toContain("tone-warn");
+    expect(row("branch.example.com")).toContain('<span class="badge">Not deployed</span>');
+
+    const named = "Needs attention: www.example.com (the last deployment failed), key.example.com (its deploy key is missing), push.example.com (the last push was not deployed).";
+    const healthy = ["a", "b", "c", "d", "e", "f"].map((name) => ({ ...site, domain: `${name}.example.com` }));
+    expect(html).not.toContain(named);
+    expect(fleetView([...sites, ...healthy])).toContain(named);
+    expect(fleetView(healthy)).not.toContain('class="notice"');
     expect(html).not.toContain("git-metric");
     // The shared selection drives the bulk button.
     expect(html).toContain('data-needs-selection disabled onclick="deployGitSelected()"');
     expect(html).toContain('onclick="toggleSiteSelection(event, this)"');
+  });
+
+  test("a fleet row carries its branch for the phone's card, and marks a checkout that says no more than Not deployed", () => {
+    const html = fleetView([site]);
+    expect(html).toContain('<td class="type-cell">PHP</td>');
+    expect(html).toContain('example/site<span class="git-card-branch">, <span class="visually-hidden">branch </span>main</span>');
+    expect(html).toContain('class="commit-cell git-no-checkout"');
+    expect(fleetView([{ ...site, commit: { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" } }])).not.toContain("git-no-checkout");
+  });
+
+  test("a site whose job record has expired is not called undeployed, and one without readable settings says why", () => {
+    const commit = { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" };
+    const expired = fleetView([{ ...site, commit }]);
+    expect(expired).toContain("None in the last 14 days");
+    expect(expired).not.toContain("Not deployed");
+    const unreadable = fleetView([{ ...site, configured: false, config: null }]);
+    expect(unreadable).toContain("Its settings cannot be read");
+    expect(unreadable).toContain('data-sort-branch=""');
+    expect(fleetView([{ ...site, siteType: "", configured: false, config: null }])).toContain("No longer in CloudPanel");
   });
 });
