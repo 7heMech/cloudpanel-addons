@@ -534,12 +534,12 @@ function decideCard(state: DnsState): string {
   }
   if (!groups.size) return "";
   const names = new Map(state.profiles.map((profile) => [profile.id, profile.name]));
-  const ordered = [...groups.values()].sort((a, b) =>
+  const ordered = [...groups].sort(([, a], [, b]) =>
     Number(b[0]!.fit!.state === "match") - Number(a[0]!.fit!.state === "match") || b.length - a.length || compareNatural(a[0]!.domain, b[0]!.domain));
-  const total = ordered.reduce((count, sites) => count + sites.length, 0);
+  const total = ordered.reduce((count, [, sites]) => count + sites.length, 0);
   const unchanged = `Nothing in ${providerName(state)} changes.`;
   return `<div class="card card-table dns-decide"><div class="pick-head"><h2>To decide <span class="hint">${total}</span></h2></div>
-    ${ordered.map((sites) => {
+    ${ordered.map(([key, sites]) => {
       const [first] = sites as [SiteView];
       const fit = first.fit!;
       const match = fit.state === "match";
@@ -549,13 +549,13 @@ function decideCard(state: DnsState): string {
       const listed = sites.slice(0, 2).map((site) => site.domain).join(", ") + (sites.length > 2 ? ` and ${sites.length - 2} more` : "");
       const profiles = [fit.http, fit.mail].flatMap((id) => id ? [names.get(id) ?? id] : []).join(" and ");
       const scope = `For all ${sites.length} sites. Click a site to decide only for it.`;
-      return `<details class="dns-group" name="dns-group" data-domains="${esc(JSON.stringify(sites.map((site) => site.domain)))}" data-http="${esc(fit.http ?? "")}" data-mail="${esc(fit.mail ?? "")}">
+      return `<details class="dns-group" name="dns-group" data-key="${key}" data-domains="${esc(JSON.stringify(sites.map((site) => site.domain)))}" data-http="${esc(fit.http ?? "")}" data-mail="${esc(fit.mail ?? "")}">
         <summary><span class="dns-group-title"><strong>${esc(fit.title)}</strong><span class="hint">${esc(listed)}</span></span><span class="dns-group-count">${plural(sites.length, "site")}</span></summary>
         <div class="dns-group-body">${match ? "" : decideChanges(first)}
           <div class="dns-choices">
             <button class="btn" type="button" onclick="dnsDecide(this, 'use')">Use ${esc(profiles)}</button><span class="hint">${match ? unchanged
               : `${verb} ${plural(count, "record")}${sites.length > 1 ? "<span data-each> for each site</span>" : ""}${state.automatic ? ", after a review" : " once DNS is Automatic"}.`}</span>
-            ${match ? "" : `<button class="btn" type="button" onclick="dnsDecide(this, 'keep')">Keep as they are</button><span class="hint">Saves their records as a new profile. ${unchanged}</span>`}
+            ${match || fit.mailcowOnly ? "" : `<button class="btn" type="button" onclick="dnsDecide(this, 'keep')">Keep as they are</button><span class="hint">Saves their records as a new profile. ${unchanged}</span>`}
             <button class="btn" type="button" onclick="dnsDecide(this, 'leave')">Leave unmanaged</button><span class="hint">DNS does not touch them.</span>
           </div>
           ${sites.length > 1 ? `<p class="hint dns-scope" role="status" data-all="${scope}">${scope}</p>

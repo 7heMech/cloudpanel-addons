@@ -36,7 +36,7 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    close wait under **To decide**, grouped by what sets them apart: use the
    profile, keep their records as a new profile, or leave them unmanaged. Click
    a site in a group to decide only for it. Sites you make later, and those of
-   an install that had a provider before this version, are only offered there.
+   an install that used DNS before this version, are only offered there.
 2. **Mailcow, if you use it.** Open the **Mailcow** tab and choose **Connect
    Mailcow**. Enter Mailcow's hostname, such as `mail.example.com`, a
    read-write API key limited to this server's IP in Mailcow, how new domains

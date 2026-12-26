@@ -7,8 +7,9 @@ import { DNS_VERBS } from "../addons/dns/verbs";
 import { handle } from "../addons/dns/app/index";
 import { dashboardContent } from "../addons/dns/app/views";
 import type { PanelSite } from "../addons/dns/engine";
+import { decisionKey } from "../addons/dns/takeover";
 import { appRequest } from "./app-request";
-import { FakeCloudflare, FakeMailcow, routed } from "./fixtures/dns-api";
+import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, routed } from "./fixtures/dns-api";
 
 const TOKEN = "cf-agency-token-0123456789abcdef";
 const START = Date.parse("2026-10-18T10:00:00Z");
@@ -25,9 +26,10 @@ function setup(domains: string[]) {
   const agency = cf.account("Agency");
   cf.token(TOKEN, { owner: "user", accounts: [agency], zoneEdit: true });
   const sites = domains.map((domain, index) => site(index + 1, domain));
-  const fetch = routed(cf, new FakeMailcow());
+  const mc = new FakeMailcow();
+  const fetch = routed(cf, mc);
   const env = {
-    dir, cf, agency, sites,
+    dir, cf, mc, agency, sites,
     unanswered: undefined as ((method: string, address: string) => boolean) | undefined,
     async act(verb: string, body?: unknown): Promise<DnsReply> {
       return await executeDnsAction([verb], {
@@ -45,6 +47,11 @@ function setup(domains: string[]) {
       }) as DnsReply;
     },
     connect: (): Promise<DnsReply> => env.act("save-connection", { token: TOKEN }),
+    /** Keep as they are, answered from the page `seen` is. */
+    async keep(domains: string[], seen?: DnsReply): Promise<DnsReply> {
+      const { fit } = view(seen ?? await env.act("list"), domains[0]!);
+      return env.act("keep-published", { domains, key: decisionKey(fit!, domains[0]!) });
+    },
     async automatic(): Promise<DnsReply> {
       const { review } = await env.act("set-automatic", { automatic: true });
       return review ? env.act("confirm", { token: review.token }) : env.act("list");
@@ -142,6 +149,68 @@ describe("sites that already match when a provider is connected", () => {
     expect(roles(await env.act("assign", { domains: ["birch.example"], httpProfileId: "web" }), "birch.example")).toEqual(["web", null]);
   });
 
+  test.each([
+    ["with the provider removed at the update", ["policy", "status"]],
+    ["with a policy alone", ["policy"]],
+    ["with a check but no policy", ["status"]],
+  ])("an install used before is only offered them, %s", async (_name, left) => {
+    const env = setup(["alder.example"]);
+    env.web("alder.example");
+    const { connections } = await env.connect();
+    await env.act("undo-takeover", {});
+    await env.act("remove-connection", { id: connections[0]!.id });
+    for (const file of ["policy", "status", "takeover"]) if (!left.includes(file)) rmSync(join(env.dir, "state", `${file}.json`));
+    await env.act("check");
+    await env.connect();
+    const state = await env.act("check");
+    expect(view(state, "alder.example")).toMatchObject({ httpProfileId: null, fit: { state: "match", http: "web" } });
+    expect(state.taken).toBeNull();
+  });
+
+  test("a site made again under a name is a new site to all that was decided", async () => {
+    const env = setup(["alder.example", "birch.example", "cedar.example"]);
+    for (const zone of ["alder.example", "birch.example"]) env.web(zone);
+    env.web("cedar.example", [], noWildcard);
+    await env.connect();
+    await env.act("leave-unmanaged", { domains: ["cedar.example"] });
+    expect(view(await env.act("list"), "cedar.example").fit).toBeUndefined();
+    // Deleted and made again between two looks, so no look sees the name gone.
+    env.sites[0] = site(11, "alder.example");
+    env.sites[2] = site(13, "cedar.example");
+    await env.act("assign", { domains: ["alder.example"], httpProfileId: "web" });
+    const undone = await env.act("undo-takeover", {});
+    expect(undone.notice).toBe("1 site is not managed again. Their records stay as they are.");
+    expect(roles(undone, "alder.example")).toEqual(["web", null]);
+    expect(roles(undone, "birch.example")).toEqual([null, null]);
+    expect(view(await env.act("check"), "cedar.example").fit).toMatchObject({ state: "near" });
+    // The same for one a look did see gone.
+    const birch = env.sites.splice(1, 1)[0]!;
+    await env.act("check");
+    env.sites.push({ ...birch, id: 12 });
+    expect(view(await env.act("check"), "birch.example")).toMatchObject({ httpProfileId: null, fit: { state: "match" } });
+  });
+
+  test("a site that had a role is not taken over again when an older release cleared it", async () => {
+    const env = setup(["alder.example", "birch.example"]);
+    env.web("alder.example");
+    await env.act("assign", { domains: ["birch.example"], httpProfileId: "web" });
+    env.web("birch.example");
+    await env.connect();
+    expect(roles(await env.act("list"), "alder.example")).toEqual(["web", null]);
+    const file = join(env.dir, "state", "policy.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), assignments: {} }));
+    const state = await env.act("check");
+    for (const domain of ["alder.example", "birch.example"]) expect(view(state, domain)).toMatchObject({ httpProfileId: null, fit: { state: "match" } });
+  });
+
+  test("an install set up before it had sites takes over those there when a provider is connected", async () => {
+    const env = setup([]);
+    await env.act("set-automatic", { automatic: true });
+    env.sites.push(site(1, "alder.example"));
+    env.web("alder.example");
+    expect(roles(await env.connect(), "alder.example")).toEqual(["web", null]);
+  });
+
   test("a first visit with Cloudflare already connected in Firewall takes them over", async () => {
     const env = setup(["alder.example"]);
     env.web("alder.example");
@@ -234,7 +303,7 @@ describe("keeping sites as they are published", () => {
 
   test("saves one new profile for them, and writes nothing in either mode", async () => {
     const env = await nearby();
-    const reply = await env.act("keep-published", { domains: ["alder.example", "birch.example"] });
+    const reply = await env.keep(["alder.example", "birch.example"]);
     expect(reply.notice).toBe("2 sites kept as published, with the new profile Web, no wildcard record.");
     const made = reply.profiles.find((profile) => profile.name === "Web, no wildcard record")!;
     expect(made.records.map((row) => `${row.type} ${row.name} ${row.content}`)).toEqual(["A {domain} {ipv4}", "AAAA {domain} {ipv6}"]);
@@ -251,9 +320,45 @@ describe("keeping sites as they are published", () => {
     const env = await nearby();
     env.cf.recordsOf("birch.example").find((record) => record.type === "A")!.content = "198.51.100.4";
     const before = readFileSync(join(env.dir, "state", "policy.json"), "utf8");
-    await expect(env.act("keep-published", { domains: ["alder.example", "birch.example"] })).rejects.toThrow("changed since the last check");
+    await expect(env.keep(["alder.example", "birch.example"])).rejects.toThrow("changed since the last check");
     expect(readFileSync(join(env.dir, "state", "policy.json"), "utf8")).toBe(before);
     expect(env.cf.writes()).toEqual([]);
+  });
+
+  test.each([["one site", ["alder.example"]], ["a group that changed alike", ["alder.example", "birch.example"]]])("stops for %s with records the page never showed", async (_name, domains) => {
+    const env = await nearby();
+    const seen = await env.act("list");
+    for (const domain of domains) env.cf.record(domain, { type: "MX", name: domain, content: "mx.other.example", priority: 5, ttl: 1 });
+    await expect(env.keep(domains, seen)).rejects.toThrow("changed since the last check");
+    // A check since then does not make the older page's answer good.
+    await env.act("check");
+    await expect(env.keep(domains, seen)).rejects.toThrow("changed since the last check");
+    await expect(env.act("keep-published", { domains })).rejects.toThrow("changed since the last check");
+    expect((await env.keep(domains)).notice).toContain("kept as published");
+    expect(env.cf.writes()).toEqual([]);
+  });
+
+  test("is not offered where only Mailcow is missing the site", async () => {
+    const env = setup(["alder.example"]);
+    env.mc.domains.add("relay.example");
+    env.mc.key("relay.example", "dkim");
+    env.mc.mailboxes.set("relay@relay.example", { sender_acl: ["@relay.example"] });
+    await env.act("save-mailcow", {
+      url: "https://mail.relay.example", key: MAILCOW_KEY, host: "mail.relay.example",
+      dkimSource: "relay.example", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@relay.example",
+    });
+    env.web("alder.example", [
+      { type: "MX", name: "alder.example", content: "mail.relay.example", priority: 10 }, { type: "TXT", name: "alder.example", content: "v=spf1 mx ~all" },
+      { type: "CNAME", name: "autodiscover.alder.example", content: "mail.relay.example" }, { type: "CNAME", name: "autoconfig.alder.example", content: "mail.relay.example" },
+      { type: "CNAME", name: "webmail.alder.example", content: "mail.relay.example", proxied: true },
+      { type: "SRV", name: "_autodiscover._tcp.alder.example", content: "0 443 mail.relay.example", priority: 0 },
+    ]);
+    await env.connect();
+    const state = await env.act("check");
+    expect(view(state, "alder.example").fit).toMatchObject({ state: "near", http: "web", mail: "mailcow", title: "Web and Mailcow, but Mailcow is not set up for it" });
+    const html = dashboardContent(state);
+    expect(html).toContain("dnsDecide(this, 'use')");
+    expect(html).not.toContain("dnsDecide(this, 'keep')");
   });
 
   test("keeps changed mail records with their own values", async () => {
@@ -265,7 +370,7 @@ describe("keeping sites as they are published", () => {
     await env.connect();
     const fit = view(await env.act("list"), "alder.example").fit!;
     expect(fit).toMatchObject({ state: "near", http: "web", mail: "google" });
-    const reply = await env.act("keep-published", { domains: ["alder.example"] });
+    const reply = await env.keep(["alder.example"]);
     expect(view(reply, "alder.example").plan).toMatchObject({ changes: [], problems: [] });
     await env.automatic();
     expect(env.cf.writes()).toEqual([]);

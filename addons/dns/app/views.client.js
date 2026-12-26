@@ -377,7 +377,8 @@ function dnsDecide(button, choice) {
   const group = button.closest('details');
   const picked = dnsPicked(group);
   const body = { domains: picked.length ? picked : JSON.parse(group.dataset.domains) };
-  if (choice !== 'use') return dnsPost(choice === 'keep' ? '/api/sites/keep' : '/api/sites/leave', body);
+  if (choice === 'leave') return dnsPost('/api/sites/leave', body);
+  if (choice === 'keep') return dnsPost('/api/sites/keep', { ...body, key: group.dataset.key });
   body.httpProfileId = group.dataset.http || null;
   if (group.dataset.mail) body.mailProfileId = group.dataset.mail;
   return dnsPost('/api/assign', body);

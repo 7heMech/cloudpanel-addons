@@ -3,6 +3,7 @@
  * and what an administrator decided about them. Nothing here writes at a
  * provider.
  */
+import { createHash } from "node:crypto";
 import type { PlanChange } from "../../lib/cloudflare/store";
 import { isDmarcRow, isPublishedDmarc } from "./dmarc";
 import type { Profile, RecordTemplate, SiteAssignment } from "./model";
@@ -19,6 +20,8 @@ export interface SiteFit {
   mail: string | null;
   /** What using the profiles would write. */
   changes: PlanChange[];
+  /** Its records match and only Mailcow lacks it, so there is nothing to keep as a profile. */
+  mailcowOnly?: true;
   /** How a near one differs, such as "Web, but no wildcard record". */
   title: string;
   /** Why one that fits nothing does not, such as where it points. */
@@ -31,7 +34,7 @@ export interface Decisions {
   sites: number[];
   /** Sites left with no role on purpose: never offered a profile, never taken over. */
   unmanaged: string[];
-  /** Sites offered a profile that fits, but never taken over by DNS itself. */
+  /** Sites DNS never takes over by itself: those it has compared, and those that had a role. */
   offered: string[];
   /** The sites DNS took over and the roles it gave them, until undone or dismissed. */
   taken: { at: string; sites: Record<string, SiteAssignment> } | null;
@@ -113,7 +116,7 @@ export function withoutDomain(text: string, domain: string): string {
 
 /** One key for sites that one decision covers: the same profiles and the same changes. */
 export function decisionKey(fit: SiteFit, domain: string): string {
-  return withoutDomain(JSON.stringify([fit.state, fit.http, fit.mail, fit.changes]), domain);
+  return createHash("sha256").update(withoutDomain(JSON.stringify([fit.state, fit.http, fit.mail, fit.changes]), domain)).digest("hex").slice(0, 32);
 }
 
 export interface Addressing { domain: string; ipv4: string | null; ipv6: string | null; autoTtl: number }

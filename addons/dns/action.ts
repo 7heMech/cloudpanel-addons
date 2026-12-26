@@ -467,7 +467,8 @@ class Files extends JsonStateDir<Pending, LogLine> {
     const raw = this.read<unknown>("takeover", () => null);
     return raw === null ? null : parseDecisions(raw);
   }
-  hasPolicy(): boolean { return this.read<unknown>("policy", () => null) !== null; }
+  /** Whether DNS ever saved a policy or a check, with a provider connected now or not. */
+  usedBefore(): boolean { return ["policy", "status"].some((name) => this.read<unknown>(name, () => null) !== null); }
   saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
 
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
@@ -662,27 +663,31 @@ class Action {
   }
 
   /**
-   * Before this version nothing told a site set to None from one nobody looked
-   * at, so where DNS was already in use every site with no role is only offered
-   * a profile. Runs before anything else can save a policy.
+   * Brings what was decided in line with the panel's sites. Runs before anything
+   * else can save a policy: before this version nothing told a site set to None
+   * from one nobody looked at, so where DNS was used every site is only offered
+   * a profile.
    */
-  startDecisions(): void {
-    const decisions = this.files.decisions();
-    const policy = this.files.policy();
-    const connected = policy.connections.length + (policy.powerdns?.length ?? 0) > 0;
-    if (decisions && connected) return;
+  syncDecisions(): void {
     const panel = this.panelSites();
-    const sites = panel.map((site) => site.id);
+    const saved = this.files.decisions();
+    const used = saved !== null || this.files.usedBefore();
+    // An empty read is a panel database being restored, not every site deleted.
+    if (used && !panel.length) return;
+    const decisions = saved ?? { ...this.decisions(), offered: used ? panel.map((site) => site.domain) : [] };
+    const { connections, powerdns } = this.files.policy();
+    const known = new Set(decisions.sites);
+    const current = new Map(panel.map((site) => [site.domain, !saved || known.has(site.id)]));
+    // Nothing decided about a deleted site holds for a new one with its name.
+    const same = (domain: string) => current.get(domain) === true;
     // Until a provider is connected, every site there is one to compare on connecting.
-    if (decisions) {
-      if (JSON.stringify(sites) !== JSON.stringify(decisions.sites)) this.files.saveDecisions({ ...decisions, sites });
-      return;
-    }
-    // Firewall may have connected Cloudflare before DNS was first enabled.
-    const used = connected && this.files.hasPolicy();
-    this.files.saveDecisions({
-      sites, unmanaged: [], taken: null, offered: used ? panel.map((site) => site.domain).filter((domain) => !hasRole(policy, domain)) : [],
-    });
+    const later = connections.length + (powerdns?.length ?? 0) > 0 ? [...current.keys()].filter((domain) => !same(domain)) : [];
+    const taken = Object.entries(decisions.taken?.sites ?? {}).filter(([domain]) => same(domain));
+    const next: Decisions = {
+      sites: panel.map((site) => site.id), unmanaged: decisions.unmanaged.filter(same), offered: [...decisions.offered.filter(same), ...later],
+      taken: taken.length ? { at: decisions.taken!.at, sites: Object.fromEntries(taken) } : null,
+    };
+    if (JSON.stringify(next) !== JSON.stringify(saved)) this.files.saveDecisions(next);
   }
 
   /** A site whose last role is cleared was cleared on purpose, however that was done; one given a role is decided. */
@@ -703,13 +708,15 @@ class Action {
     this.files.saveStatus({ ...status, fits });
   }
 
-  /** Keeps the lists to current sites with no role, with `domains` among those left so on purpose. */
+  /**
+   * Adds `domains` to the sites left with no role on purpose. Those with a role
+   * count as offered: an older release may clear it without saying so here.
+   */
   leaveUnmanaged(domains: string[], policy = this.files.policy()): void {
     const decisions = this.decisions();
-    const sites = new Set(this.panelSites().map((site) => site.domain));
-    const open = (domain: string) => sites.has(domain) && !hasRole(policy, domain);
-    const unmanaged = [...new Set([...decisions.unmanaged, ...domains])].filter(open);
-    const next: Decisions = { ...decisions, unmanaged, offered: decisions.offered.filter((domain) => open(domain) && !unmanaged.includes(domain)) };
+    const managed = this.panelSites().map((site) => site.domain).filter((domain) => hasRole(policy, domain));
+    const unmanaged = [...new Set([...decisions.unmanaged, ...domains])].filter((domain) => !hasRole(policy, domain));
+    const next: Decisions = { ...decisions, unmanaged, offered: [...new Set([...decisions.offered, ...managed])] };
     if (JSON.stringify(next) !== JSON.stringify(decisions)) this.files.saveDecisions(next);
   }
 
@@ -755,7 +762,7 @@ class Action {
       delete policy.assignments[domain];
       const fit = read[domain]!;
       if (plan.problems.length) read[domain] = { ...fit, state: "none", http: null, mail: null, title: "" };
-      else if (plan.changes.length) read[domain] = { ...fit, state: "near", changes: plan.changes, title: fit.title.replace("every record matches", "but Mailcow is not set up for it") };
+      else if (plan.changes.length) read[domain] = { ...fit, state: "near", mailcowOnly: true, changes: plan.changes, title: fit.title.replace("every record matches", "but Mailcow is not set up for it") };
     }
     const fits = Object.fromEntries(undecided.flatMap((domain) => {
       const fit = read[domain] ?? status.fits?.[domain];
@@ -808,8 +815,12 @@ class Action {
     this.files.saveDecisions({ ...this.decisions(), taken: null });
   }
 
-  /** Saves what sites that differ alike have as profiles of their own, and gives them those once a fresh read shows nothing would change. */
-  async keepAsPublished(domains: string[]): Promise<DnsReply> {
+  /**
+   * Saves what sites that differ alike have as profiles of their own, and gives
+   * them those once a fresh read shows nothing would change. `key` is the
+   * `decisionKey` of what the administrator was shown.
+   */
+  async keepAsPublished(domains: string[], key: unknown): Promise<DnsReply> {
     const policy = this.files.policy();
     const stale = "These sites changed since the last check. Choose Check now, then decide again";
     const undecided = new Set(this.undecided(policy));
@@ -819,8 +830,7 @@ class Action {
     await run.loadZones(domains);
     const fits = this.fits(run, domains);
     const first = fits[domains[0]!];
-    if (!first || first.state !== "near"
-      || domains.some((domain) => !fits[domain] || decisionKey(fits[domain]!, domain) !== decisionKey(first, domains[0]!))) failAction(stale);
+    if (!first || first.state !== "near" || domains.some((domain) => !fits[domain] || decisionKey(fits[domain]!, domain) !== key)) failAction(stale);
 
     const next = structuredClone(policy);
     const made: string[] = [];
@@ -1202,6 +1212,7 @@ class Action {
     const panel = this.panelSites();
     // An empty read is a panel database being restored, not every site deleted.
     if (!panel.length) return policy;
+    this.syncDecisions();
     const sites = this.sites();
     const domains = new Set(sites.map((site) => site.domain));
     const hidden = this.edgeStandIns();
@@ -1226,15 +1237,6 @@ class Action {
     for (const domain of Object.keys(next.assignments)) {
       // A stand-in left out while Redirects serves it at the edge keeps its roles for when it is back.
       if (!domains.has(domain) && !next.domains.includes(domain) && !hidden.has(domain)) delete next.assignments[domain];
-    }
-    // One made after DNS came into use follows the defaults for new sites, and with none is only offered a profile.
-    const decisions = this.decisions();
-    const later = sites.filter((site) => !decisions.sites.includes(site.id) && !hasRole(next, site.domain)).map((site) => site.domain);
-    if (panel.some((site) => !decisions.sites.includes(site.id))) {
-      this.files.saveDecisions({
-        ...decisions, sites: panel.map((site) => site.id),
-        unmanaged: decisions.unmanaged.filter((domain) => !later.includes(domain)), offered: [...new Set([...decisions.offered, ...later])],
-      });
     }
     next.knownSiteIds = panel.map((site) => site.id);
     next.held = next.held.filter((domain) => next.assignments[domain]);
@@ -2912,7 +2914,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
   const wait = verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
   return underDnsLock(action, paths, wait, async () => {
     if ((verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
-    action.startDecisions();
+    action.syncDecisions();
     action.noticeConnections();
     return perform(action, verb, body, provision);
   });
@@ -2954,7 +2956,7 @@ export function sslLockPath(lockFile: string, domain: string): string {
 async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
   const { checked, due } = await underDnsLock(action, paths, 240, async () => {
     if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
-    action.startDecisions();
+    action.syncDecisions();
     action.noticeConnections();
     const plans = await action.check();
     return { checked: action.sites().length, due: action.dueSsl(plans) };
@@ -3042,7 +3044,7 @@ async function perform(
       action.leaveUnmanaged(siteList(action, body.domains));
       return action.reply({ notice: "Left as they are. Choose a role in a site's row to have DNS manage it." });
     case "keep-published":
-      return action.keepAsPublished(siteList(action, body.domains));
+      return action.keepAsPublished(siteList(action, body.domains), body.key);
     case "confirm":
       return action.confirm(body.token);
     case "save-connection":

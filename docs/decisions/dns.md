@@ -238,14 +238,18 @@ as they were. Every other site is only offered its profile under To decide:
 
 - one that comes near, also once its records match later;
 - one made after a provider was connected, which follows the New sites defaults;
-- in an install that already had a provider, every site with no role, since
-  nothing there told a site set to None from one nobody had looked at.
+- in an install with a policy or a check from before `takeover.json`, whether or
+  not a provider is connected, every site there, since nothing told a site set
+  to None from one nobody had looked at;
+- one that had a role, also where an older release cleared it after a rollback.
 
 `takeover.json` tells the two apart from then on. It lists as unmanaged each site
 whose last role was cleared, by assigning None, deleting a profile or Undo, each
 given None while it had none, and each left with **Leave unmanaged**. Those are
-never offered or taken over again until given a role. The file is separate from
-the policy, so what a check learns leaves an open review valid.
+never offered or taken over again until given a role. All of this holds for a
+site by its CloudPanel ID: one made again under a deleted site's name is a new
+site, and Undo leaves its roles alone. The file is separate from the policy, so
+what a check learns leaves an open review valid.
 
 A site stays open, neither offered nor passed over, while its zone cannot be
 read, is pending, is in no connection, or is in more than one; its row says
@@ -254,9 +258,10 @@ are never compared, and a redirect's stand-in takes an HTTP role only.
 
 Under To decide, sites with the same profiles and the same changes share one
 answer. **Use** assigns the profiles, with the review Automatic needs. **Keep as
-they are** reads the zones again, refuses if one no longer differs as the others do,
-saves the profile changed to what is published, and assigns it only if a second
-read then shows no change. **Undo** reverts only sites that still have exactly
+they are** reads the zones again, refuses unless each still differs as the page
+showed (`decisionKey`), saves the profile changed to what is published, and
+assigns it only if a second read then shows no change; it is not offered where
+only Mailcow lacks the site. **Undo** reverts only sites that still have exactly
 the roles they were given. All of it is for administrators, enforced by the
 server as for the rest of the page.
 

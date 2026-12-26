@@ -204,14 +204,16 @@ test("rows picked with a click leave the keyboard one stop, and their actions sh
       querySelector: () => box,
     };
   });
-  const parts: Record<string, ReturnType<typeof el>> = { ".pick-idle": el(), ".pick-count": el(), "[data-pick-all]": el(), '[role="status"]': el() };
+  let cleared = 0;
+  const all = el({ nextElementSibling: { focus: () => { cleared++; } } });
+  const parts: Record<string, ReturnType<typeof el>> = { ".pick-idle": el(), ".pick-count": el(), "[data-pick-all]": all, '[role="status"]': el() };
   const basket = { ...el(), style: { setProperty: () => {} }, querySelector: (selector: string) => parts[selector] };
   const card = new Set<string>();
   const head = {
     querySelector: (selector: string) => selector === ".pick-basket" ? basket : parts[selector],
     closest: () => ({ classList: { toggle: (name: string, on: boolean) => on ? card.add(name) : card.delete(name) } }),
   };
-  const root = { getElementById: () => null, querySelector: (selector: string) => selector.startsWith(".pick-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [] };
+  const root = { activeElement: null as unknown, getElementById: () => null, querySelector: (selector: string) => selector.startsWith(".pick-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [] };
   const document = { addEventListener: () => {}, body: { style: { paddingBottom: "" } } };
   const client = new Function("CLP_ROOT", "document", "window", "plural", `${FLEET_ROW_SELECTION_JS}\n${ROW_PICKING_JS}\nreturn { toggleSiteSelection, selectAllSites, clearPicked };`)(root, document, {}, String);
   expect(basket.hidden).toBe(true);
@@ -219,8 +221,10 @@ test("rows picked with a click leave the keyboard one stop, and their actions sh
   client.toggleSiteSelection({ type: "click", target: rows[1] }, rows[1]);
   expect([basket.hidden, parts[".pick-idle"]!.hidden, parts[".pick-count"]!.textContent, parts["[data-pick-all]"]!.hidden, card.has("has-picked")]).toEqual([false, true, "1 selected", false, true]);
   expect(rows[1]!.attributes.get("aria-selected")).toBe("true");
+  root.activeElement = all;
   client.selectAllSites(true);
-  expect([parts['[role="status"]']!.textContent, parts["[data-pick-all]"]!.hidden]).toEqual(["2 selected", true]);
+  // Select all hides itself, so the focus goes on to Clear.
+  expect([parts['[role="status"]']!.textContent, all.hidden, cleared]).toEqual(["2 selected", true, 1]);
   client.clearPicked();
   expect([basket.hidden, rows[0]!.box.focused, card.size]).toEqual([true, 1, 0]);
   expect(pickHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
