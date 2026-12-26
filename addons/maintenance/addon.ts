@@ -16,6 +16,7 @@ export const MAINTENANCE_ADDON = defineAddon({
   disabling: ["Sites in maintenance go online at once. Enabling it again puts them back into maintenance."],
   changed: [
     { in: "2.5.0", note: "The default page can be edited." },
+    { in: "2.1.0", note: "Bypasses match visitors behind Cloudflare by their own IP." },
   ],
   targets: MAINTENANCE_TARGETS,
   // Nginx workers stat its flags and read its pages, without listing which sites have any.

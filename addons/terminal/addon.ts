@@ -10,6 +10,9 @@ export const TERMINAL_ADDON = defineAddon({
   title: "Terminal",
   description: "A shell as any site's own user, in a window opened from the panel's Sites page, the site page, or Addons; and a root shell for administrators root allows.",
   disabling: ["Open terminals close. Accounts allowed a root terminal stay allowed; to end that, root runs clp-addons terminal root deny <user>."],
+  changed: [
+    { in: "2.1.0", note: "Root can let administrators open a root terminal." },
+  ],
   targets: TERMINAL_TARGETS,
   handler: handle,
   action: runTerminalAction,

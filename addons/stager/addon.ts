@@ -13,6 +13,7 @@ export const STAGER_ADDON = defineAddon({
   disabling: ["Staging sites stay, and mail held from them stays held. To remove one, delete it in CloudPanel, or an Instatic copy in Instatic CMS."],
   changed: [
     { in: "2.5.0", note: "New copies hold their mail." },
+    { in: "2.1.3", note: "Copies hold only the files the source site's user can read." },
   ],
   targets: STAGER_TARGETS,
   handler: handle,

@@ -35,6 +35,7 @@ export const WP_TOOLS_ADDON = defineAddon({
   ],
   changed: [
     { in: "2.5.0", note: "Default plugins for new sites." },
+    { in: "2.0.0", note: "The new name of WordPress Sign-In. It can also install CLP Varnish Cache and MainWP Child." },
   ],
   targets: WP_TOOLS_TARGETS,
   handler: handle,

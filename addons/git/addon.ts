@@ -9,6 +9,9 @@ export const GIT_ADDON = defineAddon({
   title: "Git Deploy",
   description: "Deploy a site from a Git remote and run a command afterwards.",
   disabling: ["Pushes no longer deploy. Deployed files, repositories and deploy keys stay; to remove a site's repository settings, use Stop deploying in Git Deploy first."],
+  changed: [
+    { in: "2.1.3", note: "Push to deploy also works when the panel has basic auth." },
+  ],
   targets: GIT_TARGETS,
   handler: handle,
   action: runGitAction,
