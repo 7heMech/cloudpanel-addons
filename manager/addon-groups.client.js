@@ -232,6 +232,8 @@ function toggleNotes(button) {
   }
 }
 
+const readAll = () => markNewsRead(Array.from(CLP_ROOT.querySelectorAll('.is-on[data-news]')));
+
 function findAddons() {
   const find = CLP_ROOT.getElementById('addon-find');
   if (!find) return;

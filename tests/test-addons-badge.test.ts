@@ -62,7 +62,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${badgeCall}${loaderCall}\nduring();\n${options.script ?? ""}
-    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
+    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes, readAll", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
     ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
   readyState = "complete";
   const first = during[0]!;
@@ -212,6 +212,18 @@ describe("the badge without a reload", () => {
     expect(marked(tab)).toEqual([["dns"], ["git"]]);
     expect(tab.sent.at(-1)!.headers["X-CLP-Addons-CSRF"]).toBe("tok");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
+  });
+
+  test("goes at once with Mark all read, which is there only while several are unread", async () => {
+    const tab = await openAddons();
+    const all = () => tab.page.body.querySelector("[data-read-all]");
+    expect(all()).not.toBeNull();
+    tab.api.readAll!();
+    await settle();
+    expect(marked(tab)).toEqual([["dns", "git"]]);
+    expect(tab.page.body.querySelector("[data-notes]")).toBeNull();
+    expect([all(), tab.state().link]).toEqual([null, null]);
+    expect(await indexPage(["git"], null, { version: "2.5.0", since: "2.1.3" }).text()).not.toContain(" data-read-all ");
   });
 
   test("stays when the server did not take it", async () => {

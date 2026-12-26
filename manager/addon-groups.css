@@ -11,7 +11,8 @@
 .addon-basket .btn { padding: 6px var(--pad); white-space: nowrap; }
 .addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .addon-basket .addon-quiet:not(:hover, :focus-visible), html.dark .addon-basket .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
-.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: calc(-1px - var(--pad)); }
+.is-disabling [data-read-all] { display: none; }
+.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet:not([data-read-all]) { margin-right: calc(-1px - var(--pad)); }
 .addon-group:has([data-manager-job-status]) .addon-basket { display: none; }
 .is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
   padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
