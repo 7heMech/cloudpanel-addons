@@ -26,8 +26,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - Rows and tiles have no visible checkboxes. A click picks one, shown by a
   slight background without a border, and one button acts on everything picked.
-  Once one is picked, Select all and Clear stand beside the count. The checkbox
-  stays for the keyboard and screen readers.
+  In a table that can be long, Select all and Clear stand beside the count once
+  one is picked. The checkbox stays for the keyboard and screen readers.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
