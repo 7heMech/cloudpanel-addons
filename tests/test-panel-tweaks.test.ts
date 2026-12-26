@@ -175,10 +175,8 @@ test("the sites block serves every panel user and degrades rather than blocking 
   // the rows CloudPanel drew for whoever asked.
   expect(snippet).not.toContain("is_granted");
   expect(snippet).toContain("/addons/panel-tweaks/api/panel");
-  // Drop CloudPanel's duplicate nested container padding and extra top gap so
-  // Sites lines up with Dashboard and Addons even when every table tweak is off.
+  // Drop CloudPanel's extra top gap so Sites lines up with Dashboard and Addons even when every table tweak is off.
   const minimal = sites({ sitesTable: false, sitesMobile: false, actionMenu: false });
-  expect(minimal).toContain(".container-limited-width");
   expect(minimal).toContain(".sites-container");
 });
 
@@ -529,7 +527,7 @@ test("the mobile layout turns a site tab's tables into labelled cards", () => {
 // and whole-row fields below Bootstrap's own stacking point.
 test("the mobile layout fits the new-site chooser and its forms to a phone", () => {
   const snippet = panelMobileSnippet(true).replace(/;(?=\s*\})/g, "").replace(/\s+/g, " ");
-  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px }");
+  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; padding: 0 }");
   expect(snippet).toContain("body .site-type-container .application,");
   expect(snippet).toContain("width: 100%; max-width: 420px; height: auto");
   expect(snippet).toContain("@media (width <= 576px)");
@@ -626,6 +624,7 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
   const frontend = headerTargets.find((target) => target.slug === "header-frontend")!;
   const admin = headerTargets.find((target) => target.slug === "header-admin")!;
   Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, paths);
+  let layout = "";
   try {
     for (const on of [true, false]) {
       await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false,
@@ -638,18 +637,33 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
         expect(adminSnippet).toContain("body .header");
         expect(adminSnippet).toContain("body #sidebar");
       } else {
-        expect(frontendSnippet).toBe("");
-        expect(adminSnippet).toBe("");
+        // What keeps the page from moving sideways is under no switch.
+        layout = frontendSnippet;
+        expect(layout).toMatch(/^<style>[^<]*scrollbar-gutter: stable[^<]*<\/style>$/);
+        expect(adminSnippet).toBe(layout);
       }
     }
     // The current page's switch works without the mobile layout, and not in the Admin Area.
     await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false, input: JSON.stringify({ currentPage: true }) });
-    expect(frontend.snippet("/addons/panel-tweaks")).toBe(currentPageSnippet(true));
-    expect(admin.snippet("/addons/panel-tweaks")).toBe("");
+    expect(frontend.snippet("/addons/panel-tweaks")).toBe(layout + currentPageSnippet(true));
+    expect(admin.snippet("/addons/panel-tweaks")).toBe(layout);
   } finally {
     Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, originalPaths);
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// Going from one to the other must not move the header or change the scrollbar.
+test("CloudPanel's pages and ours keep the same room for the same scrollbar", async () => {
+  const [panel, ours] = await Promise.all(["../addons/panel-tweaks/inject/layout.css", "../lib/assets/app-ui.css"]
+    .map((path) => Bun.file(join(import.meta.dir, path)).text()));
+  for (const css of [panel!, ours!]) {
+    expect(css).toContain("html { scrollbar-gutter: stable; }");
+    expect(css).toMatch(/@media \(forced-colors: none\) \{\s*\* \{ scrollbar-width: thin; \}/);
+  }
+  const drawn = [...panel!.matchAll(/scrollbar-color: (#\w+) transparent/g)].map((match) => match[1]);
+  expect(drawn).toHaveLength(2);
+  expect([...ours!.matchAll(/--scrollbar: (#\w+);/g)].map((match) => match[1])).toEqual(drawn);
 });
 
 // --- the privileged action ------------------------------------------------

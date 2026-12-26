@@ -1,4 +1,5 @@
 html, body.clp-tool-window { height: 100%; }
+html { scrollbar-gutter: auto; }
 /* Sized to what the on-screen keyboard leaves visible, so the extra keys sit
    just above it; the script sets both while a keyboard is open. */
 body.clp-tool-window { position: fixed; left: 0; right: 0; top: var(--term-visible-top, 0);

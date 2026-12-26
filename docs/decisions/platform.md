@@ -209,6 +209,9 @@ Cloudflare Tunnel left running, or a port that could not be opened again.
 A managed unit file is rewritten if its content differs or if the path is not a
 plain `0644` file, catching symlinks or group-writable files for units that run
 as root. `systemctl daemon-reload` runs only when a managed definition changed.
+Watchers an addon adds are enabled with `--no-reload` before it: enabled after
+it, they would have systemd on Ubuntu 24.04 and Debian 13 warn that every unit on
+the server changed on disk until the next reload.
 Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
@@ -272,9 +275,10 @@ for its optional narrow-screen phone layout.
 
 Each patched file has a baseline record under `/var/lib/clp-addons` via
 `lib/baseline.ts` storing its unmarked text, SHA-256, path, and owning package
-version: `cloudpanel` for panel files, or `dpkg-query -S` for
-`global_settings`. If a file's unmarked text still matches, repair patches it
-again and updates the recorded version.
+version: `cloudpanel` for panel files, or the package that owns
+`global_settings`: `nginx-common` when dpkg's file list for it names the file and
+no diversion does, otherwise what `dpkg-query -S` answers. If a file's unmarked
+text still matches, repair patches it again and updates the recorded version.
 
 A changed file is re-baselined and patched only when every condition holds:
 
@@ -469,6 +473,11 @@ Key layout patterns:
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
   that row is its mark alone, which leaves the badge room from 345px up.
+- **A page that does not move sideways.** `app-ui.css` reserves the scrollbar's
+  room on every page and draws all scrollbars thin and in the theme's colours;
+  Panel Tweaks does the same on CloudPanel's pages. A tool window has no page
+  scrollbar and keeps no room for one. `main` and `.form-page` have the widths
+  of CloudPanel's content and of its new-site forms.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
