@@ -11,6 +11,9 @@ and their code are in [Shared interface](platform.md#shared-interface).
   what stays. Leave out reasons nobody acts on.
 - Name a button for its action, such as Save footer. Name a state for what it
   is, such as Creating, not Running.
+- A setting has one line of text. A sentence that only some people need goes
+  behind a "?" beside the title, on hover, focus and tap. One nobody needs goes.
+- Something to click looks it: a link has the link colour.
 - Text must stay true in the rare states too: nothing listed, a check that
   failed, a count of one.
 
@@ -18,6 +21,8 @@ and their code are in [Shared interface](platform.md#shared-interface).
 
 - In a list, a normal state is plain text. A coloured box is for a row to look
   at, work in progress, or a job in the queue.
+- When some values in a column need a box, such as certificates in the Sites
+  list, all of them have it, and only the ones to look at have a colour.
 - A setting gets a status line only when the server disagrees with the switch,
   something needs doing, or a fact changes what to do. The line says what to do,
   or that nothing needs doing.
@@ -42,11 +47,14 @@ and their code are in [Shared interface](platform.md#shared-interface).
 - From six rows on, a list has a search. It stands in the card's header where
   there is room, and on a line of its own on a phone.
 - A row has a second line only when that row differs or needs something.
-- On a phone, the status and the row's button share a line, and the reason has
-  the full width below.
+- On a computer, the step or reason stands beside the status. On a phone, the
+  status and the row's button share a line, and the reason has the full width
+  below.
 
 ## Notices
 
+- Show a notice only to the people who can act on it. One about a person's own
+  account is for that person.
 - A notice says why this person sees it, what to do, and when it goes away.
 - If anyone signed in could hide a security notice, it cannot be dismissed. It
   ends by itself.
