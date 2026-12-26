@@ -458,21 +458,10 @@ export function jobView(
           <dt>Password</dt><dd>${result.database.password ? esc(result.database.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
           <dt>Copied from</dt><dd>${esc(result.database.source)}</dd>
         </dl>
-        <p class="hint">Already written into the clone's own configuration file. Shown because it is the one
-          credential the panel cannot show you again, and this record is deleted after 14 days.</p>
+        <p class="hint">Already in the copy's configuration file. CloudPanel cannot show this password, and this
+          record is deleted after 14 days.</p>
       </div>`
     : "";
-
-  // `template` means CloudPanel rendered and wrote everything; `rendered`
-  // means this addon wrote the panel record and vhost file itself, the only
-  // route for a site type clpctl gives no --vhostTemplate option.
-  const vhostNote = !result
-    ? ""
-    : result.vhostCarried
-      ? result.vhostCarriedBy === "template"
-        ? "copied from the source, through CloudPanel's own vhost template"
-        : "copied from the source, written into the panel and rendered"
-      : `the stock ${esc(result.vhostTemplate)} vhost`;
 
   const site = result
     ? `<div class="card">
@@ -483,11 +472,9 @@ export function jobView(
               ? `<span class="mono">${esc(job.target)}</span>`
               : `<a href="https://${esc(job.target)}" target="_blank" rel="noopener">${esc(job.target)}</a>`
           }</dd>
-          <dt>Type</dt><dd>${esc(typeLabel(result.siteType))}</dd>
+          <dt>Type</dt><dd>${esc(result.phpVersion ? `${result.vhostTemplate}, PHP ${result.phpVersion}` : typeLabel(result.siteType))}</dd>
           <dt>Site user</dt><dd>${esc(result.siteUser)}</dd>
-          ${result.phpVersion ? `<dt>PHP</dt><dd>${esc(result.phpVersion)}</dd>` : ""}
-          <dt>Template</dt><dd>${esc(result.vhostTemplate)}</dd>
-          <dt>Vhost</dt><dd>${vhostNote}</dd>
+          <dt>Vhost</dt><dd>${result.vhostCarried ? `Copied from ${esc(job.source)}` : `CloudPanel's ${esc(result.vhostTemplate)} template`}</dd>
         </dl>
         ${missing ? "" : `<p class="hint">The site user's password was generated and not kept. Set one under <a href="/site/${encodeURIComponent(job.target)}/users">SSH/FTP</a> if you need SFTP access.</p>`}
       </div>`
@@ -508,8 +495,8 @@ export function jobView(
           <dt>Owner</dt><dd>${esc(result.instatic.email)}</dd>
           <dt>Password</dt><dd>${result.instatic.password ? esc(result.instatic.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
         </dl>
-        <p class="hint">A new owner on a new instance with a secret key of its own: the source's users and
-          secrets are not part of a site bundle. This record is deleted after 14 days.</p>
+        <p class="hint">Nothing else shows this password, and this record is deleted after 14 days. The
+          source's users and secrets were not copied.</p>
       </div>`
     : "";
 
@@ -528,6 +515,9 @@ export function jobView(
       </div>`
     : "";
 
+  // Only uploads are moved; the configuration files are copied, so the replaced files still have those.
+  // The paths are the real ones, so a linked wp-content goes by another name.
+  const uploadsMoved = promoted?.preserved.some((path) => path.split("/").at(-1) === "uploads");
   const rollback = promoted && (promoted.previousRoot || promoted.databaseBackup || promoted.contentBackup)
     ? `<div class="card">
         <div class="card-header"><h2>What was kept to go back</h2></div>
@@ -536,8 +526,9 @@ export function jobView(
           ${promoted.databaseBackup ? `<dt>Database dump</dt><dd class="mono">${esc(promoted.databaseBackup)}</dd>` : ""}
           ${promoted.contentBackup ? `<dt>Content export</dt><dd class="mono">${esc(promoted.contentBackup)}</dd>` : ""}
         </dl>
-        <p class="hint">Removed with this job's record after 14 days. The paths kept from the live site were moved
-          onto the promoted release rather than copied, so they are not in the replaced copy.</p>
+        <p class="hint">Deleted with this record after 14 days.${uploadsMoved
+          ? " The live site's uploads moved to its new files, so the replaced files do not include them."
+          : ""}</p>
       </div>`
     : "";
 
@@ -564,7 +555,7 @@ export function jobView(
       ${job.error ? `<div class="alert job-alert">${esc(job.error)}</div>` : ""}
       <dl class="kv job-timing">
         <dt>Started</dt><dd>${esc(whenText(job.startedAt || job.createdAt))}</dd>
-        <dt>Finished</dt><dd>${esc(whenText(job.finishedAt))}</dd>
+        ${job.finishedAt ? `<dt>Finished</dt><dd>${esc(whenText(job.finishedAt))}</dd>` : ""}
       </dl>
     </div>
     ${notes}
