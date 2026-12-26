@@ -1,0 +1,58 @@
+# Interface design
+
+How pages should look and read, so a new one matches the rest. The shared parts
+and their code are in [Shared interface](platform.md#shared-interface).
+
+## Text
+
+- Say each thing once. No line repeats the title, the switch or the column
+  heading beside it.
+- Use plain words for what happens: what a click changes, what stops working,
+  what stays. Leave out reasons nobody acts on.
+- Name a button for its action, such as Save footer. Name a state for what it
+  is, such as Creating, not Running.
+- Text must stay true in the rare states too: nothing listed, a check that
+  failed, a count of one.
+
+## States
+
+- In a list, a normal state is plain text. A coloured box is for a row to look
+  at, work in progress, or a job in the queue.
+- A setting gets a status line only when the server disagrees with the switch,
+  something needs doing, or a fact changes what to do. The line says what to do,
+  or that nothing needs doing.
+- What matters only to someone who acts, such as a fingerprint, ports or paths,
+  goes in a closed expander under that line.
+- Amber is for something to do and red for something broken. Neither decorates.
+
+## Buttons and dialogs
+
+- A card has at most one solid button. When every row has the same main action,
+  no row's is solid; the lesser one beside it is plain text.
+- A dialog says the effect in one sentence, then at most two lines, for
+  exceptions only.
+- Something to copy, such as a command, path or log, has Copy inside its block,
+  at the top right.
+- An addon is enabled on the Addons page, which says what changes first. Other
+  pages link there.
+
+## Lists
+
+- What needs a decision comes first, or sorts first.
+- From six rows on, a list has a search. It stands in the card's header where
+  there is room, and on a line of its own on a phone.
+- A row has a second line only when that row differs or needs something.
+- On a phone, the status and the row's button share a line, and the reason has
+  the full width below.
+
+## Notices
+
+- A notice says why this person sees it, what to do, and when it goes away.
+- If anyone signed in could hide a security notice, it cannot be dismissed. It
+  ends by itself.
+
+## Before a pull request
+
+Look at each changed page at 1280, about 800 and 390px, in light and dark, and
+in its rarer states. Put before and after images in the pull request, with the
+same width and crop.
