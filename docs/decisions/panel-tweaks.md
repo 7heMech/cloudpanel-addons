@@ -355,10 +355,9 @@ placeholder. A certificate that cannot be parsed keeps the panel's own name.
 Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
 
-A valid certificate is plain text, 13px and 23px high like the boxes, so a column
-of both lines up. Only what may need a look has a box:
-amber for a certificate that has expired or has under 14 days left, grey for a
-self-signed one or none.
+Every value has the same 23px box and only its edge and colour change: grey for a
+valid certificate, amber for one that has expired or has under 14 days left,
+dashed for a self-signed one or none.
 
 Every value the script writes goes in as text or as an element it built. None of
 it is markup, because all of it came out of somebody's database.
@@ -467,9 +466,7 @@ value in the title. Resizing, changing column choices, and replacing the native
 type with the application name rerun only this placement choice.
 
 Application and SSL badges use the same exact 17px line-height and 23px outer height.
-On SSL badges the mobile edge is an inset stroke rather than a fractional
-rounded border, keeping all four sides the same visual weight without changing
-the badge's footprint. A timed SSL value remains one text label, including
+A timed SSL value remains one text label, including
 the middle-dot separator between issuer and expiry. A certificate that runs for
 years rather than months counts down in years, because a four-digit day count
 reads as noise. A card's badge is half the
