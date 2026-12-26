@@ -464,6 +464,30 @@ describe("Redirects' domains in DNS", () => {
     expect(policy.knownSiteIds).toContain(50);
   });
 
+  test("a redirected domain and a stand-in with a Mail role keep the DMARC they have", async () => {
+    const env = setup();
+    const strict = "v=DMARC1; p=reject; rua=mailto:reports@example.org";
+    env.cf.record("old.example.org", { type: "TXT", name: "_dmarc.old.example.org", content: strict, ttl: 1 });
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    await env.apply("set-automatic", { automatic: true });
+    env.redirect("old.example.org", "https://example.com");
+    await env.addDomain("old.example.org", { mailProfileId: "dmarc" });
+    env.redirect("example.com", "https://example.net");
+    await env.apply("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    let state = await env.act("check");
+    expect(state.sites.find((s) => s.domain === "old.example.org")).toMatchObject({ redirectedBy: expect.anything(), plan: { changes: [], problems: [] } });
+
+    // A site that takes the DNS-only domain over takes its Mail role with it.
+    env.redirect("old.example.org", "https://example.com", site(51, "old.example.org", { type: "static", user: "stand-in-1a2b3c4d", createdAt: START }));
+    env.redirectStatus([]);
+    await env.act("sync-sites");
+    state = await env.act("check");
+    expect(state.sites.find((s) => s.domain === "old.example.org")).toMatchObject({ type: "static", mailProfileId: "dmarc", plan: { changes: [], problems: [] } });
+    expect(env.records("old.example.org")).toEqual([`TXT _dmarc.old.example.org ${strict}`]);
+    expect(env.records()).toContain("CNAME _dmarc.example.com example.com.dmarc-host.example");
+  });
+
   test("one invocation reads Redirects' edge state once, so a stand-in is never both a site and a DNS-only domain", async () => {
     const env = setup();
     await env.connect();

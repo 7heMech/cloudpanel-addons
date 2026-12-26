@@ -242,6 +242,21 @@ td a:hover { color: var(--accent); }
   font-size: 14px; font-weight: 400; line-height: 1.2; }
 .fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
   .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
+/* The question mark beside a title, and what it shows. */
+.tip { position: relative; white-space: nowrap; }
+.tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
+  color: var(--muted); font-size: 12px; line-height: 18px; vertical-align: middle; cursor: help; }
+.tip button::after { content: ""; position: absolute; inset: -12px; }
+.tip:is(:hover, :focus-within) button { background: var(--primary); color: #fff; }
+.tip [role="tooltip"] { display: none; position: absolute; z-index: 5; top: calc(100% + 8px); right: -324px; width: 340px; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 4px 14px rgb(0 0 0 / .14);
+  color: var(--text); font-size: 14px; font-weight: 400; line-height: 1.5; white-space: normal; }
+.tip:is(:hover, :focus-within) [role="tooltip"] { display: block; }
+@media (max-width: 940px) {
+  .tip { position: static; }
+  :has(> .tip) { position: relative; }
+  .tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
+}
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* Every row has a Delete; it turns red only when the pointer or focus is on it. */

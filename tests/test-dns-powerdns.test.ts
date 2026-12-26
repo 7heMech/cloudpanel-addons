@@ -407,6 +407,83 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect(row).toMatchObject({ type: "domain", httpRole: "dns-only", mailProfileId: "mail" });
   });
 
+  test("a zone on PowerDNS keeps the DMARC it has, whatever its TTL, and gets a missing one", async () => {
+    const env = setupEnv();
+    const strict = '"v=DMARC1; p=reject; rua=mailto:reports@kept.example"';
+    env.pdns.addZone("kept.example", [{ name: "_dmarc.kept.example.", type: "TXT", ttl: 3600, records: [{ content: strict, disabled: false }] }]);
+    env.pdns.addZone("hosted.example", [{ name: "_dmarc.hosted.example.", type: "CNAME", ttl: 3600, records: [{ content: "dmarc-host.example.", disabled: false }] }]);
+    env.pdns.addZone("bare.example");
+    const domains = ["kept.example", "hosted.example", "bare.example"];
+    env.sites.push(...domains.map((domain, index) => makeSite(index + 1, domain)));
+    await env.act("save-connection", { provider: "powerdns", label: "Primary NS", url: PDNS_URL, apiKey: PDNS_KEY });
+    await env.act("assign", { domains, mailProfileId: "dmarc" });
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.pdns.recordsSummary("kept.example")).toEqual([`TXT _dmarc.kept.example. 3600 ${strict}`]);
+    expect(env.pdns.recordsSummary("hosted.example")).toEqual(["CNAME _dmarc.hosted.example. 3600 dmarc-host.example."]);
+    expect(env.pdns.recordsSummary("bare.example")).toEqual(['TXT _dmarc.bare.example. 300 "v=DMARC1; p=none"']);
+    expect((await env.act("check")).sites.map((row) => row.plan!.changes)).toEqual([[], [], []]);
+    expect(env.pdns.patches()).toHaveLength(1);
+  });
+
+  test("a profile that replaces DMARC writes over it on PowerDNS, a hosted CNAME and NS included", async () => {
+    const env = setupEnv();
+    env.pdns.addZone("strict.example", [{ name: "_dmarc.strict.example.", type: "TXT", ttl: 3600, records: [{ content: '"v=DMARC1; p=reject"', disabled: false }] }]);
+    env.pdns.addZone("hosted.example", [{ name: "_dmarc.hosted.example.", type: "CNAME", ttl: 3600, records: [{ content: "dmarc-host.example.", disabled: false }] }]);
+    env.pdns.addZone("handed.example", [{ name: "_dmarc.handed.example.", type: "NS", ttl: 3600, records: ["ns1.dmarc-host.example.", "ns2.dmarc-host.example."].map((content) => ({ content, disabled: false })) }]);
+    const domains = ["strict.example", "hosted.example", "handed.example"];
+    env.sites.push(...domains.map((domain, index) => makeSite(index + 1, domain)));
+    await env.act("save-connection", { provider: "powerdns", label: "Primary NS", url: PDNS_URL, apiKey: PDNS_KEY });
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "dmarc")!;
+    await env.act("save-profile", { ...profile, replaceDmarc: true });
+    await env.act("assign", { domains, mailProfileId: "dmarc" });
+    await env.apply("set-automatic", { automatic: true });
+    for (const domain of domains) expect(env.pdns.recordsSummary(domain)).toEqual([`TXT _dmarc.${domain}. 300 "v=DMARC1; p=none"`]);
+    expect((await env.act("check")).sites.map((entry) => entry.plan!.changes)).toEqual([[], [], []]);
+  });
+
+  test("DMARC on another server waits for a review when a zone of the same name moves there", async () => {
+    const pdns2 = new FakePowerDns("pdns-second-key-9876543210");
+    const env = setupEnv({ pdns2 });
+    env.pdns.addZone("example.com");
+    env.sites.push(makeSite(1, "example.com"));
+    await env.act("save-connection", { provider: "powerdns", label: "NS1", url: PDNS_URL, apiKey: PDNS_KEY });
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "dmarc")!;
+    await env.act("save-profile", { ...profile, replaceDmarc: true });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "web", mailProfileId: "dmarc" });
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.pdns.recordsSummary("example.com")).toContain('TXT _dmarc.example.com. 300 "v=DMARC1; p=none"');
+
+    env.pdns.zones.clear();
+    const strict = 'TXT _dmarc.example.com. 300 "v=DMARC1; p=reject"';
+    pdns2.addZone("example.com", [{ name: "_dmarc.example.com.", type: "TXT", ttl: 300, records: [{ content: '"v=DMARC1; p=reject"', disabled: false }] }]);
+    await env.apply("save-connection", { provider: "powerdns", label: "NS2", url: "http://127.0.0.1:8082", apiKey: pdns2.apiKey });
+    for (let n = 0; n < 3; n++) {
+      const { sites } = await env.act("check");
+      expect(sites[0]!.plan!.changes).toMatchObject([{ action: "update", subject: "TXT _dmarc.example.com", waits: true }]);
+      expect(pdns2.recordsSummary("example.com")).toContain(strict);
+      expect(pdns2.recordsSummary("example.com")).toContain("A example.com. 300 203.0.113.10");
+    }
+    await env.apply("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    expect(pdns2.recordsSummary("example.com")).toContain('TXT _dmarc.example.com. 300 "v=DMARC1; p=none"');
+  });
+
+  test("a DMARC row at the domain's own name never takes the zone's nameservers", async () => {
+    const env = setupEnv();
+    env.pdns.addZone("example.com", [{ name: "_dmarc.example.com.", type: "TXT", ttl: 3600, records: [{ content: '"v=DMARC1; p=reject"', disabled: false }] }]);
+    env.sites.push(makeSite(1, "example.com"));
+    await env.act("save-connection", { provider: "powerdns", label: "Primary NS", url: PDNS_URL, apiKey: PDNS_KEY });
+    const file = join(env.dir, "state", "policy.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    const row = { type: "TXT", name: "{domain}", content: "v=DMARC1; p=none", proxied: false, ttl: 1, priority: null, apexOnly: false };
+    saved.profiles = saved.profiles.map((profile: { id: string }) => profile.id === "dmarc" ? { ...profile, records: [row], replaceDmarc: true } : profile);
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    await env.apply("set-automatic", { automatic: true });
+    await env.act("check");
+    expect(env.pdns.rrsetsOf("example.com").find((rrset) => rrset.type === "NS")!.records).toHaveLength(2);
+    expect(env.pdns.recordsSummary("example.com")).toContain('TXT _dmarc.example.com. 3600 "v=DMARC1; p=reject"');
+  });
+
   test("panel hostname on PowerDNS stays unproxied, hands off to unproxied wildcards, and makes no proxy change on cert issuance", async () => {
     const env = setupEnv();
     env.pdns.addZone("example.com");

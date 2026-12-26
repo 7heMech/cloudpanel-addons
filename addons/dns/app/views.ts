@@ -3,7 +3,7 @@ import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
   ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS,
-  fleetFilterHtml, filterWord, formFieldHtml, plural, sectionShellHtml, valueFilters, type SectionTab,
+  fleetFilterHtml, filterWord, formFieldHtml, plural, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
@@ -14,6 +14,7 @@ import {
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
+import { isDmarcRow } from "../dmarc";
 
 const BASE = mountPath("dns");
 const CLIENT = `${FLEET_ROW_SELECTION_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
@@ -68,10 +69,17 @@ function mailcowLine(profile: Profile, mailcowLinked: boolean): string {
     : '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>';
 }
 
+/** What a profile's DMARC does, by its level where one row says it. */
+function dmarcLine(profile: DnsState["profiles"][number]): string {
+  if (!profile.records.some(isDmarcRow)) return "";
+  const level = profile.dmarc ? `DMARC p=${profile.dmarc.policy}` : "DMARC";
+  return `<span class="hint">${level}, ${profile.replaceDmarc ? "replaces what a domain has" : "added where a domain has none"}</span>`;
+}
+
 function httpProfileRow(profile: DnsState["profiles"][number]): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="http">
     <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}</td>
+    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}</td>
     <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'http')">Edit</button>
@@ -83,7 +91,7 @@ function httpProfileRow(profile: DnsState["profiles"][number]): string {
 function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: boolean): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="mail">
     <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}${mailcowLine(profile, mailcowLinked)}</td>
+    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}${mailcowLine(profile, mailcowLinked)}</td>
     <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'mail')">Edit</button>
@@ -101,8 +109,9 @@ export function siteStatus(site: SiteView, automatic: boolean): { label: string;
   }
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
-  const waiting = plan.changes.filter((change) => change.waits).length;
-  if (waiting) return { label: "Waits for review", tone: "warn", hint: `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
+  const waits = plan.changes.filter((change) => change.waits);
+  const waiting = waits.length;
+  if (waiting) return { label: "Waits for review", tone: "warn", hint: (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
   if (!plan.zone && pending) return { label: "Zone to create", tone: "warn", hint: "" };
@@ -153,7 +162,7 @@ function siteRow(
     : "";
   // A DNS-only domain is removed from its Details, so it always has them.
   const details = managed || site.type === "domain";
-  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held ? " data-held" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held || site.plan?.changes.some((change) => change.waits) ? " data-waits" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domainEsc}"></td>
     <td class="site-cell"><strong>${domainEsc}</strong>${redirected}</td>
     <td class="type-cell">${runTypeEsc}</td>
@@ -659,7 +668,7 @@ const actions = (save: string): string =>
   `<div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="btn btn-primary" type="submit">${save}</button></div>`;
 
 const switchField = (name: string, label: string, hint: string, wrapId = ""): string =>
-  `<label class="dns-switch-row"${wrapId ? ` id="${wrapId}"` : ""}><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong><span class="hint">${hint}</span></span></label>`;
+  `<label class="dns-switch-row"${wrapId ? ` id="${wrapId}"` : ""}><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong>${hint ? `<span class="hint">${hint}</span>` : ""}</span></label>`;
 
 const PLACEHOLDERS: [string, string, boolean][] = [
   ["{domain}", "the domain", false], ["{zone}", "its DNS zone", false], ["{sub}", "the part before the zone", false],
@@ -680,10 +689,21 @@ const DIALOGS = `
         <button class="btn" type="button" onclick="dnsAddRow()">Add record</button></div></div>
     <div class="dns-rows-wrap"><table class="dns-rows" id="dns-rows-table"><thead><tr><th>Type</th><th>Name</th><th>Content</th><th class="dns-adv">TTL</th><th class="dns-adv">Apex only</th><th class="dns-proxy-col" id="dns-proxy-head">Proxy</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
       <tbody id="dns-rows"></tbody></table></div>
-    <p class="hint dns-empty-rows" id="dns-empty-rows" hidden>No records yet. Add one, or start from a preset.</p>
+    <p class="hint dns-empty-rows" id="dns-empty-rows" hidden></p>
+    <p class="hint dns-mixed-note tone-warn" id="dns-dmarc-misplaced" role="status" hidden></p>
+    <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>An HTTP profile adds DMARC only where a domain has none, and never changes one already published. A subdomain without its own follows its parent domain; tick Apex only to leave it so.</p>
     <p class="hint dns-mixed-note" id="dns-mixed-note" hidden>Proxy applies to Cloudflare zones only. PowerDNS zones use unproxied records and their connection's default TTL when a row is set to Auto.</p>
     <div class="dns-placeholders"><span class="hint">Placeholders, inserted where the cursor is:</span>
       ${PLACEHOLDERS.map(([token, meaning, mailcowOnly]) => `<button class="dns-chip" type="button"${mailcowOnly ? " data-mailcow-chip" : ""} title="${esc(meaning)}" onmousedown="event.preventDefault()" onclick="dnsInsert('${token}')">${token}</button>`).join("")}</div>
+    <div id="dns-dmarc-section" onchange="dnsPaintDmarc()" hidden><h3 class="dns-section">${titleTipHtml("dns-dmarc", "DMARC", "It tells other mail servers what to do with mail that only claims to be from the domain. A subdomain without its own follows its parent domain. An address at another domain gets reports only if that domain allows it in its DNS. Replacing also takes over from a hosted DMARC service.")}</h3>
+      <p class="hint dns-dmarc-typed" id="dns-dmarc-typed" hidden>Set by the DMARC record above.</p>
+      <div id="dns-dmarc-fields">${switchField("dmarc", "Add DMARC where a domain has none", "", "dns-dmarc-on")}
+        <div class="form-grid" id="dns-dmarc-grid">
+          ${field("dns-dmarc-policy", "Mail that fails the check", '<select id="dns-dmarc-policy" name="dmarcPolicy"><option value="none">Is delivered, only reported (p=none)</option><option value="quarantine">Goes to spam (p=quarantine)</option><option value="reject">Is refused (p=reject)</option></select>')}
+          ${field("dns-dmarc-reports", "Send reports to", '<input id="dns-dmarc-reports" name="dmarcReports" inputmode="email" autocomplete="off" spellcheck="false" placeholder="dmarc@example.com">', "Optional.")}
+        </div>
+        <p class="hint dns-dmarc-kept" id="dns-dmarc-kept" hidden><span></span> <button class="dns-linkbtn" type="button" onclick="dnsDmarcAsRecord()">Edit as a record</button></p></div>
+      ${switchField("replaceDmarc", "Also replace DMARC that domains already have", "DNS then sets the level and report address, and puts back later edits.", "dns-dmarc-replace")}</div>
     <div id="dns-mailcow-section" hidden><h3 class="dns-section">Mailcow</h3>
     ${switchField("mailcow", "Set up each domain in Mailcow", "Adds the domain if it is missing, gives it a DKIM key, and lets the shared mailbox send as it. A Mailcow domain is never deleted.")}</div>
     ${actions("Save profile")}

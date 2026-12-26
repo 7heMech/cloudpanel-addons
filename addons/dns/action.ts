@@ -33,10 +33,11 @@ import {
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
+import { dmarcSection, isMisplacedDmarc } from "./dmarc";
 import { MailcowApi } from "./mailcow";
 import {
   composeProfiles, connectionId, hostname, isMailcowLinked, legacyProfileZones, parseAccountRef, parseMailcow, parsePolicy, parsePowerDnsConnection, parseProfile,
-  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS,
+  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS, withDmarcFields,
   MAX_DOMAINS, MAX_PROFILES, type HttpRole, type MailcowSettings, type Policy, type PowerDnsConnection, type Profile, type ProfileRole, type Secrets,
 } from "./model";
 import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
@@ -190,7 +191,8 @@ export type DnsConnectionView = Omit<ConnectionReport, "token" | "refused" | "zo
 export interface DnsState {
   automatic: boolean;
   createIn: Policy["createIn"];
-  profiles: (Profile & { sites: number })[];
+  /** `dmarc` is the row the editor shows as fields, for a Mail profile that has one. */
+  profiles: (Profile & { sites: number; dmarc: ReturnType<typeof dmarcSection> })[];
   defaultHttpProfileId: string | null;
   defaultMailProfileId: string | null;
   sites: SiteView[];
@@ -580,13 +582,15 @@ class Action {
     return custom?.name === policy.panelHost && custom.issued;
   }
 
-  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean }): DnsRun {
+  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean; review?: boolean }): DnsRun {
     const status = this.files.status();
     const run = new DnsRun({
       policy, secrets, sites: this.sites(), addresses: this.addresses(), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
+      review: overrides?.review,
+      managed: this.files.managed(),
       panelDomain: this.customDomain()?.name,
       tokens: Object.fromEntries(status.connections.filter((report) => report?.token).map((report) => [report.id, report.token])),
     });
@@ -732,7 +736,7 @@ class Action {
     });
     const managed = this.files.managed();
     const checked = plans.filter((plan) => domains === "all" || domains.includes(plan.domain));
-    const tracked = run.managed(checked);
+    const tracked = run.managed(checked, managed);
     for (const plan of checked) {
       if (tracked[plan.domain]) managed[plan.domain] = tracked[plan.domain]!;
       // A settled enforcing entry handed off to a wildcard has no explicit records left to track.
@@ -806,6 +810,7 @@ class Action {
       createIn: policy.createIn,
       profiles: policy.profiles.map((profile) => ({
         ...profile,
+        dmarc: profile.role === "mail" ? dmarcSection(profile.records) : null,
         sites: Object.entries(policy.assignments).filter(([domain, assigned]) =>
           domains.has(domain) && (profile.role === "http" ? assigned.http : assigned.mail) === profile.id).length,
       })),
@@ -1325,7 +1330,7 @@ class Action {
       ...(current !== undefined ? { current } : {}),
     });
     if (diff) {
-      for (const matched of diff.matched) {
+      for (const matched of [...diff.matched, ...diff.kept]) {
         if (ownRecordName(matched.name)) records.push(toRow(matched, "ok"));
       }
       for (const op of diff.ops) {
@@ -1882,9 +1887,9 @@ class Action {
   }
 
   /** Saves `next`, and a new Mailcow key with it, straight away, or answers with the review it needs first. */
-  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string): Promise<DnsReply> {
+  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string, waiting: string[] = []): Promise<DnsReply> {
     const before = this.files.policy();
-    const domains = this.affected(before, next);
+    const domains = [...new Set([...this.affected(before, next), ...waiting])];
     if (!domains.length) {
       this.savePolicy(next);
       if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
@@ -1893,6 +1898,12 @@ class Action {
       return this.reply({ notice });
     }
     return this.review(before, next, domains, undefined, mailcowKey);
+  }
+
+  /** Those of `domains` with changes that wait for a review of their own. */
+  waitingForReview(policy: Policy, domains: string[]): string[] {
+    const { plans } = this.files.status();
+    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -1904,7 +1915,7 @@ class Action {
   }
 
   private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string): Promise<DnsReply> {
-    const run = this.run(next, this.secretsWith(mailcowKey));
+    const run = this.run(next, this.secretsWith(mailcowKey), { review: true });
     await run.discover();
     await run.load(domains);
     const plans = run.planAll(domains).filter((plan) => domains.includes(plan.domain));
@@ -1915,6 +1926,7 @@ class Action {
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
+    const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
       notice,
       review: {
@@ -1924,11 +1936,12 @@ class Action {
           ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
           : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
             ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-            : ", and kept from then on"}. Records at names a profile does not write are left alone.`,
-        sites: plans,
+            : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
+            ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+        sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
         blocked,
         confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
-        danger: plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
+        danger: warned.length > 0 || plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
       },
     });
   }
@@ -2001,7 +2014,7 @@ class Action {
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
     const panelOnly = pending.panelOnly === true;
-    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : undefined);
+    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : { review: true });
     await run.discover();
     const plans = panelOnly
       ? await this.planPanelHost(run, current, next, pending.domains[0]!)
@@ -2014,6 +2027,7 @@ class Action {
     if (pending.mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(pending.mailcowKey));
     this.files.savePending(null);
     this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
+    run.confirm(plans);
     await run.enforce(pending.domains);
     const afterPlans = run.planAll(pending.domains, true);
     await this.record(run, afterPlans, pending.domains);
@@ -2125,14 +2139,23 @@ class Action {
   // Settings
   // -------------------------------------------------------------------------
 
-  /** Checks rows the way a real site would use them, at an apex and in a subdomain. */
-  checkProfile(profile: Profile): void {
+  /**
+   * Checks rows the way a real site would use them, at an apex and in a
+   * subdomain. A DMARC row that never works is refused, but one `before` already
+   * has does not keep the rest from being saved.
+   */
+  checkProfile(profile: Profile, before: Profile | null = null): void {
+    const misplaced = profile.records.findIndex((row) => isMisplacedDmarc(row) && !before?.records.some((had) => had.name === row.name && isMisplacedDmarc(had)));
+    if (misplaced >= 0) failAction(`Record ${misplaced + 1} is DMARC at ${profile.records[misplaced]!.name}, where no mail server looks for it; name it _dmarc.{domain}`);
     for (const domain of ["example.com", "shop.example.com"]) {
-      const rendered = renderProfile(profile, {
+      const render = (rows: Profile) => renderProfile(rows, {
         domain, zone: "example.com", ipv4: "192.0.2.10", ipv6: "2001:db8::10", mailcowHost: "mail.example.net",
         mailcowSelector: "dkim", mailcowDkim: "v=DKIM1;k=rsa;p=TUlJQklq",
       });
-      if (rendered.problems.length) failAction(rendered.problems[0]!.replace(/example\.com/g, "the site's domain"));
+      const rendered = render(profile);
+      const had = before ? render(before).doubleDmarcAt : [];
+      const problem = rendered.problems[0] ?? rendered.doubleDmarcAt.filter((name) => !had.includes(name)).map((name) => `${name}: only one DMARC row may write to a name`)[0];
+      if (problem) failAction(problem.replace(/example\.com/g, "the site's domain"));
     }
   }
 
@@ -2431,8 +2454,10 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     for (let n = 2; !existing && taken.has(id); n++) id = `${nameSlug(String(body.name), "the profile name", 36)}-${n}`;
     if (!existing && policy.profiles.length >= MAX_PROFILES) failAction(`At most ${MAX_PROFILES} profiles can be created; delete an unused profile first`);
     const role = existing?.role ?? body.role;
-    const profile = parseProfile({ ...body, id, ...(role !== undefined ? { role } : {}) });
-    action.checkProfile(profile);
+    if (body.dmarcFields != null && role !== "mail") failAction("only a Mail profile has DMARC settings");
+    const records = body.dmarcFields == null ? body.records : withDmarcFields(body.records, body.dmarcFields);
+    const profile = parseProfile({ ...body, records, id, ...(role !== undefined ? { role } : {}) });
+    action.checkProfile(profile, existing);
     if (existing) next.profiles = next.profiles.map((candidate) => candidate.id === id ? profile : candidate);
     else next.profiles.push(profile);
     return action.change(next, existing ? `Saved ${profile.name}.` : `Created ${profile.name}.`, domainsUsing(next, profile));
@@ -2491,7 +2516,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const summary = hasHttp && hasMail
       ? (!httpId && !mailId ? "not managed" : `HTTP ${httpName}, Mail ${mailName}`)
       : hasHttp ? `HTTP ${httpName}` : `Mail ${mailName}`;
-    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains);
+    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains, undefined, action.waitingForReview(next, domains));
   }
   if (verb === "set-default") {
     const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);

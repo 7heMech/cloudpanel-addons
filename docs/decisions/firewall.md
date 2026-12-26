@@ -420,7 +420,9 @@ listens on 80 and 443 and proxies to `https://127.0.0.1:8443/`.
   `clientAuth`, never a CA, with `O_EXCL` mode `0600` in root-only
   `/etc/clp-addons/panel-gate/`, uploads it to
   `/zones/{zone}/origin_tls_client_auth/hostnames/certificates`, and binds it
-  to the custom domain alone. Zone-level shared origin pulls are never used.
+  to the custom domain alone. Zone-level shared origin pulls are never used, and
+  a hostname that already presents a certificate the addon did not make is
+  refused.
 - **Custom domain TLS check.** Adds `ssl_client_certificate` and
   `ssl_verify_client on;` tagged `# clp-addons:panel-gate` after `server_name`.
   SNI and Host mismatches return 421; missing SNI hits `default.conf`'s

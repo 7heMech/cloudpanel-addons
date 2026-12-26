@@ -107,8 +107,8 @@ Ownership comes from rendered names and record kinds, never record comments:
 
 - `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
   whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF, DKIM, or DMARC. Generic `TXT` values are ensured without
-  touching siblings such as verification records.
+  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
+  siblings such as verification records.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -131,6 +131,57 @@ needed by a managed subdomain. Editing a wildcard site or a blocking sibling
 pulls affected managed subdomains into the same review. A site with a Mail role
 only has no address of its own to write, so when its mail records end the
 wildcard that gave it one, the plan says so in a note.
+
+**DMARC is added, or replaced where the profile says so.** A DMARC row, a
+`v=DMARC1` `TXT` or a `CNAME` at a `_dmarc` name, by default writes only where
+the name has none. Any published `v=DMARC1` `TXT`, several at one name
+included, and a `CNAME` or `NS` that hands `_dmarc` to a hosted service stay as
+they are in every mode and are no difference, so a profile never weakens a
+policy or drops a report address unasked. Any other row at a name with such a
+`CNAME` stops the site with a problem, as the two cannot share it. On PowerDNS
+another `TXT` at the name sets the TTL they share. Editing the row leaves
+published records alone, those DNS added included: `managed.json` tracks records
+equal to the profile's whoever made them, and PowerDNS keeps no comments, so
+nothing tells DNS's own apart. A record equal to the row is tracked like any
+other, stays tracked while unchanged after the row is edited, and is offered with
+a deleted site's records; one that differed from the start, or was edited since,
+never is.
+
+A Mail profile with `replaceDmarc` makes DNS the authority: its row owns every
+DMARC record at its name, hosted `CNAME` and `NS` records included, and later
+edits are put back like any other managed record's. A value that differs only in
+spacing or tag order is left as written. Only names whose first label is
+`_dmarc` count, checked again where the deletions are listed, so no row can take
+a zone's or a delegated subdomain's `NS` records. A `v=DMARC1` row at any other
+name is refused, except the `_report._dmarc` ones that accept another domain's
+reports, and so are two rows for one filled-in name. A stored profile with either
+can still be saved, and its other records are managed: a misplaced row only adds
+what is missing, and at a name with two rows DMARC is left alone. Between a
+site's roles the Mail profile's row stands for the HTTP profile's, which never
+replaces anything.
+
+The planner compares the levels (`p`, then `sp`, then `pct` at the same `p`)
+and puts a warning on each change that weakens one or takes it from a host, whose
+level cannot be read, and on a subdomain's new record below what its zone sets
+for subdomains. The review that saving, assigning and turning on Automatic
+already need lists those sites first. A warned change outside a review that
+showed it, such as in a zone that could not be read at the time, waits for one;
+the site's other records go on. Where `managed.json` tracks a DMARC record at
+the name it is DNS's own, and an edit to it is put back at once; nothing at a
+name is tracked anew while a loss there waits.
+
+Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
+`NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
+deleted ones are created again and the site shows the error, and says so if that
+fails too. Records that can stand beside the new one are not put back. A
+record whose own delete fails is not created again, as it may still be there; the
+next check reads the zone and goes on.
+
+The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
+address, not among the records. The server edits that row in place, so other
+tags, further report addresses, TTL and **Apex only** stay as written. A `CNAME`,
+several rows, or a value without a known level stays among the records. A new
+row is **Apex only**, so a subdomain follows its parent domain.
 
 **SPF merging.** SPF follows RFC 7208: existing senders, order, `all` or
 `redirect=` ending, and modifiers stay intact while missing profile senders

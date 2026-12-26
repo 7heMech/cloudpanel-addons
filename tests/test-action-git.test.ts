@@ -224,6 +224,12 @@ test("configure stores one site's settings and status reads them back", async ()
         .toBe("deploying ssh://git@github.com/o/r.git (main)\nssh://git@h/x ssh://h/y ssh://git@h/z");
     }
 
+    // Quick on a line made to be slow to read.
+    writeFileSync(join(logged, "log"), `ssh://${"%3a".repeat(80_000)}\n`);
+    const started = performance.now();
+    expect((await action(fx, ["job", "--job=20260918T110000Z-cccccc"])).ok).toBe(true);
+    expect(performance.now() - started).toBeLessThan(3000);
+
     const forgotten = await action(fx, ["forget", `--domain=${DOMAIN}`]);
     expect(forgotten.ok).toBe(true);
     expect((await action(fx, ["sites"])).data.sites).toEqual([]);
