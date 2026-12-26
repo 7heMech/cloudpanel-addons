@@ -19,10 +19,10 @@ const PROBE = `
 import { ADDONS, ADDON_NAMES } from "./addons/catalog";
 import { layout } from "./addons/stager/app/views";
 import { ADDONS_BASE_PATH, mountPath } from "./lib/mount";
-import { adminHeaderTarget, headerTarget, siteLayoutTarget } from "./lib/panel-nav";
+import { adminHeaderTarget, headerTarget, siteLayoutTarget, twoFactorTarget } from "./lib/panel-nav";
 const templates = {};
 const add = (target, url) => { templates[target.template] = (templates[target.template] ?? "") + target.snippet(url); };
-for (const target of [headerTarget(), adminHeaderTarget(), siteLayoutTarget()]) add(target, ADDONS_BASE_PATH + "/");
+for (const target of [headerTarget(), adminHeaderTarget(), siteLayoutTarget(), twoFactorTarget()]) add(target, ADDONS_BASE_PATH + "/");
 for (const name of ADDON_NAMES) for (const target of ADDONS[name].targets) add(target, mountPath(name));
 console.log(JSON.stringify({ templates, page: layout("Size", "", { admin: true }) }));`;
 
