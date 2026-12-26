@@ -11,7 +11,7 @@ export const TERMINAL_ADDON = defineAddon({
   description: "A shell as any site's own user, in a window opened from the panel's Sites page, the site page, or Addons; and a root shell for administrators root allows.",
   disabling: ["Open terminals close. Accounts allowed a root terminal stay allowed; to end that, root runs clp-addons terminal root deny <user>."],
   changed: [
-    { in: "2.5.0", note: "A root terminal passkey from 2.1 needs clp-addons terminal root allow <user> once; the 2FA code still works." },
+    { in: "2.5.0", note: "A root terminal passkey from 2.1 has to be allowed once more, with clp-addons terminal root allow <user>." },
     { in: "2.1.0", note: "On a phone, Root terminal is >_ Root under the logo, or in the account menu without Panel Tweaks' phone layout." },
     { in: "2.1.0", note: "A root terminal takes the code your app shows; just after sign-in, the next one." },
     { in: "2.1.0", note: "Each new root terminal asks for a fresh 2FA code or a passkey trusted by root." },

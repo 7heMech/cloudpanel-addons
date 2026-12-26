@@ -45,8 +45,9 @@ An addon's `added` release and `changed` entries name the stable release they
 ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
 `2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
-covers `changed`; unread `changed` entries list one operator-facing line each,
-newest first. Only System Tweaks sets `recommended`, shown while it is
+covers `changed`; unread `changed` entries are listed newest first. An addon has
+one short sentence for a whole release, its key parts only; details and steps are
+in the release notes and the addon's guide. Only System Tweaks sets `recommended`, shown while it is
 disabled.
 
 Tracking starts at `manager/news-since` in the state directory, written once on
@@ -59,13 +60,11 @@ Read state is shared per server in `manager/news-seen.json` via the
 `mark-news-seen` verb, keyed as `<addon>@<release>` for New and
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
-obsolete ones. On the Addons page a **What changed** card above the list holds
-the unread notes of all enabled addons, folded to one line that names them. An
-addon with some has a small badge with their number beside its name, or New,
-which opens the card at that addon. Opening the card marks them all read for
-every administrator, through a guarded POST that names the addons; opening the
-page or an addon does not, a link to one addon's notes, as in an update's
-pop-up, does. Read notes stay until the page
+obsolete ones. On the Addons page an enabled addon with unread notes has a small
+Changed badge beside its name, or New, and pressing it opens them under the row;
+pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
+POST that names the addon; opening the page or the addon does not, a link to the
+notes themselves, as in an update's pop-up, does. Read notes stay until the page
 is left or drawn anew, as it is when a job ends. A new addon without notes is
 read by opening it. Enabling an addon that was off, in the panel or with
 `clp-addons`, also marks its notices read, and only its own: what changed before
@@ -78,7 +77,7 @@ badge](#setup-checklist).
 
 The Updates page lists every notice of the newest release that has any, up to
 the installed one, whether or not it was read, from `releaseChanges` in
-`addons/catalog.ts`. Each addon is one closed row, so a note opened once can be
+`addons/catalog.ts`. Each addon is one row with its sentence, so a note read once can be
 found again.
 
 ### Addresses with no page

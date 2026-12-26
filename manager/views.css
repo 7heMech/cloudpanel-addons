@@ -23,13 +23,11 @@
 }
 .release-changes-list { margin: -12px 0; padding: 0; list-style: none; }
 .release-changes-list > li + li { border-top: 1px solid var(--row-border); }
-.release-changes summary { padding: 12px 0; font-size: 15px; cursor: pointer; }
-.release-changes summary strong { font-weight: 600; }
-.release-changes summary:hover strong { color: var(--link); }
-.release-changes summary .badge, .release-changes summary .hint { margin-left: 8px; }
-.release-changes details > p, .release-notes { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
-.release-notes { padding-left: 34px; list-style: disc; }
-.release-notes li + li { margin-top: 6px; }
+.release-changes-list > li { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0 24px; padding: 12px 0; line-height: 22px; }
+.release-changes-list h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: inherit; }
+.release-changes-list .badge { margin-left: 8px; }
+.release-changes-list p { margin: 0; color: var(--muted); font-size: 14px; }
+@media (max-width: 700px) { .release-changes-list > li { grid-template-columns: minmax(0, 1fr); } }
 #job-failure p { margin: 0 0 8px; }
 #job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .panel-holds { color: var(--text); border-color: var(--warn); }

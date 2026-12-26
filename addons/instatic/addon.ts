@@ -26,10 +26,7 @@ export const INSTATIC_ADDON = defineAddon({
     "To remove a site, delete it in Instatic CMS first. Docker stays installed.",
   ],
   changed: [
-    { in: "2.5.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
-    { in: "2.5.0", note: "systemd now starts Instatic containers again after a crash or a reboot, one clp-instatic@<domain> unit per site, instead of Docker. Stop a site from the panel or with clp-addons: one stopped with docker stop comes back. A site whose data or uploads folder is a link no longer starts." },
-    { in: "2.5.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
-    { in: "2.5.0", note: "Updating an Instatic site keeps it down only while its database is copied and the new version starts, not while its uploads are. The first update of a site whose files are still in /var/lib/clp-addons is the exception: they move to the site's home while it is down. Updates started in the panel run one after another. The snapshot each keeps in /var/lib/clp-addons/instatic/<domain>/snapshots is now a folder instead of a .tar.gz. An update or snapshot is refused when it would leave less than 5% of the disk, or less than 512 MB, free." },
+    { in: "2.5.0", note: "Sites come back after a crash, are down for less time during an update, and can send email." },
   ],
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,

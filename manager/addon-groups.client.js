@@ -34,7 +34,7 @@ function disableMode(on) {
   group.classList.toggle('is-disabling', on);
   group.querySelectorAll('.addon-pick, .addon-lock').forEach((control) => { control.hidden = !on; });
   // Under its checkbox nothing else in the row is there to press. The name stays to be read, without its link.
-  group.querySelectorAll('[data-notes]').forEach((part) => { part.inert = on; });
+  group.querySelectorAll('[data-notes], .addon-notes').forEach((part) => { part.inert = on; });
   group.querySelectorAll('.addon-name a').forEach((name) => {
     if (on) {
       name.dataset.href = name.getAttribute('href');
@@ -186,11 +186,11 @@ function ringAddon(name) {
 function pickLinked() {
   const noted = /^#addon-notes-(.+)$/.exec(location.hash);
   if (noted) {
-    if (!openNotes(noted[1])) {
-      const item = CLP_ROOT.getElementById('addon-' + noted[1]);
-      if (item) item.scrollIntoView();
-      ringAddon(noted[1]);
-    }
+    const item = CLP_ROOT.getElementById('addon-' + noted[1]);
+    const badge = item && item.querySelector('[data-notes]');
+    if (badge && badge.getAttribute('aria-expanded') !== 'true') badge.click();
+    if (item) item.scrollIntoView();
+    ringAddon(noted[1]);
     return;
   }
   const row = /^#addon-/.test(location.hash) && CLP_ROOT.getElementById(location.hash.slice(1));
@@ -219,30 +219,23 @@ function startAddonGroups() {
   });
 }
 
-/** Opened, all the notes are read; they stay here until the page is left. */
-function readChanges() {
-  markNewsRead(Array.from(CLP_ROOT.querySelectorAll('[data-changed]')).map((notes) => CLP_ROOT.getElementById('addon-' + notes.dataset.changed)));
-}
-
-function openNotes(name) {
-  const notes = CLP_ROOT.getElementById('notes-of-' + name);
-  if (!notes) return false;
-  const changes = CLP_ROOT.getElementById('addon-changes');
-  // A search hides it.
-  changes.hidden = false;
-  changes.open = true;
-  readChanges();
-  notes.scrollIntoView();
-  notes.focus({ preventScroll: true });
-  return true;
+/** Opened, a row's notes are read, and closed again they are gone from here. */
+function toggleNotes(button) {
+  const notes = CLP_ROOT.getElementById(button.getAttribute('aria-controls'));
+  notes.hidden = !notes.hidden;
+  button.setAttribute('aria-expanded', String(!notes.hidden));
+  const item = button.closest('.addon-item');
+  if (!notes.hidden) markNewsRead([item]);
+  else if (!item.hasAttribute('data-news')) {
+    button.remove();
+    item.querySelector('.addon-name a').focus({ preventScroll: true });
+  }
 }
 
 function findAddons() {
   const find = CLP_ROOT.getElementById('addon-find');
   if (!find) return;
   const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const changes = CLP_ROOT.getElementById('addon-changes');
-  if (changes) changes.hidden = words.length > 0;
   let shown = 0;
   CLP_ROOT.querySelectorAll('.addon-group').forEach((group) => {
     let matches = 0;

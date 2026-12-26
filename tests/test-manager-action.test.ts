@@ -717,13 +717,13 @@ describe("opened badges", () => {
         const render = (seen: string[]) => indexPage(["dns"], null, { version: current, since: previous, seen }).text();
         const fresh = await render(openedBefore);
         expect(fresh).not.toContain(">New<");
-        expect(fresh).toContain(">1 change</button>");
+        expect(fresh).toContain(">Changed</button>");
         expect(fresh).toContain("New DNS controls.");
         expect(fresh).toContain(`data-news="${key}"`);
         const openedNow = markNewsSeen(["dns"], file, current, previous);
         expect(openedNow).toEqual([key]);
         const seen = await render(openedNow);
-        expect(seen).not.toContain(">1 change</button>");
+        expect(seen).not.toContain(">Changed</button>");
         expect(seen).not.toContain("New DNS controls.");
       }
     } finally {
@@ -763,8 +763,8 @@ describe("the manager index", () => {
       expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
       // New without notes has nothing to open.
       expect(html).toContain('<span class="addon-badge addon-news">New</span>');
-      expect(html).toContain(`aria-label="1 change in Stager" onclick="openNotes('stager')">1 change</button>`);
-      expect(html).toMatch(new RegExp(`<details class="card addon-changes" id="addon-changes">[^]+id="notes-of-stager"[^]+<li>${STAGER_NOTE}</li></ul>`));
+      expect(html).toContain('aria-label="What changed in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">Changed</button>');
+      expect(html).toMatch(new RegExp(`<div class="addon-notes" id="notes-of-stager" hidden><p>${STAGER_NOTE}</p></div>`));
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
@@ -778,7 +778,7 @@ describe("the manager index", () => {
   test("an addon that is off shows that it is new, and nothing about what changed", async () => {
     const options = { version: "2.0.0", since: "1.5.2" };
     const changed = await render(["git"], null, { available: ["stager"], ...options });
-    for (const gone of [" data-notes ", 'id="addon-changes"', 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
+    for (const gone of [" data-notes ", 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
     const added = await render([], null, { available: ["dns"], ...options });
     expect(added).toContain('<span class="addon-badge addon-news">New</span>');
   });

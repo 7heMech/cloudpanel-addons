@@ -186,17 +186,14 @@ export function indexPage(
   });
 }
 
-/** What the installed release changed, read or not, so a note opened once can be found again. */
+/** What the installed release changed, read or not, so a note read once can be found again. */
 function releaseChangesCard(version: string): string {
   const changes = releaseChanges(version);
   if (!changes) return "";
   const rows = changes.addons.map(({ name, isNew, notes }) => {
     const { title, description } = ADDONS[name]!;
-    const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
-    return `<li><details id="release-changes-${esc(name)}">
-      <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
-      ${notes.length ? `<ul class="release-notes">${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
-    </details></li>`;
+    return `<li id="release-changes-${esc(name)}"><h3>${esc(title)}${isNew ? '<span class="badge tone-info">New</span>' : ""}</h3>
+      <div>${(notes.length ? notes : [description ?? ""]).map((note) => `<p>${esc(note)}</p>`).join("")}</div></li>`;
   }).join("");
   return `<section class="card release-changes" id="release-changes">
     <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2></div>

@@ -62,7 +62,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${badgeCall}${loaderCall}\nduring();\n${options.script ?? ""}
-    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "openNotes", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
+    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
     ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
   readyState = "complete";
   const first = during[0]!;
@@ -191,23 +191,25 @@ describe("the badge without a reload", () => {
 
   const marked = (tab: Awaited<ReturnType<typeof open>>) => tab.sent.filter(({ url }) => url.endsWith("/news-seen")).map(({ body }) => JSON.parse(body!).addons);
 
-  test("goes with the unread notes, all opened together, which stay on the page, and never by opening the page or the addon", async () => {
+  test("goes with the last unread notes opened, and closing them takes their badge away, but never by opening the page or the addon", async () => {
     const tab = await openAddons();
     expect(tab.state().link).toBe("dot");
     expect(marked(tab)).toEqual([]);
-    const card = tab.page.body.querySelector("#addon-changes")! as El & { open?: boolean };
+    const notes = (name: string) => tab.page.body.querySelector(`#notes-of-${name}`)!;
     // Its notes were not seen, so opening the addon leaves them unread.
     await press(tab, "git");
     expect(marked(tab)).toEqual([]);
-    // As a search leaves it.
-    (card as unknown as { hidden: boolean }).hidden = true;
-    for (let time = 0; time < 2; time++) {
-      tab.api.openNotes!("git");
+    for (const [name, link] of [["dns", "dot"], ["git", null]] as const) {
+      const button = tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")!;
+      tab.api.toggleNotes!(button);
       await settle();
-      expect([card.open, (card as unknown as { hidden: boolean }).hidden]).toEqual([true, false]);
-      expect(tab.state().link).toBe(null);
+      expect([notes(name).hidden, button.getAttribute("aria-expanded")]).toEqual([false, "true"]);
+      expect(tab.state().link).toBe(link);
+      tab.api.toggleNotes!(button);
+      expect(notes(name).hidden).toBe(true);
+      expect(tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")).toBeNull();
     }
-    expect(marked(tab)).toEqual([["dns", "git"]]);
+    expect(marked(tab)).toEqual([["dns"], ["git"]]);
     expect(tab.sent.at(-1)!.headers["X-CLP-Addons-CSRF"]).toBe("tok");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
   });
@@ -215,7 +217,7 @@ describe("the badge without a reload", () => {
   test("stays when the server did not take it", async () => {
     const tab = await openAddons();
     tab.refuse();
-    tab.api.openNotes!("git");
+    tab.api.toggleNotes!(tab.page.body.querySelector("#addon-git")!.querySelector("[data-notes]")!);
     await settle();
     expect(tab.page.body.querySelector("#addon-git")!.hasAttribute("data-news")).toBe(true);
     expect(tab.state().link).toBe("dot");

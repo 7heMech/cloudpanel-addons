@@ -158,7 +158,7 @@ function markNewsRead(items) {
     if (!response.ok) return;
     unread.forEach((item) => {
       item.removeAttribute('data-news');
-      item.querySelectorAll('.addon-news').forEach((badge) => badge.remove());
+      item.querySelectorAll('.addon-news, [data-notes][aria-expanded="false"]').forEach((badge) => badge.remove());
     });
     showBadge();
   }).catch(() => {});

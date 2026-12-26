@@ -15,8 +15,7 @@ export const MAINTENANCE_ADDON = defineAddon({
   enabling: ["Every site's Nginx setup gets a check for maintenance mode, and Nginx reloads. Only sites with maintenance on show the page; any that had it on when you last disabled the addon have it again."],
   disabling: ["Sites in maintenance go online at once. Enabling it again puts them back into maintenance."],
   changed: [
-    { in: "2.5.0", note: "Administrators can now delegate per-site Read or Site Write Maintenance Mode access to Site Managers and Users under Addons -> Access (defaults to Off). Fleet controls, global maintenance, global bypasses, and the default page remain administrator-only." },
-    { in: "2.5.0", note: "The default maintenance page can be edited once on the Maintenance Mode page; every site without its own page serves the edited default." },
+    { in: "2.5.0", note: "The default page can be edited, and access is set per user." },
     { in: "2.1.0", note: "Bypasses match visitors behind Cloudflare by their own IP; a tunnel's 127.0.0.1 no longer bypasses." },
     { in: "2.1.0", note: "An edit to /etc/nginx/global_settings holds maintenance updates until clp-addons repair --rebaseline." },
   ],
